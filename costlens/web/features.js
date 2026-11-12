@@ -79,11 +79,15 @@
   async function renderAnomalies() {
     const page = document.getElementById("anomalyPage");
     page.textContent = "";
-    page.appendChild(el("div", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), "Scanning daily costs…"));
+    page.appendChild(el("div", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), "Loading anomalies…"));
     let data;
-    try { data = await U().api("/api/anomalies"); }
+    try { data = await U().api("/api/anomalies?days=" + (window.CostLensAWSAnomalies?.period() || "30")); }
     catch (e) { page.textContent = ""; page.appendChild(el("div", { class: "notice error", text: e.message })); return; }
     local.lastAnomalies = data;
+    if (data.source === "aws_cost_anomaly_detection") {
+      window.CostLensAWSAnomalies.render(page, data);
+      return;
+    }
     page.textContent = "";
     const counts = { open: 0, acknowledged: 0, dismissed: 0 };
     data.anomalies.forEach(a => { counts[a.status] = (counts[a.status] || 0) + 1; });
@@ -274,6 +278,10 @@
     try { data = await U().api("/api/budgets"); }
     catch (e) { page.textContent = ""; page.appendChild(el("div", { class: "notice error", text: e.message })); return; }
     page.textContent = "";
+    if (data.source === "aws_budgets") {
+      window.CostLensAWSBudgets.render(page, data);
+      return;
+    }
     const check = el("button", { class: "btn", type: "button", text: "Check alerts now" });
     check.addEventListener("click", async () => {
       check.disabled = true;

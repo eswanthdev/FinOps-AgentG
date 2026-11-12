@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
-from . import anomalies, budgets, hosting, notify, cloud_app
+from . import anomalies, budgets, hosting, notify, cloud_app, aws_anomalies, aws_budgets
 from .agent import govern, optimize, session, verify
 from .agent.orchestrator import ACTIVE_WORKERS, Orchestrator, PLANNED_WORKERS, model_mode
 from .query import engine
@@ -28,7 +28,7 @@ from .store import connect, utc_now
 
 WEB_DIR = Path(__file__).parent / "web"
 STATIC = {"app.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
-          "optimize.js": "text/javascript", "govern.js": "text/javascript",
+          "optimize.js": "text/javascript", "govern.js": "text/javascript", "aws-anomalies.js": "text/javascript", "aws-budgets.js": "text/javascript", "budget-settings.js": "text/javascript",
           "investigate.js": "text/javascript", "agent.js": "text/javascript"}
 MAX_BODY = 64 * 1024
 _HOST_RE = re.compile(r"^(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$")
@@ -136,6 +136,8 @@ def make_handler(db_path: str, source_label: str):
                 self._json(exc.status, {"error": exc.message})
             except QueryError as exc:
                 self._json(400, {"error": str(exc)})
+            except (aws_anomalies.AnomalyError, aws_budgets.BudgetError) as exc:
+                self._json(400, {"error": str(exc)})
             except cloud_app.CloudUnavailable as exc:
                 self._json(503,{"error":str(exc)})
             except Exception:  # noqa: BLE001
@@ -193,9 +195,14 @@ def make_handler(db_path: str, source_label: str):
                     self._user()
                     from .optimization_view import for_service
                     return self._json(200,for_service(cloud_app.optimization(),optimization_service()))
-                if cloud_app.enabled() and path in ("/api/anomalies","/api/optimize","/api/govern","/api/budgets"):
+                if cloud_app.enabled() and path in ("/api/optimize","/api/govern"):
                     raise ApiError(501,"This module is not connected to the cloud backend yet.")
                 if path == "/api/anomalies":
+                    if cloud_app.enabled():
+                        values = parse_qs(urlparse(self.path).query).get("days", ["30"])
+                        if len(values) != 1 or values[0] not in ("7", "30", "90"):
+                            raise ApiError(400, "Select 7, 30 or 90 days.")
+                        return self._json(200, aws_anomalies.backend().summary(int(values[0])))
                     return self._json(200, anomalies.summary(conn))
                 if path == "/api/optimize":
                     from .optimization_view import for_service
@@ -224,8 +231,15 @@ def make_handler(db_path: str, source_label: str):
                 if path == "/api/agent/runs":
                     return self._json(200, session.runs_summary(conn))
                 if path == "/api/budgets":
+                    if cloud_app.enabled():
+                        return self._json(200, aws_budgets.backend().summary())
                     return self._json(200, {"budgets": budgets.list_status(conn), "outbox": budgets.outbox(conn),
                                             "email": notify.describe(), "forecast": budgets.org_forecast(conn)})
+                if cloud_app.enabled() and path == "/api/budgets/detail":
+                    names = parse_qs(urlparse(self.path).query).get("name", [])
+                    if len(names) != 1:
+                        raise ApiError(400, "Select one budget.")
+                    return self._json(200, aws_budgets.backend().detail(names[0]))
                 if path == "/api/dimensions":
                     return self._json(200, cloud_app.dimensions() if cloud_app.enabled() else engine.dimension_values(conn))
                 if path == "/api/pins":
@@ -247,6 +261,22 @@ def make_handler(db_path: str, source_label: str):
                 data = self._body()
                 orch = Orchestrator(conn)
                 user = self._user()
+                if cloud_app.enabled() and path in ("/api/budgets/create", "/api/budgets/update", "/api/budgets/settings", "/api/budgets/subscribers", "/api/budgets/alerts", "/api/budgets/forecast"):
+                    backend = aws_budgets.backend()
+                    action = {"/api/budgets/create": backend.create, "/api/budgets/update": backend.update,
+                              "/api/budgets/settings": backend.settings, "/api/budgets/subscribers": backend.subscribers,
+                              "/api/budgets/alerts": backend.alert, "/api/budgets/forecast": backend.forecast}[path]
+                    result = action(data)
+                    orch.audit.record("aws.budgets.request", {"operation": path, "user": user})
+                    return self._json(200, result)
+                if cloud_app.enabled() and path in ("/api/anomalies/monitors", "/api/anomalies/subscriptions", "/api/anomalies/feedback"):
+                    backend = aws_anomalies.backend()
+                    action = {"/api/anomalies/monitors": backend.monitor,
+                              "/api/anomalies/subscriptions": backend.subscription,
+                              "/api/anomalies/feedback": backend.feedback}[path]
+                    result = action(data)
+                    orch.audit.record("aws.anomalies.settings", {"operation": path, "user": user})
+                    return self._json(200, result)
                 if cloud_app.enabled() and any(path.startswith(prefix) for prefix in ("/api/optimize/","/api/govern/","/api/anomalies/","/api/budgets")):
                     raise ApiError(501,"This workflow is not connected to the cloud backend yet.")
                 if path in ("/api/ask", "/api/ask/stream"):
@@ -362,8 +392,12 @@ def make_handler(db_path: str, source_label: str):
             path = urlparse(self.path).path
 
             def route(conn):
-                self._body()  # enforces JSON content type + same origin
+                data = self._body()  # enforces JSON content type + same origin
                 user = self._user()
+                if cloud_app.enabled() and path == "/api/budgets/aws":
+                    result = aws_budgets.backend().delete(data)
+                    Orchestrator(conn).audit.record("aws.budgets.delete", {"name": data.get("name"), "user": user})
+                    return self._json(200, result)
                 if cloud_app.enabled() and any(path.startswith(prefix) for prefix in ("/api/optimize/","/api/govern/","/api/anomalies/","/api/budgets")):
                     raise ApiError(501,"This workflow is not connected to the cloud backend yet.")
                 for pattern, remove, cast in ((r"^/api/memories/(\d+)$", session.delete_memory, int),

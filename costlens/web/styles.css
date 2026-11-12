@@ -384,3 +384,43 @@ details.calc summary::-webkit-details-marker { display: none; }
 @media (max-width: 640px) {
   .gov-form, .opt-mark-form { grid-template-columns: 1fr; }
 }
+
+/* Native AWS billing controls */
+.aws-setup > summary { padding: 16px 20px; cursor: pointer; font-weight: 600; }
+#anomalyPage > .gov-tabs { max-width: 1000px; }
+#budgetPage > .gov-tabs { max-width: 1000px; }
+.aws-budget-scope, .aws-budget-delete { padding: 12px 20px; font-size: 13px; }
+.aws-budget-detail { padding: 0 20px; }
+.aws-budget-detail pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+.aws-budget-detail > details { margin: 12px 0; }
+.aws-help { font-size: 13px; color: var(--ink-2); padding: 0 20px; }
+.aws-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; padding: 16px 20px; }
+.aws-form-grid > label { display: grid; gap: 6px; font-size: 13px; }
+.aws-form-grid input, .aws-form-grid select { min-width: 0; width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--surface); color: var(--ink); }
+.aws-monitor-picks { border: 1px solid var(--line); border-radius: 8px; }
+.aws-monitor-picks label { display: flex; gap: 8px; align-items: center; font-size: 13px; }
+.aws-monitor-picks input { width: auto; }
+.aws-form-grid > p { grid-column: 1 / -1; font-size: 12px; }
+.aws-budget-section { border-top: 1px solid var(--line); padding: 16px 20px; }
+.aws-budget-section fieldset { border: 0; padding: 0; margin: 8px 0 0; min-width: 0; }
+.aws-budget-section fieldset:disabled { opacity: .55; }
+.aws-section-title { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; }
+.aws-budget-section .aws-form-grid { padding: 12px 0; }
+.aws-filter-rule { border-left: 2px solid var(--line); padding: 10px 14px; margin-top: 8px; min-width: 0; }
+.aws-filter-rule > label { display: grid; gap: 6px; }
+.aws-filter-rule select, .aws-budget-section textarea, .aws-plan-grid input { box-sizing: border-box; min-width: 0; max-width: 100%; width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; }
+.aws-cost-flags, .aws-plan-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 12px 0; font-size: 13px; }
+.aws-cost-flags label { display: flex; align-items: center; gap: 6px; }
+.aws-plan-grid label { display: grid; gap: 5px; }
+.aws-recipient-list > form + form { border-top: 1px solid var(--line); }
+.aws-form-grid [hidden] { display: none; }
+@media (max-width: 700px) { .aws-cost-flags, .aws-plan-grid { grid-template-columns: 1fr; } .aws-filter-rule { padding: 8px; } }
+.aws-monitor { padding: 18px 20px; }
+.aws-monitor h3 { font-size: 15px; margin: 0; }
+.aws-monitor p { font-size: 13px; color: var(--ink-2); overflow-wrap: anywhere; }
+.aws-monitor pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+@media (max-width: 700px) { .aws-form-grid { grid-template-columns: 1fr; } }
+.gov-tabs { display: flex; gap: 24px; border-bottom: 1px solid var(--line); margin-bottom: 20px; overflow-x: auto; }
+.gov-tabs button { border: 0; border-bottom: 2px solid transparent; background: transparent; padding: 12px 0; color: var(--ink-2); white-space: nowrap; font-size: 14px; }
+.gov-tabs button.on { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+.gov-empty { padding: 24px 20px; color: var(--ink-3); font-size: 13px; }

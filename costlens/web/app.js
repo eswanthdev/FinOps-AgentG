@@ -93,7 +93,7 @@
     $("dataPill").hidden = !s.synthetic;
     if (s.synthetic) $("composerNote").textContent = s.backend === "cloud" ? "Synthetic data in S3. AgentCore investigates; Athena calculates costs." : "Synthetic demo data. Numbers are computed by code from CUR line items; no AI model is used.";
     if (s.backend === "cloud") {
-      document.querySelectorAll('.nav-item[data-view="govern"],.nav-item[data-view="anomalies"],.nav-item[data-view="budgets"]').forEach(b => { b.disabled = true; b.title = "Not connected to the cloud backend yet"; });
+      document.querySelectorAll('.nav-item[data-view="govern"]').forEach(b => { b.disabled = true; b.title = "Not connected to the cloud backend yet"; });
     }
   }
   async function loadStatus() {
@@ -124,6 +124,10 @@
     if (v === "optimize") window.CostLensOptimize.render();
     if (v === "govern") window.CostLensGovern.render();
     if (v === "anomalies") window.CostLensFeatures.renderAnomalies();
+    if (state.status?.backend === "cloud") {
+      $("dataPill").textContent = ["anomalies", "budgets"].includes(v) ? "AWS billing" : "Synthetic data";
+      $("dataPill").title = ["anomalies", "budgets"].includes(v) ? "Live AWS billing APIs" : "Synthetic S3 export data";
+    }
     if (v === "budgets") window.CostLensFeatures.renderBudgets();
     if (v === "chat") $("question").focus();
   }

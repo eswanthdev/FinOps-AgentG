@@ -10,6 +10,94 @@ Browser -> existing proxy-protected HTTP app
   personal/workspace state -> existing persistent application database
 ```
 
+## Native AWS billing
+
+The hosted app connects chat to AgentCore and dashboards to Athena through authenticated MCP. Export-backed
+pilot views use synthetic data. Anomalies, Budgets and forecasting use live AWS billing APIs in the hosting account.
+The existing application database keeps conversations, memory, reports, feedback and pins.
+
+Anomalies shows AWS findings, expected and actual spend, impact, and root causes including usage type.
+Cost monitors and alert subscriptions are read from AWS. Users can create monitors, rename them, create or
+edit alert subscriptions, and submit AWS anomaly assessments. AWS owns detection and notification delivery.
+Email confirmation and SNS publishing policies follow AWS requirements. The app can display 7, 30 or 90 days
+of anomalies. The current setup supports managed dimensions and customer-managed linked account, tag and
+cost category monitors. AWS validates account eligibility and quotas.
+
+The browser calls the authenticated server, which calls Cost Explorer in us-east-1 using the instance role.
+Account identity is checked against the configured runtime account. The release option
+`--native-anomalies` grants the server the specific CE read, create, update and feedback actions.
+Use `check_cloud_ui.py --anomalies` to verify the deployed read path. Mocked tests exercise configuration
+changes without creating subscriptions or sending notifications.
+
+Budgets reads existing AWS cost, usage and other budgets, including actual and forecasted balances. Users can
+create cost, usage, reservation and Savings Plans budgets, update their settings, and delete a budget by
+confirming its exact name. Advanced settings supports fixed, planned (12 monthly or 4 quarterly periods),
+historical moving-average and forecast-based automatic limits, recurring/custom periods and active dates.
+Coverage/utilization budgets use AWS's fixed 100% base; configure target percentages with actual alerts.
+AWS may reset calculated balances while refreshing an updated budget. Auto-adjustment eligibility and
+available history remain controlled by AWS.
+
+Updates preserve sections not selected for editing and reject stale revisions. The editor handles both
+modern metric/filter expressions and legacy cost inclusion flags/filters without silently converting or
+discarding them. Scope rules support dimensions, tags, cost categories and product attributes with nested
+all/any/exclude groups. Legacy filters keep their exact AWS keys and values. Billing views are restricted
+to ARNs in the hosting account. Product attribute and budget-type filter restrictions are validated by AWS.
+
+Actual and forecast alerts support thresholds, email recipients and an SNS topic in this account. Existing
+alert thresholds and individual recipients can be edited, added or removed. Recipient edits check the current
+alert revision, enforce recipient counts and keep at least one subscriber. AWS delivers notifications and
+enforces its confirmation, topic-policy, eligibility and quota requirements. No automatic budget actions run.
+
+The Forecasting tab calls Cost Explorer GetCostForecast or GetUsageForecast with daily or monthly granularity,
+an end date and prediction confidence. Optional service, linked account, region and usage-type filters apply
+to creation and forecasts. Usage requires one usage type and, for budgets, an explicit AWS unit. The app
+displays AWS totals and prediction bounds. Insufficient history produces AWS's unavailable response without
+a local estimate. This UI bounds daily forecasts to 90 days and monthly forecasts to one year.
+
+Native billing routes are authenticated and use the server role in the verified hosting account. AWS clients
+use us-east-1; no AWS credentials reach the browser. `release_cloud_ui.py --native-budgets` grants ViewBudget,
+account-scoped ModifyBudget and GetCostForecast/GetUsageForecast. It does not grant budget actions. Native
+budget state lives in AWS, while the app records successful mutations in its existing audit log. Settings use
+`POST /api/budgets/settings`; individual recipients use `POST /api/budgets/subscribers`. Advanced creation uses
+the existing create route with a `settings` payload. Each write performs one AWS mutation, so a recipient
+edit cannot partially replace an entire notification. These routes
+call AWS directly without model requests; the export-backed AgentCore/MCP flows remain separate.
+
+Run `check_cloud_ui.py --budgets` for live reads and one forecast request. Adding `--budget-lifecycle` creates
+a uniquely named temporary budget without alerts, changes its limit and deletes it, leaving existing budgets
+untouched. Mocked API and Chrome tests cover limit preservation, stale revisions, confirmation, alert creation,
+forecast responses and unavailable history. `--advanced-budgets` checks planned and automatic limits,
+custom dates and all six budget types using temporary budgets without alerts, then verifies cleanup and
+unchanged pre-existing settings. No live recipient notification is sent during smoke checks. Budget actions,
+SNS topic policies and billing-view creation are separate AWS administration features, not budget settings.
+
+Implementation follows the [AWS Budget schema](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_budgets_Budget.html),
+[auto-adjustment options](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_budgets_HistoricalOptions.html),
+[filter expressions](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_budgets_Expression.html) and
+[subscriber updates](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_budgets_UpdateSubscriber.html).
+
+Verified on 11 November 2026: 27 focused native billing, cloud API and Chrome tests passed. Hosted release
+`native-budgets-20261111-v1` deployed successfully with tracing and the existing coordinator retained. The
+live check read the existing `costlens-demo` budget, returned a daily unblended-cost forecast for the next
+30 days, and created, updated and deleted a unique temporary budget without alerts. Cleanup was verified;
+the existing budget was not modified. The anomaly read and existing dashboard/optimization checks also
+passed. Verification command: `dee87a12-9143-4c8a-a275-f87aa398d7c3`. No live alert was sent by these tests.
+
+Advanced settings verified on 12 November 2026: release `advanced-budgets-20261112-v3`, digest
+`sha256:dfae51f773752fe2f10cbf17851e6811e5f8f15afd9a8ee2a25db6dbab4e6e8c`. The 24 budget API and browser
+checks passed, including responsive layout, stale edits and scope preservation. Live command
+`373e3a81-7763-433c-90b8-20b9de1b042b` passed monthly and quarterly plans, both auto-adjustment methods,
+custom dates, conversion back to fixed limits, usage, RI utilization/coverage and Savings Plans
+utilization/coverage. All six temporary budgets were deleted; pre-existing budget revisions were unchanged.
+The hosted forecast and existing export-backed dashboard checks also passed. Recipient changes were tested
+with a fake AWS client, without sending live notifications.
+
+AWS-specific request normalization: only one of BudgetLimit, PlannedBudgetLimits or AutoAdjustData is sent.
+Describe responses can contain a calculated BudgetLimit alongside the selected method, so that calculated
+limit and nested auto-adjustment output fields are removed before updates. Coverage/utilization uses unit
+`PERCENTAGE`, displayed as `%`, with a 100 base and actual, below-target alert defaults. Revision checking
+excludes AWS-calculated amounts and timestamps but includes the editable budget configuration.
+
 ## Configuration
 
 `COSTLENS_BACKEND=cloud` selects this path. `COSTLENS_AGENTCORE_RUNTIME_ARN` identifies the one registered runtime.
@@ -36,7 +124,7 @@ zero and billing finality remains unknown. Variance charts do not yet include re
   Its validated estimates are calculated from the verified S3 export snapshot and published with source checksums.
   The common deduplicated source view remains available separately. Planning/implementation mutations are still disabled.
 - The server passes only the requesting user's bounded recent history and saved preferences to the runtime.
-- Governance, anomaly and budget modules are unavailable in cloud mode until connected. Their local mutations
+- Governance is unavailable in this branch until its separate integration is committed. Native anomaly and budget modules are connected. Their local mutations
   are blocked; local fixture results are not presented as cloud results.
 - Cloud failures show errors. No local billing dataset is silently substituted.
 
@@ -46,8 +134,7 @@ Direct operator invocation of the runtime bypasses app-level workflow controls a
 ## Hosted release and rollback
 
 `Dockerfile.cloud` runs the UI as a non-root user and serves the existing database without generating fixtures at
-startup. The server role gains only invocation of the scoped runtime and its DEFAULT endpoint, not raw S3 or
-Athena access. Cognito, HTTPS and the load-balancer-only inbound network rule remain in place.
+startup. The server role gains scoped runtime invocation and the enabled native billing API permissions, without raw S3 or Athena access. Cognito, HTTPS and the load-balancer-only inbound network rule remain in place.
 
 `deploy/aws/release_cloud_ui.py` deploys a previously published immutable image through Systems Manager. It
 preserves `/data`, retains the previous stopped container and automatically rolls back if cloud-status checking

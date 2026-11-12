@@ -64,7 +64,7 @@ def test_cloud_report_refreshes_against_cloud_data(cloud_page):
 def test_cloud_sources_and_unsupported_modules_are_clear(cloud_page,tmp_path):
     page,requests,errors=cloud_page
     assert page.locator('[data-view="govern"]').is_disabled()
-    assert page.locator('[data-view="budgets"]').is_disabled()
+    assert page.locator('[data-view="budgets"]').is_enabled()
     page.locator('[data-view="optimize"]').click()
     page.get_by_role("heading",name="Optimize",exact=True).wait_for()
     page.get_by_text("Monthly savings estimate",exact=True).wait_for()
@@ -101,4 +101,113 @@ def test_optimize_service_tabs_filter_recommendations_and_phases(cloud_page,tmp_
     page.get_by_text("Monthly savings estimate",exact=True).wait_for()
     assert page.locator("tr[data-opportunity]").count()==26
     page.screenshot(path=str(tmp_path/"service-tabs.png"),full_page=True)
+    assert not errors
+
+
+def test_native_anomalies_setup_and_usage_breakdown(cloud_page, monkeypatch, tmp_path):
+    from costlens import aws_anomalies
+    from tests.test_aws_anomalies import AWS, ACCOUNT
+    monkeypatch.setattr(aws_anomalies, "backend", lambda: aws_anomalies.AWSAnomalies(AWS(), ACCOUNT))
+    page, _, errors = cloud_page
+    page.locator('[data-view="anomalies"]').click()
+    page.get_by_text("AWS Cost Anomaly Detection · Account " + ACCOUNT, exact=True).wait_for()
+    page.get_by_text("DataTransfer", exact=True).wait_for()
+    page.get_by_role("tab", name="Cost monitors", exact=True).click()
+    page.get_by_text("Create cost monitor", exact=True).click()
+    page.get_by_label("Monitor name", exact=True).first.fill("Service monitor")
+    page.get_by_role("button", name="Save in AWS", exact=True).first.click()
+    page.get_by_text("This configuration already exists in AWS.", exact=True).wait_for()
+    page.get_by_role("tab", name="Alert subscriptions", exact=True).click()
+    page.get_by_text("Create alert subscription", exact=True).click()
+    page.get_by_label("Subscription name", exact=True).fill("Daily")
+    page.get_by_label("Recipients", exact=True).fill("test@example.com")
+    page.get_by_label("Absolute impact in USD", exact=True).fill("10")
+    page.get_by_label("AWS services", exact=True).check()
+    page.get_by_role("button", name="Save in AWS", exact=True).click()
+    page.get_by_text("Saved in AWS.", exact=True).wait_for()
+    page.screenshot(path=str(tmp_path/"aws-anomalies.png"), full_page=True)
+    assert not errors
+
+
+def test_native_budget_management_and_forecast(cloud_page, monkeypatch, tmp_path):
+    from costlens import aws_budgets
+    from tests.test_aws_budgets import api
+    backend = api()
+    monkeypatch.setattr(aws_budgets, "backend", lambda:backend)
+    page, _, errors = cloud_page
+    page.locator('[data-view="budgets"]').click()
+    page.get_by_text("Existing", exact=True).wait_for()
+    page.get_by_role("button", name="Manage budget", exact=True).click()
+    page.get_by_label("New limit for Existing", exact=True).fill("70")
+    page.get_by_role("button", name="Update limit", exact=True).click()
+    page.get_by_text("70 USD", exact=True).wait_for()
+    assert backend.client.budgets["Existing"]["BudgetLimit"]["Amount"] == "70"
+    page.get_by_role("tab", name="Forecasting", exact=True).click()
+    page.get_by_role("button", name="Get AWS forecast", exact=True).click()
+    page.get_by_text("AWS forecast · 20 USD", exact=True).wait_for()
+    assert page.get_by_role("columnheader", name="80% lower bound").is_visible()
+    page.screenshot(path=str(tmp_path/"native-budget-forecast.png"), full_page=True)
+    assert not errors
+
+
+def test_advanced_budget_plan_scope_and_recipients(cloud_page, monkeypatch, tmp_path):
+    from tests.test_aws_budgets import api
+    backend = api()
+    monkeypatch.setattr('costlens.aws_budgets.backend', lambda: backend)
+    page, _, errors = cloud_page
+    page.locator('[data-view="budgets"]').click()
+    page.get_by_role('button', name='Manage budget', exact=True).click()
+    page.get_by_text('Advanced settings', exact=True).click()
+    editor = page.locator('.aws-budget-detail .aws-advanced-budget')
+    editor.get_by_label('Change limit settings', exact=True).check()
+    editor.get_by_label('Budget limit method', exact=True).select_option('PLANNED')
+    fields = editor.locator('.aws-plan-grid input')
+    assert fields.count() == 12
+    fields.first.fill('125')
+    editor.get_by_role('button', name='Save advanced settings', exact=True).click()
+    page.get_by_role('button', name='Manage budget', exact=True).wait_for()
+    page.get_by_text('Advanced settings', exact=True).wait_for(state='hidden')
+    saved = backend.client.budgets['Existing']
+    assert len(saved['PlannedBudgetLimits']) == 12 and 'BudgetLimit' not in saved
+    assert saved['CostFilters'] == {'Service': ['Amazon Simple Storage Service']}
+    assert saved['CostTypes'] == {'UseAmortized': True}
+    page.get_by_role('button', name='Manage budget', exact=True).click()
+    page.get_by_text('Advanced settings', exact=True).click()
+    editor.get_by_label('Change scope filters', exact=True).check()
+    assert editor.get_by_label('Filter values', exact=True).input_value() == 'Amazon Simple Storage Service'
+    page.screenshot(path=str(tmp_path/'advanced-budget-desktop.png'), full_page=True)
+    page.set_viewport_size({'width': 390, 'height': 844})
+    page.locator('.sidebar').evaluate("node => Promise.all(node.getAnimations().map(a => a.finished))")
+    editor.get_by_label('Budget limit method', exact=True).scroll_into_view_if_needed()
+    page.screenshot(path=str(tmp_path/'advanced-budget-mobile.png'), full_page=True)
+    assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
+    assert not errors
+
+
+def test_create_advanced_commitment_and_edit_recipient(cloud_page, monkeypatch):
+    from tests.test_aws_budgets import api
+    backend = api()
+    monkeypatch.setattr('costlens.aws_budgets.backend', lambda: backend)
+    n = {'NotificationType':'ACTUAL', 'ComparisonOperator':'LESS_THAN', 'Threshold':90, 'ThresholdType':'PERCENTAGE'}
+    backend.alert({'name':'Existing', 'action':'create', 'notification':n, 'subscribers':[{'Address':'old@example.com', 'SubscriptionType':'EMAIL'}]})
+    def update(**kwargs):
+        backend.client.alerts[0]['Subscribers'] = [kwargs['NewSubscriber']]
+        return {}
+    backend.client.update_subscriber = update
+    page, _, errors = cloud_page
+    page.locator('[data-view="budgets"]').click()
+    page.get_by_text('Create advanced budget', exact=True).click()
+    editor = page.locator('.aws-advanced-budget').first
+    editor.get_by_label('Advanced budget name', exact=True).fill('Coverage')
+    editor.get_by_label('Advanced budget type', exact=True).select_option('SAVINGS_PLANS_COVERAGE')
+    editor.get_by_role('button', name='Create advanced budget in AWS').click()
+    page.get_by_text('Coverage', exact=True).wait_for()
+    assert backend.client.budgets['Coverage']['BudgetLimit'] == {'Amount':'100', 'Unit':'PERCENTAGE'}
+    page.get_by_role('button', name='Manage budget', exact=True).first.click()
+    page.get_by_text('Manage recipients', exact=True).click()
+    recipients = page.locator('.aws-recipient-list')
+    recipients.get_by_label('Recipient address', exact=True).first.fill('new@example.com')
+    recipients.get_by_role('button', name='Update recipient', exact=True).click()
+    page.get_by_text('new@example.com', exact=True).wait_for()
+    assert backend.detail('Existing')['alerts'][0]['subscribers'][0]['Address'] == 'new@example.com'
     assert not errors

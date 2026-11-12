@@ -1,7 +1,7 @@
 """Reversible hosted-UI deployment. Preserves /data and the previous container.
 
 Requires an already built/pushed image and the existing scoped pilot state.
-Only grants the server permission to invoke that runtime and its DEFAULT endpoint.
+Grants runtime invocation plus explicitly selected native billing API permissions.
 """
 import argparse
 import json
@@ -16,6 +16,8 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image",required=True)
     parser.add_argument("--profile",default="costlens-demo")
+    parser.add_argument("--native-anomalies",action="store_true",help="Allow native AWS Cost Anomaly Detection in this AWS account")
+    parser.add_argument("--native-budgets",action="store_true",help="Allow AWS Budgets management and Cost Explorer forecasts")
     args=parser.parse_args()
     root=Path(__file__).resolve().parents[2]
     state=json.loads((root/"var/scoped-pilot-deployment.json").read_text())
@@ -33,6 +35,21 @@ def main():
         "Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"bedrock-agentcore:InvokeAgentRuntime",
         "Resource":[state["runtime_arn"],state["runtime_arn"]+"/runtime-endpoint/DEFAULT"]}]}))
     stamp=datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    if args.native_anomalies:
+        session.client("iam").put_role_policy(RoleName=role,PolicyName="costlens-native-anomalies",PolicyDocument=json.dumps({
+            "Version":"2012-10-17","Statement":[
+                {"Effect":"Allow","Action":["ce:GetAnomalies","ce:GetAnomalyMonitors","ce:GetAnomalySubscriptions",
+                    "ce:CreateAnomalyMonitor","ce:CreateAnomalySubscription","ce:ProvideAnomalyFeedback"],"Resource":"*"},
+                {"Effect":"Allow","Action":["ce:UpdateAnomalyMonitor","ce:UpdateAnomalySubscription"],
+                 "Resource":[f"arn:aws:ce::{account}:anomalymonitor/*",f"arn:aws:ce::{account}:anomalysubscription/*"]}
+            ]}))
+    if args.native_budgets:
+        session.client("iam").put_role_policy(RoleName=role,PolicyName="costlens-native-budgets",PolicyDocument=json.dumps({
+            "Version":"2012-10-17","Statement":[
+                {"Effect":"Allow","Action":["budgets:ViewBudget"],"Resource":"*"},
+                {"Effect":"Allow","Action":["budgets:ModifyBudget"],"Resource":f"arn:aws:budgets::{account}:budget/*"},
+                {"Effect":"Allow","Action":["ce:GetCostForecast","ce:GetUsageForecast"],"Resource":"*"}
+            ]}))
     script="""set -euo pipefail
 IMAGE='__IMAGE__'
 BACKUP='costlens-rollback-__STAMP__'
