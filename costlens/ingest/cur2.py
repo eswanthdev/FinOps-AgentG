@@ -99,12 +99,24 @@ def _account_id(value: str, field: str) -> str:
 
 
 def _amortized(line_type: str, raw: dict[str, str], unblended: int) -> int | None:
+    if line_type == "Fee" and raw.get("reservation_reservation_a_r_n", raw.get("reservation_reservation_arn")):
+        return 0  # RI upfront cash is already amortized into usage and unused fees.
     if line_type in SIMPLE_TYPES:
         return unblended
     if line_type == "SavingsPlanCoveredUsage":
         return parse_usd_to_nanos(raw["savings_plan_savings_plan_effective_cost"])
     if line_type == "SavingsPlanNegation":
         return 0
+    if line_type == "DiscountedUsage" and raw.get("reservation_effective_cost") not in (None, ""):
+        return parse_usd_to_nanos(raw["reservation_effective_cost"])
+    if line_type == "RIFee" and all(raw.get(k) not in (None, "") for k in
+                                    ("reservation_unused_amortized_upfront_fee_for_billing_period", "reservation_unused_recurring_fee")):
+        return sum(parse_usd_to_nanos(raw[k]) for k in
+                   ("reservation_unused_amortized_upfront_fee_for_billing_period", "reservation_unused_recurring_fee"))
+    if line_type == "SavingsPlanUpfrontFee":
+        # Only suppress cash payments when amortization evidence accompanies the row.
+        if raw.get("savings_plan_amortized_upfront_commitment_for_billing_period") not in (None, ""):
+            return 0
     if line_type == "SavingsPlanRecurringFee":
         total = parse_usd_to_nanos(raw["savings_plan_total_commitment_to_date"])
         used = parse_usd_to_nanos(raw["savings_plan_used_commitment"])

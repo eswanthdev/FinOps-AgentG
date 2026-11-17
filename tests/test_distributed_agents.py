@@ -35,6 +35,26 @@ def test_remote_agents_use_operator_arns_and_no_sdk_retry(monkeypatch):
         RemoteAgents(SDK())
 
 
+def test_specialist_timeout_forfeits_unknown_remaining_budget(monkeypatch):
+    from costlens.workflow.operations import CURRENT_BUDGET, RunBudget, BudgetExceeded
+    monkeypatch.setenv("COSTLENS_SPECIALIST_ARNS", json.dumps({name: f"arn:aws:bedrock-agentcore:eu-central-1:123456789012:runtime/{name}-123" for name in ("visualize", "optimize", "operate")}))
+    monkeypatch.setenv("AWS_REGION", "eu-central-1")
+    class SDK:
+        def invoke_agent_runtime(self, **kw):
+            raise TimeoutError("The remote request may have incurred usage")
+    budget = RunBudget()
+    token = CURRENT_BUDGET.set(budget)
+    try:
+        with pytest.raises(TimeoutError):
+            RemoteAgents(SDK()).invoke("optimize", {"operation": "health"})
+        assert all(v == 0 for v in budget.remaining().values())
+        assert all(v == 0 for v in budget.used.values())  # Do not invent consumed tokens.
+        with pytest.raises(BudgetExceeded):
+            budget.consume(model_calls=1)
+    finally:
+        CURRENT_BUDGET.reset(token)
+
+
 def test_specialist_cannot_run_another_modules_dashboard(monkeypatch):
     monkeypatch.setenv("COSTLENS_AGENT_ROLE", "operate")
     with pytest.raises(PermissionError):

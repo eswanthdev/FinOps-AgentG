@@ -86,6 +86,73 @@ class AthenaBackend:
         self.scope, self.athena, self.glue = scope, athena, glue
         self.clock, self.sleep = clock, sleep
 
+    def measure_resource(self, account, resource, start, end):
+        """Typed measurement for savings; incomplete currency/charge evidence fails closed."""
+        q = CostQuery.from_dict({"start": start, "end": end, "filters": {"account": [account], "resource": [resource]}, "group_by": None})
+        where, parameters = self._where(q)
+        money = self._workflow_amortized()
+        sql = (f'SELECT substr(line_item_usage_start_date,1,10) AS day, line_item_line_item_type AS charge, line_item_usage_type AS usage_type, '
+               f'CAST(SUM({self._nanos(money)}) AS VARCHAR) AS nanos, CAST(SUM(CAST(line_item_usage_amount AS DECIMAL(28,10))) AS VARCHAR) AS usage, '
+               f'count_if(({money}) IS NULL OR line_item_currency_code IS NULL OR line_item_currency_code <> \'USD\') AS invalid '
+               f'FROM "{self.scope.database}"."{self.scope.tables["cur"]}" WHERE {where} GROUP BY 1,2,3 ORDER BY 1 LIMIT {self.scope.max_rows+1}')
+        rows, evidence = self._execute("cur", sql, parameters)
+        usage_types = {"Usage", "SavingsPlanCoveredUsage", "DiscountedUsage"}
+        cost_types = usage_types | {"SavingsPlanNegation"}
+        return dict(status="ok", account_id=account, resource_id=resource,
+                    cost_nanos=sum(int(r["nanos"] or 0) for r in rows if r["charge"] in cost_types),
+                    usage=str(sum((Decimal(r["usage"] or "0") for r in rows if r["charge"] in usage_types), Decimal(0))),
+                    days_with_usage=len({r["day"] for r in rows if r["charge"] in usage_types}),
+                    usage_types=sorted({r["usage_type"] for r in rows if r["charge"] in usage_types}),
+                    covered=any(r["charge"] in ("SavingsPlanCoveredUsage", "DiscountedUsage") for r in rows),
+                    unsupported=any(int(r["invalid"]) for r in rows),
+                    credit_nanos=sum(int(r["nanos"] or 0) for r in rows if r["charge"] in ("Credit", "Refund")), evidence=[evidence])
+
+    def _workflow_amortized(self):
+        table = self.glue.get_table(CatalogId=self.scope.account_id, DatabaseName=self.scope.database, Name=self.scope.tables["cur"])["Table"]
+        columns = {c["Name"] for c in table.get("StorageDescriptor", {}).get("Columns", [])}
+        extra = ""
+        for arn in ("reservation_reservation_a_r_n", "reservation_reservation_arn"):
+            if arn in columns:
+                extra += f"WHEN line_item_line_item_type='Fee' AND nullif({arn},'') IS NOT NULL THEN DECIMAL '0' "
+                break
+        if "reservation_effective_cost" in columns:
+            extra += "WHEN line_item_line_item_type='DiscountedUsage' THEN reservation_effective_cost "
+        if {"reservation_unused_amortized_upfront_fee_for_billing_period", "reservation_unused_recurring_fee"} <= columns:
+            extra += "WHEN line_item_line_item_type='RIFee' THEN reservation_unused_amortized_upfront_fee_for_billing_period+reservation_unused_recurring_fee "
+        if "savings_plan_amortized_upfront_commitment_for_billing_period" in columns:
+            extra += "WHEN line_item_line_item_type='SavingsPlanUpfrontFee' AND savings_plan_amortized_upfront_commitment_for_billing_period IS NOT NULL THEN DECIMAL '0' "
+        return ("CASE " + extra + "WHEN line_item_line_item_type IN ('Usage','Tax','Fee','Credit','Refund') THEN line_item_unblended_cost "
+                "WHEN line_item_line_item_type='SavingsPlanCoveredUsage' THEN savings_plan_savings_plan_effective_cost "
+                "WHEN line_item_line_item_type='SavingsPlanNegation' THEN DECIMAL '0' "
+                "WHEN line_item_line_item_type='SavingsPlanRecurringFee' AND savings_plan_total_commitment_to_date>=savings_plan_used_commitment "
+                "THEN savings_plan_total_commitment_to_date-savings_plan_used_commitment ELSE NULL END")
+
+    def measure_commitment(self, account, start, end):
+        q = CostQuery.from_dict({"start": start, "end": end, "filters": {"account": [account], "line_item_type": ["SavingsPlanRecurringFee", "RIFee"]}, "group_by": None})
+        where, parameters = self._where(q)
+        money = self._workflow_amortized()
+        sql = (f'SELECT CAST(SUM({self._nanos(money)}) AS VARCHAR) AS nanos, count_if(({money}) IS NULL) AS invalid '
+               f'FROM "{self.scope.database}"."{self.scope.tables["cur"]}" WHERE {where}')
+        rows, evidence = self._execute("cur", sql, parameters)
+        if any(int(r["invalid"] or 0) for r in rows):
+            return {"status": "insufficient_data", "reason": "Commitment charges cannot be fully amortized."}
+        return {"status": "ok", "unused_nanos": sum(int(r["nanos"] or 0) for r in rows), "evidence": [evidence]}
+
+    def allocation_costs(self, start, end):
+        q = CostQuery.from_dict({"start": start, "end": end, "group_by": None})
+        where, parameters = self._where(q)
+        money = self._workflow_amortized()
+        sql = (f'SELECT line_item_usage_account_id AS account_id, line_item_resource_id AS resource_id, '
+                 f'resource_tags AS tags_json, CAST(SUM({self._nanos(money)}) AS VARCHAR) AS nanos, '
+               f'count_if(({money}) IS NULL OR line_item_currency_code IS NULL OR line_item_currency_code <> \'USD\') AS invalid '
+               f'FROM "{self.scope.database}"."{self.scope.tables["cur"]}" WHERE {where} GROUP BY 1,2,3 LIMIT {self.scope.max_rows+1}')
+        rows, evidence = self._execute("cur", sql, parameters)
+        if any(int(r["invalid"]) for r in rows):
+            return {"status": "insufficient_data", "reason": "Allocation needs complete amortized USD costs."}
+        import json
+        return {"status": "ok", "rows": [dict(account_id=r["account_id"], resource_id=r["resource_id"],
+                 tags=json.loads(r["tags_json"] or "{}"), cost_nanos=int(r["nanos"] or 0)) for r in rows], "evidence": [evidence]}
+
     def _check(self, source: str):
         config = self.athena.get_work_group(WorkGroup=self.scope.workgroup)["WorkGroup"]["Configuration"]
         result = config.get("ResultConfiguration", {})
@@ -195,11 +262,7 @@ class AthenaBackend:
                   "substr(line_item_usage_start_date, 1, 7)" if q.granularity == "monthly" else "'Total'")
         money = "line_item_unblended_cost"
         if q.metric == "amortized":
-            money = ("CASE WHEN line_item_line_item_type IN ('Usage','Tax','Fee','Credit','Refund') THEN line_item_unblended_cost "
-                     "WHEN line_item_line_item_type='SavingsPlanCoveredUsage' THEN savings_plan_savings_plan_effective_cost "
-                     "WHEN line_item_line_item_type='SavingsPlanNegation' THEN DECIMAL '0' "
-                     "WHEN line_item_line_item_type='SavingsPlanRecurringFee' AND savings_plan_total_commitment_to_date >= savings_plan_used_commitment "
-                     "THEN savings_plan_total_commitment_to_date-savings_plan_used_commitment ELSE NULL END")
+            money = self._workflow_amortized()
         sql = (f'SELECT {bucket} AS bucket, coalesce({dimension}, \'(untagged)\') AS group_key, '
                f'CAST(SUM({self._nanos(money)}) AS VARCHAR) AS nanos, '
                f'count_if(({money}) IS NULL OR line_item_currency_code IS NULL OR line_item_currency_code <> \'USD\') AS invalid_rows, '

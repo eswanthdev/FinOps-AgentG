@@ -43,6 +43,10 @@ class Client:
     @traced("application.runtime_request")
     def invoke(self, operation, **arguments):
         try:
+            from .workflow.access import CURRENT
+            context = CURRENT.get()
+            if context is not None:
+                arguments["_access_context"] = context.to_dict()
             correlation = trace_headers()
             response = self.sdk.invoke_agent_runtime(agentRuntimeArn=self.arn,runtimeSessionId=str(uuid.uuid4()),
                 contentType="application/json",accept="application/json",payload=json.dumps({"operation":operation,**arguments}).encode(),
@@ -119,7 +123,12 @@ def ask(conn,question,previous,user_id,conversation,past,on_event=None):
     if on_event:
         on_event({"type":"step","text":"Investigating cloud evidence through AgentCore…"})
     started = time.monotonic()
-    response = Client().invoke("ask",question=question,previous=previous,history=past,notes=notes)
+    try:
+        response = Client().invoke("ask",question=question,previous=previous,history=past,notes=notes)
+    except CloudUnavailable:
+        session.record_run(conn,user_id,conversation,"AgentCore scoped investigator",question,
+            {"status":"failed", "usage_complete":False, "note":"Remote execution failed; usage could not be recovered."}, int((time.monotonic()-started)*1000))
+        raise
     recorded = {**response,"answer":response["message"],"turns":len(response.get("trace",[]))+1}
     run_id = session.record_run(conn,user_id,conversation,"AgentCore scoped investigator",question,recorded,int((time.monotonic()-started)*1000))
     response.update(run_id=run_id,memories_used=len(notes),result=None,

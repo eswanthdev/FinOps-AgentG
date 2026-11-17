@@ -194,6 +194,9 @@ def test_missing_source_folder():
         LocalDirectorySource("/nonexistent/costlens").list_deliveries()
 
 
-def test_s3_source_is_not_implemented():
-    with pytest.raises(NotImplementedError):
+def test_s3_source_requires_registered_scope_and_client():
+    from costlens.ingest.native import SourceRegistration, RegisteredS3Source
+    with pytest.raises(TypeError):
         S3ExportSource(bucket="x")
+    registration = SourceRegistration("cur", "cur", "customer-bucket", "exports/", ("123456789012",))
+    assert isinstance(S3ExportSource(registration, object()), RegisteredS3Source)

@@ -29,19 +29,42 @@ class RemoteAgents:
         self.sdk = sdk
 
     def invoke(self, agent, payload):
+        from ..workflow.access import CURRENT
+        from ..workflow.operations import CURRENT_BUDGET
+        payload = dict(payload)
+        context, budget = CURRENT.get(), CURRENT_BUDGET.get()
+        if context:
+            payload["_access_context"] = context.to_dict()
+        if budget:
+            payload["_run_budget"] = budget.remaining()
         with span("agent.remote", agent=agent) as active:
             headers = trace_headers()
-            response = self.sdk.invoke_agent_runtime(agentRuntimeArn=self.arns[agent],
-                runtimeSessionId=session_id() or str(uuid.uuid4()), contentType="application/json", accept="application/json",
-                payload=json.dumps(payload).encode(), **({"traceParent": headers["traceparent"]} if headers else {}))
-            body = response["response"].read(1_048_577)
-            if len(body) > 1_048_576:
-                raise ValueError("Specialist response exceeds limit")
-            result = json.loads(body)
+            try:
+                response = self.sdk.invoke_agent_runtime(agentRuntimeArn=self.arns[agent],
+                    runtimeSessionId=session_id() or str(uuid.uuid4()), contentType="application/json", accept="application/json",
+                    payload=json.dumps(payload).encode(), **({"traceParent": headers["traceparent"]} if headers else {}))
+                body = response["response"].read(1_048_577)
+                if len(body) > 1_048_576:
+                    raise ValueError("Specialist response exceeds limit")
+                result = json.loads(body)
+            except Exception:
+                if budget:
+                    # A timeout can occur after billable work. Do not grant that
+                    # same budget to another specialist, or invent usage totals.
+                    budget.uncertain = True
+                raise
+            if budget:
+                usage = result.get("_budget_usage", {})
+                if set(usage) != set(budget.limits) or result.get("usage_complete") is False:
+                    budget.uncertain = True
+                budget.record(**usage)
             active.set(status=result.get("status", "failed"))
             return result
 
     def direct(self, operation, payload):
+        if operation == "workflow":
+            from ..workflow.tools import OWNERS
+            return self.invoke(OWNERS[payload["tool"]], payload)
         agent = {"query": "visualize", "dimensions": "visualize", "status": "visualize",
                  "opportunities": "optimize", "optimization": "operate", "governance": "operate", "compile_policy": "operate"}[operation]
         return self.invoke(agent, payload)

@@ -1,30 +1,34 @@
-# CostLens (working name) — v0.4: Visualize, Optimize, Govern, Anomalies, Budgets & forecasting
+# CostLens — FinOps investigation and action workflows
 
 An evidence-backed FinOps agent for AWS. The product has three pillars:
 
 For the current hosted cloud deployment, configuration, known limits and operations, start with the
-[documentation index](docs/README.md). The feature table and detailed local workflows below describe the local demo;
-the cloud UI currently connects Visualize and read-only Optimize only.
+[documentation index](docs/README.md) and [workflow runbook](docs/FINOPS_WORKFLOW.md).
+The hosted pilot includes the internal workflow below; later local-demo sections
+describe the original deterministic mode.
 
 | Pillar | Status in this release |
 |---|---|
-| **Visualize** — ask a cost question, get an adjustable Cost Explorer-style dashboard | **Implemented (local, synthetic data)** |
-| **Optimize** — Cost Optimization Engineer: find, validate and plan savings | **First slice implemented (local, synthetic data, read-only)**. Estimates, plus realised savings measured for recorded changes. |
-| **Govern** — policy checks and guardrail drafts (SCPs and tag policies) | **First slice implemented (local, synthetic data)**. Drafts only; nothing is applied to AWS. |
-| **Anomalies** — unusual cost increases, with drivers and likely owner | **Implemented (local, synthetic data)** |
-| **Budgets & forecasting** — plain-English budgets, run-rate forecasts, email alerts | **Implemented (local, synthetic data)**. Budgets live in CostLens, not in AWS Budgets. |
+| **Visualize** | Scoped Athena dashboards, allocation and unit costs |
+| **Optimize** | Deduplicated findings, resource investigations and commitment scenarios |
+| **Govern** | English policies, previews, versions, exceptions and Terraform change previews |
+| **Actions** | Owned work queue, review/implementation history and evidence-based savings assessments |
+| **Anomalies** | Native AWS Cost Anomaly Detection in cloud mode |
+| **Budgets & forecasting** | Native AWS Budgets and Cost Explorer forecasting in cloud mode |
 
-> **Everything you see in the demo is synthetic data.** The hosted pilot uses real AWS S3, Athena, MCP, AgentCore and Bedrock services with invented billing/resource data. Local deterministic mode requires no AWS access.
-> The app labels itself "Synthetic data" and "Deterministic mode" on every screen.
+> The pilot billing/resource evidence is synthetic and labelled accordingly.
+> Native AWS API and pricing reads are identified separately. Local deterministic mode needs no AWS access;
+> hosted mode uses AgentCore and Athena. Customer production exports remain pending validation.
 
 ## Run it locally
 
 For the first local AWS CUR CSV adapter and its current limits, see
-[Local AWS CUR ingestion](docs/LOCAL_AWS_CUR.md). Native manifests, Parquet and S3 remain pending.
+[Local AWS CUR ingestion](docs/LOCAL_AWS_CUR.md). Native registered S3, manifest and Parquet adapters
+are documented in [FinOps workflow](docs/FINOPS_WORKFLOW.md).
 
 The separate [synthetic S3 Parquet pilot](docs/SYNTHETIC_S3_PILOT.md) provides generated Parquet,
 S3 publishing/fetching and ingestion into the local engine. It uses CostLens test schemas;
-native AWS Parquet adapters and a production Athena backend remain pending.
+customer-native exports and Athena schemas must be validated before production use.
 
 The [scoped Athena/MCP/AgentCore pilot](docs/SCOPED_ATHENA_AGENTCORE.md) now connects synthetic S3 data to a
 separate cloud investigator. Its [common database](docs/COMMON_DATABASE.md) groups overlapping opportunities
@@ -212,22 +216,22 @@ are flagged. On the demo data it finds exactly the two planted cases.
   saved dashboards, data & coverage page, audit log, empty/loading/error/insufficient states, mobile layout,
   light and dark themes.
 
-## What is NOT implemented
+## Complete FinOps workflow
 
-- Native customer export ingestion and real billing reconciliation. The legacy `S3ExportSource` interface still
-  raises `NotImplementedError`; separate scripts fetch synthetic S3 snapshots and the hosted cloud path queries Athena.
-- Real Cost Optimization Hub and Compute Optimizer exports: the fixtures use a subset of their column names and
-  have not been tested against real files.
-- A production-qualified investigation model evaluation. Live Nova Lite smoke checks have passed on synthetic data.
-- Compute Optimizer evidence for anything except EC2 (so RDS findings stay "needs evidence"). Verification of commitment
-  purchases.
-- Any enforcement: CostLens never applies an SCP or tag policy. Real approvals with identity need SSO. AWS Budgets
-  actions are not drafted, because budgets live in CostLens and not in AWS Budgets.
-- Real AWS Budgets, scheduled alert checks, anomaly email subscriptions, seasonality-aware forecasts.
-- Per-user resource authorization and production tenant isolation. The hosted demo has Cognito login, HTTPS
-  and encrypted disk; local mode remains a single-user SQLite application.
-- Real AWS Data Exports manifest format: the fixture manifest is our own documented contract
-  (see docs/DATA_CONTRACTS.md); a mapping adapter is needed for the real one.
+The [workflow implementation and release runbook](docs/FINOPS_WORKFLOW.md) documents
+the Actions dashboard, verified savings, resource investigations, continuous
+governance, allocation/unit costs, commitment scenarios, Terraform previews and
+agent efficiency controls. It includes the source worker, signed ALB authorization,
+role/account/team boundaries, backup/rollback and customer-validation requirements.
+The existing AWS-native budgets, forecasting and anomaly integrations remain in place.
+
+Native CUR, Cost Optimization Hub and Compute Optimizer adapters and reconciliation
+are implemented and tested with synthetic deliveries. Actual customer files,
+Athena schemas and permissions still require validation. Some legacy aggregate
+views cannot enforce team scope and therefore reject restricted users. Missing
+configuration, telemetry, price or hourly demand evidence is explicitly unavailable.
+Infrastructure enforcement, Terraform execution, commitment purchases and high
+availability are outside this single-host release. Local mode remains single-user.
 
 ## Tests
 
@@ -249,6 +253,7 @@ approved optimization actions and enforced governance.
 
 ## Docs
 
+- [docs/FINOPS_WORKFLOW.md](docs/FINOPS_WORKFLOW.md) — workflow capabilities, permissions, sources, operations and release checks
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — components, agent design, request flow
 - [docs/DATA_CONTRACTS.md](docs/DATA_CONTRACTS.md) — CUR subset, manifest, amortization rules, query contract
 - [docs/SECURITY.md](docs/SECURITY.md) — implemented controls vs design

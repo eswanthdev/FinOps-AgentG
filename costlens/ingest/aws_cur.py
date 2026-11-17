@@ -46,7 +46,8 @@ def normalize_row(raw: dict[str, str], period: str) -> dict[str, str]:
             raise RowError("product region_code must be a string")
         row["product_region_code"] = region
     parse_row(row, period)  # Missing commitment fields must not become zero savings.
-    return {key: row[key] for key in REQUIRED_COLUMNS}
+    return {**{key: row[key] for key in REQUIRED_COLUMNS},
+            **{key: value for key, value in raw.items() if key.startswith("reservation_") or key == "savings_plan_amortized_upfront_commitment_for_billing_period"}}
 
 
 class LocalAwsCurDelivery:
@@ -97,7 +98,8 @@ class LocalAwsCurDelivery:
             if not required <= set(headers):
                 raise RowError("missing columns: " + ", ".join(sorted(required - set(headers))))
             output = io.StringIO(newline="")
-            writer = csv.DictWriter(output, fieldnames=REQUIRED_COLUMNS)
+            extra = [h for h in headers if h.startswith("reservation_") or h == "savings_plan_amortized_upfront_commitment_for_billing_period"]
+            writer = csv.DictWriter(output, fieldnames=list(REQUIRED_COLUMNS)+extra)
             writer.writeheader()
             count = 0
             for raw in reader:

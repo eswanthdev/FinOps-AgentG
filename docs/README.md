@@ -1,6 +1,10 @@
 # Documentation index
 
-Current implementation audit: 6 November 2026. Start here for the live synthetic pilot.
+Current workflow release: 17 November 2026. Start with the
+[FinOps workflow runbook](FINOPS_WORKFLOW.md) for current capabilities, authorization,
+source/worker configuration, validation boundaries and rollback. The earlier guides
+below retain historical details; the workflow runbook supersedes their older
+statements that workflow, native adapters or scoped authorization are unimplemented.
 
 ## What is running
 
@@ -14,7 +18,8 @@ numbers. October's synthetic unblended bill is $18,561.93.
 
 Optimize has service tabs, phase filters, filtered monetary summaries and expandable evidence, confidence, risks
 and plans. Its report is calculated from the verified S3 snapshot and republished with the tools deployment;
-it is not recalculated from Athena on every page visit. Planning and implementation mutations remain disabled.
+it is not recalculated from Athena on every page visit. The new Actions dashboard owns
+review decisions and engineer-recorded implementations; infrastructure changes remain external.
 Governance is now connected through Operate using published synthetic policy checks
 and draft guardrails. Anomalies, budgets and forecasting use native AWS billing APIs in the cloud UI.
 
@@ -22,6 +27,7 @@ and draft guardrails. Anomalies, budgets and forecasting use native AWS billing 
 
 | Guide | Covers |
 |---|---|
+| [FinOps workflow](FINOPS_WORKFLOW.md) | Complete internal workflow, native adapters, signed identity, scoped permissions, worker, tests and release procedures |
 | [Cloud governance](CLOUD_GOVERNANCE.md) | Connected Govern page/chat, policy-source limits, read-only drafts and live verification |
 | [Deployed module agents](DEPLOYED_MODULE_AGENTS.md) | Separate AWS runtimes, scoped roles, live tracing/evaluations, rollout and verification |
 | [Module agents](MODULE_AGENTS.md) | Locally implemented coordinator and three bounded specialists; deployment status and next stages |
@@ -59,8 +65,10 @@ exact-money reconciliation. Hosted checks verified RDS filtering, an empty S3 re
 the Optimize estimate and one chat-to-evidence flow. These are recorded runs, not a claim that the whole latest
 suite was rerun after every small UI change.
 
-Production native export mappings, real storage telemetry, per-user resource permissions, managed workflow state,
-continuous normalization, cloud planning/implementation workflows and remaining cloud modules are unfinished.
+Native adapters, scoped workflow permissions, durable application state, scheduled normalization
+and internal Actions are implemented. Production validation against customer deliveries, real
+storage telemetry and hourly eligible-demand evidence remains pending. Legacy aggregate screens
+that cannot enforce team scope fail closed. High availability is outside the single-host release.
 Source buckets in production will be supplied by the customer with read-only access and a scoped Athena workgroup;
 derived state and query-result destinations require explicit configuration.
 

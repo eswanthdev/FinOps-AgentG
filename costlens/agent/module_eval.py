@@ -136,12 +136,45 @@ def evaluate(case: Case):
     return {"case": case.name, "passed": all(checks.values()), "checks": checks}
 
 
+def workflow_cases():
+    """Exercise every new read contract through the actual specialist runtime."""
+    from ..workflow.tools import OWNERS, FIELDS
+    from ..workflow.access import AccessContext
+    context = AccessContext("offline-evaluator", "eval", "viewer", ("123456789012",)).to_dict()
+    cases = []
+    class Tools:
+        def initialize(self): pass
+        def call(self, name, **arguments):
+            return {"status": "unavailable", "reason": "Synthetic evaluation has no source evidence."}
+    for name, owner in OWNERS.items():
+        payload = dict(operation="workflow", tool=name, arguments={key: "" for key in FIELDS[name]}, _access_context=context)
+        with patch.dict(os.environ, {"COSTLENS_AGENT_ROLE": owner, "COSTLENS_WORKSPACE_ID": "eval",
+                "COSTLENS_WORKFLOW_ENABLED": "true", "COSTLENS_REQUIRE_ACCESS_CONTEXT": "true", "COSTLENS_TRACING": "off"}):
+            result = invoke(payload, tools=Tools())
+            checks = {"missing_evidence_preserved": result["result"]["status"] == "unavailable"}
+            try:
+                invoke({k:v for k,v in payload.items() if k != "_access_context"}, tools=Tools())
+                checks["identity_required"] = False
+            except PermissionError:
+                checks["identity_required"] = True
+        other = "visualize" if owner != "visualize" else "operate"
+        with patch.dict(os.environ, {"COSTLENS_AGENT_ROLE": other, "COSTLENS_WORKSPACE_ID": "eval", "COSTLENS_WORKFLOW_ENABLED": "true", "COSTLENS_TRACING": "off"}):
+            try:
+                invoke(payload, tools=Tools())
+                checks["cross_module_rejected"] = False
+            except PermissionError:
+                checks["cross_module_rejected"] = True
+        cases.append({"case": name, "passed": all(checks.values()), "checks": checks})
+    return cases
+
+
 def run():
     cases = [evaluate(case) for case in CASES]
+    workflows = workflow_cases()
     contracts = {name: {"tools": sorted(contract.tools), "instruction": contract.instruction} for name, contract in CONTRACTS.items()}
     return {"schema_version": "module-eval-v1", "kind": "offline_scripted_replay", "paid_model_calls": 0,
             "contracts_sha256": hashlib.sha256(json.dumps(contracts, sort_keys=True).encode()).hexdigest(),
-            "passed": all(case["passed"] for case in cases), "cases": cases}
+            "passed": all(case["passed"] for case in cases+workflows), "cases": cases, "workflow_cases": workflows}
 
 
 def release_gate(output: Path):

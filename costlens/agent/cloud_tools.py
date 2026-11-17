@@ -37,6 +37,17 @@ SPECS += [
     {"name":"dashboard_dimensions","description":"Scoped dimension values for application filters.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
     {"name":"dashboard_status","description":"Live source coverage for the application.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
 ]
+from ..workflow.tools import SPECS as WORKFLOW_SPECS
+SPECS += copy.deepcopy(WORKFLOW_SPECS)
+MODEL_SPECS += copy.deepcopy(WORKFLOW_SPECS)
+MODEL_SPECS = copy.deepcopy(SPECS)
+for _spec in SPECS:
+    _spec["input_schema"]["properties"]["_access_context"] = {
+        "type": "object", "properties": {
+            "user_id": {"type": "string"}, "workspace_id": {"type": "string"}, "role": {"type": "string"},
+            "accounts": {"type": "array", "items": {"type": "string"}},
+            "teams": {"type": "array", "items": {"type": "string"}}, "unrestricted": {"type": "boolean"}},
+        "required": ["user_id", "workspace_id", "role", "accounts", "teams", "unrestricted"]}
 NAMES = frozenset(spec["name"] for spec in SPECS)
 
 
@@ -53,6 +64,18 @@ def gateway_schema(schema):
 
 
 def dispatch(backend: AthenaBackend, name: str, arguments: dict, storage_fixture: list[dict] | None = None):
+    from ..workflow import tools as workflow_tools
+    arguments = dict(arguments)
+    access = arguments.pop("_access_context", None)
+    context = workflow_tools.from_wire(access, backend.scope.workspace_id, backend.scope.accounts) if access else None
+    if os.environ.get("COSTLENS_REQUIRE_ACCESS_CONTEXT") == "true" and context is None:
+        raise PermissionError("Trusted application access context is required.")
+    if name in workflow_tools.FIELDS:
+        return workflow_tools.dispatch(backend, name, arguments, context)
+    if context and (not context.unrestricted or context.teams):
+        if name.startswith("dashboard_") or context.teams:
+            raise PermissionError("Use a scoped workflow tool for this view.")
+        backend = workflow_tools.narrow_backend(backend, context)
     if name not in NAMES or not isinstance(arguments, dict):
         raise PermissionError("tool is outside the fixed allow-list")
     spec = next(spec for spec in SPECS if spec["name"] == name)["input_schema"]

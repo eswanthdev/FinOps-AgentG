@@ -26,11 +26,13 @@ from .query.model import CostQuery, QueryError
 from .status import data_status
 from .store import connect, utc_now
 from .agent import authored_rules
+from .workflow import enabled as workflow_enabled, stages as workflow_stages
+from .workflow import api as workflow_api, access as workflow_access, storage as workflow_storage
 
 WEB_DIR = Path(__file__).parent / "web"
 STATIC = {"app.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
           "optimize.js": "text/javascript", "govern.js": "text/javascript", "aws-anomalies.js": "text/javascript", "aws-budgets.js": "text/javascript", "budget-settings.js": "text/javascript",
-          "investigate.js": "text/javascript", "agent.js": "text/javascript"}
+          "investigate.js": "text/javascript", "agent.js": "text/javascript", "workflow.js": "text/javascript"}
 MAX_BODY = 64 * 1024
 _HOST_RE = re.compile(r"^(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$")
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
@@ -89,7 +91,8 @@ def make_handler(db_path: str, source_label: str):
                 if host != self.headers.get("Host"):
                     raise ApiError(403, "Cross-origin requests are not allowed.")
             length = int(self.headers.get("Content-Length") or 0)
-            if length > MAX_BODY:
+            limit = 5 * 1024 * 1024 if urlparse(self.path).path in ("/api/workflow/change-previews", "/api/workflow/metrics") else MAX_BODY
+            if length < 0 or length > limit:
                 raise ApiError(413, "Request body too large.")
             raw = self.rfile.read(length) if length else b"{}"
             try:
@@ -101,6 +104,9 @@ def make_handler(db_path: str, source_label: str):
             return data
 
         def _user(self) -> str:
+            context = workflow_access.CURRENT.get()
+            if context is not None:
+                return context.user_id
             user = hosting.current_user(self.headers)
             if user is None:
                 raise ApiError(401, "Sign in first.")
@@ -127,12 +133,43 @@ def make_handler(db_path: str, source_label: str):
 
         def _dispatch(self, fn):
             conn = None
+            access_token = None
             try:
                 self._check_host()
+                path = urlparse(self.path).path
+                if workflow_enabled() and path.startswith("/api/"):
+                    context = workflow_access.resolve(self.headers)
+                    access_token = workflow_access.CURRENT.set(context)
+                    if self.command in ("POST", "DELETE") and not path.startswith("/api/workflow/"):
+                        read_operations = {"/api/query", "/api/ask", "/api/ask/stream", "/api/budgets/forecast"}
+                        personal = ("/api/conversations", "/api/reports", "/api/memories", "/api/agent/runs/")
+                        if path not in read_operations and not path.startswith(personal):
+                            context.require("admin" if path.startswith(("/api/budgets", "/api/anomalies", "/api/govern")) else "write")
+                    # Legacy modules are being migrated to scoped providers. Fail closed
+                    # for restricted users until a route enforces their exact scope.
+                    if (not context.unrestricted or context.teams) and path == "/api/status":
+                        return self._json(200, {"workflow_enabled": True, "workflow_stages": workflow_stages(), "backend": "cloud" if cloud_app.enabled() else "local",
+                            "state": "scoped", "source": "Authorized workspace", "model": model_mode(),
+                            "periods": [], "accounts": [{"account_id": a} for a in context.accounts], "sources": [],
+                            "coverage": {"periods": []}, "delivery_issues": [], "data_through": None,
+                            "reference_date": utc_now()[:10], "synthetic": False,
+                            "note": "Account and team permissions apply to workspace views."})
+                    if (not context.unrestricted or context.teams) and not path.startswith("/api/workflow/"):
+                        raise PermissionError("Use the scoped workspace views for this account-limited role.")
                 if cloud_app.enabled() and urlparse(self.path).path.startswith("/api/"):
                     self._user()
                 conn = connect(db_path)
+                if path.startswith("/api/workflow/"):
+                    if not workflow_enabled():
+                        raise ApiError(404, "Workflow features are not enabled.")
+                    result = workflow_api.dispatch(conn, workflow_access.CURRENT.get(), self.command, path,
+                                                   self._body() if self.command == "POST" else None, parse_qs(urlparse(self.path).query))
+                    return self._json(200, result)
                 fn(conn)
+            except workflow_storage.Conflict as exc:
+                self._json(409, {"error": str(exc)})
+            except PermissionError as exc:
+                self._json(403, {"error": str(exc)})
             except ApiError as exc:
                 self._json(exc.status, {"error": exc.message})
             except QueryError as exc:
@@ -141,10 +178,14 @@ def make_handler(db_path: str, source_label: str):
                 self._json(400, {"error": str(exc)})
             except cloud_app.CloudUnavailable as exc:
                 self._json(503,{"error":str(exc)})
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
             except Exception:  # noqa: BLE001
                 log.error("unhandled error: %s", traceback.format_exc(limit=3))
                 self._json(500, {"error": "Internal error. Check the server log."})
             finally:
+                if access_token is not None:
+                    workflow_access.CURRENT.reset(access_token)
                 if conn is not None:
                     conn.close()
 
@@ -188,6 +229,8 @@ def make_handler(db_path: str, source_label: str):
                     s["planned_modules"] = PLANNED_WORKERS
                     s["active_modules"] = ACTIVE_WORKERS
                     s["email"] = notify.describe()
+                    s["workflow_enabled"] = workflow_enabled()
+                    s["workflow_stages"] = workflow_stages() if workflow_enabled() else []
                     return self._json(200, s)
                 if cloud_app.enabled() and path == "/api/opportunities":
                     self._user()

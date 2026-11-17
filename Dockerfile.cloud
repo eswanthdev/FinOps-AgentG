@@ -1,7 +1,7 @@
 # Cloud-connected UI: no direct model or source-data access is required.
 FROM python:3.13-slim
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
-RUN pip install --no-cache-dir "boto3==1.43.124"
+RUN pip install --no-cache-dir "boto3==1.43.124" "PyJWT[crypto]>=2.10,<3" "pyarrow>=18"
 ARG ENABLE_OBSERVABILITY=false
 RUN if [ "$ENABLE_OBSERVABILITY" = "true" ]; then pip install --no-cache-dir "aws-opentelemetry-distro==0.21.0"; fi
 RUN useradd --uid 10001 --create-home costlens && mkdir /data && chown costlens:costlens /data

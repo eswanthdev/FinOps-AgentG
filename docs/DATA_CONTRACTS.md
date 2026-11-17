@@ -1,6 +1,7 @@
 # Data contracts
 
-For the proposed real AWS integration, see [AWS evidence platform](AWS_DATA_PLATFORM.md).
+For implemented native adapters, scope requirements and validation boundaries, see
+[FinOps workflow](FINOPS_WORKFLOW.md). For the broader design, see [AWS evidence platform](AWS_DATA_PLATFORM.md).
 The fixture contracts below remain implemented synthetic contracts; they are not native AWS export schemas.
 
 The cloud pilot's additional contracts are documented in [scoped Athena tools](SCOPED_ATHENA_AGENTCORE.md)

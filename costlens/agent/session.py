@@ -141,15 +141,19 @@ def tokens_this_month(conn) -> int:
 
 def record_run(conn, user_id: str, conversation_id: str | None, model: str, question: str, result: dict, duration_ms: int) -> int:
     trace = result.get("trace", [])
+    tool_calls = result.get("_budget_usage", {}).get("tool_calls", sum(bool(step.get("tool")) for step in trace))
+    evidence = list(result.get("evidence_queries", []))
+    if result.get("usage_complete") is False:
+        evidence.append({"accounting_unknown": True})
     status = "ok" if result["status"] == "ok" else result.get("reason", "failed")
     cur = conn.execute(
         "INSERT INTO agent_runs(user_id, conversation_id, started_at, duration_ms, status, note, model, turns, tool_calls, input_tokens, "
         "output_tokens, repaired, question, answer, trace_json, evidence_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (user_id, conversation_id, utc_now(), duration_ms, status, result.get("note", ""), model, result.get("turns", 0), len(trace),
+        (user_id, conversation_id, utc_now(), duration_ms, status, result.get("note", ""), model, result.get("turns", 0), tool_calls,
          result.get("input_tokens", 0), result.get("output_tokens", 0), 1 if result.get("repaired") else 0, redact(question)[:2000],
-         result.get("answer", ""), json.dumps(trace), json.dumps(result.get("evidence_queries", []))))
+         result.get("answer", ""), json.dumps(trace), json.dumps(evidence)))
     log.info(json.dumps({"event": "agent_run", "run_id": cur.lastrowid, "status": status, "model": model, "turns": result.get("turns", 0),
-                         "tool_calls": len(trace), "input_tokens": result.get("input_tokens", 0), "output_tokens": result.get("output_tokens", 0),
+                         "tool_calls": tool_calls, "input_tokens": result.get("input_tokens", 0), "output_tokens": result.get("output_tokens", 0),
                          "duration_ms": duration_ms, "repaired": bool(result.get("repaired"))}))
     if status != "ok":
         log.warning("agent_run_failed %s", status)  # the CloudWatch alarm counts this word
@@ -175,7 +179,7 @@ def runs_summary(conn, limit: int = 50) -> dict:
         "SELECT id, started_at, duration_ms, status, note, model, turns, tool_calls, input_tokens, output_tokens, repaired, rating, trace_json "
         "FROM agent_runs ORDER BY id DESC LIMIT ?", (limit,))]
     for r in runs:
-        r["tools"] = [s["tool"] for s in json.loads(r.pop("trace_json"))]
+        r["tools"] = [s["tool"] for s in json.loads(r.pop("trace_json")) if s.get("tool")]
     return {"last_30_days": {**dict(t), "failed": t["runs"] - t["ok"], "median_ms": durations[len(durations) // 2] if durations else None},
             "tokens_this_month": tokens_this_month(conn), "monthly_token_cap": monthly_token_cap(), "runs": runs,
             "cost_note": "Tokens are measured. Dollar cost is not shown because no verified model price is configured."}

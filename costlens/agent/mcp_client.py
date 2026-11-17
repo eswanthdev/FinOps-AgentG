@@ -74,6 +74,14 @@ class GatewayTools:
         return sorted(expected)
 
     def call(self, tool: str, **arguments):
+        if "_access_context" in arguments:
+            raise PermissionError("Models cannot supply application identity.")
+        from ..workflow.access import CURRENT
+        from ..workflow.operations import consume
+        consume(tool_calls=1)
+        context = CURRENT.get()
+        if context:
+            arguments["_access_context"] = context.to_dict()
         if tool not in NAMES:
             raise PermissionError("tool is outside the fixed allow-list")
         result = self.rpc("tools/call", {"name": self.target + "___" + tool, "arguments": arguments})

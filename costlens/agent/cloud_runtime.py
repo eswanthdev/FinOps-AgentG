@@ -11,7 +11,7 @@ from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from ..store import connect
-from .cloud_tools import SPECS
+from .cloud_tools import MODEL_SPECS as SPECS
 from .coordinator import CONTRACTS, ScopedTools, assigned_question, coordinate, explicit_bill_query, plan
 from .orchestrator import AuditLog
 from .investigator import SYSTEM_PROMPT, investigate, make_client
@@ -20,21 +20,42 @@ from .telemetry import configure_aws_export, remote_parent, span
 
 
 def invoke(payload: dict, *, tools=None, client=None):
-    with span("runtime.invoke", operation=payload.get("operation", "ask") if isinstance(payload, dict) else "unknown") as active:
-        result = _invoke(payload, tools=tools, client=client)
-        active.set(status=result.get("status", "unknown"))
-        if active.trace_id:
-            result["trace_id"] = active.trace_id
-        return result
+    from ..workflow.access import CURRENT
+    from ..workflow.tools import from_wire
+    from ..workflow.operations import CURRENT_BUDGET, RunBudget, DEFAULT_LIMITS
+    if not isinstance(payload, dict):
+        raise ValueError("Invocation must be an object")
+    payload = dict(payload)
+    raw_context = payload.pop("_access_context", None)
+    context = from_wire(raw_context, os.environ.get("COSTLENS_WORKSPACE_ID")) if raw_context else None
+    if os.environ.get("COSTLENS_REQUIRE_ACCESS_CONTEXT") == "true" and context is None and payload.get("operation") != "health":
+        raise PermissionError("Trusted access context is required")
+    budget = RunBudget(payload.pop("_run_budget", DEFAULT_LIMITS))
+    context_token, budget_token = CURRENT.set(context), CURRENT_BUDGET.set(budget)
+    try:
+        with span("runtime.invoke", operation=payload.get("operation", "ask")) as active:
+            result = _invoke(payload, tools=tools, client=client)
+            active.set(status=result.get("status", "unknown"))
+            if active.trace_id:
+                result["trace_id"] = active.trace_id
+            result["_budget_usage"] = budget.used
+            result["usage_complete"] = not budget.uncertain
+            return result
+    finally:
+        CURRENT.reset(context_token)
+        CURRENT_BUDGET.reset(budget_token)
 
 
 def _invoke(payload: dict, *, tools=None, client=None):
+    from .coordinator import active_contracts
+    CONTRACTS = active_contracts()
     if not isinstance(payload, dict):
         raise ValueError("invocation must be an object")
     operation = payload.get("operation","ask")
     allowed = {"ask":{"question","previous","operation","history","notes"},"health":{"operation"},
                "query":{"operation","query"},"dimensions":{"operation"},"status":{"operation"},"optimization":{"operation"},"governance":{"operation"},"opportunities":{"operation","account"}}
     allowed["compile_policy"] = {"operation", "instruction"}
+    allowed["workflow"] = {"operation", "tool", "arguments"}
     if operation not in allowed or set(payload)-allowed[operation]:
         raise ValueError("unsupported invocation fields")
     role = os.environ.get("COSTLENS_AGENT_ROLE", "combined")
@@ -49,7 +70,11 @@ def _invoke(payload: dict, *, tools=None, client=None):
             return remote.direct(operation, payload)
     if role in CONTRACTS:
         direct = {"visualize": {"query", "dimensions", "status"}, "optimize": {"opportunities"}, "operate": {"optimization", "governance", "compile_policy"}}
-        if operation not in {"ask", "health", *direct[role]}:
+        if operation == "workflow":
+            from ..workflow.tools import OWNERS
+            if OWNERS.get(payload.get("tool")) != role:
+                raise PermissionError("Workflow tool is outside this specialist role")
+        elif operation not in {"ask", "health", *direct[role]}:
             raise PermissionError("Operation is outside this specialist role")
     if operation == "compile_policy":
         from .policy_language import translate
@@ -64,6 +89,13 @@ def _invoke(payload: dict, *, tools=None, client=None):
     if role != "coordinator":
         tools = tools or GatewayTools(os.environ["COSTLENS_GATEWAY_URL"], os.environ["AWS_REGION"])
         tools.initialize()
+    if operation == "workflow":
+        from ..workflow.tools import OWNERS
+        name = payload.get("tool")
+        if name not in OWNERS or not isinstance(payload.get("arguments"), dict):
+            raise ValueError("Invalid workflow tool")
+        backend = ScopedTools(tools, CONTRACTS[role]) if role in CONTRACTS else tools
+        return {"status": "ok", "result": backend.call(name, **payload["arguments"])}
     if payload.get("operation") == "health":
         return {"status": "ok", "tools": sorted(CONTRACTS[role].tools) if role in CONTRACTS else tools.discover(),
                 "role": role, "synthetic_data": os.environ.get("COSTLENS_SYNTHETIC", "true") == "true"}
@@ -107,6 +139,8 @@ def _invoke(payload: dict, *, tools=None, client=None):
                 result = ScopedTools(tools, contract, assigned).call("query_costs", **query)
                 AuditLog(conn).record("tool.call", {"worker": "visualize", "tool": "query_costs", "status": result.get("status")})
                 step = {"tool": "query_costs", "input": json.dumps(query)[:300], "status": result.get("status", "failed")}
+                step["athena_queries"] = [{"query_execution_id": e["query_execution_id"], "bytes_scanned": e["bytes_scanned"]}
+                    for e in result.get("evidence", []) if "query_execution_id" in e and type(e.get("bytes_scanned")) is int]
                 base = {"trace": [step], "tokens": 0, "input_tokens": 0, "output_tokens": 0, "turns": 0, "repaired": False}
                 if result.get("status") != "ok" or not result.get("total_display"):
                     return {**base, "status": "failed", "note": "No verified bill is available for the requested window"}
@@ -129,7 +163,7 @@ def _invoke(payload: dict, *, tools=None, client=None):
                              "\nAnswer only the part of the user's request within your role. "
                              "Use list_opportunities first for savings questions when it is available. It is the common deduplicated view. "
                              "list_recommendations is raw supporting evidence, not extra savings. Canonical claims are still unvalidated. "
-                             "Never sum alternatives or source claims. No realised-savings, governance or budget tool is connected in this cloud pilot. "
+                              "Never sum alternatives or source claims. Only claim realized savings or compliance when a connected tool supplies a verified assessment. "
                              "Dates use an inclusive start and EXCLUSIVE end. A full month ends on the first day of the next month. "
                              "For total bills call query_costs with granularity total and group_by service, then copy total_display. "
                              "top_n must be between 1 and 30; use 8 for total bills. For explore set compare_start and compare_end to empty strings. "

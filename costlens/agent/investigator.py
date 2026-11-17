@@ -116,9 +116,11 @@ class BedrockModelClient:
     def create(self, system: str, messages: list[dict], tools: list[dict]) -> ModelTurn:
         if self.client is None:
             raise ModelUnavailable(self.setup_error)
+        from ..workflow.operations import output_allowance
+        max_output = output_allowance(system, messages, tools, 16000)
         try:
             r = self.client.with_options(timeout=60.0).messages.create(
-                model=self.model, max_tokens=16000, tools=tools, messages=messages,
+                model=self.model, max_tokens=max_output, tools=tools, messages=messages,
                 system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
                 output_config={"effort": "medium"})
         except Exception as exc:  # noqa: BLE001 - API errors and SDK errors such as missing credentials must all fall back
@@ -183,9 +185,11 @@ class NovaModelClient:
         if self.client is None:
             raise ModelUnavailable(self.setup_error)
         specs = [{"toolSpec": {"name": t["name"], "description": t["description"], "inputSchema": {"json": t["input_schema"]}}} for t in tools]
+        from ..workflow.operations import output_allowance
+        max_output = output_allowance(system, messages, specs, 4096)
         try:
             response = self.client.converse(modelId=self.model, system=[{"text": system}], messages=to_converse_messages(messages),
-                                            toolConfig={"tools": specs}, inferenceConfig={"maxTokens": 4096, "temperature": 0})
+                                            toolConfig={"tools": specs}, inferenceConfig={"maxTokens": max_output, "temperature": 0})
         except Exception as exc:  # noqa: BLE001 - API errors and SDK errors must all fall back
             raise ModelUnavailable(type(exc).__name__) from exc
         return from_converse(response)
@@ -391,8 +395,18 @@ def investigate(conn, client: ModelClient, question: str, previous: dict | None 
         emit("step", "Thinking…")
         try:
             with span("model.invoke", attempt=turns+1) as active:
+                from ..workflow.operations import consume, record, BudgetExceeded
+                consume(model_calls=1)
                 turn = client.create(system_prompt or SYSTEM_PROMPT, messages, tool_specs if tool_specs is not None else TOOLS)
+                try:
+                    record(tokens=turn.input_tokens+turn.output_tokens)
+                except BudgetExceeded:
+                    input_tokens += turn.input_tokens
+                    output_tokens += turn.output_tokens
+                    return fail("The request-wide token budget was exhausted.", "budget_exhausted")
                 active.set(status="ok", input_tokens=turn.input_tokens, output_tokens=turn.output_tokens)
+        except BudgetExceeded as exc:
+            return fail(str(exc), "budget_exhausted")
         except ModelUnavailable as exc:
             return fail(f"The model is not available ({exc}).", "model_error")
         turns += 1
@@ -450,6 +464,17 @@ def _run_tool(tools: InvestigationTools, audit: AuditLog, use: dict, count: int,
     if result.get("status") not in (None, "ok"):
         step["status"] = result["status"]
     query = result.get("evidence_query")
+    scans = {}
+    def meter(value):
+        if isinstance(value, dict):
+            if isinstance(value.get("query_execution_id"), str) and type(value.get("bytes_scanned")) is int:
+                scans[value["query_execution_id"]] = max(0, value["bytes_scanned"])
+            for child in value.values(): meter(child)
+        elif isinstance(value, list):
+            for child in value: meter(child)
+    meter(result)
+    if scans:
+        step["athena_queries"] = [{"query_execution_id": k, "bytes_scanned": v} for k,v in scans.items()][:100]
     body = compact(result)
     text = json.dumps(body, sort_keys=True, default=str)
     if len(text) > MAX_RESULT_CHARS:

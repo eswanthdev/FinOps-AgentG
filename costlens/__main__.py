@@ -115,7 +115,48 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("--db", required=True)
     e.add_argument("--min-pass", type=int, default=90, help="percent of questions that must pass")
 
+    preview = sub.add_parser("plan-review", help="review Terraform JSON without executing Terraform")
+    preview.add_argument("--file", required=True)
+    preview.add_argument("--rates", help="dated configuration price evidence JSON")
+    preview.add_argument("--aws-prices", action="store_true", help="read public AWS price evidence using the configured profile")
+    preview.add_argument("--profile")
+    preview.add_argument("--region", required=True)
+    preview.add_argument("--hours", default="730")
+    backup = sub.add_parser("backup", help="create and integrity-check a new SQLite backup")
+    backup.add_argument("--db", required=True)
+    backup.add_argument("--out", required=True)
+    worker_cmd = sub.add_parser("workflow-worker", help="run registered refresh/evaluation jobs on the existing host")
+    worker_cmd.add_argument("--db", required=True)
+    worker_cmd.add_argument("--config", required=True)
+    worker_cmd.add_argument("--once", action="store_true")
     a = p.parse_args(argv)
+    if a.cmd == "plan-review":
+        from .workflow.plan_review import review
+        if Path(a.file).stat().st_size>5_000_000 or a.rates and Path(a.rates).stat().st_size>2_000_000:
+            p.error("Plan or pricing evidence exceeds the input limit")
+        plan = json.loads(Path(a.file).read_text(encoding="utf-8"))
+        rates = json.loads(Path(a.rates).read_text(encoding="utf-8")) if a.rates else []
+        warnings = []
+        if a.aws_prices:
+            from .workflow.pricing import PriceEvidence
+            import boto3
+            rates, warnings = PriceEvidence(boto3.Session(profile_name=a.profile).client("pricing", region_name="us-east-1")).for_plan(plan, a.region)
+        result = review(plan, region=a.region, hours=a.hours, rates=rates)
+        result["pricing_warnings"] = warnings
+        print(json.dumps(result, indent=2))
+        return 0 if result["complete"] else 2
+    if a.cmd == "backup":
+        from .workflow.storage import backup as create_backup
+        conn = connect(a.db)
+        try:
+            print(create_backup(conn, a.out))
+        finally:
+            conn.close()
+        return 0
+    if a.cmd == "workflow-worker":
+        from .workflow.cli import run
+        run(a.db, a.config, a.once)
+        return 0
     if a.cmd == "ingest-aws-cur":
         from .ingest.aws_cur import LocalAwsCurDelivery
         try:

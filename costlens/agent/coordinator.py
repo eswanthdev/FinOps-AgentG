@@ -6,6 +6,7 @@ is deterministic and never grants an agent additional customer permissions.
 from __future__ import annotations
 
 import re
+import os
 import time
 from datetime import date
 from dataclasses import dataclass
@@ -39,18 +40,34 @@ _VISUALIZE = re.compile(r"\b(visuali[sz]\w*|chart\w*|graph\w*|trend\w*|breakdown
 _SPEND_QUERY = re.compile(r"\b(show|plot|calculate)\b[^.?!]*\b(costs?|bills?|spend(?:ing)?)\b|\bwhat (was|is|were|are)\b[^.?!]*\b(costs?|bills?|spend(?:ing)?)\b", re.I)
 
 
+def active_contracts():
+    if os.environ.get("COSTLENS_WORKFLOW_ENABLED") != "true":
+        return CONTRACTS
+    from ..workflow.tools import OWNERS
+    return MappingProxyType({name: AgentContract(name, contract.tools | frozenset(t for t, owner in OWNERS.items() if owner == name),
+                            contract.instruction + " Use published workflow evidence when requested; workflow writes remain unavailable.")
+                             for name, contract in CONTRACTS.items()})
+
+
 def plan(question: str) -> tuple[str, ...]:
     """At most one invocation per specialist; ambiguous requests default to analysis."""
     if not isinstance(question, str) or not 0 < len(question.strip()) <= 2000:
         raise ValueError("question must be 1-2000 characters")
     selected = []
+    if os.environ.get("COSTLENS_WORKFLOW_ENABLED") == "true":
+        if re.search(r"\b(allocation|unit costs?|cost per|teams? and applications?)\b", question, re.I):
+            selected.append("visualize")
+        if re.search(r"\b(resources?|commitments?|scenarios?)\b", question, re.I):
+            selected.append("optimize")
+        if re.search(r"\b(actions?|work queue|verified savings|exceptions?)\b", question, re.I):
+            selected.append("operate")
     if _VISUALIZE.search(question) or _SPEND_QUERY.search(question):
         selected.append("visualize")
     if _OPTIMIZE.search(question):
         selected.append("optimize")
     if _OPERATE.search(question):
         selected.append("operate")
-    return tuple(selected or ["visualize"])
+    return tuple(dict.fromkeys(selected or ["visualize"]))
 
 
 class ScopedTools:
@@ -166,7 +183,7 @@ def coordinate(question: str, execute, *, clock=time.monotonic, timeout_seconds=
             continue
         try:
             with span("agent.invoke", agent=name, task_id=task_id, planned_agents=len(agents)) as active:
-                result = execute(CONTRACTS[name])
+                result = execute(active_contracts()[name])
                 active.set(status=result.get("status", "failed"),
                            input_tokens=result.get("input_tokens", 0), output_tokens=result.get("output_tokens", 0))
         except Exception:

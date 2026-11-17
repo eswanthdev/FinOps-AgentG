@@ -284,6 +284,8 @@ def connect(db_path: str | Path) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
     conn.executescript(SCHEMA)
+    from .workflow.storage import migrate
+    migrate(conn)
     return conn
 
 
