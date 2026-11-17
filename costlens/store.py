@@ -266,6 +266,11 @@ CREATE TABLE IF NOT EXISTS gov_guardrail_states (
     note TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS gov_authored_rules (
+    rule_key TEXT PRIMARY KEY,
+    instruction TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 """
 
 

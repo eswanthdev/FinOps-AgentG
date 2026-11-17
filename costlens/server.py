@@ -25,6 +25,7 @@ from .query import engine
 from .query.model import CostQuery, QueryError
 from .status import data_status
 from .store import connect, utc_now
+from .agent import authored_rules
 
 WEB_DIR = Path(__file__).parent / "web"
 STATIC = {"app.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
@@ -195,6 +196,11 @@ def make_handler(db_path: str, source_label: str):
                     self._user()
                     from .optimization_view import for_service
                     return self._json(200,for_service(cloud_app.optimization(),optimization_service()))
+                if path == "/api/govern":
+                    self._user()
+                    report = cloud_app.governance() if cloud_app.enabled() else govern.summary(conn)
+                    report["authored_rules"] = authored_rules.results(conn, report)
+                    return self._json(200, report)
                 if cloud_app.enabled() and path in ("/api/optimize","/api/govern"):
                     raise ApiError(501,"This module is not connected to the cloud backend yet.")
                 if path == "/api/anomalies":
@@ -207,8 +213,6 @@ def make_handler(db_path: str, source_label: str):
                 if path == "/api/optimize":
                     from .optimization_view import for_service
                     return self._json(200,for_service(optimize.summary(conn),optimization_service()))
-                if path == "/api/govern":
-                    return self._json(200, govern.summary(conn))
                 user = self._user()
                 if path == "/api/conversations":
                     return self._json(200, {"conversations": session.list_conversations(conn, user)})
@@ -261,6 +265,14 @@ def make_handler(db_path: str, source_label: str):
                 data = self._body()
                 orch = Orchestrator(conn)
                 user = self._user()
+                if path == "/api/govern/rules":
+                    try:
+                        key = authored_rules.compile_rule(data.get("instruction"), cloud_app.compile_policy if cloud_app.enabled() else None)
+                    except ValueError as exc:
+                        raise ApiError(400, str(exc)) from exc
+                    report = cloud_app.governance() if cloud_app.enabled() else govern.summary(conn)
+                    authored_rules.save(conn, data["instruction"], key)
+                    return self._json(200, {"authored_rules": authored_rules.results(conn, report)})
                 if cloud_app.enabled() and path in ("/api/budgets/create", "/api/budgets/update", "/api/budgets/settings", "/api/budgets/subscribers", "/api/budgets/alerts", "/api/budgets/forecast"):
                     backend = aws_budgets.backend()
                     action = {"/api/budgets/create": backend.create, "/api/budgets/update": backend.update,
@@ -433,6 +445,8 @@ def make_handler(db_path: str, source_label: str):
 
 
 def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, source_label: str = "local folder") -> ThreadingHTTPServer:
+    from .agent.telemetry import configure_aws_export
+    configure_aws_export()
     httpd = ThreadingHTTPServer((host, port), make_handler(db_path, source_label))
     httpd.daemon_threads = True
     return httpd

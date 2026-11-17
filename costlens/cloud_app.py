@@ -10,6 +10,7 @@ import os
 import re
 import time
 import uuid
+from .agent.telemetry import traced, trace_headers
 
 
 class CloudUnavailable(RuntimeError):
@@ -39,15 +40,18 @@ class Client:
                 config=Config(connect_timeout=4,read_timeout=175,retries={"max_attempts":0}))
         self.sdk = sdk
 
+    @traced("application.runtime_request")
     def invoke(self, operation, **arguments):
         try:
+            correlation = trace_headers()
             response = self.sdk.invoke_agent_runtime(agentRuntimeArn=self.arn,runtimeSessionId=str(uuid.uuid4()),
-                contentType="application/json",accept="application/json",payload=json.dumps({"operation":operation,**arguments}).encode())
+                contentType="application/json",accept="application/json",payload=json.dumps({"operation":operation,**arguments}).encode(),
+                **({"traceParent": correlation["traceparent"]} if correlation else {}))
             body = response["response"].read(1_048_577)
             if len(body)>1_048_576:
                 raise ValueError("cloud result too large")
             result = json.loads(body)
-            if result.get("status")!="ok":
+            if result.get("status")!="ok" and not (operation=="ask" and result.get("status")=="partial"):
                 raise CloudUnavailable(result.get("message","Cloud service did not return a verified result"))
             return result if operation=="ask" else result["result"]
         except CloudUnavailable:
@@ -91,6 +95,20 @@ def optimization():
     if result.get("status")!="ok":
         raise CloudUnavailable("Cloud optimization analysis is unavailable")
     return result["summary"]
+
+
+def governance():
+    result = Client().invoke("governance")
+    if result.get("status") != "ok":
+        raise CloudUnavailable("Cloud governance analysis is unavailable")
+    return result["summary"]
+
+
+def compile_policy(instruction):
+    result = Client().invoke("compile_policy", instruction=instruction)
+    if "policy" not in result:
+        raise ValueError(result.get("clarification", "Describe the resource and violation condition."))
+    return result["policy"]
 
 
 def ask(conn,question,previous,user_id,conversation,past,on_event=None):

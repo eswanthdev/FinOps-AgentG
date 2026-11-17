@@ -16,12 +16,19 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image",required=True)
     parser.add_argument("--profile",default="costlens-demo")
+    parser.add_argument("--coordinator",action="store_true",help="Use the separately deployed, registered coordinator")
     parser.add_argument("--native-anomalies",action="store_true",help="Allow native AWS Cost Anomaly Detection in this AWS account")
     parser.add_argument("--native-budgets",action="store_true",help="Allow AWS Budgets management and Cost Explorer forecasts")
     args=parser.parse_args()
     root=Path(__file__).resolve().parents[2]
     state=json.loads((root/"var/scoped-pilot-deployment.json").read_text())
     account,region=state["account"],state["region"]
+    prior_runtime=state["runtime_arn"]
+    if args.coordinator:
+        modules=json.loads((root/"var/module-agents-deployment.json").read_text())
+        if modules["account"]!=account or modules["region"]!=region:
+            raise ValueError("Coordinator deployment scope differs from the pilot")
+        state["runtime_arn"]=modules["runtimes"]["coordinator"]["arn"]
     if not re.fullmatch(re.escape(account)+r"\.dkr\.ecr\."+re.escape(region)+r"\.amazonaws\.com/costlens:[a-zA-Z0-9_.-]+",args.image):
         raise ValueError("image must be an immutable tag in the existing CostLens repository")
     session=boto3.Session(profile_name=args.profile,region_name=region)
@@ -33,8 +40,10 @@ def main():
     role=cf.describe_stack_resource(StackName="costlens-demo",LogicalResourceId="ServerRole")["StackResourceDetail"]["PhysicalResourceId"]
     session.client("iam").put_role_policy(RoleName=role,PolicyName="costlens-scoped-ui",PolicyDocument=json.dumps({
         "Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"bedrock-agentcore:InvokeAgentRuntime",
-        "Resource":[state["runtime_arn"],state["runtime_arn"]+"/runtime-endpoint/DEFAULT"]}]}))
-    stamp=datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        "Resource":list({item for arn in (state["runtime_arn"],prior_runtime) for item in (arn,arn+"/runtime-endpoint/DEFAULT")})}]}))
+    if args.coordinator:
+        session.client("iam").put_role_policy(RoleName=role,PolicyName="costlens-ui-tracing",PolicyDocument=json.dumps({
+            "Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["xray:PutSpans","xray:PutTraceSegments"],"Resource":"*"}]}))
     if args.native_anomalies:
         session.client("iam").put_role_policy(RoleName=role,PolicyName="costlens-native-anomalies",PolicyDocument=json.dumps({
             "Version":"2012-10-17","Statement":[
@@ -43,6 +52,7 @@ def main():
                 {"Effect":"Allow","Action":["ce:UpdateAnomalyMonitor","ce:UpdateAnomalySubscription"],
                  "Resource":[f"arn:aws:ce::{account}:anomalymonitor/*",f"arn:aws:ce::{account}:anomalysubscription/*"]}
             ]}))
+    stamp=datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     if args.native_budgets:
         session.client("iam").put_role_policy(RoleName=role,PolicyName="costlens-native-budgets",PolicyDocument=json.dumps({
             "Version":"2012-10-17","Statement":[
@@ -60,8 +70,9 @@ docker pull "$IMAGE"
 docker inspect costlens --format '{{.Config.Image}}' > "$DEPLOY_DIR/previous-image.txt"
 docker inspect costlens > "$DEPLOY_DIR/previous-container.json"
 chmod 600 "$DEPLOY_DIR/previous-container.json"
-docker inspect costlens --format '{{range .Config.Env}}{{println .}}{{end}}' | grep -v -E '^(COSTLENS_BACKEND|COSTLENS_AGENTCORE_RUNTIME_ARN|COSTLENS_AWS_PROFILE)=' > "$DEPLOY_DIR/cloud.env"
+docker inspect costlens --format '{{range .Config.Env}}{{println .}}{{end}}' | grep -v -E '^(COSTLENS_BACKEND|COSTLENS_AGENTCORE_RUNTIME_ARN|COSTLENS_AWS_PROFILE|COSTLENS_TRACING|AWS_REGION|OTEL_SERVICE_NAME)=' > "$DEPLOY_DIR/cloud.env"
 printf '%s\\n' 'COSTLENS_BACKEND=cloud' 'COSTLENS_AGENTCORE_RUNTIME_ARN=__RUNTIME__' >> "$DEPLOY_DIR/cloud.env"
+__TRACING_ENV__
 chmod 600 "$DEPLOY_DIR/cloud.env"
 docker stop costlens
 docker rename costlens "$BACKUP"
@@ -90,7 +101,8 @@ trap - ERR
 printf 'Cloud UI healthy. Rollback container: %s\\n' "$BACKUP"
 """
     for key,value in {"__IMAGE__":args.image,"__STAMP__":stamp,"__REGION__":region,
-                      "__REGISTRY__":args.image.split("/")[0],"__RUNTIME__":state["runtime_arn"]}.items():
+                      "__REGISTRY__":args.image.split("/")[0],"__RUNTIME__":state["runtime_arn"],
+                      "__TRACING_ENV__": "printf '%s\\n' 'COSTLENS_TRACING=otel' 'AWS_REGION="+region+"' 'OTEL_SERVICE_NAME=costlens-ui' >> \"$DEPLOY_DIR/cloud.env\"" if args.coordinator else ""}.items():
         script=script.replace(key,value)
     result=session.client("ssm").send_command(InstanceIds=[instance],DocumentName="AWS-RunShellScript",
         Parameters={"commands":[script],"executionTimeout":["600"]},TimeoutSeconds=600,

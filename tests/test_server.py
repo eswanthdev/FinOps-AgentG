@@ -47,6 +47,31 @@ def test_index_and_static(server):
     assert call(server, "GET", "/static/../server.py")[0] == 404
 
 
+def test_authored_volume_guardrail_persists_and_rechecks(server, monkeypatch):
+    from costlens import cloud_app
+    from costlens.agent.volume_checks import synthetic_snapshot
+    inventory = synthetic_snapshot()
+    monkeypatch.setenv("COSTLENS_BACKEND", "cloud")
+    monkeypatch.setattr(cloud_app, "governance", lambda: {"volume_checks": inventory})
+    def clarify(text):
+        raise ValueError("Specify how production is identified.")
+    monkeypatch.setattr(cloud_app, "compile_policy", clarify)
+    path = "/api/govern/rules"
+    text = "mark all gp2 volumes as non-compliant"
+    status, result, _ = call(server, "POST", path, {"instruction": text})
+    assert status == 200 and result["authored_rules"][0]["failed"] == ["vol-stg-pool"]
+    assert call(server, "POST", path, {"instruction": text.upper()})[1] == result
+    assert call(server, "POST", path, {"instruction": text + " except production"})[0] == 400
+    assert call(server, "GET", "/api/govern")[1]["authored_rules"] == result["authored_rules"]
+    inventory["volumes"][0]["gp2_rule"] = "Pass"
+    inventory["volumes"][1]["gp2_rule"] = "Unknown"
+    rule = call(server, "GET", "/api/govern")[1]["authored_rules"][0]
+    assert rule["failed"] == [] and rule["checked"] == 2 and rule["unknown"] == 1
+    second = call(server, "POST", path, {"instruction": "Flag unattached EBS volumes as noncompliant"})[1]
+    assert len(second["authored_rules"]) == 2
+    assert next(r for r in second["authored_rules"] if r["rule_key"] == "attachment_rule")["failed"] == ["vol-example-unused"]
+
+
 def test_ask_flow(server):
     s, body, _ = call(server, "POST", "/api/ask", {"question": "Show cost by service for last month"})
     assert s == 200 and body["result"]["status"] == "ok" and body["worker"] == "visualization"

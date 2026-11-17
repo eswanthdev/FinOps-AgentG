@@ -63,7 +63,7 @@ def test_cloud_report_refreshes_against_cloud_data(cloud_page):
 
 def test_cloud_sources_and_unsupported_modules_are_clear(cloud_page,tmp_path):
     page,requests,errors=cloud_page
-    assert page.locator('[data-view="govern"]').is_disabled()
+    assert page.locator('[data-view="govern"]').is_enabled()
     assert page.locator('[data-view="budgets"]').is_enabled()
     page.locator('[data-view="optimize"]').click()
     page.get_by_role("heading",name="Optimize",exact=True).wait_for()
@@ -78,6 +78,36 @@ def test_cloud_sources_and_unsupported_modules_are_clear(cloud_page,tmp_path):
     page.locator('[data-view="data"]').click()
     page.get_by_text("The connection is live. Every account, resource and amount in the S3 datasets is synthetic.",exact=True).wait_for()
     assert "scope" in page.locator("#dataPage").inner_text().lower()
+    assert not errors
+
+
+def test_cloud_governance_page_has_evidence_and_no_write_controls(cloud_page, tmp_path):
+    page, requests, errors = cloud_page
+    page.locator('[data-view="govern"]').click()
+    page.get_by_role("heading", name="Govern", exact=True).wait_for()
+    page.get_by_role("tab", name="Resources", exact=True).wait_for()
+    page.get_by_label("Service", exact=True).select_option("EBS")
+    assert "vol-stg-pool" in page.locator(".gov-table").inner_text()
+    page.screenshot(path=str(tmp_path/"govern-resources-desktop.png"), full_page=True)
+    page.set_viewport_size({"width":390,"height":844})
+    page.wait_for_function("() => document.querySelector('.sidebar').getBoundingClientRect().right <= 0")
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+    page.screenshot(path=str(tmp_path/"govern-resources-mobile.png"), full_page=True)
+    page.set_viewport_size({"width":1400,"height":950})
+    page.get_by_role("tab", name="Violations", exact=False).click()
+    assert page.locator('[data-violation]').count() > 0
+    assert page.get_by_text("Add an exception", exact=True).count() == 0
+    page.get_by_role("tab", name="Guardrail drafts", exact=False).click()
+    page.locator(".gov-draft > summary").first.click()
+    page.locator('[data-guardrail]').first.wait_for()
+    assert page.locator('[data-guardrail]').count() > 0
+    assert page.get_by_role("button", name="Copy JSON", exact=True).count() > 0
+    assert page.get_by_role("button", name="Send for review", exact=True).count() == 0
+    page.get_by_role("tab", name="Policies", exact=False).click()
+    page.locator('[data-policy]').first.wait_for()
+    assert page.locator('[data-policy]').count() == 3
+    assert page.get_by_role("button", name="Turn off", exact=True).count() == 0
+    page.screenshot(path=str(tmp_path/"cloud-governance.png"), full_page=True)
     assert not errors
 
 
@@ -101,6 +131,21 @@ def test_optimize_service_tabs_filter_recommendations_and_phases(cloud_page,tmp_
     page.get_by_text("Monthly savings estimate",exact=True).wait_for()
     assert page.locator("tr[data-opportunity]").count()==26
     page.screenshot(path=str(tmp_path/"service-tabs.png"),full_page=True)
+    assert not errors
+
+
+def test_author_gp2_rule_in_govern(cloud_page):
+    page, _, errors = cloud_page
+    page.locator('[data-view="govern"]').click()
+    page.get_by_role("button", name="New guardrail").click()
+    page.get_by_label("Guardrail in plain English").fill("mark all gp2 volumes as non-compliant")
+    page.get_by_role("button", name="Save guardrail").click()
+    page.get_by_text("vol-stg-pool · Non-compliant", exact=True).wait_for()
+    page.reload()
+    page.locator('[data-view="govern"]').click()
+    page.get_by_role("tab", name="Policies", exact=True).click()
+    page.locator(".gov-rule > summary").filter(has_text="mark all gp2 volumes").click()
+    page.get_by_text("vol-stg-pool · Non-compliant", exact=True).wait_for()
     assert not errors
 
 

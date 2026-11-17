@@ -1,16 +1,11 @@
 # Cloud-connected application
 
-The hosted app connects chat to AgentCore and dashboards to Athena through authenticated MCP. All pilot data
-remains synthetic. The existing application database keeps conversations, memory, reports, feedback and pins.
+Govern is connected in the latest hosted release. See [cloud governance](CLOUD_GOVERNANCE.md)
+for the synthetic policy checks, published report and disabled mutation workflows.
 
-```text
-Browser -> existing proxy-protected HTTP app
-  chat -> AgentCore investigator -> MCP -> scoped Athena tools
-  chart/filter/status -> AgentCore application operation -> MCP -> Athena (no model call)
-  personal/workspace state -> existing persistent application database
-```
-
-## Native AWS billing
+Current AWS release: the hosted app targets the separately deployed
+`costlens_coordinator-LWrSxhBsKJ`, with independent Visualize, Optimize and Operate
+runtimes. See [deployment and verification](DEPLOYED_MODULE_AGENTS.md).
 
 The hosted app connects chat to AgentCore and dashboards to Athena through authenticated MCP. Export-backed
 pilot views use synthetic data. Anomalies, Budgets and forecasting use live AWS billing APIs in the hosting account.
@@ -98,6 +93,14 @@ limit and nested auto-adjustment output fields are removed before updates. Cover
 `PERCENTAGE`, displayed as `%`, with a 100 base and actual, below-target alert defaults. Revision checking
 excludes AWS-calculated amounts and timestamps but includes the editable budget configuration.
 
+```text
+Browser -> existing proxy-protected HTTP app
+  chat -> Coordinator -> scoped specialist runtimes -> MCP -> bounded evidence tools
+  chart/filter/status -> Coordinator -> owning specialist -> MCP -> Athena (no model call)
+  personal/workspace state -> existing persistent application database
+  anomalies/budgets/forecasts -> native Cost Explorer and AWS Budgets APIs
+```
+
 ## Configuration
 
 `COSTLENS_BACKEND=cloud` selects this path. `COSTLENS_AGENTCORE_RUNTIME_ARN` identifies the one registered runtime.
@@ -124,8 +127,8 @@ zero and billing finality remains unknown. Variance charts do not yet include re
   Its validated estimates are calculated from the verified S3 export snapshot and published with source checksums.
   The common deduplicated source view remains available separately. Planning/implementation mutations are still disabled.
 - The server passes only the requesting user's bounded recent history and saved preferences to the runtime.
-- Governance is unavailable in this branch until its separate integration is committed. Native anomaly and budget modules are connected. Their local mutations
-  are blocked; local fixture results are not presented as cloud results.
+- Govern uses the published synthetic report and authored guardrails. Anomalies and Budgets use native AWS
+  billing APIs with explicit live-data labels. Legacy local fixture mutations remain blocked in cloud mode.
 - Cloud failures show errors. No local billing dataset is silently substituted.
 
 The runtime has no durable personal state. The app checks its existing monthly token limit before model requests.
@@ -134,7 +137,8 @@ Direct operator invocation of the runtime bypasses app-level workflow controls a
 ## Hosted release and rollback
 
 `Dockerfile.cloud` runs the UI as a non-root user and serves the existing database without generating fixtures at
-startup. The server role gains scoped runtime invocation and the enabled native billing API permissions, without raw S3 or Athena access. Cognito, HTTPS and the load-balancer-only inbound network rule remain in place.
+startup. The server role gains scoped runtime invocation and the enabled native billing API permissions,
+without raw S3 or Athena access. Cognito, HTTPS and the load-balancer-only inbound network rule remain in place.
 
 `deploy/aws/release_cloud_ui.py` deploys a previously published immutable image through Systems Manager. It
 preserves `/data`, retains the previous stopped container and automatically rolls back if cloud-status checking

@@ -78,6 +78,8 @@ def main():
     parser.add_argument("--sdk-dir", default="var/aws-tools")
     parser.add_argument("--code-only", action="store_true")
     args = parser.parse_args()
+    from costlens.agent.module_eval import release_gate
+    release_gate(ROOT / "var/module-eval-release.json")
     session = boto3.Session(profile_name=args.profile, region_name=args.region)
     account = session.client("sts").get_caller_identity()["Account"]
     region = args.region

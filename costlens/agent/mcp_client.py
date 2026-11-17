@@ -6,6 +6,7 @@ import re
 from urllib.request import Request, urlopen
 
 from .cloud_tools import NAMES
+from .telemetry import span, trace_headers
 
 
 class GatewayTools:
@@ -29,6 +30,7 @@ class GatewayTools:
         credentials = session.get_credentials().get_frozen_credentials()
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
                    "MCP-Protocol-Version": "2025-03-26"}
+        headers.update(trace_headers())
         if self.session_id:
             headers["Mcp-Session-Id"] = self.session_id
         body = json.dumps(payload).encode()
@@ -46,6 +48,12 @@ class GatewayTools:
             return json.loads(text)
 
     def rpc(self, method, params):
+        with span("mcp.request", operation=method) as active:
+            result = self._rpc(method, params)
+            active.set(status="ok")
+            return result
+
+    def _rpc(self, method, params):
         self.counter += 1
         response = self.transport({"jsonrpc": "2.0", "id": self.counter, "method": method, "params": params})
         if response.get("error"):

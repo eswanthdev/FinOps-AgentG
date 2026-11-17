@@ -1,5 +1,9 @@
 # Architecture
 
+AWS update: [deployed module agents](DEPLOYED_MODULE_AGENTS.md) documents separate
+Coordinator, Visualize, Optimize and Operate runtimes, IAM roles, gateway catalogs,
+live tracing and managed contract evaluations in the synthetic test account.
+
 Start with the [documentation index](README.md). The [AWS platform design](AWS_DATA_PLATFORM.md) includes both
 implemented synthetic pilot components and proposed production adapters; its implementation notes distinguish them.
 

@@ -12,7 +12,7 @@ from ..agent.optimize import summary
 from ..store import connect, utc_now
 
 
-def build(root):
+def _build(root, evaluate):
     root=Path(root)
     sources={name:read_source(root,name)[0] for name in SOURCE_NAMES}
     with tempfile.TemporaryDirectory(prefix="costlens-optimize-report-") as temporary:
@@ -20,7 +20,7 @@ def build(root):
         ingest(root,db)
         conn=connect(db)
         try:
-            report=summary(conn)
+            report=evaluate(conn)
         finally:
             conn.close()
     report.update(backend="cloud",synthetic_data=True,workflow_read_only=True,
@@ -31,5 +31,10 @@ def build(root):
         location_path=root/entry["source"]/"source-location.json"
         location=json.loads(location_path.read_text(encoding="utf-8-sig")) if location_path.exists() else next((r for r in registrations if r["source"]==entry["source"]),None)
         entry["raw_location"]=f"s3://{location['bucket']}/{location['prefix']}/" if location else None
-    report["snapshot"]["notes"].append("Calculated from the verified synthetic S3 export snapshot. Planning decisions and implementation recording are not connected in cloud mode yet.")
     return json.loads(json.dumps(report,default=str))
+
+
+def build(root):
+    report = _build(root, summary)
+    report["snapshot"]["notes"].append("Calculated from the verified synthetic S3 export snapshot. Planning decisions and implementation recording are not connected in cloud mode yet.")
+    return report

@@ -102,6 +102,9 @@ def cloud_client(monkeypatch,demo_conn):
     from costlens.agent.optimize import summary
     report=summary(demo_conn)
     report.update(workflow_read_only=True,backend="cloud",source_snapshot_as_of="2026-11-03T00:00:00Z")
+    from costlens.ingest.governance_report import evaluate
+    governance_report = evaluate(demo_conn)
+    governance_report.update(workflow_read_only=True, backend="cloud", synthetic_data=True, source_snapshot_as_of="2026-11-03T00:00:00Z")
     class Fake:
         def invoke(self,operation,**arguments):
             requests.append((operation,arguments))
@@ -114,6 +117,8 @@ def cloud_client(monkeypatch,demo_conn):
             if operation=="opportunities": return {"status":"ok","opportunities":[]}
             if operation=="optimization":
                 return {"status":"ok","summary":json.loads(json.dumps(report))}
+            if operation=="governance":
+                return {"status":"ok","summary":json.loads(json.dumps(governance_report))}
     monkeypatch.setattr(cloud_app,"Client",Fake)
     return requests
 
@@ -144,6 +149,9 @@ def test_http_cloud_queries_and_disabled_local_workflows(fresh_conn,tmp_path,clo
         assert call(port,"GET","/api/dimensions")[1]["service"]
         assert call(port,"POST","/api/query",{"query":QUERY})[1]["result"]["total_display"]=="$3.00"
         assert call(port,"GET","/api/opportunities")[0]==200
+        governance = call(port,"GET","/api/govern")
+        assert governance[0] == 200 and governance[1]["workflow_read_only"] is True
+        assert call(port,"POST","/api/govern/policies/team-tag",{"enabled":False})[0] == 501
         assert call(port,"POST","/api/budgets",{"spec":{}})[0]==501
         assert call(port,"DELETE","/api/optimize/123/implemented",{})[0]==501
     finally:

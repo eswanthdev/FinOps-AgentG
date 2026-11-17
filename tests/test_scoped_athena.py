@@ -198,7 +198,9 @@ def test_runtime_reuses_number_checks_and_fixed_tools(monkeypatch):
                   ModelTurn("end_turn", [{"type": "text", "text": "Synthetic cost is $12.34."}])])
     class Client:
         def create(self, system, messages, tools):
-            assert {t["name"] for t in tools} == {"query_costs", "data_coverage", "list_opportunities", "list_recommendations", "storage_metrics"}
+            # A cost question now reaches only the Visualize specialist. The
+            # coordinator must not expose optimization tools to this model call.
+            assert {t["name"] for t in tools} == {"query_costs", "data_coverage"}
             return next(turns)
     result = invoke({"question": "Cost?"}, tools=Tools(), client=Client())
     assert result["status"] == "ok" and result["synthetic_data"] is True

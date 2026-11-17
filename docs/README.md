@@ -15,12 +15,17 @@ numbers. October's synthetic unblended bill is $18,561.93.
 Optimize has service tabs, phase filters, filtered monetary summaries and expandable evidence, confidence, risks
 and plans. Its report is calculated from the verified S3 snapshot and republished with the tools deployment;
 it is not recalculated from Athena on every page visit. Planning and implementation mutations remain disabled.
-Governance, anomalies and budgets still exist in local mode but are not connected to the cloud UI.
+Governance is now connected through Operate using published synthetic policy checks
+and draft guardrails. Anomalies, budgets and forecasting use native AWS billing APIs in the cloud UI.
 
 ## Guides
 
 | Guide | Covers |
 |---|---|
+| [Cloud governance](CLOUD_GOVERNANCE.md) | Connected Govern page/chat, policy-source limits, read-only drafts and live verification |
+| [Deployed module agents](DEPLOYED_MODULE_AGENTS.md) | Separate AWS runtimes, scoped roles, live tracing/evaluations, rollout and verification |
+| [Module agents](MODULE_AGENTS.md) | Locally implemented coordinator and three bounded specialists; deployment status and next stages |
+| [Agent evaluations and tracing](AGENT_EVALS_TRACING.md) | Offline release gates, content-free traces, AWS exporter and live rollout requirements |
 | [Cloud UI](CLOUD_UI.md) | Chat/dashboards, service tabs, report refresh, configuration, releases and rollback |
 | [Scoped Athena / MCP / AgentCore](SCOPED_ATHENA_AGENTCORE.md) | Query boundaries, IAM, tools, runtime and live checks |
 | [Common database](COMMON_DATABASE.md) | Resource identity, deduplication, alternatives, evidence and refresh rules |

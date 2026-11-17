@@ -301,6 +301,7 @@ def test_optimize_mobile_has_no_horizontal_scroll(browser, app_url):
 
 def open_govern(page):
     page.click(".nav-item[data-view=govern]")
+    page.get_by_role("tab", name="Violations", exact=False).click()
     page.wait_for_selector("[data-violation]")
 
 
@@ -308,8 +309,8 @@ def test_govern_page_totals_and_violations(page):
     expect(page.locator("#governCount")).to_have_text("6")
     open_govern(page)
     assert page.locator("#topbarTitle").inner_text() == "Govern"
-    assert "$808.07" in page.locator(".gov-totals").inner_text()
-    assert "recorded, not verified" in page.locator(".gov-totals").inner_text()
+    assert "$808.07" in page.locator("#gov-panel-violations").inner_text()
+    assert page.get_by_label("Governance status", exact=True).is_visible()
     expect(page.locator("[data-violation]")).to_have_count(6)
     first = page.locator("[data-violation]").first.inner_text()
     assert "i-0f0a0001g5" in first and "Limitations" in first
@@ -318,7 +319,8 @@ def test_govern_page_totals_and_violations(page):
 
 def test_govern_guardrail_workflow_records_but_applies_nothing(page):
     open_govern(page)
-    page.locator(".opt-tabs button", has_text="Guardrail drafts").click()
+    page.get_by_role("tab", name="Guardrail drafts", exact=False).click()
+    page.locator(".gov-draft > summary", has_text="No GPU instances").click()
     card = page.locator("[data-guardrail]", has_text="No GPU instances")
     expect(card).to_contain_text("ec2:RunInstances")
     for s in ("does not apply this", "Checks", "Rollout", "Rollback", "Management account"):
@@ -339,13 +341,13 @@ def test_govern_exception_moves_violation_out_of_open(page):
     card.get_by_label("Exception reason").fill("Research project")
     card.get_by_label("Exception expiry").fill("2026-12-31")
     card.get_by_role("button", name="Add exception").click()
-    expect(page.locator(".gov-totals")).to_contain_text("1 excepted")
+    expect(page.locator("#gov-panel-violations")).to_contain_text("1 excepted")
     expect(page.locator("[data-violation]", has_text="Research project")).to_contain_text("excepted")
 
 
 def test_govern_policy_toggle(page):
     open_govern(page)
-    page.locator(".opt-tabs button", has_text="Policies").click()
+    page.get_by_role("tab", name="Policies", exact=True).click()
     card = page.locator("[data-policy=approved-regions]")
     expect(card).to_contain_text("Compliant")
     card.get_by_role("button", name="Turn off").click()
@@ -354,6 +356,7 @@ def test_govern_policy_toggle(page):
 
 def test_govern_chat_on_page_and_main_chat(page):
     open_govern(page)
+    page.locator(".gov-assistant > summary").click()
     page.fill(".gov-chat textarea", "Which spend has no owner?")
     page.keyboard.press("Enter")
     expect(page.locator(".opt-answer")).to_contain_text("$808.07")
@@ -370,9 +373,10 @@ def test_govern_mobile_has_no_horizontal_scroll(browser, app_url):
     pg.wait_for_selector(".suggestion")
     pg.click("#menuBtn")
     pg.click(".nav-item[data-view=govern]")
-    pg.wait_for_selector("[data-violation]")
+    pg.wait_for_selector(".gov-results")
     assert pg.evaluate("document.documentElement.scrollWidth") <= 375
-    pg.locator(".opt-tabs button", has_text="Guardrail drafts").click()
+    pg.get_by_role("tab", name="Guardrail drafts", exact=False).click()
+    pg.locator(".gov-draft > summary").first.click()
     pg.wait_for_selector("[data-guardrail]")
     assert pg.evaluate("document.documentElement.scrollWidth") <= 375
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import copy
+import re
 from pathlib import Path
 
 from ..query.athena import AthenaBackend, AthenaScope
@@ -16,6 +17,7 @@ _query_properties["end"] = {"type":"string","description":"EXCLUSIVE end date, Y
 _query_properties["group_by"] = {"type":"string","enum":["service","account","region","usage_type","line_item_type","resource",
     "tag:user:team","tag:user:env","tag:user:app",""],"description":"For total bills use service. For no grouping use the zero-length string, never the word empty."}
 SPECS += [
+    {"name":"dashboard_governance","description":"Published governance checks and guardrail drafts from the registered synthetic snapshot; no enforcement or workflow writes.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
     {"name": "list_opportunities", "description": "Use first for savings questions: common, deduplicated opportunities with source links and alternatives. Claims remain unvalidated and are not additive.",
      "input_schema": {"type": "object", "additionalProperties": False, "properties": {
          "account": {"type": "string", "description": "Allowed account ID, or empty for the configured workspace"}}, "required": ["account"]}},
@@ -58,6 +60,40 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict, storage_fixture
         raise ValueError("tool fields do not match its schema")
     if name.startswith("dashboard_"):
         from ..query import cloud_dashboard
+        if name == "dashboard_governance":
+            report_path = Path(__file__).resolve().parents[2]/"governance_summary.json"
+            if not report_path.exists():
+                return {"status": "unavailable", "reason": "Governance analysis is not published yet"}
+            report = json.loads(report_path.read_text())
+            if not backend.scope.synthetic or report.get("synthetic_data") is not True or report.get("workflow_read_only") is not True:
+                raise PermissionError("Governance report is outside the synthetic read-only pilot")
+            if set(report.get("registered_accounts", [])) != set(backend.scope.accounts):
+                raise PermissionError("Governance account scope differs from this workspace")
+            if "volume_checks" in report and report["volume_checks"]["account"] not in backend.scope.accounts:
+                raise PermissionError("Volume inventory exceeds workspace scope")
+            if any(v["account_id"] not in backend.scope.accounts for v in report.get("violations", [])):
+                raise PermissionError("Governance finding exceeds workspace scope")
+            if any(row["account"] not in backend.scope.accounts for row in report.get("service_checks", [])):
+                raise PermissionError("Service finding exceeds workspace scope")
+            if any(row["account"] not in backend.scope.accounts for row in report.get("policy_observations", [])):
+                raise PermissionError("Policy evidence exceeds workspace scope")
+            if any(t["id"] not in backend.scope.accounts for g in report.get("guardrails", []) for t in g["targets"]):
+                raise PermissionError("Governance draft target exceeds workspace scope")
+            if not report.get("source_provenance"):
+                raise PermissionError("Governance report has no source provenance")
+            for origin in report["source_provenance"]:
+                configured = backend.scope.locations.get(origin["source"], "")
+                # Recommendation manifests identify the run root; Glue points
+                # at its one registered snapshot partition. Accept that exact
+                # parent only, never an arbitrary ancestor bucket/prefix.
+                run_root = re.sub(r"snapshot_date=\d{4}-\d{2}-\d{2}/$", "", configured)
+                if origin.get("raw_location") != run_root:
+                    raise PermissionError("Governance source locations differ from this workspace")
+            if report.get("service_checks"):
+                from .service_checks import storage_checks
+                rows = report["service_checks"]
+                rows.extend(storage_checks(rows, storage_fixture or [], report["window"]["end"]))
+            return {"status": "ok", "summary": report}
         if name=="dashboard_optimization":
             report_path=Path(__file__).resolve().parents[2]/"optimization_summary.json"
             if not report_path.exists():

@@ -10,14 +10,17 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile",default="costlens-demo")
     parser.add_argument("--model",action="store_true")
+    parser.add_argument("--governance",action="store_true")
     parser.add_argument("--anomalies",action="store_true",help="Read the native AWS anomaly API through the hosted app")
     parser.add_argument("--budgets",action="store_true",help="Verify AWS budgets and the native Cost Explorer forecast")
     parser.add_argument("--budget-lifecycle",action="store_true",help="Create, update and delete a temporary budget without alerts")
     parser.add_argument("--advanced-budgets",action="store_true",help="Verify advanced settings using temporary budgets without alerts, then delete them")
+    parser.add_argument("--save-gp2-rule",action="store_true",help="Save the gp2 workspace guardrail and verify its failed volumes")
+    parser.add_argument("--dynamic-rules",action="store_true",help="Save and verify English policies for IPs, transfers and EBS in the pilot")
     args=parser.parse_args()
     root=Path(__file__).resolve().parents[2]
     state=json.loads((root/"var/cloud-ui-release.json").read_text())
-    source="""import json,urllib.request
+    source="""import json,os,urllib.request
 base='http://127.0.0.1:8765'
 headers={'Host':'costlens.cloudaip.com','x-amzn-oidc-identity':'deployment-check'}
 def call(path,payload=None,method=None):
@@ -45,8 +48,48 @@ assert len(rds['opportunities'])==1 and rds['service_label']=='RDS'
 s3=call('/api/optimize?service=AmazonS3')
 assert s3['opportunities']==[] and s3['totals']['counted_nanos']==0
 report={'backend':status['backend'],'synthetic':status['synthetic'],'chart_total':chart['total_display'],'chart_series':len(chart['series']),'opportunities':len(opportunities['opportunities'])}
+report.update(runtime_arn=os.environ.get('COSTLENS_AGENTCORE_RUNTIME_ARN'),tracing_mode=os.environ.get('COSTLENS_TRACING','off'))
+assert report['runtime_arn']=='__EXPECTED_RUNTIME__'
 report.update(optimization_estimate=optimization['totals']['counted_display'],optimization_findings=len(optimization['opportunities']))
 report.update(service_tabs_verified=True,rds_recommendations=len(rds['opportunities']),s3_recommendations=len(s3['opportunities']))
+if __GOVERNANCE__:
+    for path, marker in [('/static/govern.js', 'New guardrail'), ('/static/styles.css', '.gov-filterbar')]:
+        request=urllib.request.Request(base+path,headers=headers)
+        with urllib.request.urlopen(request,timeout=30) as response:
+            assert marker in response.read().decode()
+    governance=call('/api/govern')
+    assert governance['state']=='ok' and governance['workflow_read_only'] is True
+    assert len(governance['policies'])==3 and len(governance['guardrails'])==3
+    assert all(p['kind']!='budget_coverage' for p in governance['policies'])
+    assert all(not g['next_statuses'] for g in governance['guardrails'])
+    findings = governance['service_checks']
+    flagged = sorted({(r['service'], r['resource']) for r in findings if r['status']=='Non-compliant'})
+    assert ('S3','datalake-raw') in flagged and ('EC2','i-0f0a0001g5') in flagged
+    assert ('Lambda','sandbox-experiments') in flagged
+    assert any(r['status']=='Unknown' for r in findings)
+    report['flagged_service_resources'] = flagged
+    first=governance['violations'][0]
+    policy_evidence=call('/api/query',{'query':first['evidence_query']})['result']
+    assert policy_evidence['total_display']==first['spend_display']
+    draft=call('/api/ask',{'question':'Draft a guardrail for GPUs in sandbox'})
+    assert draft['kind']=='govern' and draft['worker']=='operate' and draft['workflow_read_only'] is True
+    assert [g['policy_id'] for g in draft['guardrails']]==['no-gpu-sandbox']
+    assert draft['tokens']==0 and draft['trace_id']
+    report.update(governance_open=governance['totals']['open_count'],governance_spend=governance['totals']['spend_display'],
+                  governance_drafts=len(governance['guardrails']),governance_policy_sha256=governance['policy_sha256'],
+                  governance_trace_id=draft['trace_id'],governance_worker=draft['worker'])
+    try:
+        call('/api/govern/policies/team-tag',{'enabled':False})
+        raise AssertionError('Cloud policy writes must remain blocked')
+    except urllib.error.HTTPError as error:
+        assert error.code==501
+if __SAVE_GP2__:
+    payload={'instruction':'mark all gp2 volumes as non-compliant'}
+    saved=call('/api/govern/rules',payload)['authored_rules']
+    reloaded=call('/api/govern')['authored_rules']
+    rule,=[r for r in reloaded if r['rule_key']=='gp2_rule']
+    assert rule in saved and rule['failed']==['vol-stg-pool'] and rule['checked']==2 and rule['unknown']==0
+    report['saved_gp2_guardrail']=rule
 if __ANOMALIES__:
     anomalies=call('/api/anomalies?days=30')
     assert anomalies['source']=='aws_cost_anomaly_detection' and anomalies['synthetic'] is False
@@ -139,6 +182,25 @@ if __ADVANCED_BUDGETS__:
         assert all(after.get(k)==v for k,v in before.items()), 'A pre-existing budget changed during verification'
         report['advanced_budget_cleanup']='verified; existing settings unchanged'
         print(json.dumps({'advanced_budget_cleanup':report['advanced_budget_cleanup'],'checked':checked}),flush=True)
+if __DYNAMIC__:
+    from costlens.agent.policy_language import matches
+    examples=[
+        ('Flag unused public IP addresses', 'public_ip', {'associated':False}, {'associated':True}),
+        ('Flag network transfers between different regions', 'network_transfer',
+         {'source_region':'a','destination_region':'b'}, {'source_region':'a','destination_region':'a'}),
+        ('Flag EBS volumes of type gp2 in eu-west-1', 'ebs',
+         {'volume_type':'gp2','region':'eu-west-1'}, {'volume_type':'gp2','region':'us-east-1'})]
+    verified={}
+    for instruction,service,hit,miss in examples:
+        saved=call('/api/govern/rules',{'instruction':instruction})['authored_rules']
+        rule=next(r for r in saved if r['instruction']==instruction)
+        policy=rule['policy']
+        assert policy['service']==service and matches(hit,policy) is True and matches(miss,policy) is False, policy
+        assert rule['status']=='awaiting_evidence' if service!='ebs' else any('vol-stg-pool' in r for r in rule['failed'])
+        verified[service]=dict(status=rule['status'],failed=rule['failed'],policy=policy)
+    loaded=call('/api/govern')['authored_rules']
+    assert all(any(r['instruction']==text for r in loaded) for text, *_ in examples)
+    report['dynamic_rules']=verified
 if __MODEL__:
     answer=call('/api/ask',{'question':'What was our total unblended AWS cost in October 2026? Use query_costs for start 2026-10-01, exclusive end 2026-11-01, total granularity, service grouping, and top_n 8. State that it is synthetic.'})
     assert '$18,561.93' in answer['message'], answer['message']
@@ -146,8 +208,11 @@ if __MODEL__:
     evidence=call('/api/query',{'query':answer['evidence_queries'][0]['query']})['result']
     assert evidence['total_display']=='$18,561.93'
     report.update(chat_answer=answer['message'],evidence_chart_total=evidence['total_display'],run_id=answer['run_id'])
+    report.update(chat_trace_id=answer.get('trace_id'),worker=answer.get('worker'),agents=answer.get('agents'))
+    if 'costlens_coordinator-' in report['runtime_arn']:
+        assert answer['worker']=='coordinator' and answer.get('trace_id')
 print(json.dumps(report))
-""".replace("__MODEL__",str(args.model)).replace("__ANOMALIES__",str(args.anomalies)).replace("__BUDGETS__",str(args.budgets)).replace("__LIFECYCLE__",str(args.budget_lifecycle)).replace("__ADVANCED_BUDGETS__",str(args.advanced_budgets))
+""".replace("__MODEL__",str(args.model)).replace("__ADVANCED_BUDGETS__",str(args.advanced_budgets)).replace("__BUDGETS__",str(args.budgets)).replace("__LIFECYCLE__",str(args.budget_lifecycle)).replace("__ANOMALIES__",str(args.anomalies)).replace("__DYNAMIC__",str(args.dynamic_rules)).replace("__SAVE_GP2__",str(args.save_gp2_rule)).replace("__GOVERNANCE__",str(args.governance)).replace("__EXPECTED_RUNTIME__",state["runtime_arn"])
     script="docker exec -i costlens python - <<'PY'\n"+source+"\nPY\n"
     command=boto3.Session(profile_name=args.profile,region_name="eu-central-1").client("ssm").send_command(
         InstanceIds=[state["instance_id"]],DocumentName="AWS-RunShellScript",Parameters={"commands":[script],"executionTimeout":["600"]},

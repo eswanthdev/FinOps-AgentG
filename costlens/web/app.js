@@ -92,9 +92,6 @@
     $("modePill").setAttribute("aria-label", s.model.label + ". " + s.model.detail);
     $("dataPill").hidden = !s.synthetic;
     if (s.synthetic) $("composerNote").textContent = s.backend === "cloud" ? "Synthetic data in S3. AgentCore investigates; Athena calculates costs." : "Synthetic demo data. Numbers are computed by code from CUR line items; no AI model is used.";
-    if (s.backend === "cloud") {
-      document.querySelectorAll('.nav-item[data-view="govern"]').forEach(b => { b.disabled = true; b.title = "Not connected to the cloud backend yet"; });
-    }
   }
   async function loadStatus() {
     try { state.status = await api("/api/status"); }

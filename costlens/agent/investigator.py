@@ -31,6 +31,7 @@ from ..query.model import CostQuery, QueryError
 from . import govern, optimize
 from .optimize import _Worker
 from .orchestrator import AuditLog, Tool, redact
+from .telemetry import span
 
 DEFAULT_MODEL = "anthropic.claude-opus-5-5"
 DEFAULT_NOVA_MODEL = "eu.amazon.nova-lite-v1:0"
@@ -355,7 +356,8 @@ def build_messages(ref: date, question: str, previous: dict | None, history: lis
 
 def investigate(conn, client: ModelClient, question: str, previous: dict | None = None, *, clock=time.monotonic,
                 history: list[dict] | None = None, notes: list[str] | None = None, on_event=None,
-                tool_backend=None, tool_specs=None, reference_date: date | None = None, system_prompt: str | None = None) -> dict:
+                tool_backend=None, tool_specs=None, reference_date: date | None = None, system_prompt: str | None = None,
+                max_seconds: float = MAX_SECONDS, initial_tools: list[dict] | None = None) -> dict:
     """Run the tool loop. Returns status 'ok' with a checked answer, or 'failed' with a reason to show."""
     tools = tool_backend if tool_backend is not None else InvestigationTools(conn, {})
     audit = AuditLog(conn)
@@ -378,12 +380,19 @@ def investigate(conn, client: ModelClient, question: str, previous: dict | None 
     def fail(note: str, reason: str = "failed") -> dict:
         return done("failed", note=note, reason=reason)
 
+    for use in initial_tools or []:
+        calls += 1
+        messages.append({"role": "assistant", "content": [use]})
+        messages.append({"role": "user", "content": [_run_tool(tools, audit, use, calls, evidence, trace, queries)]})
+
     for _ in range(MAX_TURNS):
-        if clock() - started > MAX_SECONDS or tokens > MAX_TOKENS_PER_RUN:
+        if clock() - started > max_seconds or tokens > MAX_TOKENS_PER_RUN:
             return fail("The investigation reached its time or token limit.", "limit")
         emit("step", "Thinking…")
         try:
-            turn = client.create(system_prompt or SYSTEM_PROMPT, messages, tool_specs if tool_specs is not None else TOOLS)
+            with span("model.invoke", attempt=turns+1) as active:
+                turn = client.create(system_prompt or SYSTEM_PROMPT, messages, tool_specs if tool_specs is not None else TOOLS)
+                active.set(status="ok", input_tokens=turn.input_tokens, output_tokens=turn.output_tokens)
         except ModelUnavailable as exc:
             return fail(f"The model is not available ({exc}).", "model_error")
         turns += 1
