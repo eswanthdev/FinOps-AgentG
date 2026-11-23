@@ -28,6 +28,7 @@ and draft guardrails. Anomalies, budgets and forecasting use native AWS billing 
 | Guide | Covers |
 |---|---|
 | [FinOps workflow](FINOPS_WORKFLOW.md) | Complete internal workflow, native adapters, signed identity, scoped permissions, worker, tests and release procedures |
+| [AWS onboarding](AWS_ONBOARDING.md) | All-enabled setup wizard, source registration, AWS/export validation, readiness gates and installation prerequisites |
 | [Cloud governance](CLOUD_GOVERNANCE.md) | Connected Govern page/chat, policy-source limits, read-only drafts and live verification |
 | [Deployed module agents](DEPLOYED_MODULE_AGENTS.md) | Separate AWS runtimes, scoped roles, live tracing/evaluations, rollout and verification |
 | [Module agents](MODULE_AGENTS.md) | Locally implemented coordinator and three bounded specialists; deployment status and next stages |

@@ -6,6 +6,7 @@
 <title>CostLens</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/static/styles.css">
+<link rel="stylesheet" href="/static/onboarding.css">
 <script src="/static/charts.js" defer></script>
 <script src="/static/app.js" defer></script>
 <script src="/static/features.js" defer></script>
@@ -17,6 +18,7 @@
 <script src="/static/investigate.js" defer></script>
 <script src="/static/agent.js" defer></script>
 <script src="/static/workflow.js" defer></script>
+<script src="/static/onboarding.js" defer></script>
 </head>
 <body>
 <div class="app" id="app">
@@ -45,6 +47,7 @@
       <button class="nav-item" data-view="runs" type="button">Agent runs</button>
       <button class="nav-item" data-view="dashboards" type="button">Saved dashboards<span class="count" id="pinCount"></span></button>
       <button class="nav-item" data-view="data" type="button">Data &amp; coverage</button>
+      <button class="nav-item" id="onboardingNav" type="button">AWS onboarding</button>
     </nav>
     <div class="history" id="historyWrap" hidden>
       <div class="nav-label">This conversation</div>

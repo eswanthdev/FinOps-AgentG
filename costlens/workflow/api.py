@@ -40,6 +40,9 @@ def dispatch(conn, context, method, path, data=None, query=None):
     context.require("read")
     part = path.removeprefix("/api/workflow/").strip("/").split("/")
     name = part[0]
+    if name == "onboarding":
+        from . import onboarding
+        return onboarding.dispatch(conn, context, method, part[1:], data)
     from . import stages
     stage = {"overview": "actions", "actions": "actions", "activity": "actions", "savings": "savings", "verify-savings": "savings",
              "resources": "resources", "policies": "governance", "violations": "governance", "exceptions": "governance", "evaluate": "governance",

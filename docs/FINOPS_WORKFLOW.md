@@ -99,6 +99,11 @@ broaden access.
 
 ## Sources and scheduled work
 
+Installation administrators can register and validate sources through the
+[AWS onboarding wizard](AWS_ONBOARDING.md). All modules are enabled by default.
+The wizard uses durable worker jobs, checks AWS access and native deliveries,
+and requires successful, current validation before activating a connection.
+
 ```bash
 python -m costlens workflow-worker --db /data/costlens-demo.sqlite --config /data/workflow-config.json
 ```

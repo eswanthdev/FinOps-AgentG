@@ -4,7 +4,7 @@ import os
 import time
 from pathlib import Path
 
-from . import api, storage, worker, savings, tools, governance, resources, normalization, collectors, reconciliation
+from . import api, storage, worker, savings, tools, governance, resources, normalization, collectors, reconciliation, onboarding
 from .access import AccessContext, CURRENT
 from ..ingest.native import SourceRegistration, RegisteredS3Source, ingest_registered
 from ..store import connect, transaction
@@ -21,6 +21,7 @@ def run(db, config_path, once=False):
     if set(config)-{"sources", "publication", "evidence_imports", "collectors", "reconciliations", "backup_directory"}:
         raise ValueError("Unknown worker configuration fields.")
     registrations = [SourceRegistration(**{**s, "accounts": tuple(s["accounts"])}) for s in config.get("sources", [])]
+    static_registrations = list(registrations)
     registry = {r.id: r for r in registrations}
     if len(registry) != len(registrations):
         raise ValueError("Duplicate source registration.")
@@ -34,7 +35,9 @@ def run(db, config_path, once=False):
             session = boto3.Session(profile_name=os.environ.get("COSTLENS_AWS_PROFILE") or None)
         return session
     def source_job(payload):
-        registration = registry[payload["source_id"]]
+        registration = registry.get(payload["source_id"])
+        if registration is None:
+            return  # A newer activated configuration removed this source.
         source = RegisteredS3Source(registration, sdk().client("s3", region_name=registration.region))
         if registration.discovery == "compute-optimizer-jobs":
             from ..ingest.compute_exports import ComputeOptimizerSource
@@ -98,6 +101,9 @@ def run(db, config_path, once=False):
     try:
         import_evidence(conn, access, config.get("evidence_imports", []), Path(config_path).parent)
         while True:
+            registrations = onboarding.merge_registrations(conn, static_registrations)
+            registry = {r.id: r for r in registrations}
+            onboarding.schedule_revalidation(conn)
             worker.schedule(conn, registrations)
             from datetime import datetime, timezone
             now = datetime.now(timezone.utc)
@@ -108,7 +114,8 @@ def run(db, config_path, once=False):
                 worker.enqueue(conn, "reconcile", {"index": index}, f"reconcile:{index}:{now.date()}")
             if config.get("backup_directory"):
                 worker.enqueue(conn, "backup", {"day": str(now.date())}, f"backup:{now.date()}")
-            processed = worker.run_once(conn, {"source": source_job, "evaluate": evaluate, "collect": collect_job, "reconcile": reconcile_job, "backup": backup_job})
+            processed = worker.run_once(conn, {"source": source_job, "evaluate": evaluate, "collect": collect_job, "reconcile": reconcile_job, "backup": backup_job,
+                "onboarding": lambda payload: onboarding.validate_job(conn, payload, sdk(), static_registrations, config.get("publication"))})
             if once and not processed:
                 break
             if not processed:
