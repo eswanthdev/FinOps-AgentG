@@ -52,12 +52,17 @@ def _invoke(payload: dict, *, tools=None, client=None):
     if not isinstance(payload, dict):
         raise ValueError("invocation must be an object")
     operation = payload.get("operation","ask")
-    allowed = {"ask":{"question","previous","operation","history","notes"},"health":{"operation"},
+    allowed = {"ask":{"question","previous","operation","history","notes","architecture_context"},"health":{"operation"},
                "query":{"operation","query"},"dimensions":{"operation"},"status":{"operation"},"optimization":{"operation"},"governance":{"operation"},"opportunities":{"operation","account"}}
     allowed["compile_policy"] = {"operation", "instruction"}
     allowed["workflow"] = {"operation", "tool", "arguments"}
     if operation not in allowed or set(payload)-allowed[operation]:
         raise ValueError("unsupported invocation fields")
+    architecture_context = payload.get("architecture_context")
+    if architecture_context is not None:
+        from .architecture_context import validate
+        from ..workflow.access import CURRENT
+        validate(architecture_context, CURRENT.get())
     role = os.environ.get("COSTLENS_AGENT_ROLE", "combined")
     if role not in {"combined", "coordinator", *CONTRACTS}:
         raise ValueError("Invalid configured agent role")
@@ -153,6 +158,7 @@ def _invoke(payload: dict, *, tools=None, client=None):
                         "evidence_queries": [{"title": "Verified bill", "query": evidence_query}]}
             return investigate(conn, client, assigned, payload.get("previous"),
                              tool_backend=ScopedTools(tools, contract, assigned),history=history,notes=notes,
+                             architecture_context=architecture_context,
                              tool_specs=[{**spec, "strict": True} for spec in SPECS if spec["name"] in contract.tools],
                              max_seconds=max(0, deadline-time.monotonic()),
                              initial_tools=([{"type": "tool_use", "id": "required_evidence", "name": "list_opportunities", "input": {"account": ""}}]
@@ -202,7 +208,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(404, {"status": "not_found"})
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 65_536:
+            if not 0 < length <= 524_288:
                 raise ValueError("invalid request size")
             with remote_parent(self.headers.get("traceparent"), self.headers.get("X-Amzn-Bedrock-AgentCore-Runtime-Session-Id")):
                 self.send_json(200, invoke(json.loads(self.rfile.read(length))))

@@ -267,8 +267,11 @@ class Orchestrator:
             return {"kind": "memory", "worker": "memory", "message": message, "suggestions": [], "mode": model_mode(), "result": None,
                     "interpretation": {"status": "ok", "module": "memory", "understood": [], "assumptions": [], "query": None}}
         from .. import cloud_app
+        from .architecture_context import prepare as prepare_architecture
+        product_context = prepare_architecture(self.conn, question, past)
         if cloud_app.enabled():
-            return cloud_app.ask(self.conn,question,previous,user_id,conversation,past,on_event)
+            extra_context = {"architecture_context": product_context} if product_context is not None else {}
+            return cloud_app.ask(self.conn,question,previous,user_id,conversation,past,on_event,**extra_context)
         if budgets.is_budget_request(question):
             return self._ask_deterministic(question, previous)
         client = investigator.make_client()
@@ -280,7 +283,8 @@ class Orchestrator:
             return response
         notes = [m["text"] for m in session.list_memories(self.conn, user_id)]
         started = time.monotonic()
-        result = investigator.investigate(self.conn, client, question, previous, history=past, notes=notes, on_event=on_event)
+        result = investigator.investigate(self.conn, client, question, previous, history=past, notes=notes, on_event=on_event,
+                                         architecture_context=product_context)
         run_id = session.record_run(self.conn, user_id, conversation, investigator.model_name(client), question, result,
                                     int((time.monotonic() - started) * 1000))
         if result["status"] == "ok":

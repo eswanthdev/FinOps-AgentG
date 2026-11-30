@@ -46,11 +46,32 @@ def dispatch(conn, context, method, path, data=None, query=None):
     from . import stages
     stage = {"overview": "actions", "actions": "actions", "activity": "actions", "savings": "savings", "verify-savings": "savings",
              "resources": "resources", "policies": "governance", "violations": "governance", "exceptions": "governance", "evaluate": "governance",
-             "allocation": "economics", "allocation-rules": "economics", "metrics": "economics", "scenarios": "commitments", "native-commitments": "commitments",
-             "commitment-evidence": "commitments", "change-previews": "previews", "efficiency": "efficiency"}.get(name, "foundations")
+             "allocation": "economics", "allocation-rules": "economics", "metrics": "economics", "scenarios": "commitments", "native-commitments": "commitments", "commitment-reports": "commitments",
+             "commitment-evidence": "commitments", "change-previews": "previews", "efficiency": "efficiency", "triage": "triage", "architecture": "architecture", "context": "architecture"}.get(name, "foundations")
     if stage not in stages():
         raise PermissionError("This workflow stage has not been enabled for this installation.")
+    if name == "triage":
+        from . import triage
+        return triage.dispatch(conn, context, method, part[1:], data, query)
+    if name == "architecture":
+        from . import architecture
+        return architecture.dispatch(conn, context, method, part[1:], data)
+    if name == "context":
+        from . import context as product_context
+        return product_context.dispatch(conn, context, method, part[1:], data, query)
     if method == "GET":
+        if name == "optimization" and len(part) == 1:
+            from . import optimization as coverage
+            values = query.get("service", ["all"])
+            if len(values) != 1:
+                raise ValueError("Select one optimization service.")
+            if context.unrestricted:
+                optimization_report, governance_report = reports(conn)
+                resources.synchronize(conn, context, optimization_report, governance_report)
+            return coverage.report(conn, context, values[0])
+        if name == "commitment-reports" and len(part) == 1:
+            from .aws_commitments import reports as commitment_reports
+            return commitment_reports(context, query)
         if name == "jobs":
             context.require("admin")
             return {"records": [dict(row) for row in conn.execute("SELECT id,kind,status,attempts,available_at,lease_until,last_error,updated_at FROM wf_jobs ORDER BY updated_at DESC LIMIT 100")]}
@@ -82,6 +103,15 @@ def dispatch(conn, context, method, path, data=None, query=None):
             if len(part) == 2:
                 row = storage.get(conn, kinds[name], part[1])
                 context.check(row)
+                if name == "actions" and row.get("source") == "optimization":
+                    from . import optimization as coverage
+                    latest = coverage.resolve_finding(conn, context, row["source_id"])
+                    if latest is None:
+                        retained = storage.get(conn, "evidence", row["evidence_ref"])
+                        latest = dict(retained, blockers=["The source finding is no longer supported by the available evidence."],
+                                      evidence_version="unavailable")
+                    with transaction(conn):
+                        row = actions.refresh(conn, row, latest)
                 history = [dict(r) for r in conn.execute("SELECT version,actor,created_at FROM wf_revisions WHERE kind=? AND id=? ORDER BY version DESC",
                                                          (kinds[name], part[1]))]
                 if name == "resources":
@@ -91,7 +121,15 @@ def dispatch(conn, context, method, path, data=None, query=None):
                 if name == "actions" and row.get("evidence_ref"):
                     supporting = storage.get(conn, "evidence", row["evidence_ref"])
                     row = dict(row, supporting_evidence=supporting)
-                return {"record": row, "history": history}
+                result = {"record": row, "history": history}
+                if name == "actions":
+                    transitions = actions.TRANSITIONS[row["status"]]
+                    if context.role == "viewer":
+                        transitions = set()
+                    elif context.role == "operator":
+                        transitions = transitions - {"approved"}
+                    result["allowed_transitions"] = sorted(transitions)
+                return result
             return {"records": storage.objects(conn, kinds[name], context)}
         if name == "activity":
             return {"events": _activity(conn, context)}
@@ -139,12 +177,18 @@ def dispatch(conn, context, method, path, data=None, query=None):
     context.require("write")
     # Fetch external evidence before opening a SQLite write transaction.
     evidence = None
+    if name == "optimization" and part[1:] == ["refresh"]:
+        from . import optimization as coverage
+        evidence = coverage.prepare_refresh(context, data)
     if name == "actions" and len(part) == 1:
         source = data.get("source", "optimize")
         if source == "optimize":
             optimization = reports(conn)[0] if context.unrestricted else {"opportunities": [f for r in storage.objects(conn, "resource", context) for f in r.get("opportunities", [])]}
             evidence = next((f for f in optimization.get("opportunities", []) if f["id"] == data.get("finding_id")), None)
             evidence = evidence or storage.get(conn, "finding", data.get("finding_id", ""))
+        elif source == "optimization":
+            from . import optimization as coverage
+            evidence = coverage.resolve_finding(conn, context, data.get("finding_id", ""))
         elif source == "govern":
             violation = storage.get(conn, "violation", data.get("finding_id", ""))
             context.check(violation)
@@ -217,6 +261,8 @@ def dispatch(conn, context, method, path, data=None, query=None):
                 price_warnings = ["AWS pricing is unavailable ("+type(exc).__name__+"). Only existing dated quotes can be used."]
 
     def operation():
+        if name == "optimization" and part[1:] == ["refresh"]:
+            return coverage.save_refresh(conn, context, data, evidence)
         if name == "native-commitments":
             identity = storage.digest(arguments)[:32]
             old = storage.get(conn, "native_commitments", identity)
@@ -231,9 +277,26 @@ def dispatch(conn, context, method, path, data=None, query=None):
         if name == "actions":
             if len(part) == 1:
                 return actions.create(conn, context, evidence, data.get("source", "optimize"))
+            if part[1] != "bulk":
+                current = storage.get(conn, "action", part[1])
+                context.check(current, "write")
+                if current.get("source") == "optimization" and data.get("changes", {}).get("status") in ("approved", "implemented"):
+                    from . import optimization as coverage
+                    latest = coverage.resolve_finding(conn, context, current["source_id"])
+                    if latest is None or actions.evidence_hash(latest) != current["evidence_hash"] or latest.get("blockers"):
+                        raise ValueError("The source evidence changed or is unavailable. Reopen the action and review it again.")
             if part[1] == "bulk":
                 if not isinstance(data.get("items"), list) or not 1 <= len(data["items"]) <= 100:
                     raise ValueError("Select between 1 and 100 actions.")
+                if data.get("changes", {}).get("status") in ("approved", "implemented"):
+                    from . import optimization as coverage
+                    for item in data["items"]:
+                        current = storage.get(conn, "action", item["id"])
+                        context.check(current, "write")
+                        if current.get("source") == "optimization":
+                            latest = coverage.resolve_finding(conn, context, current["source_id"])
+                            if latest is None or actions.evidence_hash(latest) != current["evidence_hash"] or latest.get("blockers"):
+                                raise ValueError("The source evidence changed or is unavailable. Reopen the action and review it again.")
                 return {"records": [actions.update(conn, context, item["id"], item["version"], data["changes"]) for item in data["items"]]}
             return actions.update(conn, context, part[1], data.get("version"), data.get("changes", {}))
         if name == "policies":

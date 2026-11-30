@@ -44,6 +44,11 @@ def test_index_and_static(server):
     s, body, _ = call(server, "GET", "/")
     assert s == 200 and b"CostLens" in body
     assert call(server, "GET", "/static/app.js")[0] == 200
+    for asset, content_type in (("design.css", "text/css"), ("module-design.css", "text/css"), ("shell.js", "text/javascript")):
+        status, content, response = call(server, "GET", "/static/" + asset)
+        assert status == 200 and content
+        assert response.getheader("Content-Type").startswith(content_type)
+        assert "script-src 'self'" in response.getheader("Content-Security-Policy")
     assert call(server, "GET", "/static/../server.py")[0] == 404
 
 

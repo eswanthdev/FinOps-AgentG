@@ -361,9 +361,16 @@ def build_messages(ref: date, question: str, previous: dict | None, history: lis
 def investigate(conn, client: ModelClient, question: str, previous: dict | None = None, *, clock=time.monotonic,
                 history: list[dict] | None = None, notes: list[str] | None = None, on_event=None,
                 tool_backend=None, tool_specs=None, reference_date: date | None = None, system_prompt: str | None = None,
-                max_seconds: float = MAX_SECONDS, initial_tools: list[dict] | None = None) -> dict:
+                max_seconds: float = MAX_SECONDS, initial_tools: list[dict] | None = None,
+                architecture_context: dict | None = None) -> dict:
     """Run the tool loop. Returns status 'ok' with a checked answer, or 'failed' with a reason to show."""
     tools = tool_backend if tool_backend is not None else InvestigationTools(conn, {})
+    if architecture_context is not None:
+        from .architecture_context import BoundTools, SPEC, INSTRUCTION, initial_use, local_access
+        tools = BoundTools(tools, architecture_context, local_access())
+        tool_specs = [*(tool_specs if tool_specs is not None else TOOLS), SPEC]
+        initial_tools = [initial_use(), *(initial_tools or [])]
+        system_prompt = (system_prompt or SYSTEM_PROMPT) + INSTRUCTION
     audit = AuditLog(conn)
     messages = build_messages(reference_date or engine.reference_date(conn), question, previous, history, notes)
     evidence = Evidence()
@@ -394,6 +401,9 @@ def investigate(conn, client: ModelClient, question: str, previous: dict | None 
             return fail("The investigation reached its time or token limit.", "limit")
         emit("step", "Thinking…")
         try:
+            if architecture_context is not None and tools.fit_request(
+                    system_prompt or SYSTEM_PROMPT, messages, tool_specs, trace):
+                audit.record("architecture.context", {"status": "unavailable", "reason": "request_context_budget"})
             with span("model.invoke", attempt=turns+1) as active:
                 from ..workflow.operations import consume, record, BudgetExceeded
                 consume(model_calls=1)
@@ -475,11 +485,16 @@ def _run_tool(tools: InvestigationTools, audit: AuditLog, use: dict, count: int,
     meter(result)
     if scans:
         step["athena_queries"] = [{"query_execution_id": k, "bytes_scanned": v} for k,v in scans.items()][:100]
-    body = compact(result)
+    architecture = name == "product_architecture"
+    body = result if architecture else compact(result)
     text = json.dumps(body, sort_keys=True, default=str)
-    if len(text) > MAX_RESULT_CHARS:
+    if architecture and len(text.encode()) > 100_000:
+        text = json.dumps({"status": "unavailable", "reason": "Product architecture exceeds the bounded context limit.", "truncated": True})
+    elif not architecture and len(text) > MAX_RESULT_CHARS:
         text = text[:MAX_RESULT_CHARS] + " ...[cut: ask for less]"
-    evidence.add(text)  # only what the model really saw counts as evidence
+    if not architecture:
+        # Reviewed diagrams are not a source of financial amounts or percentages.
+        evidence.add(text)  # only what the model really saw counts as evidence
     if query:
         queries.append({"title": f"{name} {query.get('start')} to {query.get('end')}", "query": query})
     response = {"type": "tool_result", "tool_use_id": use.get("id"), "content": text}

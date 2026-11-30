@@ -8,6 +8,10 @@ stay read-only. Engineers apply resource changes and commitment purchases extern
 
 ## Implemented capabilities
 
+Local extension: [Quick triage and architecture context](TRIAGE_AND_ARCHITECTURE.md)
+adds scoped assessments, explicit investigation handoffs and versioned diagram
+references. These extensions have not yet been deployed to the pilot.
+
 | Stage | Application capability | Evidence boundary |
 | --- | --- | --- |
 | Foundations | Native source registrations, exact money, RI/SP amortization, CE reconciliation, durable refresh jobs, signed ALB identity, role/account/team checks and checked backups | Customer-native deliveries and Athena schemas still require validation |
@@ -39,7 +43,7 @@ tests alone do not establish deployment or customer validation.
 
 ## Verified pilot deployment — 17 November 2026
 
-The signed-in hosted application at `https://costlens.cloudaip.com/` uses the
+The signed-in application in the existing synthetic pilot uses the
 existing EC2 host and persistent database. The final application image is
 `sha256:1c6adef9996c962810f950fcd8adc29ee7de7c877a858e5ee7055c19cb4d760e`;
 the deployment starts this resolved local image ID. It is not an ECR publication.

@@ -115,7 +115,7 @@ def compile_policy(instruction):
     return result["policy"]
 
 
-def ask(conn,question,previous,user_id,conversation,past,on_event=None):
+def ask(conn,question,previous,user_id,conversation,past,on_event=None,*,architecture_context=None):
     from .agent import session
     if session.tokens_this_month(conn)>=session.monthly_token_cap():
         raise CloudUnavailable("The monthly model limit has been reached. No model request was made.")
@@ -124,7 +124,8 @@ def ask(conn,question,previous,user_id,conversation,past,on_event=None):
         on_event({"type":"step","text":"Investigating cloud evidence through AgentCore…"})
     started = time.monotonic()
     try:
-        response = Client().invoke("ask",question=question,previous=previous,history=past,notes=notes)
+        context_args = {"architecture_context": architecture_context} if architecture_context is not None else {}
+        response = Client().invoke("ask",question=question,previous=previous,history=past,notes=notes,**context_args)
     except CloudUnavailable:
         session.record_run(conn,user_id,conversation,"AgentCore scoped investigator",question,
             {"status":"failed", "usage_complete":False, "note":"Remote execution failed; usage could not be recovered."}, int((time.monotonic()-started)*1000))

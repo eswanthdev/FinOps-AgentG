@@ -6,6 +6,7 @@ from ..store import transaction, get_meta
 
 SERVICES = {"EbsVolume": "ebs", "Ec2Instance": "ec2", "RdsDbInstance": "rds", "S3Bucket": "s3",
             "AmazonEC2": "ec2", "AmazonRDS": "rds", "AmazonS3": "s3"}
+from ..optimization_catalog import service_key
 
 
 def identity(workspace, account, region, service, resource):
@@ -74,7 +75,7 @@ def synchronize(conn, context, optimization, governance):
     def add(fact):
         account = fact.get("account_id") or fact.get("account", "")
         resource = fact.get("resource_id", "")
-        service = SERVICES.get(fact.get("resource_type"), SERVICES.get(fact.get("service"), fact.get("service", "")))
+        service = service_key(fact.get("service", ""), fact.get("resource_type", ""), fact.get("resource_arn", ""))
         if not account or not resource or not context.permits(account, fact.get("team", "")):
             return None
         key = identity(context.workspace_id, account, fact.get("region", ""), service, resource)

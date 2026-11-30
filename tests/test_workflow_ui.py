@@ -51,3 +51,40 @@ def test_change_preview_rejects_unknown_prices_without_fabricating(page):
     assert "DO_NOT_RETAIN" not in page.locator("#workflowPage").inner_text()
     assert "No unique dated quote" in page.locator("#workflowPage").inner_text()
     assert not page.errors
+
+
+def test_commitments_show_aws_reports_with_selected_filters(page):
+    import json
+    from tests.test_ui import expect
+    requests = []
+    def aws_report(route):
+        from urllib.parse import parse_qs, urlparse
+        query = parse_qs(urlparse(route.request.url).query)
+        if not query:
+            body = dict(accounts=["123456789012"], regions=["eu-central-1"], payer=True,
+                        start="2026-10-01", through="2026-10-31",
+                        plan_types={"COMPUTE_SP": "Compute Savings Plans", "EC2_INSTANCE_SP": "EC2 Instance Savings Plans"},
+                        reservation_services={"Amazon Elastic Compute Cloud - Compute": "EC2"})
+        else:
+            requests.append(query)
+            body = dict(status="ok", account_id="123456789012", collected_at="2026-11-22T12:00:00Z",
+                        pages=[{"SavingsPlansPurchaseRecommendation": {
+                            "SavingsPlansPurchaseRecommendationDetails": [{
+                                "AccountId": "123456789012", "HourlyCommitmentToPurchase": "2.5",
+                                "CurrencyCode": "USD", "EstimatedMonthlySavingsAmount": "100",
+                                "EstimatedAverageUtilization": "98",
+                                "SavingsPlansDetails": {"Region": "eu-central-1", "InstanceFamily": "m7i"}
+                            }]}}])
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+    page.route("**/api/workflow/commitment-reports*", aws_report)
+    page.locator('[data-view="optimize"]').click()
+    page.get_by_role("button", name="Commitments", exact=True).click()
+    page.get_by_role("cell", name="m7i", exact=True).wait_for()
+    assert page.locator("#topbarTitle").inner_text() == "Commitment planning"
+    assert page.locator('[data-view="optimize"]').get_attribute("class").find("active") >= 0
+    page.get_by_label("Term", exact=True).select_option("THREE_YEARS")
+    page.get_by_role("button", name="Load from AWS", exact=True).click()
+    expect(page.locator("#workflowPage button:disabled")).to_have_count(0)
+    assert requests[-1]["term"] == ["THREE_YEARS"]
+    assert requests[-1]["scope"] == ["PAYER"]
+    assert not page.errors

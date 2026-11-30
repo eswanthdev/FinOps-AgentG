@@ -178,7 +178,9 @@
       finally { submit.disabled = false; }
     } }, el("label", {}, "Describe your guardrail", input),
       el("div", { class: "gov-editor-actions" }, el("span", { class: "muted", text: "Include the service, condition, and any exceptions." }), submit), feedback);
-    const editor = el("details", { class: "gov-editor card" }, el("summary", { text: "Create a guardrail" }), form);
+    const editor = el("details", { class: "gov-editor card" },
+      el("summary", {}, el("span", { text: "Create a guardrail" }),
+        el("span", { class: "module-summary-hint", text: "Write it in plain English" })), form);
     return { editor, list, input };
   }
 
@@ -232,12 +234,16 @@
             el("span", { class: "gov-resource-meta", text: r.account })),
           el("td", { "data-label": "Guardrail", text: r.rule }),
           el("td", { "data-label": "Result" }, pill(r.status === "Non-compliant" ? "gov_open" : r.status === "Unknown" ? "warning" : "on_track", r.status)),
-          el("td", { "data-label": "Evidence" }, el("details", {}, el("summary", { text: "View evidence" }), el("p", { text: r.evidence }))))))));
+          el("td", { "data-label": "Evidence" }, el("details", { class: "gov-evidence-toggle" }, el("summary", { text: "View evidence" }), el("p", { text: r.evidence }))))))));
     }
     draw();
     return el("div", { class: "card gov-results" },
-      el("div", { class: "gov-filterbar" }, el("label", {}, "Service", service), el("label", {}, "Result", status), search),
-      el("div", { class: "gov-results-count" }, count), results);
+      el("div", { class: "card-head gov-results-heading" },
+        el("div", {}, el("h3", { text: "Resource compliance" }),
+          el("p", { class: "muted", text: "Review the checks and evidence for each resource." })),
+        el("div", { class: "gov-results-count" }, count)),
+      el("div", { class: "gov-filterbar" }, el("label", {}, "Service", service), el("label", {}, "Result", status),
+        el("label", { class: "gov-search" }, "Search", search)), results);
   }
 
   async function render() {
@@ -267,18 +273,20 @@
       savedMetric.querySelector(".kpi-value").textContent = String(rules.length);
       selectTab("policies");
     });
-    const newRule = el("button", { class: "btn primary", text: "New guardrail", onclick: () => {
+    const newRule = el("button", { class: "btn primary", type: "button", text: "New guardrail", onclick: () => {
       authored.editor.open = true;
       authored.input.focus();
       authored.editor.scrollIntoView({ behavior: "smooth", block: "nearest" });
     } });
-    page.appendChild(el("div", { class: "gov-heading" },
-      el("div", { class: "page-head" }, el("h2", { text: "Govern" }),
-        el("p", { class: "muted", text: "Define guardrails and review resource compliance." })), newRule));
+    page.appendChild(el("div", { class: "gov-heading module-heading" },
+      el("div", { class: "page-head" }, el("p", { class: "module-eyebrow", text: "RESOURCE GOVERNANCE" }), el("h2", { text: "Govern" }),
+        el("p", { class: "muted", text: U().state.status?.workflow_enabled
+          ? "Review the published snapshot. Open Continuous policies for results evaluated against the latest recorded configuration."
+          : "Define guardrails and review resource compliance." })), newRule));
     const context = [s.synthetic_data ? "Synthetic data" : "", s.window ? "Billing window " + s.window.start + " – " + s.window.end : ""].filter(Boolean).join(" · ");
     page.appendChild(el("p", { class: "gov-context", text: context }));
-    page.appendChild(authored.editor);
     if (s.state !== "ok") {
+      page.appendChild(authored.editor);
       page.appendChild(el("p", { class: "gov-empty", text: s.reason }));
       page.appendChild(authored.list);
       return;
@@ -289,6 +297,7 @@
       U().kpi("Non-compliant resources", String(uniqueCount("Non-compliant")), "Built-in checks", "up"),
       U().kpi("Resources with unknown checks", String(uniqueCount("Unknown")), "Evidence needed"),
       savedMetric));
+    page.appendChild(authored.editor);
     const tabs = [["resources", "Resources"], ["policies", "Policies"],
       ["violations", "Violations (" + s.violations.length + ")"], ["guardrails", "Guardrail drafts (" + s.guardrails.length + ")"]];
     const nav = el("div", { class: "gov-tabs", role: "tablist", "aria-label": "Governance views" });

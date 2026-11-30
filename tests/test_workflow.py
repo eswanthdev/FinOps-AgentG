@@ -59,6 +59,16 @@ def test_approval_is_revoked_when_evidence_changes(fresh_conn):
     assert row["status"] == "in_review" and row["approval"] is None
 
 
+def test_plan_must_be_saved_before_it_can_be_approved(fresh_conn):
+    row = update(fresh_conn, create(fresh_conn), status="in_review")
+    with pytest.raises(ValueError, match="Save the revised plan"):
+        update(fresh_conn, row, plan="Revised migration plan", status="approved")
+    revised = update(fresh_conn, row, plan="Revised migration plan")
+    assert revised["status"] == "in_review" and revised["approval"] is None
+    approved = update(fresh_conn, revised, status="approved")
+    assert approved["approval"]["plan_hash"] == storage.digest(revised["plan"])
+
+
 def test_permission_cannot_be_upgraded_by_client_fields(fresh_conn):
     row = create(fresh_conn)
     viewer = AccessContext("bob", role="viewer", accounts=(ACCOUNT,), teams=("platform",))

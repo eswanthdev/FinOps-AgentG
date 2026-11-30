@@ -7,6 +7,10 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/static/styles.css">
 <link rel="stylesheet" href="/static/onboarding.css">
+<link rel="stylesheet" href="/static/triage.css">
+<link rel="stylesheet" href="/static/context.css">
+<link rel="stylesheet" href="/static/design.css">
+<link rel="stylesheet" href="/static/module-design.css">
 <script src="/static/charts.js" defer></script>
 <script src="/static/app.js" defer></script>
 <script src="/static/features.js" defer></script>
@@ -14,13 +18,18 @@
 <script src="/static/aws-budgets.js" defer></script>
 <script src="/static/budget-settings.js" defer></script>
 <script src="/static/optimize.js" defer></script>
+<script src="/static/optimization-coverage.js" defer></script>
 <script src="/static/govern.js" defer></script>
 <script src="/static/investigate.js" defer></script>
 <script src="/static/agent.js" defer></script>
 <script src="/static/workflow.js" defer></script>
+<script src="/static/triage.js" defer></script>
+<script src="/static/architecture.js" defer></script>
 <script src="/static/onboarding.js" defer></script>
+<script src="/static/shell.js" defer></script>
 </head>
 <body>
+<a class="skip-link" href="#mainContent">Skip to content</a>
 <div class="app" id="app">
   <aside class="sidebar" id="sidebar" aria-label="Navigation">
     <div class="brand">
@@ -41,6 +50,7 @@
       <button class="nav-item" data-view="anomalies" type="button"><span class="dot dot-live"></span>Anomalies<span class="count alert-count" id="anomalyCount"></span></button>
       <button class="nav-item" data-view="budgets" type="button"><span class="dot dot-live"></span>Budgets &amp; forecasting<span class="count" id="budgetCount"></span></button>
       <div class="nav-label">Workspace</div>
+      <button class="nav-item" id="architectureNav" type="button" hidden>Architecture</button>
       <button class="nav-item" data-view="conversations" type="button">Conversations</button>
       <button class="nav-item" data-view="reports" type="button">Reports</button>
       <button class="nav-item" data-view="memory" type="button">Memory</button>
@@ -59,12 +69,12 @@
   </aside>
   <div class="scrim" id="scrim" hidden></div>
 
-  <main class="main">
+  <main class="main" id="mainContent" tabindex="-1">
     <header class="topbar">
-      <button class="icon-btn menu-btn" id="menuBtn" type="button" aria-label="Open navigation">
+      <button class="icon-btn menu-btn" id="menuBtn" type="button" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false">
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h14M3 10h14M3 14h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
       </button>
-      <div class="topbar-title" id="topbarTitle">Visualize</div>
+      <div class="topbar-location"><span class="topbar-kicker">Workspace</span><span class="topbar-separator" aria-hidden="true">/</span><div class="topbar-title" id="topbarTitle">Visualize</div></div>
       <div class="topbar-right">
         <span class="mode-pill" id="modePill" tabindex="0">Deterministic mode</span>
         <span class="data-pill" id="dataPill" hidden>Synthetic data</span>
@@ -74,8 +84,10 @@
     <section class="view view-chat" id="view-chat">
       <div class="thread" id="thread" aria-live="polite">
         <div class="empty" id="emptyState">
-          <h1 class="greeting">Where is your AWS money going?</h1>
-          <p class="sub">Ask in plain English. Each answer opens as a dashboard you can adjust, with the evidence behind every number.</p>
+          <div class="hero-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21M7.5 12.5v-2M10.5 12.5V8M13.5 12.5v-3"/></svg></div>
+          <p class="hero-eyebrow">Your FinOps workspace</p>
+          <h1 class="greeting">Your cloud costs, in focus.</h1>
+          <p class="sub">Explore your spend, understand what changed and find your next opportunity. Ask in plain English, with evidence behind every number.</p>
           <div class="suggestions" id="starterSuggestions"></div>
         </div>
       </div>

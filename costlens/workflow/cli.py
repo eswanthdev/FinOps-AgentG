@@ -4,7 +4,7 @@ import os
 import time
 from pathlib import Path
 
-from . import api, storage, worker, savings, tools, governance, resources, normalization, collectors, reconciliation, onboarding
+from . import api, storage, worker, savings, tools, governance, resources, normalization, collectors, reconciliation, onboarding, discovery, stages
 from .access import AccessContext, CURRENT
 from ..ingest.native import SourceRegistration, RegisteredS3Source, ingest_registered
 from ..store import connect, transaction
@@ -87,6 +87,24 @@ def run(db, config_path, once=False):
         destination = Path(config["backup_directory"])/f"workflow-{payload['day']}.sqlite"
         if not destination.exists():
             storage.backup(conn, destination)
+    def discovery_job(payload):
+        if "architecture" not in stages():
+            return
+        if payload.get("workspace_id") != access.workspace_id:
+            raise PermissionError("Discovery job is outside this worker's workspace.")
+        # Discovery initializes its own SDK inside the recorded failure boundary.
+        discovery.run_scan(conn, payload)
+    def architecture_job(payload, kind):
+        if "architecture" not in stages():
+            return
+        if payload.get("workspace_id") != access.workspace_id:
+            raise PermissionError("Architecture job is outside this worker's workspace.")
+        if kind == "interpretation":
+            from .diagram_interpretation import run_job
+            run_job(conn, payload)
+        else:
+            from .product_memory import publish_job
+            publish_job(conn, payload)
     def evaluate(payload):
         api.synchronize(conn, access)
         from .. import cloud_app
@@ -104,6 +122,8 @@ def run(db, config_path, once=False):
             registrations = onboarding.merge_registrations(conn, static_registrations)
             registry = {r.id: r for r in registrations}
             onboarding.schedule_revalidation(conn)
+            if "architecture" in stages():
+                discovery.schedule(conn, workspace_id=access.workspace_id)
             worker.schedule(conn, registrations)
             from datetime import datetime, timezone
             now = datetime.now(timezone.utc)
@@ -115,6 +135,9 @@ def run(db, config_path, once=False):
             if config.get("backup_directory"):
                 worker.enqueue(conn, "backup", {"day": str(now.date())}, f"backup:{now.date()}")
             processed = worker.run_once(conn, {"source": source_job, "evaluate": evaluate, "collect": collect_job, "reconcile": reconcile_job, "backup": backup_job,
+                "account_discovery": discovery_job,
+                "diagram_interpretation": lambda payload: architecture_job(payload, "interpretation"),
+                "product_memory": lambda payload: architecture_job(payload, "memory"),
                 "onboarding": lambda payload: onboarding.validate_job(conn, payload, sdk(), static_registrations, config.get("publication"))})
             if once and not processed:
                 break

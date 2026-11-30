@@ -103,11 +103,12 @@
   }
 
   // ------------------------------------------------------------ views
-  function showView(v) {
+  function showView(v, {parent = v, title, awsBilling = false} = {}) {
     state.view = v;
     ["chat", "dashboards", "data", "optimize", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workflow"].forEach(x => { $("view-" + x).hidden = x !== v; });
-    document.querySelectorAll(".nav-item[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === v));
-    $("topbarTitle").textContent = { chat: "Visualize", dashboards: "Saved dashboards", data: "Data & coverage",
+    document.querySelectorAll(".nav-item[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === parent));
+    $("architectureNav").classList.toggle("active",parent==="architecture");
+    $("topbarTitle").textContent = title ?? { chat: "Visualize", dashboards: "Saved dashboards", data: "Data & coverage",
                                      conversations: "Conversations", reports: "Reports", memory: "Memory", runs: "Agent runs", actions:"Actions",workflow:"Workspace tools",
                                      optimize: "Optimize", govern: "Govern", anomalies: "Anomalies", budgets: "Budgets & forecasting" }[v];
     $("app").classList.remove("nav-open");
@@ -123,8 +124,9 @@
     if (v === "govern") window.CostLensGovern.render();
     if (v === "anomalies") window.CostLensFeatures.renderAnomalies();
     if (state.status?.backend === "cloud") {
-      $("dataPill").textContent = ["anomalies", "budgets"].includes(v) ? "AWS billing" : "Synthetic data";
-      $("dataPill").title = ["anomalies", "budgets"].includes(v) ? "Live AWS billing APIs" : "Synthetic S3 export data";
+      const liveBilling = awsBilling || ["anomalies", "budgets"].includes(v);
+      $("dataPill").textContent = liveBilling ? "AWS billing" : "Synthetic data";
+      $("dataPill").title = liveBilling ? "Live AWS billing APIs" : "Synthetic S3 export data";
     }
     if (v === "budgets") window.CostLensFeatures.renderBudgets();
     if (v === "chat") $("question").focus();
@@ -196,9 +198,10 @@
     scrollToBottom();
   }
 
-  async function ask(question) {
+  async function ask(question, options = {}) {
     question = (question || "").trim();
     if (!question) return;
+    if(options.fresh){state.previous=null;state.conversationId=null;}
     showView("chat");
     $("emptyState").hidden = true;
     const userMsg = h("div", { class: "msg msg-user" }, h("div", { class: "bubble", text: question }));
@@ -539,6 +542,7 @@
     page.textContent = "";
     await loadStatus();
     window.CostLensWorkflow.setup();
+    window.CostLensArchitecture.setup();
     renderStarters();
     const s = state.status;
     if (!s) { page.appendChild(h("div", { class: "notice error", text: "Could not load data status." })); return; }
@@ -588,6 +592,7 @@
     renderStarters();
     await loadStatus();
     window.CostLensWorkflow.setup();
+    window.CostLensArchitecture.setup();
     renderStarters();
     try { state.dims = await api("/api/dimensions"); } catch (e) { state.dims = null; }
     refreshPinCount();

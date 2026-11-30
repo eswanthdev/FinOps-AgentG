@@ -22,9 +22,16 @@ def configured(session=None):
                 role = configuration.get("roles", {}).get(account)
                 if not role or not re.fullmatch(r"arn:aws:iam::"+re.escape(account)+r":role/[A-Za-z0-9_+=,.@/-]+", role):
                     raise PermissionError("No read-only role is registered for this account.")
-                raw = session.client("sts").assume_role(RoleArn=role, RoleSessionName="CostLensReadOnly", DurationSeconds=900)["Credentials"]
+                assume = dict(RoleArn=role, RoleSessionName="CostLensReadOnly", DurationSeconds=900)
+                external_id = configuration.get("external_ids", {}).get(account)
+                if external_id is not None:
+                    if not isinstance(external_id, str) or not re.fullmatch(r"[A-Za-z0-9_+=,.@:/-]{2,1224}", external_id):
+                        raise ValueError("Invalid operator-configured ExternalId.")
+                    assume["ExternalId"] = external_id
+                raw = session.client("sts").assume_role(**assume)["Credentials"]
                 credentials = dict(aws_access_key_id=raw["AccessKeyId"], aws_secret_access_key=raw["SecretAccessKey"], aws_session_token=raw["SessionToken"])
-            clients[key] = session.client(service, region_name=region, config=Config(connect_timeout=4, read_timeout=20, retries={"max_attempts": 2}), **credentials)
+            endpoint_region = "us-east-1" if service in ("ce", "cost-optimization-hub") else region
+            clients[key] = session.client(service, region_name=endpoint_region, config=Config(connect_timeout=4, read_timeout=20, retries={"max_attempts": 2}), **credentials)
         return clients[key]
     return Collectors(factory, configuration["accounts"], configuration["regions"])
 
@@ -42,6 +49,10 @@ class Collectors:
     def configuration(self, service, account, region, resource):
         if not isinstance(resource, str) or not re.fullmatch(r"[A-Za-z0-9._:/-]{1,256}", resource):
             raise ValueError("Invalid resource identifier.")
+        if resource.startswith("arn:"):
+            parts = resource.split(":", 5)
+            if len(parts) != 6 or parts[4] not in ("", account) or parts[3] not in ("", region):
+                raise PermissionError("Resource ARN exceeds the requested account or region.")
         now = datetime.now(timezone.utc).isoformat()
         row = dict(account_id=account, region=region, resource_id=resource, service=service,
                    observed_at=now, source="AWS configuration API", facts={}, relationships=[], opportunities=[], team="")
@@ -87,11 +98,72 @@ class Collectors:
             item = items[0]
             facts.update(instance_class=item["DBInstanceClass"], state=item["DBInstanceStatus"], engine=item["Engine"],
                          multi_az=item["MultiAZ"], storage_type=item.get("StorageType"), allocated_storage_gib=item.get("AllocatedStorage"))
+            tags = {t["Key"]:t["Value"] for t in item.get("TagList", [])}
+            facts.update(tags=tags, environment=tags.get("environment", tags.get("Environment")))
+            row["team"] = tags.get("team", tags.get("user:team", ""))
             row["relationships"] = [dict(kind="subnet", resource_id=s["SubnetIdentifier"], observed_at=now) for s in item.get("DBSubnetGroup", {}).get("Subnets", [])]
         elif service == "s3":
             client = self.client("s3", account, region)
             result = client.get_bucket_location(Bucket=resource, ExpectedBucketOwner=account)
             facts.update(bucket_region=result.get("LocationConstraint") or "us-east-1")
+        elif service == "efs":
+            client = self.client("efs", account, region)
+            items = client.describe_file_systems(FileSystemId=resource).get("FileSystems", [])
+            if len(items) != 1:
+                raise ValueError("File system configuration was not returned.")
+            item = items[0]
+            policy = client.describe_lifecycle_configuration(FileSystemId=resource)
+            facts.update(throughput_mode=item.get("ThroughputMode"), performance_mode=item.get("PerformanceMode"),
+                         provisioned_throughput_mibps=item.get("ProvisionedThroughputInMibps"),
+                         lifecycle_policy_count=len(policy.get("LifecyclePolicies", [])),
+                         lifecycle_policies=policy.get("LifecyclePolicies", []))
+        elif service == "ecr":
+            client = self.client("ecr", account, region)
+            # A missing policy is a known configuration state; access denied is not.
+            from botocore.exceptions import ClientError
+            try:
+                client.get_lifecycle_policy(registryId=account, repositoryName=resource)
+                facts["lifecycle_policy_present"] = True
+            except ClientError as exc:
+                if exc.response["Error"]["Code"] != "LifecyclePolicyNotFoundException":
+                    raise
+                facts["lifecycle_policy_present"] = False
+        elif service == "lambda":
+            item = self.client("lambda", account, region).get_function_configuration(FunctionName=resource)
+            # Deliberately omit environment variables, code, role and connection details.
+            facts.update(memory_mb=item.get("MemorySize"), timeout_seconds=item.get("Timeout"),
+                         architectures=item.get("Architectures", []), ephemeral_storage_mb=item.get("EphemeralStorage", {}).get("Size"))
+        elif service == "dynamodb":
+            item = self.client("dynamodb", account, region).describe_table(TableName=resource).get("Table", {})
+            if not item:
+                raise ValueError("Table configuration was not returned.")
+            facts.update(capacity_mode=item.get("BillingModeSummary", {}).get("BillingMode", "PROVISIONED"),
+                         table_class=item.get("TableClassSummary", {}).get("TableClass", "STANDARD"),
+                         provisioned_read_units=item.get("ProvisionedThroughput", {}).get("ReadCapacityUnits"),
+                         provisioned_write_units=item.get("ProvisionedThroughput", {}).get("WriteCapacityUnits"),
+                         table_size_bytes=item.get("TableSizeBytes"))
+        elif service == "fsx":
+            items = self.client("fsx", account, region).describe_file_systems(FileSystemIds=[resource]).get("FileSystems", [])
+            if len(items) != 1:
+                raise ValueError("File system configuration was not returned.")
+            item = items[0]
+            facts.update(filesystem_type=item.get("FileSystemType"), storage_type=item.get("StorageType"),
+                         storage_capacity_gib=item.get("StorageCapacity"),
+                         throughput_capacity_mbps=item.get("WindowsConfiguration", {}).get("ThroughputCapacity"))
+        elif service == "cloudwatch":
+            client = self.client("logs", account, region)
+            result = client.describe_log_groups(logGroupNamePrefix=resource, limit=50)
+            items = [g for g in result.get("logGroups", []) if g["logGroupName"] == resource]
+            if len(items) != 1:
+                raise ValueError("An exact log group match was not returned in the bounded response.")
+            item = items[0]
+            facts.update(log_retention_days=item.get("retentionInDays", 0), log_class=item.get("logGroupClass", "STANDARD"))
+            policies = client.describe_account_policies(policyType="DATA_RETENTION_POLICY")
+            # Account-level retention overrides group settings. Until policy selection is
+            # resolved, withhold effective retention rather than flag an indefinite group.
+            facts["effective_retention_days"] = None
+            if not policies.get("accountPolicies") and not policies.get("nextToken"):
+                facts["effective_retention_days"] = facts["log_retention_days"]
         else:
             raise ValueError("Unsupported configuration service.")
         facts.update(account=account, region=region, resource_id=resource)

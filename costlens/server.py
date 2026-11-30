@@ -31,9 +31,10 @@ from .workflow import api as workflow_api, access as workflow_access, storage as
 
 WEB_DIR = Path(__file__).parent / "web"
 STATIC = {"app.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
+          "design.css": "text/css", "module-design.css": "text/css", "shell.js": "text/javascript",
           "optimize.js": "text/javascript", "govern.js": "text/javascript", "aws-anomalies.js": "text/javascript", "aws-budgets.js": "text/javascript", "budget-settings.js": "text/javascript",
           "investigate.js": "text/javascript", "agent.js": "text/javascript", "workflow.js": "text/javascript",
-          "onboarding.js": "text/javascript", "onboarding.css": "text/css"}
+          "onboarding.js": "text/javascript", "onboarding.css": "text/css", "optimization-coverage.js": "text/javascript", "triage.js": "text/javascript", "triage.css": "text/css", "architecture.js": "text/javascript", "context.css": "text/css"}
 MAX_BODY = 64 * 1024
 _HOST_RE = re.compile(r"^(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$")
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
@@ -59,9 +60,11 @@ def make_handler(db_path: str, source_label: str):
             log.info("%s %s", self.command, self.path.split("?")[0])
 
         # ---------------------------------------------------------- plumbing
-        def _headers(self, status: int, ctype: str, length: int | None, cache: bool = False):
+        def _headers(self, status: int, ctype: str, length: int | None, cache: bool = False, download: bool = False):
             self.send_response(status)
             self.send_header("Content-Type", ctype)
+            if download:
+                self.send_header("Content-Disposition", 'attachment; filename="architecture.pdf"')
             if length is not None:  # None streams until the connection closes
                 self.send_header("Content-Length", str(length))
             self.send_header("Content-Security-Policy", CSP)
@@ -93,6 +96,8 @@ def make_handler(db_path: str, source_label: str):
                     raise ApiError(403, "Cross-origin requests are not allowed.")
             length = int(self.headers.get("Content-Length") or 0)
             limit = 5 * 1024 * 1024 if urlparse(self.path).path in ("/api/workflow/change-previews", "/api/workflow/metrics") else MAX_BODY
+            if re.fullmatch(r"/api/workflow/architecture(?:/[a-f0-9]{32})?", urlparse(self.path).path):
+                limit = 7 * 1024 * 1024  # 5 MiB binary, base64 transport and bounded metadata
             if length < 0 or length > limit:
                 raise ApiError(413, "Request body too large.")
             raw = self.rfile.read(length) if length else b"{}"
@@ -163,6 +168,15 @@ def make_handler(db_path: str, source_label: str):
                 if path.startswith("/api/workflow/"):
                     if not workflow_enabled():
                         raise ApiError(404, "Workflow features are not enabled.")
+                    diagram = re.fullmatch(r"/api/workflow/architecture/([a-f0-9]{32})/file", path)
+                    if self.command == "GET" and diagram:
+                        if "architecture" not in workflow_stages():
+                            raise PermissionError("Architecture is not enabled for this installation.")
+                        from .workflow.architecture import file_content
+                        mime, body = file_content(conn, workflow_access.CURRENT.get(), diagram[1])
+                        self._headers(200, mime, len(body), download=mime == "application/pdf")
+                        self.wfile.write(body)
+                        return
                     result = workflow_api.dispatch(conn, workflow_access.CURRENT.get(), self.command, path,
                                                    self._body() if self.command == "POST" else None, parse_qs(urlparse(self.path).query))
                     return self._json(200, result)

@@ -1,0 +1,21 @@
+.triage-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:16px 0}
+.triage-section{padding:22px;margin:16px 0;min-width:0;overflow-wrap:anywhere}
+.triage-grid .triage-section{margin:0}
+.triage-section h2{font-size:16px;margin:0 0 14px}
+.triage-section p,.triage-section li{font-size:14px;line-height:1.6}
+.triage-section ul{padding-left:20px;margin:0}
+.triage-section li+li{margin-top:10px}
+.triage-banner{padding:20px;border-left:4px solid var(--accent,#176b63);border-radius:6px;background:var(--surface-2,#f1f5f7)}
+.triage-banner p{margin:8px 0 0;line-height:1.5}
+.triage-section .triage-amount{font-size:24px;font-weight:650;margin:4px 0}
+.triage-related{display:flex;justify-content:space-between;gap:16px;padding:12px 0;border-bottom:1px solid var(--line,#dce4ed)}
+.triage-related span{font-size:13px;color:var(--ink-3,#526477)}
+.triage-history{margin-top:24px;font-size:13px;overflow-wrap:anywhere}
+.triage-history summary{cursor:pointer;margin-bottom:12px}
+.wf-tabs{flex-wrap:wrap}
+.architecture-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.architecture-grid .triage-section{margin:0}
+.architecture-image{display:block;max-width:100%;max-height:70vh;object-fit:contain;margin:16px auto}
+.architecture-notes{white-space:pre-wrap}
+@media(max-width:650px){.architecture-grid{grid-template-columns:1fr}}
+@media(max-width:650px){.triage-grid{grid-template-columns:1fr}.triage-section{padding:16px}.triage-related{flex-direction:column;gap:8px}.triage-banner{padding:16px}}

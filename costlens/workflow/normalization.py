@@ -5,6 +5,7 @@ Source estimates stay unvalidated. Missing deliveries never retire prior finding
 import json
 from . import storage, resources, actions
 from ..money import parse_usd_to_nanos
+from ..optimization_catalog import service_key
 
 
 def normalize(raw, source):
@@ -17,12 +18,21 @@ def normalize(raw, source):
     resource = str(field("resource_id", "resourceId", default=parts[5] if len(parts) == 6 else ""))
     if len(parts) == 6 and parts[4] and parts[4] != account:
         raise ValueError("Recommendation ARN conflicts with its account.")
-    if "/" in resource:
+    if len(parts) == 6 and parts[2] == "ec2" and "/" in resource and resource.split("/", 1)[0] in ("instance", "volume", "snapshot", "natgateway", "elastic-ip"):
         resource = resource.split("/", 1)[1]
+    if len(parts) == 6:
+        prefix = {"ecr":"repository/", "lambda":"function:", "dynamodb":"table/",
+                  "elasticfilesystem":"file-system/", "fsx":"file-system/", "logs":"log-group:"}.get(parts[2])
+        if prefix and resource.startswith(prefix):
+            resource = resource[len(prefix):]
+            if parts[2] == "logs":
+                resource = resource.removesuffix(":*")
     if resource.startswith("db:"):
         resource = resource[3:]
     kind = str(field("current_resource_type", "currentResourceType", "resourceType"))
-    service = resources.SERVICES.get(kind, "ebs" if resource.startswith("vol-") else "ec2" if resource.startswith("i-") else "rds" if len(parts) == 6 and parts[2] == "rds" else "s3" if len(parts) == 6 and parts[2] == "s3" else "unknown")
+    service = service_key(str(field("service")), kind, arn)
+    if service == "other":
+        service = "ebs" if resource.startswith("vol-") else "ec2" if resource.startswith("i-") else "other"
     action = str(field("action_type", "actionType"))
     target = str(field("recommended_resource_summary", "recommendedResourceSummary", "recommendationOptions_1_instanceType"))
     if not action and field("finding") == "OVER_PROVISIONED" and target:

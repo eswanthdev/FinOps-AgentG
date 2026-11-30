@@ -28,6 +28,8 @@ CREATE TABLE IF NOT EXISTS wf_jobs(
  lease_token TEXT,last_error TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS wf_cache(
  cache_key TEXT PRIMARY KEY,payload TEXT NOT NULL,expires_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS wf_files(
+ sha256 TEXT PRIMARY KEY,mime TEXT NOT NULL,data BLOB NOT NULL,created_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS wf_objects_scope ON wf_objects(kind,account_id,team);
 CREATE INDEX IF NOT EXISTS wf_events_scope ON wf_events(account_id,team,id);
 """
@@ -48,6 +50,7 @@ def digest(value):
 def migrate(conn):
     conn.executescript(SCHEMA)
     conn.execute("INSERT OR IGNORE INTO wf_migrations VALUES (1,?)", (utc_now(),))
+    conn.execute("INSERT OR IGNORE INTO wf_migrations VALUES (2,?)", (utc_now(),))
 
 
 def get(conn, kind, identity):

@@ -75,6 +75,8 @@ def update(conn, context, identity, expected, changes):
     if "plan" in changes:
         if row["status"] in ("implemented", "measuring", "closed"):
             raise ValueError("Record a new action for a change to an implemented plan.")
+        if changes.get("status") == "approved":
+            raise ValueError("Save the revised plan and review it before approving.")
         row["plan"] = text(changes["plan"], 10000)
         row["approval"] = None
         row["status"] = "in_review"

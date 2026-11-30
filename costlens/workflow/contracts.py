@@ -98,3 +98,73 @@ class CommitmentScenario(ScopedRecord):
 
 class PlanReview(ScopedRecord):
     result: dict  # Sanitized allowlist only; raw Terraform plans are never persisted.
+
+
+class CompanyContext(TypedDict):
+    id: str
+    version: int
+    workspace_id: str
+    name: str
+    description: str
+    business_priorities: str
+    compliance_requirements: str
+    evidence_type: Literal["documented"]
+
+
+class ProductContext(ScopedRecord):
+    workspace_id: str
+    account_ids: list[str]
+    name: str
+    description: str
+    owner: str
+    environment: str
+    business_metric: str
+    availability_target: str
+    performance_requirements: str
+    recovery_requirements: str
+    maintenance_window: str
+    repository_url: str
+    iac_path: str
+    notes: str
+    archived: bool
+    evidence_type: Literal["documented"]
+
+
+class DiscoveryAccount(TypedDict):
+    """Public registration; external IDs and session credentials are excluded."""
+    id: str
+    version: int
+    account_id: str
+    name: str
+    regions: list[str]
+    collectors: list[str]
+    enabled: bool
+    interval_hours: int
+    external_id_configured: bool
+    role_arn: NotRequired[str]  # Administrators only.
+
+
+class DiscoveredResource(TypedDict):
+    id: str
+    resource_id: str
+    account_id: str  # Authorized observation account; may differ from owner.
+    region: str
+    service: str
+    resource_type: str
+    facts: dict
+    tags: dict[str, str]
+    observed_at: str
+    provenance: dict
+    observation_status: Literal["observed"]
+
+
+class DiscoveryCoverage(TypedDict):
+    account_id: str
+    region: str
+    collector: str
+    status: str
+    reason: str
+    generation_id: str | None
+    last_attempt_at: str | None
+    last_success_at: str | None
+    retained_previous: bool

@@ -125,6 +125,12 @@ def publish(conn, context, s3, uri, owner):
         raise ValueError("Register an application-owned S3 JSON destination.")
     records = {kind: [{k: v for k, v in r.items() if k not in ("comments", "approval", "created_by", "source_evidence")}
                       for r in storage.objects(conn, kind, context)] for kind in set(KINDS.values()) | {"delivery"}}
+    from .optimization import report as optimization_report
+    coverage = optimization_report(conn, context)
+    findings = {r["id"]: r for r in records.get("finding", [])}
+    for row in coverage["findings"] + coverage["provider_findings"]:
+        findings[row["id"]] = row
+    records["finding"] = list(findings.values())
     snapshot = dict(workspace_id=context.workspace_id, records=records, generation=storage.digest(records), published_at=utc_now())
     body = storage.encode(snapshot).encode()
     if len(body)>4_000_000:

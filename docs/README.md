@@ -1,5 +1,7 @@
 # Documentation index
 
+New Optimize service coverage: [reviewed checks, AWS sources and implementation limits](OPTIMIZATION_COVERAGE.md).
+
 Current workflow release: 17 November 2026. Start with the
 [FinOps workflow runbook](FINOPS_WORKFLOW.md) for current capabilities, authorization,
 source/worker configuration, validation boundaries and rollback. The earlier guides
@@ -8,7 +10,7 @@ statements that workflow, native adapters or scoped authorization are unimplemen
 
 ## What is running
 
-The hosted app at https://costlens.cloudaip.com uses AgentCore chat, authenticated MCP and scoped Athena queries
+The existing synthetic hosted installation uses AgentCore chat, authenticated MCP and scoped Athena queries
 over synthetic Parquet in S3. Five export buckets hold CUR, COH, Compute Optimizer, Trusted Advisor and Savings Plans.
 Storage uses a labelled synthetic MCP fixture, not an export bucket. No real customer billing is connected.
 
@@ -58,6 +60,26 @@ For an updated Optimize snapshot, fetch registered sources into a new local fold
 `deploy_scoped_pilot.py --code-only --data-root <that-folder>` after validation and AWS authorization.
 UI changes need a new immutable image tag and the reversible release script described in the cloud UI guide.
 
+## Quick triage and architecture library — local implementation
+
+[UI design refresh](UI_DESIGN.md) records the shared visual system, responsive
+layouts, keyboard navigation and local browser verification across the application.
+This refresh has not yet been released to the hosted pilot.
+
+[Company and product context](COMPANY_PRODUCT_CONTEXT.md) extends this library with
+versioned product requirements, linked diagrams and read-only account discovery.
+See its setup and validation boundaries before enabling live collectors.
+
+[Reviewed diagram interpretation and AgentCore Memory](DIAGRAM_MEMORY.md) adds
+optional background interpretation, an editable review step, isolated product
+memory and current-context handoffs to agents. It is locally implemented; live
+Bedrock/AgentCore configuration and hosted verification remain pending.
+
+[Quick triage and architecture context](TRIAGE_AND_ARCHITECTURE.md) adds saved
+assessments before deeper investigations and a scoped library for product, shared
+network and multi-account diagrams. These additions are locally implemented and
+tested; they are not included in the previously verified pilot deployment below.
+
 ## Verification ledger and remaining work
 
 The cloud app baseline passed 547 non-browser tests and three browser flows. The Optimize restoration passed
@@ -73,5 +95,8 @@ that cannot enforce team scope fail closed. High availability is outside the sin
 Source buckets in production will be supplied by the customer with read-only access and a scoped Athena workgroup;
 derived state and query-result destinations require explicit configuration.
 
-The new code and documentation are currently in the local checkout on `feature/investigator-agent` and deployed
-to the synthetic test environment. They have not been committed or pushed to GitHub in this chat.
+The recorded pilot release above is deployed to the synthetic test environment.
+Later additions for company/product context, account discovery, diagram interpretation
+and product memory remain local-only on `feature/investigator-agent` until separately
+released. This checkout contains uncommitted work; these latest additions have not
+been pushed to GitHub or verified in the hosted app.
