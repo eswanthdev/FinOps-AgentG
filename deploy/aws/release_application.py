@@ -92,6 +92,24 @@ def container_spec(original, image):
     return config
 
 
+def equivalent_container_configuration(before, after, image):
+    """Allow only Docker's observed null-to-false OOM-killer default.
+
+    Docker enables the OOM killer by default. The existing pilot's inspect
+    response uses null; creating its identical HostConfig reports false. True
+    remains materially different. Do not normalize environment, labels, resource
+    limits or any other settings merely to pass a release check.
+    """
+    expected, actual = container_spec(before, image), container_spec(after, image)
+    for spec in (expected, actual):
+        value = spec["HostConfig"].get("OomKillDisable")
+        if value is None:
+            spec["HostConfig"]["OomKillDisable"] = False
+        elif type(value) is not bool:
+            return False
+    return expected == actual
+
+
 # Executed on the existing Linux host only. Container secrets stay in private
 # local files/memory; no inspect/env/provider-error body is printed into SSM logs.
 HOST_DRIVER = r'''
@@ -275,7 +293,7 @@ def main():
         for name, spec in zip(candidate_names, specs):
             candidates.append(docker('POST', '/containers/create?name='+quote(name, safe=''), spec)['Id'])
         for before, identity in zip(originals, candidates):
-            if container_spec(info(identity), image) != container_spec(before, image):
+            if not equivalent_container_configuration(before, info(identity), image):
                 raise RuntimeError('Docker changed the candidate configuration; originals remain available')
         for original in reversed(originals):
             control('stop', original['Id'], '?t=30')
@@ -298,7 +316,7 @@ def main():
                 raise RuntimeError('The persistent worker did not remain running')
         for before, identity in zip(originals, candidates):
             after = info(identity)
-            if container_spec(after, image) != container_spec(before, image):
+            if not equivalent_container_configuration(before, after, image):
                 raise RuntimeError('Container configuration changed unexpectedly')
         private_json(finished, {'release': SETTINGS['release'], 'image_id': image,
             'rollback_names': rollback_names, 'database_backup': str(backup),
@@ -342,7 +360,8 @@ except BaseException as error:
 def host_program(state, stage):
     settings = {k: state[k] for k in ("release", "directory", "assets")}
     settings["stage"] = stage
-    source = "import re\nSETTINGS = "+repr(settings)+"\n"+inspect.getsource(container_spec)+"\n"+HOST_DRIVER
+    source = ("import re\nSETTINGS = "+repr(settings)+"\n"+inspect.getsource(container_spec)+"\n"
+              +inspect.getsource(equivalent_container_configuration)+"\n"+HOST_DRIVER)
     if len(source.encode()) > 24_000:
         raise ValueError("Release verification script exceeds its bounded SSM payload.")
     return "set -euo pipefail\nexec 9>/var/lock/costlens-application-release.lock\nflock -n 9\npython3 - <<'COSTLENS_RELEASE'\n"+source+"\nCOSTLENS_RELEASE\n"

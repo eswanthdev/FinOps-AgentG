@@ -83,6 +83,22 @@ def test_container_configuration_is_preserved_without_mutating_original():
     assert "COSTLENS_PRODUCT_MEMORY_ENABLED=true" not in spec["Env"]
 
 
+def test_only_observed_null_false_oom_default_is_equivalent():
+    before = container()
+    before["HostConfig"]["OomKillDisable"] = None
+    after = copy.deepcopy(before)
+    after["HostConfig"]["OomKillDisable"] = False
+    assert release.equivalent_container_configuration(before, after, NEW_IMAGE)
+    assert before["HostConfig"]["OomKillDisable"] is None  # Comparison never changes create settings.
+    after["HostConfig"]["OomKillDisable"] = True
+    assert not release.equivalent_container_configuration(before, after, NEW_IMAGE)
+    after["HostConfig"]["OomKillDisable"] = 0
+    assert not release.equivalent_container_configuration(before, after, NEW_IMAGE)
+    after["HostConfig"]["OomKillDisable"] = False
+    after["Config"]["Env"].append("CHANGED_SETTING=true")
+    assert not release.equivalent_container_configuration(before, after, NEW_IMAGE)
+
+
 @pytest.mark.parametrize("change", [lambda c: c["HostConfig"].update(AutoRemove=True),
     lambda c: c["HostConfig"].update(NetworkMode="host"), lambda c: c["Mounts"].clear(),
     lambda c: c["HostConfig"].update(VolumesFrom=["another-container"])])
@@ -162,7 +178,8 @@ def test_failed_or_unbuilt_stage_cannot_silently_redeploy(tmp_path, monkeypatch)
 
 def host_fixture(tmp_path, monkeypatch, failure=False, missing_auth=False):
     # Load definitions only. No Docker, network, subprocess or AWS call is made.
-    namespace = {"container_spec": release.container_spec}
+    namespace = {"container_spec": release.container_spec,
+                 "equivalent_container_configuration": release.equivalent_container_configuration}
     exec(release.HOST_DRIVER.rsplit("\ntry:\n    main()", 1)[0], namespace)
     directory = tmp_path/"release"
     directory.mkdir()
@@ -172,6 +189,8 @@ def host_fixture(tmp_path, monkeypatch, failure=False, missing_auth=False):
     namespace["Path"] = lambda value: worker_path if str(value) == "/data/workflow-config.json" else Path(value)
     namespace["SETTINGS"] = {"stage": "deploy", "directory": str(directory), "release": "test-release", "assets": {}}
     original_app, original_worker = container(), container("b"*64, "costlens-workflow-worker")
+    original_app["HostConfig"]["OomKillDisable"] = None
+    original_worker["HostConfig"]["OomKillDisable"] = None
     original_worker["Config"]["Cmd"] = ["-m", "costlens", "workflow-worker", "--config", "/data/workflow-config.json"]
     if missing_auth:
         original_app["Config"]["Env"] = [v for v in original_app["Config"]["Env"] if not v.startswith("COSTLENS_OIDC_CLIENT=")]
@@ -190,6 +209,7 @@ def host_fixture(tmp_path, monkeypatch, failure=False, missing_auth=False):
         row = container(identity, parse_qs(urlsplit(path).query)["name"][0])
         row.update(Config={k: copy.deepcopy(v) for k, v in body.items() if k != "HostConfig"},
                    HostConfig=copy.deepcopy(body["HostConfig"]), Image=NEW_IMAGE)
+        row["HostConfig"]["OomKillDisable"] = False  # Actual Docker API normalization observed in the pilot.
         row["State"]["Running"] = False
         registry[identity] = row
         return {"Id": identity}
