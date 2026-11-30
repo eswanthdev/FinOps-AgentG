@@ -1,7 +1,9 @@
 # Reviewed architecture context and AgentCore Memory
 
-This feature is implemented locally. The local tests use fake Bedrock and AgentCore
-clients; they do not demonstrate a live AWS deployment. Enable the optional services
+The application code and UI were deployed to the synthetic pilot on 30 November
+2026. Automatic interpretation and remote product memory remain disabled. The local
+tests use fake Bedrock and AgentCore clients and do not demonstrate live interpretation
+or remote product-memory retrieval. Enable the optional services
 only after choosing approved existing model and memory resources and granting their
 application roles the scoped permissions below. This code creates no AWS resources.
 

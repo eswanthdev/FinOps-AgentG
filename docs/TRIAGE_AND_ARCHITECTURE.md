@@ -4,8 +4,9 @@ The [company/product context stage](COMPANY_PRODUCT_CONTEXT.md) extends the libr
 below with product-linked diagrams, requirements and a separate read-only AWS
 discovery view. The earlier image-upload behavior and authorization remain in place.
 
-Implemented in the local `feature/investigator-agent` checkout. This document does
-not claim deployment, customer-data validation or live Bedrock verification.
+Deployed to the existing synthetic pilot from `feature/investigator-agent` on
+30 November 2026. Customer-data validation and live diagram interpretation remain
+pending. See the [UI release record](UI_DESIGN.md) for release evidence.
 
 ## Quick triage
 

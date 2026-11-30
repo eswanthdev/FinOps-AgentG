@@ -1,9 +1,10 @@
 # Company context, product architecture and account discovery
 
 This first stage extends the existing Architecture library on
-`feature/investigator-agent`. It is a local implementation, not a claim of AWS
-deployment or customer-account verification. No IAM roles or telemetry are created
-by registering an account.
+`feature/investigator-agent`. Its application code was deployed to the existing
+synthetic pilot on 30 November 2026; customer-account discovery remains unverified.
+No IAM roles or telemetry are created by registering an account. See the
+[UI release record](UI_DESIGN.md) for the deployed revision and verification.
 
 ## Using the application
 

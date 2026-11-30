@@ -8,9 +8,11 @@ stay read-only. Engineers apply resource changes and commitment purchases extern
 
 ## Implemented capabilities
 
-Local extension: [Quick triage and architecture context](TRIAGE_AND_ARCHITECTURE.md)
+Released extension: [Quick triage and architecture context](TRIAGE_AND_ARCHITECTURE.md)
 adds scoped assessments, explicit investigation handoffs and versioned diagram
-references. These extensions have not yet been deployed to the pilot.
+references. These extensions and the [UI refresh](UI_DESIGN.md) were deployed to
+the existing synthetic pilot on 30 November 2026. Customer-source validation and
+activation of optional diagram interpretation/product memory remain pending.
 
 | Stage | Application capability | Evidence boundary |
 | --- | --- | --- |

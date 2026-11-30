@@ -2,7 +2,8 @@
 
 New Optimize service coverage: [reviewed checks, AWS sources and implementation limits](OPTIMIZATION_COVERAGE.md).
 
-Current workflow release: 17 November 2026. Start with the
+Current application release: 30 November 2026; see the [UI release record](UI_DESIGN.md).
+The workflow foundation was released on 17 November 2026. Start with the
 [FinOps workflow runbook](FINOPS_WORKFLOW.md) for current capabilities, authorization,
 source/worker configuration, validation boundaries and rollback. The earlier guides
 below retain historical details; the workflow runbook supersedes their older
@@ -60,11 +61,11 @@ For an updated Optimize snapshot, fetch registered sources into a new local fold
 `deploy_scoped_pilot.py --code-only --data-root <that-folder>` after validation and AWS authorization.
 UI changes need a new immutable image tag and the reversible release script described in the cloud UI guide.
 
-## Quick triage and architecture library — local implementation
+## Quick triage and architecture library — 30 November 2026 release
 
 [UI design refresh](UI_DESIGN.md) records the shared visual system, responsive
 layouts, keyboard navigation and local browser verification across the application.
-This refresh has not yet been released to the hosted pilot.
+This refresh is deployed to the existing synthetic pilot.
 
 [Company and product context](COMPANY_PRODUCT_CONTEXT.md) extends this library with
 versioned product requirements, linked diagrams and read-only account discovery.
@@ -72,13 +73,14 @@ See its setup and validation boundaries before enabling live collectors.
 
 [Reviewed diagram interpretation and AgentCore Memory](DIAGRAM_MEMORY.md) adds
 optional background interpretation, an editable review step, isolated product
-memory and current-context handoffs to agents. It is locally implemented; live
-Bedrock/AgentCore configuration and hosted verification remain pending.
+memory and current-context handoffs to agents. Its code is deployed; automatic
+interpretation and remote product memory remain disabled pending live configuration
+and validation.
 
 [Quick triage and architecture context](TRIAGE_AND_ARCHITECTURE.md) adds saved
 assessments before deeper investigations and a scoped library for product, shared
-network and multi-account diagrams. These additions are locally implemented and
-tested; they are not included in the previously verified pilot deployment below.
+network and multi-account diagrams. These additions are included in the 30 November
+application release; the older ledger below describes the previous pilot baseline.
 
 ## Verification ledger and remaining work
 
@@ -95,8 +97,8 @@ that cannot enforce team scope fail closed. High availability is outside the sin
 Source buckets in production will be supplied by the customer with read-only access and a scoped Athena workgroup;
 derived state and query-result destinations require explicit configuration.
 
-The recorded pilot release above is deployed to the synthetic test environment.
-Later additions for company/product context, account discovery, diagram interpretation
-and product memory remain local-only on `feature/investigator-agent` until separately
-released. This checkout contains uncommitted work; these latest additions have not
-been pushed to GitHub or verified in the hosted app.
+The UI refresh, triage, company/product context and supporting architecture code
+are pushed to `feature/investigator-agent` and deployed to the synthetic pilot.
+Customer discovery, live automatic diagram interpretation and remote product-memory
+validation remain pending. Separate customer deployment scaffolding is still local
+work and is not part of this application release.
