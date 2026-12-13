@@ -1,0 +1,86 @@
+{
+ "profile": "<aws-cli-profile>",
+ "region": "eu-central-1",
+ "account_id": "<data-lake-account-id>",
+ "workspace_id": "finops",
+ "database": "finops_lake",
+ "workgroup": "costlens",
+ "rules_table": "costlens-optimization-rules",
+ "results_uri": "s3://<athena-results-bucket>/costlens/",
+ "cur_table": "<cur-database>.<cur-table>",
+ "sources": {
+  "cost_optimization_hub": "s3://<coh-bucket>/coh/Costoptimizationrecommendations/data/",
+  "storage_lens": "s3://<storage-lens-bucket>/StorageLens/<org-or-account>/<config-id>/V_1/reports/",
+  "compute_optimizer": "s3://<compute-optimizer-bucket>/"
+ },
+ "compute_optimizer_types": [
+  "ec2",
+  "ebs",
+  "rds",
+  "lambda",
+  "ecs",
+  "idle",
+  "autoscaling",
+  "license"
+ ],
+ "tag_keys": [],
+ "max_scan_bytes": 5368709120,
+ "timeout_seconds": 120,
+ "governance": {
+  "budget_coverage": false,
+  "organization": false,
+  "policies": [
+   {
+    "id": "tag-team",
+    "name": "Required tag: team",
+    "kind": "required_tag",
+    "params": {
+     "key": "user:team"
+    }
+   },
+   {
+    "id": "allowed-regions",
+    "name": "Allowed regions",
+    "kind": "allowed_regions",
+    "params": {
+     "regions": [
+      "eu-central-1"
+     ]
+    }
+   }
+  ]
+ },
+ "pricing": {
+  "models": {
+   "eu.anthropic.claude-haiku-4-5-20251001-v1:0": {
+    "label": "Haiku 4.5 (EU)",
+    "input": 1.1,
+    "output": 5.5,
+    "cache_read": 0.11,
+    "cache_write": 1.375
+   },
+   "eu.anthropic.claude-sonnet-4-6": {
+    "label": "Sonnet 4.6 (EU)",
+    "input": 3.3,
+    "output": 16.5,
+    "cache_read": 0.33,
+    "cache_write": 4.125
+   },
+   "eu.anthropic.claude-opus-5-5": {
+    "label": "Opus 5.5 (EU)",
+    "input": 4.4,
+    "output": 22.0,
+    "cache_read": 0.22,
+    "cache_write": 5.5
+   }
+  },
+  "default_model": "eu.anthropic.claude-opus-5-5",
+  "athena_per_tb": 5.0
+ },
+ "model_tiers": {
+  "summary": "eu.anthropic.claude-haiku-4-5-20251001-v1:0",
+  "variance": "eu.anthropic.claude-sonnet-4-6",
+  "investigation": "eu.anthropic.claude-opus-5-5"
+ },
+ "model": "eu.anthropic.claude-opus-5-5"
+}

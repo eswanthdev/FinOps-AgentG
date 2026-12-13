@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from . import storage, actions
 from ..agent.authored_rules import _facts
-from ..store import transaction, get_meta
+from ..store import transaction
 
 SERVICES = {"EbsVolume": "ebs", "Ec2Instance": "ec2", "RdsDbInstance": "rds", "S3Bucket": "s3",
             "AmazonEC2": "ec2", "AmazonRDS": "rds", "AmazonS3": "s3"}
@@ -26,8 +26,6 @@ def missing_reason(row, fields=(), now=None):
     sources = {row.get("fact_sources", {}).get(f, row.get("source")) for f in fields} or {row.get("source")}
     if any(row.get("source_health", {}).get(s) is False for s in sources):
         return "The latest source refresh failed or was incomplete; retained evidence cannot establish current compliance."
-    if row.get("synthetic"):
-        return None  # Synthetic demonstrations retain their explicitly displayed observation date.
     stamps = row.get("fact_observed_at", {})
     observations = [instant(stamps.get(f, row.get("observed_at"))) for f in fields] or [instant(row.get("observed_at"))]
     if any(t is None for t in observations):
@@ -55,7 +53,7 @@ def merge(old, incoming):
     payload = {**old, **incoming}
     old_time, new_time = instant(old.get("observed_at")), instant(incoming.get("observed_at"))
     if old_time and (not new_time or old_time > new_time):
-        for key in ("observed_at", "source", "relationships", "team", "synthetic"):
+        for key in ("observed_at", "source", "relationships", "team"):
             if key in old:
                 payload[key] = old[key]
     facts, stamps, sources = dict(old.get("facts", {})), dict(old.get("fact_observed_at", {})), dict(old.get("fact_sources", {}))
@@ -69,8 +67,7 @@ def merge(old, incoming):
 
 def synchronize(conn, context, optimization, governance):
     rows = {}
-    synthetic = bool(optimization.get("synthetic_data")) or get_meta(conn, "data_mode") == "synthetic"
-    as_of = governance.get("source_snapshot_as_of") or optimization.get("source_snapshot_as_of") or (optimization.get("reference_date") if synthetic else None)
+    as_of = governance.get("source_snapshot_as_of") or optimization.get("source_snapshot_as_of")
     def add(fact):
         account = fact.get("account_id") or fact.get("account", "")
         resource = fact.get("resource_id", "")
@@ -80,7 +77,7 @@ def synchronize(conn, context, optimization, governance):
         key = identity(context.workspace_id, account, fact.get("region", ""), service, resource)
         row = rows.setdefault(key, dict(account_id=account, resource_id=resource, service=service,
                    region=fact.get("region", ""), team=fact.get("team", ""), facts={}, opportunities=[],
-                   relationships=[], source="published-evidence", observed_at=as_of, synthetic=synthetic))
+                   relationships=[], source="published-evidence", observed_at=as_of))
         return row
     for finding in optimization.get("opportunities", []):
         row = add(finding)

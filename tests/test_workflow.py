@@ -235,15 +235,38 @@ def test_worker_initializes_tracing_before_scheduled_calls(monkeypatch, tmp_path
 def test_efficiency_counts_tools_not_handoffs_and_deduplicates_scans(fresh_conn):
     from costlens.agent import session
     scan = {"query_execution_id": "query-1", "bytes_scanned": 12000}
-    session.record_run(fresh_conn, "alice", None, "test-model", "Synthetic check", {
+    session.record_run(fresh_conn, "alice", None, "test-model", "Evidence check", {
         "status": "ok", "trace": [{"event": "handoff"}, {"tool": "query_costs", "athena_queries": [scan]},
                                   {"tool": "data_coverage", "athena_queries": [scan]}]}, 10)
-    session.record_run(fresh_conn, "alice", None, "test-model", "Failed synthetic check", {
+    session.record_run(fresh_conn, "alice", None, "test-model", "Failed source check", {
         "status": "failed", "usage_complete": False}, 20)
     report = operations.efficiency(fresh_conn, ADMIN)
     assert report["tool_calls"] == 2 and report["known_athena_bytes_scanned"] == 12000
     assert report["runs_with_incomplete_usage"] == 1 and report["estimated_model_usd"] is None
     assert session.runs_summary(fresh_conn)["runs"][1]["tools"] == ["query_costs", "data_coverage"]
+
+
+def test_run_cost_estimate_uses_configured_prices(fresh_conn, monkeypatch):
+    from costlens.agent import session
+    monkeypatch.delenv("COSTLENS_MODEL_PRICE", raising=False)
+    assert session.estimate(1000, 1000, []) is None
+    assert "no model price is configured" in session.runs_summary(fresh_conn)["cost_note"]
+    monkeypatch.setenv("COSTLENS_MODEL_PRICE", "4.40,22")
+    monkeypatch.setenv("COSTLENS_ATHENA_PRICE_PER_TB", "5")
+    trace = [{"event": "handoff", "agent": "visualize"},
+             {"tool": "query_costs", "athena_queries": [{"query_execution_id": "q1", "bytes_scanned": 1000}]},
+             {"tool": "data_coverage", "athena_queries": [{"query_execution_id": "q1", "bytes_scanned": 1000},
+                                                          {"query_execution_id": "q2", "bytes_scanned": 1024**4}]}]
+    cost = session.estimate(1_000_000, 100_000, trace)
+    assert cost["model_usd"] == 6.6 and cost["athena_queries"] == 2  # q1 counted once
+    assert cost["athena_usd"] == round((session.ATHENA_MIN_BYTES + 1024**4) / 1024**4 * 5, 5)
+    session.record_run(fresh_conn, "alice", None, "m", "q", {"status": "ok", "input_tokens": 1_000_000,
+                                                             "output_tokens": 100_000, "trace": trace}, 10)
+    summary = session.runs_summary(fresh_conn)
+    assert summary["runs"][0]["cost"]["total_usd"] == cost["total_usd"] and summary["runs"][0]["agents"] == ["visualize"]
+    assert summary["cost_this_month_usd"] == round(cost["total_usd"], 2) and "list prices" in summary["cost_note"]
+    monkeypatch.setenv("COSTLENS_MODEL_PRICE", "abc")
+    assert session.prices() is None
 
 
 class FakeS3:
@@ -256,7 +279,7 @@ class FakeS3:
 
 
 def test_native_manifest_restricts_prefix():
-    source = RegisteredS3Source(SourceRegistration("test", "cur", "demo-bucket", "exports/", (ACCOUNT,)), FakeS3({
+    source = RegisteredS3Source(SourceRegistration("test", "cur", "test-bucket", "exports/", (ACCOUNT,)), FakeS3({
         "exports/Manifest.json": json.dumps({"reportKeys": ["other/cost.csv"]}).encode()}))
     with pytest.raises(FileAccessDenied):
         source.snapshot(DeliveryRef("exports/Manifest.json"))
@@ -265,7 +288,7 @@ def test_native_manifest_restricts_prefix():
 def test_native_recommendation_generation_is_idempotent(fresh_conn):
     s3 = FakeS3({"exports/Manifest.json": json.dumps({"executionId": "one", "reportKeys": ["exports/rows.csv"]}).encode(),
                  "exports/rows.csv": f"account_id,recommendation_id\n{ACCOUNT},rec1\n".encode()})
-    source = RegisteredS3Source(SourceRegistration("coh", "cost-optimization-hub", "demo-bucket", "exports/", (ACCOUNT,)), s3)
+    source = RegisteredS3Source(SourceRegistration("coh", "cost-optimization-hub", "test-bucket", "exports/", (ACCOUNT,)), s3)
     assert ingest_registered(fresh_conn, source, DeliveryRef("exports/Manifest.json"))["status"] == "active"
     assert ingest_registered(fresh_conn, source, DeliveryRef("exports/Manifest.json"))["status"] == "duplicate"
     s3.objects["exports/rows.csv"] += f"{ACCOUNT},rec2\n".encode()
@@ -278,7 +301,7 @@ def test_native_recommendation_generation_is_idempotent(fresh_conn):
 def test_native_finality_requires_invoiced_rows(invoice, expected):
     s3 = FakeS3({"exports/Manifest.json": json.dumps({"executionId": "one", "billingPeriod": "2026-01", "reportKeys": ["exports/rows.csv"]}).encode(),
                  "exports/rows.csv": f"bill_invoice_id,line_item_usage_account_id\n{invoice},{ACCOUNT}\n".encode()})
-    source = RegisteredS3Source(SourceRegistration("cur", "cur", "demo-bucket", "exports/", (ACCOUNT,)), s3)
+    source = RegisteredS3Source(SourceRegistration("cur", "cur", "test-bucket", "exports/", (ACCOUNT,)), s3)
     assert source.snapshot(DeliveryRef("exports/Manifest.json"))["finality"] == expected
 
 

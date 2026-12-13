@@ -14,7 +14,7 @@ def reports(conn):
     native = conn.execute("SELECT 1 FROM wf_objects WHERE kind='delivery' AND json_extract(payload,'$.source_kind')='cur' AND json_extract(payload,'$.status')='active' LIMIT 1").fetchone()
     if native:
         return optimize.summary(conn), govern.summary(conn)
-    return (cloud_app.optimization(), cloud_app.governance()) if cloud_app.enabled() else (optimize.summary(conn), govern.summary(conn))
+    return (cloud_app.optimization("overview"), cloud_app.governance()) if cloud_app.enabled() else (optimize.summary(conn), govern.summary(conn))
 
 
 def synchronize(conn, context):
@@ -173,8 +173,6 @@ def dispatch(conn, context, method, path, data=None, query=None):
     if name == "resources" and len(part) == 3 and part[2] in ("refresh", "metrics"):
         resource = storage.get(conn, "resource", part[1])
         context.check(resource, "write")
-        if resource.get("synthetic"):
-            raise ValueError("Synthetic resource identifiers cannot be sent to AWS configuration APIs.")
         arguments = dict(service=resource["service"], account=resource["account_id"], region=resource["region"], resource=resource["resource_id"])
         tool = "storage_lens_metrics" if part[2] == "metrics" and resource["service"] == "s3" else "resource_metrics" if part[2] == "metrics" else "resource_configuration"
         if tool == "storage_lens_metrics":

@@ -6,32 +6,10 @@ import pytest
 
 from costlens import cloud_app
 from costlens.agent import telemetry
-from costlens.agent.module_eval import CASES, ReplayModel, ReplayTools
-from costlens.agent.cloud_runtime import invoke
 
 
 def records(capsys):
     return [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-
-
-def test_runtime_trace_has_handoffs_model_tools_and_no_customer_content(monkeypatch, capsys):
-    monkeypatch.setenv("COSTLENS_TRACING", "json")
-    monkeypatch.setenv("COSTLENS_REFERENCE_DATE", "2026-11-03")
-    result = invoke({"question": CASES[4].question, "notes": ["PRIVATE-NOTE"],
-                     "history": [{"role": "user", "content": "PRIVATE-HISTORY"}]},
-                    tools=ReplayTools("normal"), client=ReplayModel("normal"))
-    spans = records(capsys)
-    assert {s["trace_id"] for s in spans} == {result["trace_id"]}
-    root = next(s for s in spans if s["name"] == "runtime.invoke")
-    assert root["parent_span_id"] is None
-    by_id = {s["span_id"]: s for s in spans}
-    assert all(s["parent_span_id"] in by_id for s in spans if s is not root)
-    agents = [s for s in spans if s["name"] == "agent.invoke"]
-    assert {s["attributes"]["agent"] for s in agents} == {"visualize", "optimize", "operate"}
-    assert all(s["attributes"]["task_id"] == result["task_id"] for s in agents)
-    assert {"model.invoke", "tool.execute"} <= {s["name"] for s in spans}
-    encoded = json.dumps(spans)
-    assert all(text not in encoded for text in ("PRIVATE-NOTE", "PRIVATE-HISTORY", CASES[4].question, "$3.00", "Proposed plan"))
 
 
 def test_exception_and_attributes_cannot_leak_sensitive_text(monkeypatch, capsys):

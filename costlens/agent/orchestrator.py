@@ -61,8 +61,8 @@ def model_mode() -> dict:
     if cloud_app.enabled():
         return cloud_app.mode()
     provider = os.environ.get("COSTLENS_MODEL_PROVIDER", "").strip().lower()
-    if provider in ("bedrock", "bedrock-nova"):
-        if importlib.util.find_spec("boto3" if provider == "bedrock-nova" else "anthropic"):
+    if provider in ("bedrock", "bedrock-nova", "bedrock-converse"):
+        if importlib.util.find_spec("anthropic" if provider == "bedrock" else "boto3"):
             return {"mode": "model", "label": "AI-assisted mode",
                     "detail": "A model chooses read-only tools and writes the answer. Every number comes from code. "
                               "If the model fails, answers fall back to fixed rules."}
@@ -171,14 +171,14 @@ class Orchestrator:
             self.audit.record("tool.call", {"worker": "budgets", "tool": "parse_budget", "status": parsed["status"]})
             if parsed["status"] != "ok":
                 return {"kind": "budget_clarify", "message": parsed["message"], "worker": "budgets",
-                        "suggestions": ["Set up a monthly budget of $5,000 for prod-data and alert ops@example.com at 80% and 100%"]}
+                        "suggestions": ["Set up a monthly budget of $5,000 for account 123456789012 and alert ops@example.com at 80% and 100%"]}
             return {"kind": "budget_preview", "worker": "budgets", "preview": parsed,
                     "message": "Here is the budget I understood. Check it, then press Create budget. Nothing is saved until you do."}
         if _LIST_BUDGETS_RE.search(text):
             items = budgets.list_status(self.conn)
             return {"kind": "budget_list", "worker": "budgets", "budgets": items,
                     "message": f"You have {len(items)} budget{'s' if len(items) != 1 else ''}." if items
-                    else "No budgets yet. Describe one in plain English, for example: set up a monthly budget of $5,000 for prod-data."}
+                    else "No budgets yet. Describe one in plain English, for example: set up a monthly budget of $5,000 for account 123456789012."}
         if _GOVERN_RE.search(text):
             from . import govern
             understood: list[str] = []
@@ -208,7 +208,7 @@ class Orchestrator:
             if re.search(r"\bnext (month|quarter|year)\b", text, re.I):
                 return {"kind": "forecast_clarify", "worker": "budgets",
                         "message": "This release forecasts only to the end of the current month, quarter or year.",
-                        "suggestions": ["Forecast this month's cost", "Forecast prod-data cost for this quarter"]}
+                        "suggestions": ["Forecast this month's cost", "Forecast EC2 cost for this quarter"]}
             understood: list[str] = []
             filters = self.interpreter._filters(text.lower(), self.vocabulary(), understood)
             period = "quarterly" if re.search(r"quarter", text, re.I) else "yearly" if re.search(r"\byear", text, re.I) else "monthly"

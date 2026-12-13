@@ -119,8 +119,16 @@
     return h("details", { class: "aws-setup" }, h("summary", { text: "Manage recipients" }),
       h("p", { class: "aws-help", text: "Up to 10 emails and one SNS topic. AWS confirmation and SNS permissions apply." }), body);
   }
-  function budgetCard(page, row, today) {
+  function budgetCard(page, row, today, readOnly) {
     const b = row.budget;
+    if (readOnly) {
+      return h("article", { class: "card" }, h("div", { class: "card-head" }, h("div", {},
+        h("div", { class: "card-title", text: b.BudgetName }), h("div", { class: "card-range", text: b.BudgetType + " · " + b.TimeUnit }))),
+        h("div", { class: "kpis" }, U().kpi("Limit", spend(b.BudgetLimit), ""),
+          U().kpi("Actual", spend(b.CalculatedSpend?.ActualSpend), "AWS Budgets"),
+          U().kpi("Forecast", spend(b.CalculatedSpend?.ForecastedSpend), "AWS Budgets")),
+        h("details", {}, h("summary", { text: "AWS budget scope and settings" }), h("pre", { text: JSON.stringify(b, null, 2) })));
+    }
     const detail = h("div", { class: "aws-budget-detail" });
     const message = h("p", { role: "status" });
     const open = h("button", { class: "btn", text: "Manage budget" });
@@ -195,9 +203,11 @@
     return h("div", { class: "card" }, h("p", { class: "aws-help", text: "Cost Explorer predicts future cost or usage from AWS history. Forecasts start today. Usage forecasts require one usage type." }), editor, result);
   }
   function render(page, data) {
+    const readOnly = data.read_only !== false;
     page.replaceChildren(h("div", { class: "page-head" }, h("h2", { text: "Budgets & forecasting" }),
       h("p", { class: "muted", text: "AWS Budgets and Cost Explorer · Account " + data.account })),
-      h("p", { class: "notice neutral", text: "Live AWS billing data. Actual and forecasted amounts come directly from AWS." }));
+      h("p", { class: "notice neutral", text: "Live AWS billing data. Actual and forecasted amounts come directly from AWS." +
+        (readOnly ? " Read-only: CostLens does not create, change or delete AWS Budgets." : "") }));
     const nav = h("div", { class: "gov-tabs", role: "tablist", "aria-label": "Budget views" });
     const body = h("div", { class: "stack" });
     function show(key) {
@@ -205,8 +215,9 @@
       body.replaceChildren();
       if (key === "forecast") body.appendChild(forecastView(data.today));
       else {
-        body.append(createForm(page), advancedEditor(page, null, data.today), ...data.budgets.map(b => budgetCard(page, b, data.today)));
-        if (!data.budgets.length) body.appendChild(h("p", { class: "gov-empty", text: "No AWS budgets configured. Create your first budget above." }));
+        if (!readOnly) body.append(createForm(page), advancedEditor(page, null, data.today));
+        body.append(...data.budgets.map(b => budgetCard(page, b, data.today, readOnly)));
+        if (!data.budgets.length) body.appendChild(h("p", { class: "gov-empty", text: readOnly ? "No AWS budgets are configured in this account." : "No AWS budgets configured. Create your first budget above." }));
       }
     }
     for (const [key, label] of [["budgets", "Budgets"], ["forecast", "Forecasting"]]) nav.appendChild(h("button", {

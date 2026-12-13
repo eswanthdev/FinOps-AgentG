@@ -8,7 +8,7 @@ from decimal import Decimal
 from . import storage
 
 CURRENT_BUDGET = ContextVar("costlens_request_budget", default=None)
-DEFAULT_LIMITS = {"model_calls": 8, "tool_calls": 24, "tokens": 24000}
+DEFAULT_LIMITS = {"model_calls": 8, "tool_calls": 24, "tokens": 60000}
 
 
 class BudgetExceeded(ValueError):

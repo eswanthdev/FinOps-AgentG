@@ -235,7 +235,7 @@
   }
 
   function createBox() {
-    const ta = el("textarea", { maxlength: "600", placeholder: "e.g. Set up a monthly budget of $5,000 for prod-data and email ravi@company.com at 80% and 100% of actual, and when the forecast crosses 100%", "aria-label": "Describe a budget" });
+    const ta = el("textarea", { maxlength: "600", placeholder: "e.g. Set up a monthly budget of $5,000 for account 123456789012 and email finops@example.com at 80% and 100% of actual, and when the forecast crosses 100%", "aria-label": "Describe a budget" });
     const out = el("div");
     const btn = el("button", { class: "btn primary", type: "button", text: "Preview budget" });
     const go = async () => {

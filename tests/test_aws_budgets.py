@@ -128,6 +128,7 @@ def test_budget_create_and_alert_retry():
 def test_native_routes_manage_account_budget(server, monkeypatch):
     b = api()
     monkeypatch.setenv("COSTLENS_BACKEND", "cloud")
+    monkeypatch.setenv("COSTLENS_AWS_WRITES", "true")
     monkeypatch.setattr(aws_budgets, "backend", lambda:b)
     assert call(server, "GET", "/api/budgets")[1]["source"] == "aws_budgets"
     detail = call(server, "GET", "/api/budgets/detail?name=Existing")[1]
@@ -135,3 +136,28 @@ def test_native_routes_manage_account_budget(server, monkeypatch):
     current = call(server, "GET", "/api/budgets/detail?name=Existing")[1]
     assert call(server, "DELETE", "/api/budgets/aws", {"name":"Existing","revision":current["revision"],"confirmation":"Existing"})[0] == 200
     assert b.summary()["budgets"] == []
+
+
+def test_native_aws_writes_are_blocked_by_default(server, monkeypatch):
+    from tests.test_aws_anomalies import AWS
+    from costlens import aws_anomalies
+    b = api()
+    monkeypatch.setenv("COSTLENS_BACKEND", "cloud")
+    monkeypatch.delenv("COSTLENS_AWS_WRITES", raising=False)
+    monkeypatch.setattr(aws_budgets, "backend", lambda: b)
+    monkeypatch.setattr(aws_anomalies, "backend", lambda: aws_anomalies.AWSAnomalies(AWS(), ACCOUNT))
+    summary = call(server, "GET", "/api/budgets")[1]
+    assert summary["read_only"] is True
+    before = copy.deepcopy(b.client.budgets)
+    detail = call(server, "GET", "/api/budgets/detail?name=Existing")[1]
+    for method, path, body in [("POST", "/api/budgets/create", {"name": "x"}),
+                               ("POST", "/api/budgets/update", {"name": "Existing", "amount": "65", "revision": detail["revision"]}),
+                               ("POST", "/api/budgets/alerts", {"name": "Existing"}),
+                               ("DELETE", "/api/budgets/aws", {"name": "Existing", "revision": detail["revision"], "confirmation": "Existing"}),
+                               ("POST", "/api/anomalies/monitors", {"name": "m"}),
+                               ("POST", "/api/anomalies/subscriptions", {"name": "s"}),
+                               ("POST", "/api/anomalies/feedback", {"id": "a", "feedback": "NO"})]:
+        status, result, _ = call(server, method, path, body)
+        assert status == 403 and "Read-only" in result["error"], path
+    assert b.client.budgets == before
+    assert call(server, "GET", "/api/anomalies?days=7")[1]["read_only"] is True

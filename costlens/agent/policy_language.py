@@ -25,7 +25,8 @@ Only define detection policies. If ambiguous, unrelated, or impossible to repres
 clarification in plain text and do not call the tool. Never invent a threshold, observed value or resource."""
 
 PROMPT += """
-Follow this field dictionary when those concepts occur. Unused public IP addresses means public_ip,
+Follow this field dictionary when those concepts occur. Load balancers without target groups means elb,
+attached_target_group_count eq 0. Unused public IP addresses means public_ip,
 associated eq false. Inter-region transfer means network_transfer, source_region ne other_field
 destination_region. Comparing either region to an empty string is incorrect: two populated equal regions pass.
 Example tool inputs:

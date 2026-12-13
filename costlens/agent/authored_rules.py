@@ -11,8 +11,8 @@ def compile_rule(text, compiler=None):
         raise ValueError("Enter a guardrail of up to 1200 characters.")
     instruction = " ".join(text.lower().strip().rstrip(".!").split())
     match = re.fullmatch(
-        r"(?:please )?(?:mark|flag|classify) (?:all |any |every )?(?:aws )?(?:ebs )?"
-        r"(gp2|unattached) (?:ebs )?volumes? (?:as )?non[- ]?compliant", instruction)
+        r"(?:please )?(?:mark|flag|classify) (?:all |any |every )?(?:the )?(?:aws )?(?:ebs )?"
+        r"(gp2|unattached) (?:ebs )?volumes? (?:as )?non[- ]?(?:compliant|complaint)", instruction)
     if match:
         return {"gp2": "gp2_rule", "unattached": "attachment_rule"}[match[1]]
     if compiler is None:
@@ -34,15 +34,15 @@ def _facts(report):
         service = r["service"].lower().replace(" ", "_")
         identity = (service, r["account"], r["region"], r["resource"])
         resources[identity] = dict(service=service, account=r["account"], region=r["region"], resource_id=r["resource"])
-    for r in report.get("policy_observations", []):
-        identity = (r["service"], r["account"], r["region"], r["resource_id"])
-        resources.setdefault(identity, {}).update(r)
     inventory = report.get("volume_checks") or {}
     for v in inventory.get("volumes", []):
-        identity = ("ebs", inventory["account"], inventory["region"], v["volume_id"])
+        identity = ("ebs", v.get("account", inventory.get("account")), v.get("region", inventory.get("region")), v["volume_id"])
         resources.setdefault(identity, {}).update(service="ebs", account=identity[1], region=identity[2],
             resource_id=identity[3], volume_type=v.get("volume_type"), state=v.get("state"),
             attached={"Pass": True, "Non-compliant": False}.get(v.get("attachment_rule")))
+    for r in report.get("policy_observations", []):
+        identity = (r["service"], r["account"], r["region"], r["resource_id"])
+        resources.setdefault(identity, {}).update(r)
     return resources.values()
 
 
@@ -53,7 +53,8 @@ def results(conn, report):
         key = saved["rule_key"]
         if key.startswith("v1:"):
             spec = policy_language.validate(json.loads(key[3:]))
-            rows = [r for r in _facts(report) if r["service"] == spec["service"]]
+            live = (report.get("live_policy_inventory") or {}).get(spec["service"])
+            rows = live["records"] if live else [r for r in _facts(report) if r["service"] == spec["service"]]
             failed, unknown = [], 0
             for r in rows:
                 outcome = policy_language.matches(r, spec)
@@ -61,16 +62,29 @@ def results(conn, report):
                     failed.append(f"{r['resource_id']} ({r['account']}, {r['region']})")
                 unknown += outcome is None
             fields = sorted({a[k] for group in spec["any_of"] for a in group for k in ("field","other_field") if k in a})
+            incomplete = bool(live and not live["complete"])
+            scope_note = ("Only ELBv2 load balancers are included; Classic Load Balancers are excluded."
+                          if spec["service"] == "elb" and live and live.get("covered") else "")
             rules.append(dict(saved, policy=spec, failed=failed, unknown=unknown, checked=len(rows),
-                              required_fields=fields, as_of=report.get("source_snapshot_as_of"),
-                              status="awaiting_evidence" if not rows or unknown == len(rows) else "evaluated"))
+                              required_fields=fields, as_of=live["as_of"] if live else report.get("source_snapshot_as_of"),
+                              source=live["source"] if live else inventory.get("source") if inventory and spec["service"] == "ebs" else None,
+                              limitation=" ".join(filter(None, [scope_note] + live["errors"])) or None if live else inventory.get("limitation") if inventory and spec["service"] == "ebs" else None,
+                              truncated=incomplete if live else inventory.get("truncated", False) if inventory and spec["service"] == "ebs" else False,
+                              total_observed=inventory.get("total_observed") if inventory and spec["service"] == "ebs" else None,
+                              status="awaiting_evidence" if (not rows and (not live or incomplete)) or (rows and unknown == len(rows)) else "evaluated"))
             continue
         volumes = inventory.get("volumes", []) if inventory else []
-        failed = [v["volume_id"] for v in volumes if v.get(key) == "Non-compliant"]
+        live = (report.get("live_policy_inventory") or {}).get("ebs")
+        failed = [f"{v['volume_id']} ({v.get('account', inventory.get('account'))}, {v.get('region', inventory.get('region'))})"
+                  for v in volumes if v.get(key) == "Non-compliant"]
         unknown = sum(v.get(key) not in ("Non-compliant", "Pass") for v in volumes)
         rules.append(dict(saved, failed=failed, checked=len(volumes), unknown=unknown,
                           source=inventory.get("source") if inventory else None,
                           account=inventory.get("account") if inventory else None,
                           region=inventory.get("region") if inventory else None,
-                          as_of=inventory.get("as_of") if inventory else None))
+                          as_of=inventory.get("as_of") if inventory else None,
+                          limitation=" ".join(live["errors"]) if live and live["errors"] else inventory.get("limitation") if inventory else None,
+                          truncated=inventory.get("truncated", False) if inventory else False,
+                          total_observed=inventory.get("total_observed") if inventory else None,
+                          status="evaluated" if live and live["complete"] else "awaiting_evidence" if not volumes else "evaluated"))
     return rules

@@ -6,13 +6,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from ..store import connect
 from .cloud_tools import MODEL_SPECS as SPECS
-from .coordinator import CONTRACTS, ScopedTools, assigned_question, coordinate, explicit_bill_query, plan
+from .coordinator import CONTRACTS, AgentContract, ScopedTools, assigned_question, coordinate, explicit_bill_query, plan
 from .orchestrator import AuditLog
 from .investigator import SYSTEM_PROMPT, investigate, make_client
 from .mcp_client import GatewayTools
@@ -53,9 +54,11 @@ def _invoke(payload: dict, *, tools=None, client=None):
         raise ValueError("invocation must be an object")
     operation = payload.get("operation","ask")
     allowed = {"ask":{"question","previous","operation","history","notes"},"health":{"operation"},
-               "query":{"operation","query"},"dimensions":{"operation"},"status":{"operation"},"optimization":{"operation"},"governance":{"operation"},"opportunities":{"operation","account"}}
+               "query":{"operation","query"},"dimensions":{"operation"},"status":{"operation"},"optimization":{"operation","view"},"governance":{"operation"},"opportunities":{"operation","account"}}
     allowed["compile_policy"] = {"operation", "instruction"}
     allowed["workflow"] = {"operation", "tool", "arguments"}
+    allowed["investigate_recommendation"] = {"operation", "recommendation_id"}
+    allowed["commitments"] = {"operation", "page", "params"}
     if operation not in allowed or set(payload)-allowed[operation]:
         raise ValueError("unsupported invocation fields")
     role = os.environ.get("COSTLENS_AGENT_ROLE", "combined")
@@ -65,11 +68,11 @@ def _invoke(payload: dict, *, tools=None, client=None):
         from .remote_agents import RemoteAgents
         remote = RemoteAgents()
         if operation == "health":
-            return {"status": "ok", "role": role, "specialists": sorted(remote.arns), "synthetic_data": True}
+            return {"status": "ok", "role": role, "specialists": sorted(remote.arns)}
         if operation != "ask":
             return remote.direct(operation, payload)
     if role in CONTRACTS:
-        direct = {"visualize": {"query", "dimensions", "status"}, "optimize": {"opportunities"}, "operate": {"optimization", "governance", "compile_policy"}}
+        direct = {"visualize": {"query", "dimensions", "status"}, "optimize": {"opportunities", "investigate_recommendation"}, "operate": {"optimization", "governance", "compile_policy", "commitments"}}
         if operation == "workflow":
             from ..workflow.tools import OWNERS
             if OWNERS.get(payload.get("tool")) != role:
@@ -98,10 +101,18 @@ def _invoke(payload: dict, *, tools=None, client=None):
         return {"status": "ok", "result": backend.call(name, **payload["arguments"])}
     if payload.get("operation") == "health":
         return {"status": "ok", "tools": sorted(CONTRACTS[role].tools) if role in CONTRACTS else tools.discover(),
-                "role": role, "synthetic_data": os.environ.get("COSTLENS_SYNTHETIC", "true") == "true"}
+                "role": role}
+    if operation == "investigate_recommendation":
+        return investigate_recommendation(payload.get("recommendation_id"), tools, client)
+    if operation == "commitments":
+        params = payload.get("params") or {}
+        if not isinstance(payload.get("page"), str) or not isinstance(params, dict):
+            raise ValueError("Invalid commitments page")
+        return {"status": "ok", "result": tools.call("dashboard_commitments", page=payload["page"], params=params)}
     if operation in ("query","dimensions","status","opportunities","optimization","governance"):
         name = {"query":"dashboard_query","dimensions":"dashboard_dimensions","status":"dashboard_status","optimization":"dashboard_optimization","governance":"dashboard_governance","opportunities":"list_opportunities"}[operation]
-        arguments = {"query":payload.get("query")} if operation=="query" else {"account":payload.get("account","")} if operation=="opportunities" else {}
+        arguments = ({"query":payload.get("query")} if operation=="query" else {"account":payload.get("account","")} if operation=="opportunities"
+                     else {"view":payload["view"]} if operation=="optimization" and payload.get("view") else {})
         backend = ScopedTools(tools, CONTRACTS["operate"]) if operation == "governance" else tools
         return {"status":"ok","result":backend.call(name,**arguments)}
     question = payload.get("question")
@@ -124,11 +135,17 @@ def _invoke(payload: dict, *, tools=None, client=None):
             raise PermissionError("Governance is owned by Operate")
         return cloud_governance.reply(result, question)
     if role == "coordinator":
-        return {**coordinate(question, lambda contract: remote.invoke(contract.name, {**payload, "question": assigned_question(question, contract.name)})), "synthetic_data": True,
+        return {**coordinate(question, lambda contract: remote.invoke(contract.name, {**payload, "question": assigned_question(question, contract.name)})),
                 "mode": {"mode": "model", "label": "AI-assisted mode", "detail": "Coordinator with separately deployed IAM-scoped specialists"}}
-    client = client or make_client()
-    if client is None:
-        return {"status": "unavailable", "message": "No supported model is configured"}
+    gateway = None
+    if client is None and os.environ.get("COSTLENS_MODEL_TIERS"):
+        from .model_gateway import ModelGateway
+        gateway = ModelGateway.from_env()
+    else:
+        client = client or make_client()
+        if client is None:
+            return {"status": "unavailable", "message": "No supported model is configured"}
+    planned = plan(question)
     conn = connect(":memory:")
     try:
         deadline = time.monotonic() + (45 if role in CONTRACTS else 150)
@@ -141,24 +158,24 @@ def _invoke(payload: dict, *, tools=None, client=None):
                 step = {"tool": "query_costs", "input": json.dumps(query)[:300], "status": result.get("status", "failed")}
                 step["athena_queries"] = [{"query_execution_id": e["query_execution_id"], "bytes_scanned": e["bytes_scanned"]}
                     for e in result.get("evidence", []) if "query_execution_id" in e and type(e.get("bytes_scanned")) is int]
-                base = {"trace": [step], "tokens": 0, "input_tokens": 0, "output_tokens": 0, "turns": 0, "repaired": False}
+                base = {"trace": [step], "tokens": 0, "input_tokens": 0, "output_tokens": 0, "turns": 0, "repaired": False,
+                        "model": None, "tier": "code", "route_reason": "plain bill total, answered by code", "model_usage": []}
                 if result.get("status") != "ok" or not result.get("total_display"):
                     return {**base, "status": "failed", "note": "No verified bill is available for the requested window"}
                 from ..query.model import CostQuery
                 evidence_query = result.get("evidence_query") or CostQuery.from_dict({**query, "filters": {}}).to_dict()
                 answer = (f"{query['metric'].capitalize()} AWS cost for {query['start']} to {query['end']} (exclusive): {result['total_display']}.")
-                if result.get("synthetic_data"):
-                    answer += " This is synthetic data."
                 return {**base, "status": "ok", "answer": answer,
                         "evidence_queries": [{"title": "Verified bill", "query": evidence_query}]}
-            return investigate(conn, client, assigned, payload.get("previous"),
+            def attempt(model_client):
+                return investigate(conn, model_client, assigned, payload.get("previous"),
                              tool_backend=ScopedTools(tools, contract, assigned),history=history,notes=notes,
                              tool_specs=[{**spec, "strict": True} for spec in SPECS if spec["name"] in contract.tools],
                              max_seconds=max(0, deadline-time.monotonic()),
                              initial_tools=([{"type": "tool_use", "id": "required_evidence", "name": "list_opportunities", "input": {"account": ""}}]
                                 if contract.name == "optimize" else [{"type": "tool_use", "id": "required_evidence", "name": "dashboard_optimization", "input": {}}]
                                 if contract.name == "operate" else None),
-                             reference_date=date.fromisoformat(os.environ["COSTLENS_REFERENCE_DATE"]),
+                             reference_date=date.fromisoformat(os.environ.get("COSTLENS_REFERENCE_DATE") or date.today().isoformat()),
                              system_prompt=SYSTEM_PROMPT + "\nYou are the " + contract.name + " specialist. " + contract.instruction +
                              "\nAnswer only the part of the user's request within your role. "
                              "Use list_opportunities first for savings questions when it is available. It is the common deduplicated view. "
@@ -172,14 +189,83 @@ def _invoke(payload: dict, *, tools=None, client=None):
                              "For list_opportunities and list_recommendations the account value for the configured workspace is the empty string, never '*' or 'configured_workspace'. "
                              "Published plans are available for Operate to describe as proposals. Planning is supported; executing and approving plans are unavailable. "
                              "If a tool rejects your input, correct it and retry. Unknown billing finality does not mean not-final.")
+            if gateway is not None:
+                from . import model_gateway
+                return model_gateway.run(gateway, gateway.route(contract.name, assigned, planned), attempt)
+            result = attempt(client)
+            model = getattr(client, "model", None)
+            result.update(model=model, tier="configured", route_reason="single configured model",
+                          model_usage=[{"model": model, "tier": "configured", "status": result.get("status"),
+                                        **{k: result.get(k, 0) for k in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")}}])
+            return result
         if role in CONTRACTS:
             return execute(CONTRACTS[role])
         result = coordinate(question, execute)
-        return {**result, "synthetic_data": os.environ.get("COSTLENS_SYNTHETIC", "true") == "true",
+        return {**result,
                 "mode": {"mode": "model", "label": "AI-assisted mode", "detail": "AgentCore with scoped Athena tools through IAM-authenticated MCP"},
                 "tokens": result["tokens"], "input_tokens": result["input_tokens"], "output_tokens": result["output_tokens"]}
     finally:
         conn.close()
+
+
+_REGION_CODE = re.compile(r"[a-z]{2}(?:-[a-z]+)+-\d")
+_RESOURCE_ID = re.compile(r"[A-Za-z0-9:/._@+=,\-]{1,512}")
+INVESTIGATE = AgentContract("investigate", frozenset({"recommendation_detail", "resource_usage", "peer_resources", "bucket_profile", "query_costs", "data_coverage"}),
+    "Investigate exactly one recommendation that CostLens already produced. Test it against the billing evidence: confirm or "
+    "challenge the pattern it relies on, explain what billing cannot show, and give the owner read-only next checks. You "
+    "cannot change, delete, approve or execute anything.")
+
+
+def investigate_recommendation(recommendation_id, tools, client=None):
+    """A read-only, number-checked agent investigation of one Optimize recommendation, with a parsed verdict."""
+    from .recommendation_playbooks import parse, playbook, question
+    contract = INVESTIGATE
+    scoped = ScopedTools(tools, contract)
+    detail = scoped.call("recommendation_detail", recommendation_id=recommendation_id)
+    if detail.get("status") != "ok":
+        return {"status": detail.get("status", "unavailable"), "message": detail.get("reason", "The recommendation is not available.")}
+    rec = detail["recommendation"]
+    book = playbook(rec.get("service"))
+    region = rec.get("region") if _REGION_CODE.fullmatch(rec.get("region") or "") else ""
+    account = rec.get("account_id") or ""
+    resource = rec.get(book.get("resource_key") or "resource_arn") or rec.get("resource_id") or ""
+    preload = [{"type": "tool_use", "id": "recommendation", "name": "recommendation_detail", "input": {"recommendation_id": recommendation_id}}]
+    # Account- or Region-level findings use synthetic keys (account:region:rule); they have no single billed resource.
+    if account and _RESOURCE_ID.fullmatch(resource) and not resource.startswith(account + ":"):
+        preload.append({"type": "tool_use", "id": "resource", "name": "resource_usage",
+                        "input": {"account": account, "region": region, "resource": resource, "days": 30, "hourly_days": 14}})
+    if account and book.get("product_code") and book.get("peers", True):
+        preload.append({"type": "tool_use", "id": "peers", "name": "peer_resources",
+                        "input": {"account": account, "region": region, "product_code": book["product_code"], "days": 14}})
+    if account and book.get("bucket_profile") and rec.get("resource_id"):
+        preload.append({"type": "tool_use", "id": "bucket", "name": "bucket_profile", "input": {"account": account, "bucket": rec["resource_id"]}})
+    task = question(rec, book)
+    specs = [{**spec, "strict": True} for spec in SPECS if spec["name"] in contract.tools]
+    conn = connect(":memory:")
+    try:
+        def attempt(model_client):
+            return investigate(conn, model_client, task, None, tool_backend=scoped, tool_specs=specs, initial_tools=preload,
+                               reference_date=date.fromisoformat(os.environ.get("COSTLENS_REFERENCE_DATE") or date.today().isoformat()),
+                               system_prompt=SYSTEM_PROMPT + "\nYou are the recommendation investigator. " + contract.instruction)
+        if client is None and os.environ.get("COSTLENS_MODEL_TIERS"):
+            from . import model_gateway
+            gateway = model_gateway.ModelGateway.from_env()
+            route = model_gateway.Route("investigation", gateway.tiers["investigation"], "recommendation investigation")
+            result = model_gateway.run(gateway, route, attempt)
+        else:
+            client = client or make_client()
+            if client is None:
+                return {"status": "unavailable", "message": "No supported model is configured"}
+            result = attempt(client)
+            model = getattr(client, "model", None)
+            result.update(model=model, tier="configured", route_reason="single configured model",
+                          model_usage=[{"model": model, "tier": "configured", "status": result.get("status"),
+                                        **{k: result.get(k, 0) for k in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")}}])
+    finally:
+        conn.close()
+    answer = result.get("answer") or ""
+    return {**result, **parse(answer), "message": answer or result.get("note", "The investigation did not finish."),
+            "playbook": book["label"], "recommendation": {k: rec.get(k) for k in ("id", "service", "title", "rule_id", "account_id", "region", "resource_id")}}
 
 
 class Handler(BaseHTTPRequestHandler):

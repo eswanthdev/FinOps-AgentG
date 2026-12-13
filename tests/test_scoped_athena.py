@@ -11,8 +11,8 @@ from costlens.agent.investigator import ModelTurn
 
 
 def scope_dict():
-    sources = ("cur", "cost-optimization-hub", "compute-optimizer", "trusted-advisor", "savings-plans")
-    return dict(region="eu-central-1", account_id="123456789012", workspace_id="synthetic-pilot",
+    sources = ("cur", "cost-optimization-hub", "compute-optimizer-ec2", "trusted-advisor", "savings-plans")
+    return dict(region="eu-central-1", account_id="123456789012", workspace_id="pilot-workspace",
                 database="costlens_pilot", workgroup="costlens-scoped", results_uri="s3://query-results-test/queries/",
                 accounts=["210987654321"], tables={s: s.replace("-", "_") for s in sources},
                 locations={s: f"s3://source-{s}-test/runs/v1/" for s in sources})
@@ -23,11 +23,12 @@ class Glue:
         self.scope = scope
         self.location_override = None
         self.partition_override = None
+        self.partition_keys = []
 
     def get_table(self, **kwargs):
-        source = next(s for s, table in self.scope.tables.items() if table == kwargs["Name"])
-        return {"Table": {"TableType": "EXTERNAL_TABLE", "StorageDescriptor": {
-            "Location": self.location_override or self.scope.locations[source]}}}
+        source = next(s for s, table in self.scope.tables.items() if table.split(".")[-1] == kwargs["Name"])
+        return {"Table": {"TableType": "EXTERNAL_TABLE", "PartitionKeys": self.partition_keys if source == "cur" else [],
+                          "StorageDescriptor": {"Location": self.location_override or self.scope.locations[source]}}}
 
     def get_partitions(self, **kwargs):
         return {"Partitions": ([{"StorageDescriptor": {"Location": self.partition_override}}]
@@ -165,10 +166,53 @@ def test_gateway_dispatch_and_storage_are_scoped(backend):
         dispatch(backend, "delete_resource", {})
     with pytest.raises(ValueError):
         dispatch(backend, "storage_metrics", {"account": "", "bucket": "", "role": "admin"})
-    result = dispatch(backend, "storage_metrics", {"account": "", "bucket": ""}, [
-        {"account_id": "210987654321", "bucket": "synthetic-bucket", "value": 42},
-        {"account_id": "999999999999", "bucket": "other", "value": 99}])
-    assert len(result["metrics"]) == 1 and result["synthetic_data"] is True
+    result = dispatch(backend, "storage_metrics", {"account": "", "bucket": ""})
+    assert result["status"] == "unavailable"
+
+
+def test_billing_period_partitions_prune_the_scan(backend):
+    backend.glue.partition_keys = [{"Name": "billing_period", "Type": "string"}]
+    backend.query({**QUERY, "start": "2026-09-15", "end": "2026-11-01"})
+    request = backend.athena.requests[0]
+    assert "billing_period BETWEEN ? AND ?" in request["QueryString"]
+    assert request["ExecutionParameters"][:2] == ["'2026-09'", "'2026-10'"]
+    assert "CAST(line_item_usage_start_date AS VARCHAR)" in request["QueryString"]
+
+
+def test_long_tail_groups_are_folded_into_other_by_athena(backend):
+    backend.query({**QUERY, "group_by": "resource", "top_n": 5})
+    sql = backend.athena.requests[0]["QueryString"]
+    assert "rank() OVER" in sql and "ELSE 'Other'" in sql
+
+
+def test_qualified_cur_table_and_optional_sources():
+    config = scope_dict()
+    config["tables"] = {"cur": "billing.data", "storage-lens": "storage_lens"}
+    config["locations"] = {"cur": config["locations"]["cur"], "storage-lens": "s3://lens-test/reports/"}
+    scope = AthenaScope.from_dict(config)
+    backend = AthenaBackend(scope, Athena(scope), Glue(scope), sleep=lambda _: None)
+    backend.query(QUERY)
+    assert '"billing"."data"' in backend.athena.requests[0]["QueryString"]
+    assert backend.recommendations("cost-optimization-hub")["status"] == "unavailable"
+    assert backend.recommendations("compute-optimizer")["status"] == "unavailable"
+    backend.storage_metrics()
+    sql = backend.athena.requests[-1]["QueryString"]
+    assert '"costlens_pilot"."storage_lens"' in sql and "storage_class <> ''" in sql
+    for bad in ({**config, "tables": {"storage-lens": "x"}, "locations": {"storage-lens": "s3://lens-test/reports/"}},
+                {**config, "tables": {**config["tables"], "cur": "a.b.c"}}):
+        with pytest.raises(ValueError):
+            AthenaScope.from_dict(bad)
+
+
+def test_compute_optimizer_union_reads_latest_export_only(backend):
+    backend.recommendations("compute-optimizer", "210987654321")
+    request = backend.athena.requests[0]
+    sql = request["QueryString"]
+    assert "'ec2' AS resource_type" in sql and "export_path = latest_path" in sql
+    assert "regexp_like(accountid, '^[0-9]{12}$')" in sql
+    assert request["ExecutionParameters"] == ["'210987654321'"]
+    with pytest.raises(PermissionError):
+        backend.recommendations("compute-optimizer", "999999999999")
 
 
 def test_mcp_call_is_fixed_and_unwraps_tool_json():
@@ -187,7 +231,6 @@ def test_mcp_call_is_fixed_and_unwraps_tool_json():
 
 def test_runtime_reuses_number_checks_and_fixed_tools(monkeypatch):
     monkeypatch.setenv("COSTLENS_REFERENCE_DATE", "2026-11-03")
-    monkeypatch.setenv("COSTLENS_SYNTHETIC", "true")
     class Tools:
         def initialize(self):
             return {}
@@ -195,7 +238,7 @@ def test_runtime_reuses_number_checks_and_fixed_tools(monkeypatch):
             assert tool == "query_costs"
             return {"status": "ok", "total_display": "$12.34"}
     turns = iter([ModelTurn("tool_use", [{"type": "tool_use", "id": "t", "name": "query_costs", "input": {}}]),
-                  ModelTurn("end_turn", [{"type": "text", "text": "Synthetic cost is $12.34."}])])
+                  ModelTurn("end_turn", [{"type": "text", "text": "Cost is $12.34."}])])
     class Client:
         def create(self, system, messages, tools):
             # A cost question now reaches only the Visualize specialist. The
@@ -203,7 +246,7 @@ def test_runtime_reuses_number_checks_and_fixed_tools(monkeypatch):
             assert {t["name"] for t in tools} == {"query_costs", "data_coverage"}
             return next(turns)
     result = invoke({"question": "Cost?"}, tools=Tools(), client=Client())
-    assert result["status"] == "ok" and result["synthetic_data"] is True
+    assert result["status"] == "ok" and "Cost is $12.34." in result["message"]
     with pytest.raises(ValueError):
         invoke({"question": "x", "workspace": "other"}, tools=Tools(), client=Client())
 

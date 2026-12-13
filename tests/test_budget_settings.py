@@ -104,6 +104,7 @@ def test_advanced_create_types_and_sdk_request_shapes():
 def test_settings_http_route_and_preservation(server, monkeypatch):
     b = api()
     monkeypatch.setenv('COSTLENS_BACKEND', 'cloud')
+    monkeypatch.setenv('COSTLENS_AWS_WRITES', 'true')
     monkeypatch.setattr('costlens.aws_budgets.backend', lambda: b)
     payload = {'name': 'Existing', 'revision': b.detail('Existing')['revision'], 'settings': {'limit': {'mode': 'HISTORICAL', 'lookback': 2}}}
     status, result, _ = call(server, 'POST', '/api/budgets/settings', payload)

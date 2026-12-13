@@ -50,7 +50,7 @@ def synchronize(conn, context):
         if not row["resource_id"]:
             continue
         resource_key = resources.identity(context.workspace_id, row["account_id"], row["region"], row["service"], row["resource_id"])
-        evidence = dict(row, observed_at=record.get("observed_at"), source=record["source_id"], synthetic=False,
+        evidence = dict(row, observed_at=record.get("observed_at"), source=record["source_id"],
                         freshness_hours=record.get("freshness_hours", 48), team="")
         if evidence["observed_at"]:
             resources.record(conn, context, evidence)

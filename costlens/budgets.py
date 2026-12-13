@@ -256,7 +256,7 @@ def parse_budget(text: str, vocab: Vocabulary, today: date) -> dict:
     raw = (text or "").strip()
     if not raw:
         return {"status": "clarify", "message": "Describe the budget, for example: "
-                "“Set up a monthly budget of $5,000 for prod-data and alert ops@example.com at 80% and 100%.”"}
+                "“Set up a monthly budget of $5,000 for account 123456789012 and alert ops@example.com at 80% and 100%.”"}
     if len(raw) > 600:
         return {"status": "clarify", "message": "Please keep the budget description under 600 characters."}
     low = raw.lower()
@@ -411,11 +411,10 @@ def list_status(conn) -> list[dict]:
 
 
 def _message(conn, b: dict, a: dict) -> tuple[str, str]:
-    synthetic = get_meta(conn, "data_mode") == "synthetic"
     fc = b["forecast"]
     what = "actual spend" if a["type"] == "actual" else "forecasted spend"
     value = fc["actual_display"] if a["type"] == "actual" else fc["forecast_display"]
-    subject = (f"{'[SYNTHETIC DATA] ' if synthetic else ''}Budget alert: {b['name']} – {what} "
+    subject = (f"Budget alert: {b['name']} – {what} "
                f"reached {a['pct']}% of {b['amount_display']}")
     scope = "; ".join(f"{s['dimension'].replace('tag:user:', '')}: {', '.join(s['values'])}" for s in b["scope"]) or "all spend"
     body = "\n".join([
@@ -429,7 +428,6 @@ def _message(conn, b: dict, a: dict) -> tuple[str, str]:
         f"{fc['confidence']} confidence; estimate only)",
         "",
         "Sent by CostLens. Forecasts are estimates, not invoices.",
-        "THIS ALERT IS BASED ON SYNTHETIC DEMO DATA." if synthetic else "",
     ]).strip() + "\n"
     return subject, body
 

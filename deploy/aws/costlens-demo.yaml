@@ -1,7 +1,8 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
-  CostLens synthetic demo. One private EC2 server behind an HTTPS load balancer with Cognito login.
-  Synthetic data only. Not validated against AWS yet. See RUNBOOK.md.
+  CostLens application. One private EC2 server behind an HTTPS load balancer with Cognito login.
+  This template hosts the application only; source data and Athena integrations must be configured separately.
+  See RUNBOOK.md.
 
 Parameters:
   DomainName:

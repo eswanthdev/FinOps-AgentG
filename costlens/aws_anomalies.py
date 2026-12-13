@@ -55,7 +55,7 @@ class AWSAnomalies:
         monitors = self.pages("get_anomaly_monitors", "AnomalyMonitors")
         findings = self.pages("get_anomalies", "Anomalies", DateInterval=interval)
         subscriptions = self.pages("get_anomaly_subscriptions", "AnomalySubscriptions")
-        return dict(source="aws_cost_anomaly_detection", synthetic=False, account=self.account, interval=interval,
+        return dict(source="aws_cost_anomaly_detection", account=self.account, interval=interval,
                     monitors=monitors, anomalies=findings, subscriptions=subscriptions,
                     open_count=sum(a.get("Feedback") not in ("NO", "PLANNED_ACTIVITY") for a in findings))
 
@@ -156,6 +156,14 @@ def backend():
     from botocore.config import Config
     arn = os.environ.get("COSTLENS_AGENTCORE_RUNTIME_ARN", "")
     match = re.fullmatch(r"arn:aws:bedrock-agentcore:[a-z0-9-]+:(\d{12}):runtime/[\w-]+", arn)
+    from . import cloud_app
+    if not match and cloud_app.local_runtime():
+        try:
+            scope = cloud_app.local_backend().scope
+        except Exception as exc:
+            raise AnomalyError("The AWS account is not configured.") from exc
+        arn = f"arn:aws:bedrock-agentcore:{scope.region}:{scope.account_id}:runtime/local"
+        match = re.fullmatch(r"arn:aws:bedrock-agentcore:[a-z0-9-]+:(\d{12}):runtime/[\w-]+", arn)
     if not match:
         raise AnomalyError("The AWS account is not configured.")
     config = Config(connect_timeout=10, read_timeout=30, retries={"total_max_attempts": 1})

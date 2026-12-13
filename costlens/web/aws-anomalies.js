@@ -101,25 +101,38 @@
 
   function findingsView(page, data) {
     const rows = h("div", { class: "stack" });
+    const readOnly = data.read_only !== false;
+    const names = Object.fromEntries(((U().state.status && U().state.status.accounts) || []).map(a => [a.id, a.name]));
+    const account = r => {
+      const name = r.LinkedAccountName || names[r.LinkedAccount];
+      return r.LinkedAccount ? (name && name !== r.LinkedAccount ? name + " (" + r.LinkedAccount + ")" : r.LinkedAccount) : "";
+    };
     const monitor = select("Filter by monitor", [["", "All monitors"], ...data.monitors.map(m => [m.MonitorArn, m.MonitorName])]);
     function draw() {
-      const findings = data.anomalies.filter(a => !monitor.value || a.MonitorArn === monitor.value);
+      const findings = data.anomalies.filter(a => !monitor.value || a.MonitorArn === monitor.value)
+        .sort((x, y) => (y.Impact?.TotalImpact || 0) - (x.Impact?.TotalImpact || 0));
       rows.replaceChildren();
       if (!findings.length) {
-        rows.appendChild(empty(data.monitors.length ? "AWS returned no anomalies for this period and monitor." : "Create an AWS cost monitor to start detection."));
+        rows.appendChild(empty(data.monitors.length ? "AWS returned no anomalies for this period and monitor." : "No AWS cost monitor is configured, so AWS is not detecting anomalies."));
         return;
       }
       for (const a of findings) {
-        const feedback = select("Assessment for " + a.AnomalyId, [["", "Assess anomaly"], ["YES", "Anomaly"], ["NO", "Not an anomaly"], ["PLANNED_ACTIVITY", "Planned activity"]]);
-        feedback.value = a.Feedback || "";
-        const error = h("span", { role: "status" });
-        feedback.addEventListener("change", async () => {
-          if (!feedback.value) return;
-          feedback.disabled = true;
-          try { await U().api("/api/anomalies/feedback", { method: "POST", body: { id: a.AnomalyId, feedback: feedback.value } }); a.Feedback = feedback.value; error.textContent = "Saved in AWS"; }
-          catch (e) { error.textContent = e.message; feedback.value = a.Feedback || ""; }
-          finally { feedback.disabled = false; }
-        });
+        let foot = null;
+        if (readOnly) {
+          if (a.Feedback) foot = h("div", { class: "card-foot" }, h("span", { class: "muted", text: "AWS assessment: " + a.Feedback.replaceAll("_", " ").toLowerCase() }));
+        } else {
+          const feedback = select("Assessment for " + a.AnomalyId, [["", "Assess anomaly"], ["YES", "Anomaly"], ["NO", "Not an anomaly"], ["PLANNED_ACTIVITY", "Planned activity"]]);
+          feedback.value = a.Feedback || "";
+          const error = h("span", { role: "status" });
+          feedback.addEventListener("change", async () => {
+            if (!feedback.value) return;
+            feedback.disabled = true;
+            try { await U().api("/api/anomalies/feedback", { method: "POST", body: { id: a.AnomalyId, feedback: feedback.value } }); a.Feedback = feedback.value; error.textContent = "Saved in AWS"; }
+            catch (e) { error.textContent = e.message; feedback.value = a.Feedback || ""; }
+            finally { feedback.disabled = false; }
+          });
+          foot = h("div", { class: "card-foot" }, feedback, error);
+        }
         rows.appendChild(h("article", { class: "card" },
           h("div", { class: "card-head" }, h("div", {}, h("div", { class: "card-title", text: a.DimensionValue || "Cost anomaly" }),
             h("div", { class: "card-range", text: a.AnomalyStartDate + " – " + (a.AnomalyEndDate || a.AnomalyStartDate) }))),
@@ -127,9 +140,9 @@
             U().kpi("Actual spend", money(a.Impact?.TotalActualSpend), ""), U().kpi("Expected spend", money(a.Impact?.TotalExpectedSpend), "")),
           h("div", { class: "tbl-wrap" }, h("table", { class: "tbl" },
             h("thead", {}, h("tr", {}, ["Service", "Usage type", "Account", "Region", "Contribution"].map(text => h("th", { text })))),
-            h("tbody", {}, (a.RootCauses || []).map(r => h("tr", {}, [r.Service, r.UsageType, r.LinkedAccount, r.Region, money(r.Impact?.Contribution)]
+            h("tbody", {}, (a.RootCauses || []).map(r => h("tr", {}, [r.Service, r.UsageType, account(r), r.Region, money(r.Impact?.Contribution)]
               .map(text => h("td", { text: text || "Unavailable" }))))))),
-          h("div", { class: "card-foot" }, feedback, error)));
+          foot));
       }
     }
     draw();
@@ -150,7 +163,8 @@
     page.append(h("div", { class: "page-head" }, h("h2", { text: "Anomalies" }),
       h("p", { class: "muted", text: "AWS Cost Anomaly Detection · Account " + data.account })),
       h("p", { class: "notice neutral", text: "Live AWS billing data · " + data.interval.StartDate + " – " + data.interval.EndDate +
-        ". AWS detects unusual spend and provides the usage-type breakdown." }),
+        ". AWS detects unusual spend and provides the usage-type breakdown. Largest cost impact first." +
+        (data.read_only !== false ? " Read-only: CostLens does not change monitors, alerts or assessments in AWS." : "") }),
       h("div", { class: "gov-filterbar" }, field("Period", days), h("button", { class: "btn", text: "Refresh", onclick: reload })), error);
     const nav = h("div", { class: "gov-tabs", role: "tablist", "aria-label": "Anomaly views" });
     const body = h("div", { class: "stack" });
@@ -159,22 +173,23 @@
       [...nav.children].forEach(b => { b.classList.toggle("on", b.dataset.tab === key); b.setAttribute("aria-selected", String(b.dataset.tab === key)); });
       body.replaceChildren();
       if (key === "findings") body.appendChild(findingsView(page, data));
+      const readOnly = data.read_only !== false;
       if (key === "monitors") {
-        body.appendChild(monitorForm(page));
+        if (!readOnly) body.appendChild(monitorForm(page));
         for (const m of data.monitors) body.appendChild(h("div", { class: "card aws-monitor" },
           h("h3", { text: m.MonitorName }),
           h("p", { text: (m.MonitorDimension || "Customer managed") + " · Last evaluated " + (m.LastEvaluatedDate || "Awaiting AWS evaluation") }),
           m.MonitorSpecification ? h("details", {}, h("summary", { text: "Monitor scope" }), h("pre", { text: JSON.stringify(m.MonitorSpecification, null, 2) })) : null,
-          monitorForm(page, m)));
+          readOnly ? null : monitorForm(page, m)));
         if (!data.monitors.length) body.appendChild(empty("No monitors configured in this AWS account."));
       }
       if (key === "alerts") {
-        body.appendChild(subscriptionForm(page, data));
+        if (!readOnly) body.appendChild(subscriptionForm(page, data));
         for (const sub of data.subscriptions) body.appendChild(h("div", { class: "card aws-monitor" }, h("h3", { text: sub.SubscriptionName }),
           h("p", { text: sub.Frequency + " · " + sub.MonitorArnList.length + " monitors" }),
           h("p", { text: sub.Subscribers.map(r => r.Address + " (" + (r.Status || "Pending confirmation") + ")").join(", ") }),
           h("details", {}, h("summary", { text: "AWS threshold settings" }), h("pre", { text: JSON.stringify(sub.ThresholdExpression || { Threshold: sub.Threshold }, null, 2) })),
-          subscriptionForm(page, data, sub)));
+          readOnly ? null : subscriptionForm(page, data, sub)));
         if (!data.subscriptions.length) body.appendChild(empty("No alert subscriptions configured."));
       }
     }

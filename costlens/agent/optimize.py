@@ -689,5 +689,5 @@ def answer(conn, understood: list[str], filters: dict[str, list[str]], realised_
             parts.append(f"{t['needs_evidence_count']} more need{'s' if t['needs_evidence_count'] == 1 else ''} evidence, so I give no number for them.")
         parts.append("These are estimates. Nothing has been changed.")
         reply["message"] = " ".join(parts)
-    reply["suggestions"] = ["How can I reduce EC2 cost?", "How much can prod-data save?", "How can I reduce RDS cost?"]
+    reply["suggestions"] = ["How can I reduce EC2 cost?", "Which accounts have the largest savings opportunities?", "How can I reduce RDS cost?"]
     return reply

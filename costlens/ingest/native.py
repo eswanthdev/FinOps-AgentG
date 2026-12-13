@@ -1,4 +1,4 @@
-"""Registered, bounded S3 deliveries. Native manifests remain distinct from fixtures."""
+"""Registered, bounded S3 deliveries."""
 import csv
 import gzip
 import hashlib

@@ -133,6 +133,80 @@ def monthly_token_cap() -> int:
     return int(value) if value.isdigit() and int(value) > 0 else DEFAULT_MONTHLY_TOKENS
 
 
+ATHENA_MIN_BYTES = 10 * 1024 * 1024  # Athena bills at least 10 MB per query
+
+
+def _model_price(raw: dict) -> dict:
+    price = {key: float(raw[key]) for key in ("input", "output")}
+    price["cache_read"] = float(raw.get("cache_read", price["input"] * 0.1))
+    price["cache_write"] = float(raw.get("cache_write", price["input"] * 1.25))
+    if not all(0 <= v < 1000 for v in price.values()):
+        raise ValueError("price out of range")
+    price["label"] = str(raw.get("label") or "")[:60]
+    return price
+
+
+def prices() -> dict | None:
+    """Configured list prices in USD per million tokens (per model) and per TB scanned by Athena.
+
+    COSTLENS_MODEL_PRICES: JSON {model_id: {label, input, output, cache_read, cache_write}};
+    COSTLENS_DEFAULT_PRICE_MODEL prices runs recorded without a per-model breakdown.
+    COSTLENS_MODEL_PRICE="input,output" is the older single-model form.
+    """
+    try:
+        athena = float(os.environ.get("COSTLENS_ATHENA_PRICE_PER_TB", "5"))
+        raw = os.environ.get("COSTLENS_MODEL_PRICES", "").strip()
+        if raw:
+            models = {model: _model_price(value) for model, value in json.loads(raw).items()}
+            default = os.environ.get("COSTLENS_DEFAULT_PRICE_MODEL", "").strip()
+            default = default if default in models else next(iter(models), None)
+        else:
+            model_in, model_out = (float(v) for v in os.environ.get("COSTLENS_MODEL_PRICE", "").split(","))
+            label = os.environ.get("COSTLENS_PRICE_MODEL_LABEL", "configured model")
+            models, default = {"default": _model_price({"input": model_in, "output": model_out, "label": label})}, "default"
+    except (ValueError, TypeError, AttributeError, json.JSONDecodeError):
+        return None
+    if not models or not 0 <= athena < 1000:
+        return None
+    return {"models": models, "default": default, "athena_per_tb": athena}
+
+
+def _usage_cost(usage: dict, price: dict) -> float:
+    return (usage.get("input_tokens", 0) * price["input"] + usage.get("output_tokens", 0) * price["output"]
+            + usage.get("cache_read_tokens", 0) * price["cache_read"] + usage.get("cache_write_tokens", 0) * price["cache_write"]) / 1e6
+
+
+def estimate(input_tokens: int, output_tokens: int, trace: list, price: dict | None = None) -> dict | None:
+    price = price or prices()
+    if price is None:
+        return None
+    by_model, by_agent, model = {}, {}, 0.0
+    handoffs = [step for step in trace if step.get("event") == "handoff" and step.get("model_usage")]
+    if handoffs:
+        for step in handoffs:
+            for usage in step["model_usage"]:
+                rate = price["models"].get(usage.get("model")) or price["models"][price["default"]]
+                cost = _usage_cost(usage, rate)
+                model += cost
+                label = rate["label"] or usage.get("model") or "model"
+                by_model[label] = round(by_model.get(label, 0) + cost, 5)
+                by_agent[step["agent"]] = round(by_agent.get(step["agent"], 0) + cost, 5)
+    else:
+        rate = price["models"][price["default"]]
+        model = _usage_cost({"input_tokens": input_tokens, "output_tokens": output_tokens}, rate)
+        if input_tokens or output_tokens:
+            by_model[rate["label"] or "model"] = round(model, 5)
+    scans = {}
+    for step in trace:
+        for i, q in enumerate(step.get("athena_queries", [])):
+            if isinstance(q, dict):
+                scans[q.get("query_execution_id") or (id(step), i)] = q.get("bytes_scanned", 0) or 0
+    scans = list(scans.values())
+    athena = sum(max(b, ATHENA_MIN_BYTES) for b in scans) / 1024**4 * price["athena_per_tb"]
+    return {"model_usd": round(model, 4), "athena_usd": round(athena, 5), "total_usd": round(model + athena, 4),
+            "athena_queries": len(scans), "athena_bytes": sum(scans), "by_model": by_model, "by_agent": by_agent}
+
+
 def tokens_this_month(conn) -> int:
     month = utc_now()[:7]
     row = conn.execute("SELECT COALESCE(SUM(input_tokens + output_tokens),0) AS t FROM agent_runs WHERE substr(started_at,1,7)=?", (month,)).fetchone()
@@ -146,14 +220,16 @@ def record_run(conn, user_id: str, conversation_id: str | None, model: str, ques
     if result.get("usage_complete") is False:
         evidence.append({"accounting_unknown": True})
     status = "ok" if result["status"] == "ok" else result.get("reason", "failed")
+    # Cached input is still input: count it so the monthly token cap keeps its meaning with prompt caching.
+    input_tokens = result.get("input_tokens", 0) + result.get("cache_read_tokens", 0) + result.get("cache_write_tokens", 0)
     cur = conn.execute(
         "INSERT INTO agent_runs(user_id, conversation_id, started_at, duration_ms, status, note, model, turns, tool_calls, input_tokens, "
         "output_tokens, repaired, question, answer, trace_json, evidence_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (user_id, conversation_id, utc_now(), duration_ms, status, result.get("note", ""), model, result.get("turns", 0), tool_calls,
-         result.get("input_tokens", 0), result.get("output_tokens", 0), 1 if result.get("repaired") else 0, redact(question)[:2000],
+         input_tokens, result.get("output_tokens", 0), 1 if result.get("repaired") else 0, redact(question)[:2000],
          result.get("answer", ""), json.dumps(trace), json.dumps(evidence)))
     log.info(json.dumps({"event": "agent_run", "run_id": cur.lastrowid, "status": status, "model": model, "turns": result.get("turns", 0),
-                         "tool_calls": tool_calls, "input_tokens": result.get("input_tokens", 0), "output_tokens": result.get("output_tokens", 0),
+                         "tool_calls": tool_calls, "input_tokens": input_tokens, "output_tokens": result.get("output_tokens", 0),
                          "duration_ms": duration_ms, "repaired": bool(result.get("repaired"))}))
     if status != "ok":
         log.warning("agent_run_failed %s", status)  # the CloudWatch alarm counts this word
@@ -178,11 +254,28 @@ def runs_summary(conn, limit: int = 50) -> dict:
     runs = [dict(r) for r in conn.execute(
         "SELECT id, started_at, duration_ms, status, note, model, turns, tool_calls, input_tokens, output_tokens, repaired, rating, trace_json "
         "FROM agent_runs ORDER BY id DESC LIMIT ?", (limit,))]
+    price = prices()
     for r in runs:
-        r["tools"] = [s["tool"] for s in json.loads(r.pop("trace_json")) if s.get("tool")]
+        trace = json.loads(r.pop("trace_json"))
+        r["tools"] = [s["tool"] for s in trace if s.get("tool")]
+        r["agents"] = list(dict.fromkeys(s["agent"] for s in trace if s.get("event") == "handoff" and s.get("agent")))
+        r["routes"] = [{"agent": s["agent"], "model": s.get("model"), "tier": s.get("tier"),
+                        "escalated": bool(s.get("escalated_from"))} for s in trace if s.get("event") == "handoff" and s.get("agent")]
+        r["cost"] = estimate(r["input_tokens"], r["output_tokens"], trace, price)
+    month = utc_now()[:7]
+    month_cost = None
+    if price:
+        month_cost = 0.0
+        for row in conn.execute("SELECT input_tokens, output_tokens, trace_json FROM agent_runs WHERE substr(started_at,1,7)=?", (month,)):
+            month_cost += estimate(row["input_tokens"], row["output_tokens"], json.loads(row["trace_json"]), price)["total_usd"]
+    rates = "; ".join(f"{p['label'] or model} ${p['input']:g} / ${p['output']:g}" for model, p in price["models"].items()) if price else ""
+    note = ("Estimated from measured tokens and Athena bytes at configured list prices per million input / output tokens "
+            f"({rates}; cached input at the cache rates) and Athena ${price['athena_per_tb']:g} per TB with a 10 MB minimum per query. "
+            "Not your AWS invoice: discounts, taxes and Lambda/AgentCore usage are not included." if price else
+            "Tokens are measured. Dollar cost is not shown because no model price is configured (COSTLENS_MODEL_PRICES).")
     return {"last_30_days": {**dict(t), "failed": t["runs"] - t["ok"], "median_ms": durations[len(durations) // 2] if durations else None},
             "tokens_this_month": tokens_this_month(conn), "monthly_token_cap": monthly_token_cap(), "runs": runs,
-            "cost_note": "Tokens are measured. Dollar cost is not shown because no verified model price is configured."}
+            "cost_this_month_usd": round(month_cost, 2) if month_cost is not None else None, "pricing": price, "cost_note": note}
 
 
 # ------------------------------------------------------------------ reports

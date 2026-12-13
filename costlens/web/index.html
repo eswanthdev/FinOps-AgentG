@@ -14,6 +14,7 @@
 <script src="/static/aws-budgets.js" defer></script>
 <script src="/static/budget-settings.js" defer></script>
 <script src="/static/optimize.js" defer></script>
+<script src="/static/commitments.js" defer></script>
 <script src="/static/govern.js" defer></script>
 <script src="/static/investigate.js" defer></script>
 <script src="/static/agent.js" defer></script>
@@ -36,6 +37,7 @@
       <div class="nav-label">Modules</div>
       <button class="nav-item active" data-view="chat" type="button"><span class="dot dot-live"></span>Visualize</button>
       <button class="nav-item" data-view="optimize" type="button"><span class="dot dot-live"></span>Optimize<span class="count" id="optimizeCount"></span></button>
+      <button class="nav-item" data-view="commitments" type="button"><span class="dot dot-live"></span>Commitments</button>
       <button class="nav-item" data-view="govern" type="button"><span class="dot dot-live"></span>Govern<span class="count alert-count" id="governCount"></span></button>
       <button class="nav-item" data-view="actions" id="actionsNav" type="button" hidden><span class="dot dot-live"></span>Actions</button>
       <button class="nav-item" data-view="anomalies" type="button"><span class="dot dot-live"></span>Anomalies<span class="count alert-count" id="anomalyCount"></span></button>
@@ -67,7 +69,6 @@
       <div class="topbar-title" id="topbarTitle">Visualize</div>
       <div class="topbar-right">
         <span class="mode-pill" id="modePill" tabindex="0">Deterministic mode</span>
-        <span class="data-pill" id="dataPill" hidden>Synthetic data</span>
       </div>
     </header>
 
@@ -83,10 +84,15 @@
         <div class="composer-box">
           <label class="sr-only" for="question">Ask about your AWS costs</label>
           <textarea id="question" rows="1" maxlength="500" placeholder="Ask about your AWS costs…"></textarea>
+          <button class="voice-btn" id="voiceBtn" type="button" aria-label="Start voice input" aria-pressed="false" aria-describedby="voicePrivacy voiceStatus">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="2" width="6" height="10" rx="3" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M4.5 9.5a5.5 5.5 0 0 0 11 0M10 15v3M7 18h6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          </button>
           <button class="send" id="sendBtn" type="submit" aria-label="Send" disabled>
             <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4M5 9l5-5 5 5" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
         </div>
+        <p class="composer-note" id="voicePrivacy">Voice input uses your browser's speech service, which may send audio to its provider. Review the transcript before sending.</p>
+        <p class="composer-note voice-status" id="voiceStatus" role="status" aria-live="polite"></p>
         <p class="composer-note" id="composerNote">Numbers are computed by code from CUR line items. No AI model is used in this mode.</p>
       </form>
     </section>
@@ -103,6 +109,10 @@
 
     <section class="view view-optimize" id="view-optimize" hidden>
       <div class="page" id="optimizePage"></div>
+    </section>
+
+    <section class="view view-commitments" id="view-commitments" hidden>
+      <div class="page" id="commitmentsPage"></div>
     </section>
 
     <section class="view view-govern" id="view-govern" hidden>

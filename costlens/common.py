@@ -10,7 +10,6 @@ import json
 import re
 from datetime import datetime, timezone
 from decimal import Decimal
-from pathlib import Path
 
 from .money import parse_usd_to_nanos
 from .query.athena import display
@@ -197,21 +196,3 @@ def synchronize(conn, *, workspace_id: str, sources: dict, allowed_accounts, obs
     return {"status":"active", "generation_id":generation,"source_records":len(records),"opportunities":len(normalized),
             "note":"One canonical opportunity per resource/action/target; source claims are not counted savings."}
 
-
-def export_parquet(conn, workspace_id: str, path: str | Path, *, synthetic: bool):
-    from .parquet_fixtures import arrow_modules
-    pa,pq = arrow_modules()
-    rows = [dict(row) for row in conn.execute("SELECT * FROM common_opportunities WHERE workspace_id=? AND state='active' ORDER BY opportunity_id",(workspace_id,))]
-    if not rows:
-        raise ValueError("no canonical opportunities to publish")
-    for row in rows:
-        row["synthetic_data"] = synthetic
-        row["counted"] = bool(row["counted"])
-        row["has_alternatives"] = bool(row["has_alternatives"])
-    table = pa.Table.from_pylist(rows).replace_schema_metadata({b"synthetic_data":str(synthetic).lower().encode(),b"contract":b"costlens-common-opportunities-v1"})
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
-        raise ValueError("never overwrite an existing canonical publication")
-    pq.write_table(table,path,compression="snappy")
-    return {"rows":len(rows),"sha256":hashlib.sha256(path.read_bytes()).hexdigest()}

@@ -66,5 +66,5 @@ class RemoteAgents:
             from ..workflow.tools import OWNERS
             return self.invoke(OWNERS[payload["tool"]], payload)
         agent = {"query": "visualize", "dimensions": "visualize", "status": "visualize",
-                 "opportunities": "optimize", "optimization": "operate", "governance": "operate", "compile_policy": "operate"}[operation]
+                 "opportunities": "optimize", "optimization": "operate", "governance": "operate", "compile_policy": "operate", "commitments": "operate"}[operation]
         return self.invoke(agent, payload)

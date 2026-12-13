@@ -84,7 +84,7 @@ def storage_checks(rows, metrics, day):
             value = values.pop()
             if isinstance(value, (int, float)) and value >= 0:
                 status = "Non-compliant" if value >= 10 * 1024**3 else "Pass"
-                evidence = f"Synthetic MCP metric {day}: {value / 1024**3:g} GiB in incomplete uploads"
+                evidence = f"Storage Lens {day}: {value / 1024**3:g} GiB in incomplete uploads"
         results.append(dict(service="S3", account=account, region=region, resource=bucket,
                             rule="Review incomplete multipart uploads at 10 GiB or more", status=status, evidence=evidence))
     return results

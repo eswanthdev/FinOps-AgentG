@@ -114,7 +114,7 @@ class AWSBudgets:
 
     def summary(self):
         budgets = self.pages("describe_budgets", "Budgets")
-        return {"source": "aws_budgets", "synthetic": False, "account": self.account,
+        return {"source": "aws_budgets", "account": self.account,
                 "today": datetime.now(timezone.utc).date().isoformat(),
                 "budgets": [{"budget": b, "revision": revision(b)} for b in budgets]}
 

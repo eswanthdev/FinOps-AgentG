@@ -18,20 +18,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
-from . import anomalies, budgets, hosting, notify, cloud_app, aws_anomalies, aws_budgets
+from . import anomalies, budgets, hosting, notify, cloud_app, aws_anomalies, aws_budgets, recommendation_reviews
 from .agent import govern, optimize, session, verify
 from .agent.orchestrator import ACTIVE_WORKERS, Orchestrator, PLANNED_WORKERS, model_mode
 from .query import engine
 from .query.model import CostQuery, QueryError
 from .status import data_status
 from .store import connect, utc_now
-from .agent import authored_rules
+from .agent import authored_rules, governance_inventory
 from .workflow import enabled as workflow_enabled, stages as workflow_stages
 from .workflow import api as workflow_api, access as workflow_access, storage as workflow_storage
 
 WEB_DIR = Path(__file__).parent / "web"
 STATIC = {"app.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
-          "optimize.js": "text/javascript", "govern.js": "text/javascript", "aws-anomalies.js": "text/javascript", "aws-budgets.js": "text/javascript", "budget-settings.js": "text/javascript",
+          "optimize.js": "text/javascript", "commitments.js": "text/javascript", "govern.js": "text/javascript", "aws-anomalies.js": "text/javascript", "aws-budgets.js": "text/javascript", "budget-settings.js": "text/javascript",
           "investigate.js": "text/javascript", "agent.js": "text/javascript", "workflow.js": "text/javascript",
           "onboarding.js": "text/javascript", "onboarding.css": "text/css"}
 MAX_BODY = 64 * 1024
@@ -142,7 +142,7 @@ def make_handler(db_path: str, source_label: str):
                     context = workflow_access.resolve(self.headers)
                     access_token = workflow_access.CURRENT.set(context)
                     if self.command in ("POST", "DELETE") and not path.startswith("/api/workflow/"):
-                        read_operations = {"/api/query", "/api/ask", "/api/ask/stream", "/api/budgets/forecast"}
+                        read_operations = {"/api/query", "/api/ask", "/api/ask/stream", "/api/budgets/forecast", "/api/recommendations/investigate"}
                         personal = ("/api/conversations", "/api/reports", "/api/memories", "/api/agent/runs/")
                         if path not in read_operations and not path.startswith(personal):
                             context.require("admin" if path.startswith(("/api/budgets", "/api/anomalies", "/api/govern")) else "write")
@@ -153,7 +153,7 @@ def make_handler(db_path: str, source_label: str):
                             "state": "scoped", "source": "Authorized workspace", "model": model_mode(),
                             "periods": [], "accounts": [{"account_id": a} for a in context.accounts], "sources": [],
                             "coverage": {"periods": []}, "delivery_issues": [], "data_through": None,
-                            "reference_date": utc_now()[:10], "synthetic": False,
+                            "reference_date": utc_now()[:10],
                             "note": "Account and team permissions apply to workspace views."})
                     if (not context.unrestricted or context.teams) and not path.startswith("/api/workflow/"):
                         raise PermissionError("Use the scoped workspace views for this account-limited role.")
@@ -231,6 +231,7 @@ def make_handler(db_path: str, source_label: str):
                     s["active_modules"] = ACTIVE_WORKERS
                     s["email"] = notify.describe()
                     s["workflow_enabled"] = workflow_enabled()
+                    s["aws_writes"] = cloud_app.aws_writes_enabled()
                     s["workflow_stages"] = workflow_stages() if workflow_enabled() else []
                     return self._json(200, s)
                 if cloud_app.enabled() and path == "/api/opportunities":
@@ -238,21 +239,41 @@ def make_handler(db_path: str, source_label: str):
                     return self._json(200,cloud_app.opportunities())
                 if cloud_app.enabled() and path=="/api/optimize":
                     self._user()
-                    from .optimization_view import for_service
-                    return self._json(200,for_service(cloud_app.optimization(),optimization_service()))
+                    query = parse_qs(urlparse(self.path).query)
+                    views = query.get("view") or ["service:" + s for s in query.get("service", []) if s != "all"] or ["overview"]
+                    if len(views) != 1 or not re.fullmatch(r"overview|commitments|governance|service:[a-z0-9_]{1,40}", views[0]):
+                        raise ApiError(400, "Select one optimization view.")
+                    return self._json(200, cloud_app.optimization(views[0]))
                 if path == "/api/govern":
                     self._user()
                     report = cloud_app.governance() if cloud_app.enabled() else govern.summary(conn)
+                    governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
                     report["authored_rules"] = authored_rules.results(conn, report)
                     return self._json(200, report)
+                if path == "/api/recommendations/reviews":
+                    self._user()
+                    services = parse_qs(urlparse(self.path).query).get("service", [])
+                    if len(services) != 1:
+                        raise ApiError(400, "Select one service.")
+                    return self._json(200, {**recommendation_reviews.reviews(conn, services[0]), "investigation_available": cloud_app.enabled()})
                 if cloud_app.enabled() and path in ("/api/optimize","/api/govern"):
                     raise ApiError(501,"This module is not connected to the cloud backend yet.")
+                if path == "/api/commitments":
+                    if not cloud_app.enabled():
+                        raise ApiError(501, "Commitments needs the cloud data lake (AWS Cost Explorer).")
+                    self._user()
+                    query = parse_qs(urlparse(self.path).query)
+                    if any(len(v) != 1 for v in query.values()):
+                        raise ApiError(400, "Give each selector once.")
+                    values = {k: v[0] for k, v in query.items()}
+                    page = values.pop("page", "sp_overview")
+                    return self._json(200, cloud_app.commitments(page, values))
                 if path == "/api/anomalies":
                     if cloud_app.enabled():
                         values = parse_qs(urlparse(self.path).query).get("days", ["30"])
                         if len(values) != 1 or values[0] not in ("7", "30", "90"):
                             raise ApiError(400, "Select 7, 30 or 90 days.")
-                        return self._json(200, aws_anomalies.backend().summary(int(values[0])))
+                        return self._json(200, {**aws_anomalies.backend().summary(int(values[0])), "read_only": not cloud_app.aws_writes_enabled()})
                     return self._json(200, anomalies.summary(conn))
                 if path == "/api/optimize":
                     from .optimization_view import for_service
@@ -280,7 +301,7 @@ def make_handler(db_path: str, source_label: str):
                     return self._json(200, session.runs_summary(conn))
                 if path == "/api/budgets":
                     if cloud_app.enabled():
-                        return self._json(200, aws_budgets.backend().summary())
+                        return self._json(200, {**aws_budgets.backend().summary(), "read_only": not cloud_app.aws_writes_enabled()})
                     return self._json(200, {"budgets": budgets.list_status(conn), "outbox": budgets.outbox(conn),
                                             "email": notify.describe(), "forecast": budgets.org_forecast(conn)})
                 if cloud_app.enabled() and path == "/api/budgets/detail":
@@ -316,8 +337,11 @@ def make_handler(db_path: str, source_label: str):
                         raise ApiError(400, str(exc)) from exc
                     report = cloud_app.governance() if cloud_app.enabled() else govern.summary(conn)
                     authored_rules.save(conn, data["instruction"], key)
+                    governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
                     return self._json(200, {"authored_rules": authored_rules.results(conn, report)})
                 if cloud_app.enabled() and path in ("/api/budgets/create", "/api/budgets/update", "/api/budgets/settings", "/api/budgets/subscribers", "/api/budgets/alerts", "/api/budgets/forecast"):
+                    if path != "/api/budgets/forecast" and not cloud_app.aws_writes_enabled():
+                        raise ApiError(403, "Read-only: CostLens does not create or change AWS Budgets.")
                     backend = aws_budgets.backend()
                     action = {"/api/budgets/create": backend.create, "/api/budgets/update": backend.update,
                               "/api/budgets/settings": backend.settings, "/api/budgets/subscribers": backend.subscribers,
@@ -326,6 +350,8 @@ def make_handler(db_path: str, source_label: str):
                     orch.audit.record("aws.budgets.request", {"operation": path, "user": user})
                     return self._json(200, result)
                 if cloud_app.enabled() and path in ("/api/anomalies/monitors", "/api/anomalies/subscriptions", "/api/anomalies/feedback"):
+                    if not cloud_app.aws_writes_enabled():
+                        raise ApiError(403, "Read-only: CostLens does not change AWS Cost Anomaly Detection.")
                     backend = aws_anomalies.backend()
                     action = {"/api/anomalies/monitors": backend.monitor,
                               "/api/anomalies/subscriptions": backend.subscription,
@@ -333,6 +359,18 @@ def make_handler(db_path: str, source_label: str):
                     result = action(data)
                     orch.audit.record("aws.anomalies.settings", {"operation": path, "user": user})
                     return self._json(200, result)
+                if path == "/api/recommendations/investigate":
+                    if not cloud_app.enabled():
+                        raise ApiError(501, "Recommendation investigation needs the cloud data lake backend.")
+                    result = cloud_app.investigate_recommendation(conn, data.get("recommendation_id"), user)
+                    orch.audit.record("recommendation.investigate", {"recommendation_id": result["recommendation_id"], "user": user, "status": result["status"]})
+                    return self._json(200, result)
+                if path == "/api/recommendations/outcome":
+                    rec_id = recommendation_reviews.valid_id(data.get("recommendation_id"))
+                    saved = recommendation_reviews.set_outcome(conn, user, rec_id, data.get("outcome"), data.get("note") or "",
+                                                               data.get("service") or "", data.get("investigation_id"))
+                    orch.audit.record("recommendation.outcome", {"recommendation_id": rec_id, "user": user, "outcome": data.get("outcome")})
+                    return self._json(200, {"recommendation_id": rec_id, "outcome": saved})
                 if cloud_app.enabled() and any(path.startswith(prefix) for prefix in ("/api/optimize/","/api/govern/","/api/anomalies/","/api/budgets")):
                     raise ApiError(501,"This workflow is not connected to the cloud backend yet.")
                 if path in ("/api/ask", "/api/ask/stream"):
@@ -451,6 +489,8 @@ def make_handler(db_path: str, source_label: str):
                 data = self._body()  # enforces JSON content type + same origin
                 user = self._user()
                 if cloud_app.enabled() and path == "/api/budgets/aws":
+                    if not cloud_app.aws_writes_enabled():
+                        raise ApiError(403, "Read-only: CostLens does not delete AWS Budgets.")
                     result = aws_budgets.backend().delete(data)
                     Orchestrator(conn).audit.record("aws.budgets.delete", {"name": data.get("name"), "user": user})
                     return self._json(200, result)

@@ -6,7 +6,8 @@ from .agent.verify import _totals as verification_totals
 from .query.model import QueryError
 
 LABELS={"AmazonEC2":"EC2","AmazonEBS":"EBS","AmazonRDS":"RDS","AmazonS3":"S3",
-        "ComputeSavingsPlans":"Savings Plans","AmazonDynamoDB":"DynamoDB","AWSLambda":"Lambda"}
+        "ComputeSavingsPlans":"Savings Plans","AmazonDynamoDB":"DynamoDB","AWSLambda":"Lambda",
+        "AmazonECS":"ECS","AmazonElastiCache":"ElastiCache"}
 
 
 def service_key(finding):

@@ -31,7 +31,7 @@ class AWS:
 def test_aws_pagination_and_existing_service_monitor():
     backend = aws_anomalies.AWSAnomalies(AWS(), ACCOUNT)
     report = backend.summary()
-    assert report["synthetic"] is False and len(report["anomalies"]) == 2 and report["open_count"] == 1
+    assert len(report["anomalies"]) == 2 and report["open_count"] == 1
     assert report["anomalies"][0]["RootCauses"][0]["UsageType"] == "DataTransfer"
     assert backend.monitor({"name": "A different name", "mode": "DIMENSIONAL", "dimension": "SERVICE"})["reused"]
 
@@ -53,6 +53,7 @@ def test_subscription_preserves_threshold_logic_and_scopes_arns():
 
 def test_native_http_routes_use_aws_and_reject_invalid_period(server, monkeypatch):
     monkeypatch.setenv("COSTLENS_BACKEND", "cloud")
+    monkeypatch.setenv("COSTLENS_AWS_WRITES", "true")
     monkeypatch.setattr(aws_anomalies, "backend", lambda: aws_anomalies.AWSAnomalies(AWS(), ACCOUNT))
     status, report, _ = call(server, "GET", "/api/anomalies?days=7")
     assert status == 200 and report["source"] == "aws_cost_anomaly_detection"

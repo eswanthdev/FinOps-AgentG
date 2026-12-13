@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: CostLens image repository. Deploy this first, push the image, then deploy costlens-demo.yaml.
+Description: CostLens image repository. Deploy this first, push the image, then deploy the application stack.
 
 Resources:
   Repository:

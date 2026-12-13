@@ -43,12 +43,26 @@ def test_visualize_cannot_widen_explicit_date_window_during_repair():
 
 
 def test_module_projection_does_not_assign_bill_question_to_operate():
-    question = "Show October 2026 total bill. Optimize EC2; list one example. Prepare an action plan. Label data synthetic."
+    question = "Show October 2026 total bill. Optimize EC2; list one example. Prepare an action plan."
     assert "total bill" in assigned_question(question, "visualize")
     assert "Optimize" not in assigned_question(question, "visualize")
     assert "EC2" not in assigned_question(question, "visualize")
     assert "total bill" not in assigned_question(question, "operate")
     assert "list one example" in assigned_question(question, "optimize")
+
+
+def test_compound_question_keeps_period_for_each_specialist():
+    question = "What was our total AWS cost in October 2026, and what are the top 3 savings opportunities right now?"
+    assert plan(question) == ("visualize", "optimize")
+    assert assigned_question(question, "visualize") == "What was our total AWS cost in October 2026"
+    assert "savings opportunities" in assigned_question(question, "optimize")
+    assert "October" not in assigned_question(question, "optimize")
+
+
+def test_split_assignment_preserves_account_context():
+    question = "Why did spend rise in account 123456789012 in September 2026 and what can we save"
+    for agent in plan(question):
+        assert "123456789012" in assigned_question(question, agent)
 
 
 def test_explicit_no_filters_cannot_be_narrowed_by_model():
@@ -64,8 +78,8 @@ def test_operate_receives_published_plan_details_without_unrelated_report_totals
     from costlens.agent.investigator import compact
     class Backend:
         def call(self, name, **arguments):
-            return {"status": "ok", "summary": {"totals": {"counted_display": "$999.00"}, "synthetic_data": True,
-                "opportunities": [{"id": "fixture", "service": "AmazonEC2", "title": "Stop idle fixture",
+            return {"status": "ok", "summary": {"totals": {"counted_display": "$999.00"},
+                "opportunities": [{"id": "test-item", "service": "AmazonEC2", "title": "Stop idle instance",
                     "action_plan": {"prerequisites": ["Confirm owner"], "rollback": ["Start instance again"]}}]}}
     result = compact(ScopedTools(Backend(), CONTRACTS["operate"], "Prepare EC2 plan").call("dashboard_optimization"))
     assert result["published_plans"][0]["plan"]["prerequisites"] == ["Confirm owner"]
@@ -86,6 +100,21 @@ def test_partial_results_preserve_evidence_and_do_not_invent_synthesis():
     assert "$3.00" in result["message"] and "secret" not in str(result)
     assert len(result["evidence_queries"]) == 1
     assert all(step["task_id"] == result["task_id"] for step in result["trace"])
+
+
+def test_coordinator_reports_each_specialist_for_the_ui():
+    def execute(contract):
+        return {"status": "ok", "answer": "ok", "input_tokens": 10, "output_tokens": 5, "turns": 2,
+                "trace": [{"tool": "query_costs", "status": "ok", "athena_queries": [{"query_execution_id": "q", "bytes_scanned": 2_000_000}]}]}
+    result = coordinate("What was our total AWS cost in October 2026, and what are the top 3 savings opportunities right now?", execute)
+    assert result["coordinator"] == {"planned": ["visualize", "optimize"], "available": ["visualize", "optimize", "operate"]}
+    visualize, optimize = result["agents"]
+    assert visualize["agent"] == "visualize" and visualize["task"] == "What was our total AWS cost in October 2026"
+    assert visualize["tools"] == ["query_costs"] and visualize["athena_bytes"] == 2_000_000
+    assert visualize["input_tokens"] == 10 and visualize["turns"] == 2 and "seconds" in visualize
+    assert "savings opportunities" in optimize["task"]
+    handoffs = [step["agent"] for step in result["trace"] if step.get("event") == "handoff"]
+    assert handoffs == ["visualize", "optimize"]
 
 
 def test_deadline_stops_new_handoffs():

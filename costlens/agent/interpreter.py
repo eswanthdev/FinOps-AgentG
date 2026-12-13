@@ -266,7 +266,7 @@ class DeterministicInterpreter:
             return Interpretation(
                 "unsupported", module="govern",
                 message="Guardrails and policies belong to the Govern page, which drafts them for review and applies "
-                        "nothing. For budgets, try “set up a monthly budget of $5,000 for prod-data and alert "
+                        "nothing. For budgets, try “set up a monthly budget of $5,000 for account 123456789012 and alert "
                         "ops@example.com at 80%”.",
                 suggestions=["Show cost by account this month", "Daily cost by team for the last 30 days"])
 

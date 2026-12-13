@@ -4,6 +4,7 @@
   const C = window.CostCharts;
   const state = { previous: null, status: null, dims: null, history: [], view: "chat" };
   const $ = id => document.getElementById(id);
+  let cancelVoice = () => {};
 
   // ------------------------------------------------------------ helpers
   function h(tag, attrs, ...kids) {
@@ -57,6 +58,90 @@
   function pctClass(p) { if (p === null || p === undefined) return ""; return p.startsWith("-") ? "down" : "up"; }
   function statusPill(st) { return h("span", { class: "status-pill st-" + st, text: st.replace(/_/g, " ") }); }
 
+  function parseCostBreakdown(message) {
+    if (typeof message !== "string" || !/\bbreakdown\b/i.test(message)) return null;
+    const totalMatch = message.match(/^\s*(?:\*\*)?Total(?:\s+[^:\n*]+)?(?:\*\*)?\s*:\s*\*{0,2}\$([\d,]+(?:\.\d{1,2})?)\*{0,2}/im);
+    if (!totalMatch) return null;
+    const totalCents = Math.round(Number(totalMatch[1].replace(/,/g, "")) * 100);
+    if (!Number.isSafeInteger(totalCents) || totalCents <= 0) return null;
+
+    const groupingMatch = message.match(/\bby\s+(service|usage type)\b/i);
+    if (!groupingMatch) return null;
+    const periodMatch = message.match(/\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(20\d{2})\b/i);
+    const heading = message.split(/\r?\n/).find(line => /\bby\s+(service|usage type)\b/i.test(line));
+    const title = heading ? heading.replace(/^\s*(?:Visualize:\s*)?/i, "").replace(/:?\s*$/, "") : "";
+    const entries = [];
+    const names = new Set();
+    const entryPattern = /^\s*[-•]\s+(?:\*\*)?(.+?)(?:\*\*)?\s*:\s*\*{0,2}\$([\d,]+(?:\.\d{1,2})?)\*{0,2}\s*$/gm;
+    let match;
+    while ((match = entryPattern.exec(message))) {
+      const name = match[1].trim();
+      const key = name.toLocaleLowerCase();
+      const cents = Math.round(Number(match[2].replace(/,/g, "")) * 100);
+      if (!name || key === "total" || names.has(key) || !Number.isSafeInteger(cents) || cents < 0) return null;
+      names.add(key);
+      entries.push({ name, cents });
+    }
+    if (!entries.length) return null;
+
+    const listedCents = entries.reduce((sum, entry) => sum + entry.cents, 0);
+    if (!Number.isSafeInteger(listedCents) || listedCents > totalCents) return null;
+    return {
+      entries: entries.sort((a, b) => b.cents - a.cents),
+      listedCents,
+      totalCents,
+      unitemizedCents: totalCents - listedCents,
+      groupLabel: groupingMatch[1].toLowerCase(),
+      periodLabel: periodMatch ? `${periodMatch[1]} ${periodMatch[2]}` : "",
+      title,
+      billingFinalityUnknown: /billing finality.{0,80}unknown|finality is unknown/i.test(message),
+    };
+  }
+
+  function textBreakdownCard(data) {
+    const total = data.totalCents;
+    const rows = data.entries.slice();
+    if (data.unitemizedCents > 0) rows.push({ name: "Unitemized difference*", cents: data.unitemizedCents });
+    const money = cents => "$" + (cents / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const share = cents => (cents / total * 100).toFixed(2) + "%";
+    const top = data.entries[0];
+    const group = data.groupLabel === "usage type" ? "usage type" : "service";
+    const title = data.title || `Cost by ${group}`;
+    const heading = h("div", { class: "card-head" },
+      h("div", {}, h("div", { class: "card-title", text: title }),
+        h("div", { class: "card-range", text: data.periodLabel ? `${data.periodLabel} · From answer text` : "From answer text" })));
+    const kpis = h("div", { class: "kpis" },
+      kpi("Total", money(total), data.billingFinalityUnknown ? "Billing finality unknown" : "As stated in the answer"),
+      kpi("Largest " + group, top.name, `${money(top.cents)} · ${share(top.cents)}`),
+      kpi("Listed items", money(data.listedCents), `${data.entries.length} ${group}${data.entries.length === 1 ? "" : "s"} · ${share(data.listedCents)}`));
+    const chartTitle = h("div", { class: "section-title", text: "Spend ranked by " + group });
+    const chart = h("div", { style: "padding:0 12px 4px" });
+    const chartRows = rows.map(row => ({ key: row.name, name: row.name, total: row.cents / 100 }));
+    requestAnimationFrame(() => C.render(chart, {
+      kind: "explore", chart: "hbar", title, buckets: ["total"], series: chartRows,
+    }, "hbar"));
+
+    const table = h("table", { class: "tbl" },
+      h("thead", {}, h("tr", {}, h("th", { text: group === "service" ? "Service" : "Usage type" }),
+        h("th", { class: "num", text: "Cost" }), h("th", { class: "num", text: "Share" }))),
+      h("tbody", {}, rows.map(row => h("tr", {},
+        h("td", { text: row.name }), h("td", { class: "num", text: money(row.cents) }),
+        h("td", { class: "num", text: share(row.cents) })))),
+      h("tfoot", {}, h("tr", {}, h("td", { text: "Total" }),
+        h("td", { class: "num", text: money(total) }), h("td", { class: "num", text: "100.00%" }))));
+    const note = data.billingFinalityUnknown
+      ? "Billing finality is unknown; the data may be incomplete or change."
+      : "This chart is based on the figures stated in the answer.";
+    const card = h("div", { class: "card" }, heading, kpis, chartTitle, chart,
+      h("div", { class: "tbl-wrap" }, table),
+      data.unitemizedCents > 0
+        ? h("div", { class: "notice neutral", text: `* Unitemized difference is calculated as total minus listed items; it is not a reported ${group}.` })
+        : null,
+      h("div", { class: "notice neutral", text: note }),
+      h("p", { class: "composer-note", style: "text-align:left;margin:10px 16px 14px", text: "Amounts extracted from the answer text; this view does not independently verify them against billing data." }));
+    return card;
+  }
+
   // ------------------------------------------------------------ presets
   function presets() {
     const ref = (state.status && state.status.reference_date) || new Date().toISOString().slice(0, 10);
@@ -76,7 +161,7 @@
     const s = state.status, card = $("dataCard");
     card.textContent = "";
     if (!s) { card.appendChild(h("div", { class: "muted", text: "Data status unavailable." })); return; }
-    const head = h("div", { class: "dc-head" }, "Data", s.synthetic ? h("span", { class: "badge-synth", text: "SYNTHETIC" }) : null);
+    const head = h("div", { class: "dc-head" }, "Data");
     const cur = s.sources.find(x => x.key === "cur2");
     const missing = s.coverage.periods.filter(p => p.status === "missing").map(p => p.period);
     card.append(...[head,
@@ -90,8 +175,9 @@
     $("modePill").textContent = s.model.label;
     $("modePill").title = s.model.detail;
     $("modePill").setAttribute("aria-label", s.model.label + ". " + s.model.detail);
-    $("dataPill").hidden = !s.synthetic;
-    if (s.synthetic) $("composerNote").textContent = s.backend === "cloud" ? "Synthetic data in S3. AgentCore investigates; Athena calculates costs." : "Synthetic demo data. Numbers are computed by code from CUR line items; no AI model is used.";
+    $("composerNote").textContent = s.model.mode === "model"
+      ? "An AI model chooses read-only tools and writes the answer. Every number comes from tool results over your billing data."
+      : "Numbers are computed by code from CUR line items. No AI model is used in this mode.";
   }
   async function loadStatus() {
     try { state.status = await api("/api/status"); }
@@ -104,12 +190,13 @@
 
   // ------------------------------------------------------------ views
   function showView(v) {
+    if (v !== "chat") cancelVoice();
     state.view = v;
-    ["chat", "dashboards", "data", "optimize", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workflow"].forEach(x => { $("view-" + x).hidden = x !== v; });
+    ["chat", "dashboards", "data", "optimize", "commitments", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workflow"].forEach(x => { $("view-" + x).hidden = x !== v; });
     document.querySelectorAll(".nav-item[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === v));
     $("topbarTitle").textContent = { chat: "Visualize", dashboards: "Saved dashboards", data: "Data & coverage",
                                      conversations: "Conversations", reports: "Reports", memory: "Memory", runs: "Agent runs", actions:"Actions",workflow:"Workspace tools",
-                                     optimize: "Optimize", govern: "Govern", anomalies: "Anomalies", budgets: "Budgets & forecasting" }[v];
+                                     optimize: "Optimize", commitments: "Commitments", govern: "Govern", anomalies: "Anomalies", budgets: "Budgets & forecasting" }[v];
     $("app").classList.remove("nav-open");
     C.hideTip();
     if (v === "dashboards") renderDashboards();
@@ -120,12 +207,9 @@
     if (v === "runs") window.CostLensAgent.renderRuns();
     if (v === "actions") window.CostLensWorkflow.renderActions();
     if (v === "optimize") window.CostLensOptimize.render();
+    if (v === "commitments") window.CostLensCommitments.render();
     if (v === "govern") window.CostLensGovern.render();
     if (v === "anomalies") window.CostLensFeatures.renderAnomalies();
-    if (state.status?.backend === "cloud") {
-      $("dataPill").textContent = ["anomalies", "budgets"].includes(v) ? "AWS billing" : "Synthetic data";
-      $("dataPill").title = ["anomalies", "budgets"].includes(v) ? "Live AWS billing APIs" : "Synthetic S3 export data";
-    }
     if (v === "budgets") window.CostLensFeatures.renderBudgets();
     if (v === "chat") $("question").focus();
   }
@@ -137,7 +221,7 @@
     ["Trend", "Daily EC2 cost by account for the last 30 days"],
     ["Optimize", "How can I reduce EC2 cost?"],
     ["Anomalies", "Any cost anomalies in the last 90 days?"],
-    ["Budget", "Set up a monthly budget of $5,000 for prod-data and alert ops@example.com at 80% and 100%"],
+    ["Budget", "Set up a monthly budget of $5,000 for account 123456789012 and alert ops@example.com at 80% and 100%"],
   ];
   function renderStarters() {
     const box = $("starterSuggestions");
@@ -147,6 +231,7 @@
       h("small", { text: k }), q)));
   }
   function newConversation() {
+    cancelVoice();
     state.previous = null; state.history = []; state.conversationId = null;
     const th = $("thread");
     [...th.children].forEach(c => { if (c.id !== "emptyState") c.remove(); });
@@ -199,6 +284,7 @@
   async function ask(question) {
     question = (question || "").trim();
     if (!question) return;
+    cancelVoice();
     showView("chat");
     $("emptyState").hidden = true;
     const userMsg = h("div", { class: "msg msg-user" }, h("div", { class: "bubble", text: question }));
@@ -243,6 +329,15 @@
     if (resp.kind === "optimize") { window.CostLensOptimize.renderChat(body, resp); followups(body, resp.suggestions); return; }
     if (resp.kind === "govern") { window.CostLensGovern.renderChat(body, resp); followups(body, resp.suggestions); return; }
     if (resp.kind) { window.CostLensFeatures.renderChatSpecial(body, resp); followups(body, resp.suggestions); return; }
+    if (!resp.result || !["ok", "insufficient_data"].includes(resp.result.status)) {
+      const breakdown = parseCostBreakdown(resp.message);
+      if (breakdown) {
+        body.appendChild(h("p", { class: "msg-text", text: resp.message }));
+        body.appendChild(textBreakdownCard(breakdown));
+        followups(body, resp.suggestions);
+        return;
+      }
+    }
     const it = resp.interpretation;
     if (it.status !== "ok") {
       if (it.module && it.module !== "visualize") body.appendChild(h("div", { class: "module-note", text: it.module === "optimize" ? "Optimize" : "Govern" }));
@@ -495,7 +590,7 @@
       rows = [["bucket"].concat(r.series.map(s => s.name), ["total"])];
       r.buckets.forEach((b, i) => rows.push([b].concat(r.series.map(s => (s.values_cents[i] / 100).toFixed(2)), [(r.bucket_totals_cents[i] / 100).toFixed(2)])));
     }
-    rows.unshift([`# ${r.title} | ${r.kind === "variance" ? r.current.label + " vs " + r.baseline.label : r.range_label} | ${r.metric_label} USD${state.status && state.status.synthetic ? " | SYNTHETIC DATA" : ""}`]);
+    rows.unshift([`# ${r.title} | ${r.kind === "variance" ? r.current.label + " vs " + r.baseline.label : r.range_label} | ${r.metric_label} USD`]);
     const blob = new Blob([rows.map(x => x.map(csvCell).join(",")).join("\n") + "\n"], { type: "text/csv" });
     const a = h("a", { href: URL.createObjectURL(blob), download: (r.title || "costlens").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") + ".csv" });
     document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
@@ -546,9 +641,8 @@
     try { audit = (await api("/api/audit")).events; } catch (e) { /* shown as empty */ }
     page.append(
       h("div", { class: "page-head" }, h("h2", { text: "Data & coverage" }),
-        h("p", { class: "muted", text: `Mode: ${s.backend === "cloud" ? "live cloud connection; synthetic data" : s.synthetic ? "synthetic demo data (not real AWS)" : s.data_mode}. Reference date ${fmtDate(s.reference_date)}. Data through ${fmtDate(s.data_through)}${s.lag_days !== null ? ` (${s.lag_days} day lag, ${s.freshness})` : ""}.` })),
+        h("p", { class: "muted", text: `Mode: ${s.backend === "cloud" ? "live cloud connection" : s.data_mode}. Reference date ${fmtDate(s.reference_date)}. Data through ${fmtDate(s.data_through)}${s.lag_days !== null ? ` (${s.lag_days} day lag, ${s.freshness})` : ""}.` })),
       h("div", { class: "data-grid" },
-        s.synthetic ? h("div", { class: "notice", text: s.backend === "cloud" ? "The connection is live. Every account, resource and amount in the S3 datasets is synthetic." : "All accounts, resources and amounts here are synthetic fixtures generated for local testing. They resemble the AWS CUR 2.0 export format but are not real billing data." }) : null,
         panel("Billing period coverage", h("div", { class: "tbl-wrap" }, h("table", { class: "tbl" },
           h("thead", {}, h("tr", {}, ["Period", "Status", "Active delivery", "Exported", "Data through", "Revisions", "Note"].map(t => h("th", { text: t })))),
           h("tbody", {}, s.coverage.periods.map(p => h("tr", {}, h("td", { text: p.period }), h("td", {}, statusPill(p.status)),
@@ -570,13 +664,110 @@
   }
   function panel(title, ...kids) { return h("div", { class: "panel" }, h("h3", { text: title }), kids); }
 
+  function wireVoice(ta) {
+    const button = $("voiceBtn"), status = $("voiceStatus");
+    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!Recognition || !window.isSecureContext) {
+      button.disabled = true;
+      status.textContent = !window.isSecureContext
+        ? "Voice input requires HTTPS or localhost."
+        : "Voice input is not supported in this browser. You can still type your question.";
+      return;
+    }
+    let active = null;
+    function reset(message) {
+      active = null;
+      button.disabled = false;
+      button.setAttribute("aria-pressed", "false");
+      button.setAttribute("aria-label", "Start voice input");
+      status.textContent = message;
+    }
+    cancelVoice = () => {
+      if (!active) return;
+      const recognition = active.recognition;
+      reset("Voice input cancelled.");
+      recognition.abort();
+    };
+    ta.addEventListener("input", () => {
+      if (!active || active.updating) return;
+      cancelVoice();
+      status.textContent = "Voice input stopped while editing. Select the microphone to resume.";
+    });
+    button.addEventListener("click", () => {
+      if (active) {
+        active.stopping = true;
+        button.disabled = true;
+        status.textContent = "Stopping voice input...";
+        active.recognition.stop();
+        return;
+      }
+      const recognition = new Recognition();
+      const session = { recognition, stopping: false, start: ta.selectionStart, end: ta.selectionEnd, hasResult: false, updating: false };
+      active = session;
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.lang = document.documentElement.lang || navigator.language;
+      button.setAttribute("aria-pressed", "true");
+      button.setAttribute("aria-label", "Stop voice input");
+      status.textContent = "Starting voice input. Allow microphone access if prompted.";
+      recognition.onstart = () => {
+        if (active === session && !session.stopping) status.textContent = "Listening... Select the microphone again to stop.";
+      };
+      recognition.onresult = event => {
+        if (active !== session) return;
+        const results = Array.from(event.results);
+        const text = results.map(result => result[0].transcript.trim()).filter(Boolean).join(" ");
+        if (!text && !session.hasResult) return;
+        const before = ta.value.slice(0, session.start), after = ta.value.slice(session.end);
+        const insertion = text ? (before && !/\s$/.test(before) ? " " : "") + text + (after && !/^\s/.test(after) ? " " : "") : "";
+        const available = Math.max(0, ta.maxLength - before.length - after.length);
+        const displayed = insertion.slice(0, available);
+        ta.setRangeText(displayed, session.start, session.end, "end");
+        session.end = session.start + displayed.length;
+        session.hasResult = true;
+        session.updating = true;
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+        session.updating = false;
+        session.limitReached = insertion.length > available;
+        if (session.limitReached && results.every(result => result.isFinal) && !session.stopping) {
+          session.stopping = true;
+          button.disabled = true;
+          status.textContent = "Question reached the 500-character limit; voice input stopped.";
+          recognition.stop();
+        } else if (!session.stopping) {
+          status.textContent = session.limitReached
+            ? "Question is limited to 500 characters. Listening..."
+            : "Listening... Select the microphone again to stop.";
+        }
+      };
+      recognition.onerror = event => {
+        if (active !== session) return;
+        const messages = {
+          "not-allowed": "Microphone access was denied. Check your browser permissions and try again.",
+          "service-not-allowed": "Your browser's speech service is not allowed. Check browser settings.",
+          "audio-capture": "No microphone is available. Check your microphone and try again.",
+          "no-speech": "No speech was detected. Try again.",
+          "network": "The browser's speech service could not be reached. Check your connection."
+        };
+        reset(messages[event.error] || `Voice input failed (${event.error || "unknown error"}). Try again.`);
+      };
+      recognition.onend = () => {
+        if (active === session) reset(session.limitReached ? "Question reached the 500-character limit. Review your text." : "Voice input stopped. Review your text before sending.");
+      };
+      try { recognition.start(); }
+      catch (error) { reset("Could not start voice input: " + error.message); }
+    });
+    window.addEventListener("pagehide", cancelVoice);
+  }
+
   // ------------------------------------------------------------ boot
   function wire() {
     const ta = $("question"), send = $("sendBtn");
     const resize = () => { ta.style.height = "auto"; ta.style.height = Math.min(160, ta.scrollHeight) + "px"; send.disabled = !ta.value.trim(); };
     ta.addEventListener("input", resize);
     ta.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("composer").requestSubmit(); } });
-    $("composer").addEventListener("submit", e => { e.preventDefault(); const q = ta.value; ta.value = ""; resize(); ask(q); });
+    $("composer").addEventListener("submit", e => { e.preventDefault(); cancelVoice(); const q = ta.value; ta.value = ""; resize(); ask(q); });
+    wireVoice(ta);
     document.querySelectorAll(".nav-item[data-view]").forEach(b => b.addEventListener("click", () => showView(b.dataset.view)));
     $("newChat").addEventListener("click", newConversation);
     $("menuBtn").addEventListener("click", () => $("app").classList.toggle("nav-open"));

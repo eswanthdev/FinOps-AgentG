@@ -1,7 +1,8 @@
 """The investigating agent: a model chooses read-only tools across every module.
 
-Off unless COSTLENS_MODEL_PROVIDER is bedrock-nova (Amazon Nova, Converse API) or bedrock
-(Claude), and the optional package is installed.
+Off unless COSTLENS_MODEL_PROVIDER is bedrock-converse (any Bedrock model, e.g. Claude, through the
+Converse API), bedrock-nova (Amazon Nova, Converse API) or bedrock (Claude through the Anthropic SDK),
+and the optional package is installed.
 Rules (each one is enforced in code, not only asked for in the prompt):
   * The model never calculates money. Every amount and percentage in its answer must
     match one a tool returned, or the answer is rejected.
@@ -35,8 +36,29 @@ from .telemetry import span
 
 DEFAULT_MODEL = "anthropic.claude-opus-5-5"
 DEFAULT_NOVA_MODEL = "eu.amazon.nova-lite-v1:0"
+DEFAULT_CONVERSE_MODEL = "eu.anthropic.claude-opus-5-5"
 DEFAULT_REGION = "eu-central-1"
 _ANSWER_PREFIX_RE = re.compile(r"^\s*answer\s*:\s*", re.I)
+_META_LINE_RE = re.compile(r"(?i)\b(you'?re (absolutely )?right|apolog\w*|sorry|good catch|my mistake|"
+                           r"(here is|here's) (the|a|my) (corrected|revised|updated)|correct(ed|ing) (answer|figures|version)|"
+                           r"calculated (those|these|the) (figures|numbers) myself)")
+
+
+def _strip_repair_preamble(answer: str) -> str:
+    """After a money-check rewrite, drop leading meta lines (apologies, 'here is the corrected answer'). Never lines with figures."""
+    lines = answer.split("\n")
+    dropped = 0
+    while lines and dropped < 4:
+        line = lines[0].strip()
+        if not line or re.fullmatch(r"-{3,}|\*{3,}", line):
+            lines.pop(0)
+            continue
+        if len(line) <= 220 and _META_LINE_RE.search(line) and not re.search(r"\$|\d%", line):
+            lines.pop(0)
+            dropped += 1
+            continue
+        break
+    return "\n".join(lines).strip() or answer
 _THINKING_RE = re.compile(r"<thinking>.*?(?:</thinking>|$)", re.S)
 _CONVERSE_STOPS = {"content_filtered": "refusal", "guardrail_intervened": "refusal"}
 MAX_TURNS = 8
@@ -90,6 +112,8 @@ class ModelTurn:
     content: list[dict]
     input_tokens: int = 0
     output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
 
 
 class ModelClient(Protocol):
@@ -162,11 +186,16 @@ def from_converse(response: dict) -> ModelTurn:
             content.append({"type": "tool_use", "id": use["toolUseId"], "name": use["name"], "input": use.get("input") or {}})
     stop = response.get("stopReason") or ""
     usage = response.get("usage") or {}
-    return ModelTurn(_CONVERSE_STOPS.get(stop, stop), content, int(usage.get("inputTokens") or 0), int(usage.get("outputTokens") or 0))
+    return ModelTurn(_CONVERSE_STOPS.get(stop, stop), content, int(usage.get("inputTokens") or 0), int(usage.get("outputTokens") or 0),
+                     int(usage.get("cacheReadInputTokens") or 0), int(usage.get("cacheWriteInputTokens") or 0))
 
 
 class NovaModelClient:
     """Amazon Nova on Bedrock through the Converse API. Credentials come from the AWS chain, never from code."""
+
+    temperature = 0
+    max_output = 4096
+    prompt_cache = False
 
     def __init__(self, region: str, model: str):
         try:
@@ -186,26 +215,52 @@ class NovaModelClient:
             raise ModelUnavailable(self.setup_error)
         specs = [{"toolSpec": {"name": t["name"], "description": t["description"], "inputSchema": {"json": t["input_schema"]}}} for t in tools]
         from ..workflow.operations import output_allowance
-        max_output = output_allowance(system, messages, specs, 4096)
+        max_output = output_allowance(system, messages, specs, self.max_output)
+        config = {"maxTokens": max_output}
+        if self.temperature is not None:
+            config["temperature"] = self.temperature
+        system_blocks, tool_blocks = [{"text": system}], list(specs)
+        if self.prompt_cache:
+            # The instructions and tool list repeat on every call; cache points make that prefix ~95% cheaper on reuse.
+            system_blocks.append({"cachePoint": {"type": "default"}})
+            tool_blocks.append({"cachePoint": {"type": "default"}})
         try:
-            response = self.client.converse(modelId=self.model, system=[{"text": system}], messages=to_converse_messages(messages),
-                                            toolConfig={"tools": specs}, inferenceConfig={"maxTokens": max_output, "temperature": 0})
+            response = self.client.converse(modelId=self.model, system=system_blocks, messages=to_converse_messages(messages),
+                                            toolConfig={"tools": tool_blocks}, inferenceConfig=config)
         except Exception as exc:  # noqa: BLE001 - API errors and SDK errors must all fall back
             raise ModelUnavailable(type(exc).__name__) from exc
         return from_converse(response)
 
 
-@functools.lru_cache(maxsize=4)
+class ConverseModelClient(NovaModelClient):
+    """Any Bedrock model through Converse (e.g. Claude). Newer Claude models reject the temperature parameter."""
+
+    temperature = None
+    max_output = 8192
+
+    def __init__(self, region: str, model: str):
+        super().__init__(region, model)
+        self.prompt_cache = "anthropic." in model and os.environ.get("COSTLENS_PROMPT_CACHE", "true").lower() != "false"
+
+
+@functools.lru_cache(maxsize=8)
 def _cached_client(provider: str, region: str, model: str) -> ModelClient:
-    return (NovaModelClient if provider == "bedrock-nova" else BedrockModelClient)(region, model)
+    client = {"bedrock-nova": NovaModelClient, "bedrock-converse": ConverseModelClient}.get(provider, BedrockModelClient)
+    return client(region, model)
+
+
+def make_client_for(model: str) -> ModelClient:
+    """A client for one specific model ID, using the configured provider and region (used by the model gateway)."""
+    provider = os.environ.get("COSTLENS_MODEL_PROVIDER", "").strip().lower() or "bedrock-converse"
+    return _cached_client(provider, os.environ.get("COSTLENS_BEDROCK_REGION", DEFAULT_REGION).strip(), model)
 
 
 def make_client() -> ModelClient | None:
     """The configured client, or None for Deterministic mode."""
     provider = os.environ.get("COSTLENS_MODEL_PROVIDER", "").strip().lower()
-    if provider not in ("bedrock", "bedrock-nova"):
+    if provider not in ("bedrock", "bedrock-nova", "bedrock-converse"):
         return None
-    default = DEFAULT_NOVA_MODEL if provider == "bedrock-nova" else DEFAULT_MODEL
+    default = {"bedrock-nova": DEFAULT_NOVA_MODEL, "bedrock-converse": DEFAULT_CONVERSE_MODEL}.get(provider, DEFAULT_MODEL)
     try:
         return _cached_client(provider, os.environ.get("COSTLENS_BEDROCK_REGION", DEFAULT_REGION).strip(),
                               os.environ.get("COSTLENS_BEDROCK_MODEL", default).strip())
@@ -369,7 +424,7 @@ def investigate(conn, client: ModelClient, question: str, previous: dict | None 
     evidence = Evidence()
     trace: list[dict] = []
     queries: list[dict] = []
-    tokens = calls = turns = input_tokens = output_tokens = 0
+    tokens = calls = turns = input_tokens = output_tokens = cache_read = cache_write = 0
     repaired = False
     started = clock()
 
@@ -379,7 +434,8 @@ def investigate(conn, client: ModelClient, question: str, previous: dict | None 
 
     def done(status: str, **extra) -> dict:
         return {"status": status, "trace": trace, "tokens": tokens, "turns": turns, "input_tokens": input_tokens,
-                "output_tokens": output_tokens, "repaired": repaired, **extra}
+                "output_tokens": output_tokens, "cache_read_tokens": cache_read, "cache_write_tokens": cache_write,
+                "repaired": repaired, **extra}
 
     def fail(note: str, reason: str = "failed") -> dict:
         return done("failed", note=note, reason=reason)
@@ -398,11 +454,14 @@ def investigate(conn, client: ModelClient, question: str, previous: dict | None 
                 from ..workflow.operations import consume, record, BudgetExceeded
                 consume(model_calls=1)
                 turn = client.create(system_prompt or SYSTEM_PROMPT, messages, tool_specs if tool_specs is not None else TOOLS)
+                used = turn.input_tokens + turn.output_tokens + turn.cache_read_tokens + turn.cache_write_tokens
                 try:
-                    record(tokens=turn.input_tokens+turn.output_tokens)
+                    record(tokens=used)
                 except BudgetExceeded:
                     input_tokens += turn.input_tokens
                     output_tokens += turn.output_tokens
+                    cache_read += turn.cache_read_tokens
+                    cache_write += turn.cache_write_tokens
                     return fail("The request-wide token budget was exhausted.", "budget_exhausted")
                 active.set(status="ok", input_tokens=turn.input_tokens, output_tokens=turn.output_tokens)
         except BudgetExceeded as exc:
@@ -412,7 +471,9 @@ def investigate(conn, client: ModelClient, question: str, previous: dict | None 
         turns += 1
         input_tokens += turn.input_tokens
         output_tokens += turn.output_tokens
-        tokens += turn.input_tokens + turn.output_tokens
+        cache_read += turn.cache_read_tokens
+        cache_write += turn.cache_write_tokens
+        tokens += used
         messages.append({"role": "assistant", "content": turn.content})  # unchanged: thinking blocks must be passed back as they came
         if turn.stop_reason == "refusal":
             return fail("The model declined this question.", "refused")
@@ -428,6 +489,8 @@ def investigate(conn, client: ModelClient, question: str, previous: dict | None 
         if turn.stop_reason != "end_turn":
             return fail(f"The model stopped early ({turn.stop_reason or 'unknown'}).", "stopped")
         answer = _ANSWER_PREFIX_RE.sub("", _text_of(turn))
+        if repaired:
+            answer = _strip_repair_preamble(answer)
         if not answer:
             return fail("The model gave no answer.", "empty")
         emit("step", "Checking the numbers")
@@ -441,7 +504,9 @@ def investigate(conn, client: ModelClient, question: str, previous: dict | None 
         repaired = True
         messages.append({"role": "user", "content": f"These values are not in any tool result: {', '.join(sorted(set(bad)))}. "
                          "Rewrite the answer using only amounts and percentages exactly as tools returned them, in $ form. "
-                         "Do not calculate. If you need a figure you do not have, say so."})
+                         "Do not calculate. If you need a figure you do not have, say so. "
+                         "Reply with the corrected answer only, written for the user: do not mention this check, apologize, "
+                         "or say that you are correcting anything."})
     audit.record("model.run", {"status": "limit", "tools": calls, "tokens": tokens})
     return fail("The investigation reached its step limit before finishing.", "limit")
 

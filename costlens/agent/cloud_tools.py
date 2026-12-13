@@ -5,7 +5,6 @@ import json
 import os
 import copy
 import re
-from pathlib import Path
 
 from ..query.athena import AthenaBackend, AthenaScope
 from .investigator import TOOL_SPECS
@@ -17,7 +16,7 @@ _query_properties["end"] = {"type":"string","description":"EXCLUSIVE end date, Y
 _query_properties["group_by"] = {"type":"string","enum":["service","account","region","usage_type","line_item_type","resource",
     "tag:user:team","tag:user:env","tag:user:app",""],"description":"For total bills use service. For no grouping use the zero-length string, never the word empty."}
 SPECS += [
-    {"name":"dashboard_governance","description":"Published governance checks and guardrail drafts from the registered synthetic snapshot; no enforcement or workflow writes.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
+    {"name":"dashboard_governance","description":"Published, source-backed governance checks and guardrail drafts; no enforcement or workflow writes.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
     {"name": "list_opportunities", "description": "Use first for savings questions: common, deduplicated opportunities with source links and alternatives. Claims remain unvalidated and are not additive.",
      "input_schema": {"type": "object", "additionalProperties": False, "properties": {
          "account": {"type": "string", "description": "Allowed account ID, or empty for the configured workspace"}}, "required": ["account"]}},
@@ -25,18 +24,45 @@ SPECS += [
      "input_schema": {"type": "object", "additionalProperties": False, "properties": {
          "source": {"type": "string", "enum": ["cost-optimization-hub", "compute-optimizer", "trusted-advisor", "savings-plans"]},
          "account": {"type": "string", "description": "Allowed account ID, or empty for the configured workspace"}}, "required": ["source", "account"]}},
-    {"name": "storage_metrics", "description": "Storage evidence through MCP. In the synthetic pilot these are invented fixtures; missing production telemetry is reported explicitly.",
+    {"name": "storage_metrics", "description": "S3 Storage Lens bucket metrics from the latest daily export: storage bytes, object count, incomplete multipart and noncurrent-version bytes. Empty bucket lists the largest buckets.",
      "input_schema": {"type": "object", "additionalProperties": False, "properties": {
          "account": {"type": "string"}, "bucket": {"type": "string"}}, "required": ["account", "bucket"]}},
 ]
 MODEL_SPECS = list(SPECS)
 SPECS += [
-    {"name":"dashboard_optimization","description":"Validated optimization report built from the registered export snapshot.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
+    {"name":"dashboard_optimization","description":"Optimize report from the data lake: AWS-native recommendations (Cost Optimization Hub, Compute Optimizer, Cost Explorer commitments) and CostLens catalogue rules. view: overview (services, totals, top items), commitments, or service:<key> such as service:ec2.","input_schema":{"type":"object","additionalProperties":False,"properties":{
+        "view":{"type":"string","description":"overview | commitments | service:<key> (for example service:ec2, service:rds, service:s3)"}},"required":[]}},
     {"name":"dashboard_query","description":"Render a validated dashboard query for the application.","input_schema":{
         "type":"object","additionalProperties":False,"properties":{"query":{"type":"object","description":"CostQuery JSON object, validated by the service"}},"required":["query"]}},
     {"name":"dashboard_dimensions","description":"Scoped dimension values for application filters.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
     {"name":"dashboard_status","description":"Live source coverage for the application.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
+    {"name":"dashboard_commitments","description":"Commitments console (read-only, payer level): Savings Plans and Reservations overview, inventory, recommendations, utilization and coverage from AWS Cost Explorer, cached and capped.","input_schema":{"type":"object","additionalProperties":False,"properties":{
+        "page":{"type":"string","description":"sp_overview | sp_inventory | sp_recs | sp_util | sp_cov | ri_overview | ri_inventory | ri_util | ri_cov | ri_recs"},
+        "params":{"type":"object","description":"Page selectors, each from a fixed list (period, granularity, group_by, plan_type, term, payment, lookback, scope, service, offering_class)"}},"required":["page"]}},
 ]
+# Recommendation investigation: one recommendation, one resource, and its peers (read-only billing evidence).
+INVESTIGATION_SPECS = [
+    {"name": "recommendation_detail", "description": "One Optimize recommendation by ID with the definition of the rule that produced it (test, thresholds, savings basis, limits).",
+     "input_schema": {"type": "object", "additionalProperties": False, "properties": {
+         "recommendation_id": {"type": "string", "description": "The recommendation ID exactly as given"}}, "required": ["recommendation_id"]}},
+    {"name": "resource_usage", "description": "Daily cost and usage per usage type for one billed resource, an hourly activity profile and its billing tags. Billing evidence only.",
+     "input_schema": {"type": "object", "additionalProperties": False, "properties": {
+         "account": {"type": "string", "description": "12-digit account ID of the resource"},
+         "region": {"type": "string", "description": "Region code of the resource, for example eu-west-1"},
+         "resource": {"type": "string", "description": "CUR resource ID, usually the full ARN"},
+         "days": {"type": "integer", "description": "Daily window, 7 to 90"},
+         "hourly_days": {"type": "integer", "description": "Hourly profile window, 0 to 14"}}, "required": ["account", "region", "resource", "days", "hourly_days"]}},
+    {"name": "peer_resources", "description": "Other billed resources of the same billing product in one account and Region, with usage per usage type and the last day with usage.",
+     "input_schema": {"type": "object", "additionalProperties": False, "properties": {
+         "account": {"type": "string"}, "region": {"type": "string"},
+         "product_code": {"type": "string", "description": "CUR product code, for example AWSELB"},
+         "days": {"type": "integer", "description": "Window, 7 to 30"}}, "required": ["account", "region", "product_code", "days"]}},
+    {"name": "bucket_profile", "description": "S3 Storage Lens metrics for one bucket per storage class (noncurrent versions, delete markers, incomplete uploads and the part older than 7 days, Object Lock, replication, versioning), the export date and age, and monthly cost estimates from the bucket's own CUR rate per storage class.",
+     "input_schema": {"type": "object", "additionalProperties": False, "properties": {
+         "account": {"type": "string", "description": "12-digit account ID of the bucket"},
+         "bucket": {"type": "string", "description": "Bucket name"}}, "required": ["account", "bucket"]}},
+]
+SPECS += INVESTIGATION_SPECS
 from ..workflow.tools import SPECS as WORKFLOW_SPECS
 SPECS += copy.deepcopy(WORKFLOW_SPECS)
 MODEL_SPECS += copy.deepcopy(WORKFLOW_SPECS)
@@ -49,6 +75,36 @@ for _spec in SPECS:
             "teams": {"type": "array", "items": {"type": "string"}}, "unrestricted": {"type": "boolean"}},
         "required": ["user_id", "workspace_id", "role", "accounts", "teams", "unrestricted"]}
 NAMES = frozenset(spec["name"] for spec in SPECS)
+INVESTIGATION_NAMES = frozenset(spec["name"] for spec in INVESTIGATION_SPECS)
+_REC_ID = re.compile(r"[\w:/.@+=,#%\-]{1,200}")
+_REC_FIELDS = ("id", "service", "kind", "source_type", "rule_id", "recommendation_source", "title", "action", "account_id", "account", "region",
+               "resource_id", "resource_arn", "resource_type", "component", "classification", "current", "recommended", "logic",
+               "evidence_source", "savings_note", "confidence", "confidence_reason", "risk", "effort", "counted", "alternative_to",
+               "overlaps", "last_evaluated", "automatic_remediation")
+
+
+def recommendation_detail(backend, recommendation_id):
+    """The recommendation as Optimize shows it, plus its rule definition. Amounts are given as display strings."""
+    if not isinstance(recommendation_id, str) or not _REC_ID.fullmatch(recommendation_id):
+        raise ValueError("invalid recommendation ID")
+    report = _optimization_report(backend)
+    if report.get("state") != "ok":
+        return {"status": "unavailable", "reason": report.get("reason", "No optimization evidence")}
+    governance = report.get("governance") or {}
+    rec = next((r for r in report["recommendations"] + governance.get("findings", []) if r.get("id") == recommendation_id), None)
+    if rec is None:
+        return {"status": "not_found", "reason": "The recommendation is not in the current Optimize report (it may have been resolved)."}
+    out = {k: rec.get(k) for k in _REC_FIELDS if rec.get(k) not in (None, "", [])}
+    for key in ("monthly_savings_usd", "current_monthly_cost_usd", "modeled_monthly_savings_usd"):
+        if rec.get(key) is not None:
+            out[key.removesuffix("_usd") + "_display"] = f"${rec[key]:,.2f}"
+    rules = [c for rs in report["catalogue"].get("by_service", {}).values() for c in rs] + governance.get("rules", [])
+    rule = next((c for c in rules if c.get("id") == rec.get("rule_id")), None)
+    if rule:
+        out["rule"] = {k: rule[k] for k in ("id", "title", "test", "parameters", "savings", "exclusions", "evidence", "plain", "source")
+                       if rule.get(k) not in (None, "", [], {})}
+    return {"status": "ok", "recommendation": out, "report_window": report.get("window"),
+            "note": "CostLens recommendations are proposals from billing and AWS evidence; nothing has been changed."}
 
 
 def gateway_schema(schema):
@@ -63,7 +119,124 @@ def gateway_schema(schema):
     return value
 
 
-def dispatch(backend: AthenaBackend, name: str, arguments: dict, storage_fixture: list[dict] | None = None):
+_REPORTS = {}
+_RULES = {}
+
+
+def _cached(backend, name, build):
+    """Reports change at most daily; reuse a result within one process for COSTLENS_REPORT_CACHE_SECONDS."""
+    import time
+    ttl = int(os.environ.get("COSTLENS_REPORT_CACHE_SECONDS", "3600"))
+    key = (name, backend.scope.workspace_id, backend.scope.accounts, backend.scope.reference_date)
+    hit = _REPORTS.get(key)
+    if hit and time.monotonic() - hit[0] < ttl:
+        return copy.deepcopy(hit[1])
+    value = build()
+    if value.get("status") == "ok":
+        _REPORTS[key] = (time.monotonic(), copy.deepcopy(value))
+    return value
+
+
+def _governance(backend):
+    from ..query.cloud_governance_report import CloudGovernance, load_policies
+    config = load_policies()
+    budgets = organizations = None
+    try:
+        import boto3
+        if config and any(p["kind"] == "budget_coverage" for p in config["policies"]):
+            budgets = boto3.client("budgets", region_name="us-east-1")
+        if config and config.get("organization"):
+            organizations = boto3.client("organizations", region_name="us-east-1")
+    except ImportError:
+        pass
+    report = CloudGovernance(backend, config, budgets, organizations).run()
+    if report.get("state") != "ok":
+        return {"status": "unavailable", "reason": report.get("reason", "No governance evidence")}
+    return {"status": "ok", "summary": report}
+
+
+def _optimization_rules(region):
+    """Rules for the Optimize report: the DynamoDB table when configured (re-read at most once a minute), else the bundled copy."""
+    import time
+    from ..query.optimization_rules import Rules, RulesTable
+    table = os.environ.get("COSTLENS_RULES_TABLE", "").strip()
+    if not table:
+        return Rules.bundled()
+    hit = _RULES.get(table)
+    if hit and time.monotonic() - hit[0] < 60:
+        return hit[1]
+    try:
+        import boto3
+        from botocore.config import Config
+        client = boto3.client("dynamodb", region_name=region, config=Config(connect_timeout=3, read_timeout=10, retries={"max_attempts": 2}))
+        rules = RulesTable(client, table).load()
+    except Exception as exc:  # noqa: BLE001 - the bundled rules still work, with a visible note
+        rules = Rules.bundled(f"Rules table {table} could not be read ({type(exc).__name__}); the rules bundled with the code are used.")
+    _RULES[table] = (time.monotonic(), rules)
+    return rules
+
+
+def _code_version():
+    """Digest of the Optimize code and bundled rule files: a deploy invalidates cached reports from older code."""
+    import hashlib
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1] / "query"
+    digest = hashlib.sha256()
+    for name in ("optimize_lake.py", "optimization_rules.py", "cloudwatch_rules.py", "commitments.py", "optimization_definitions.json",
+                 "optimization_catalogue.json", "signal_engine.py", "ec2_other_rules.py", "ec2_other_plain.py", "vpc_rules.py", "vpc_plain.py",
+                 "network_firewall_rules.py", "network_firewall_catalogue.json", "rds_rules.py", "rds_catalogue.json"):
+        path = root / name
+        if path.exists():
+            digest.update(path.read_bytes())
+    return digest.hexdigest()[:12]
+
+
+CODE_VERSION = _code_version()
+
+
+def _optimization_report(backend):
+    """The full Optimize report, cached in this container and in S3 (shared by every container).
+
+    The cache key includes a digest of the rules, so an edit in the rules table rebuilds the report on the next request."""
+    import time
+    ttl = float(os.environ.get("COSTLENS_OPT_REPORT_HOURS", "6")) * 3600
+    rules = _optimization_rules(backend.scope.region)
+    key = ("optimization-report", backend.scope.workspace_id, backend.scope.accounts, backend.scope.reference_date, rules.digest, CODE_VERSION)
+    hit = _REPORTS.get(key)
+    if hit and time.monotonic() - hit[0] < ttl:
+        return hit[1]
+    from ..query import commitments as ce, optimize_lake
+    from ..query.pricing import Prices
+    store = prices = commitments = None
+    try:
+        import boto3
+        scope = backend.scope
+        bucket, _, prefix = scope.results_uri[len("s3://"):].partition("/")
+        s3 = boto3.client("s3", region_name=scope.region)
+        store = ce.S3Store(s3, bucket, prefix + "reports/", scope.account_id)
+        cached = store.get(f"optimization-{scope.workspace_id}.json")
+        if (cached and time.time() - cached.get("epoch", 0) < ttl and cached.get("reference_date") == scope.reference_date
+                and cached.get("rules_digest") == rules.digest and cached.get("code_version") == CODE_VERSION):
+            _REPORTS[key] = (time.monotonic(), cached["report"])
+            return cached["report"]
+        commitments = ce.from_environment(scope)
+        prices = Prices(boto3.client("pricing", region_name="us-east-1"), ce.S3Store(s3, bucket, prefix + "price-cache/", scope.account_id))
+    except Exception:  # noqa: BLE001 - without AWS access the report still builds from Athena alone
+        store = None
+    report = optimize_lake.Report(backend, commitments=commitments, prices=prices, rules=rules).build()
+    if report.get("state") == "ok":
+        _REPORTS[key] = (time.monotonic(), report)
+        if store is not None:
+            try:
+                store.put(f"optimization-{backend.scope.workspace_id}.json",
+                          {"epoch": time.time(), "reference_date": backend.scope.reference_date, "rules_digest": rules.digest,
+                           "code_version": CODE_VERSION, "report": report})
+            except Exception:  # noqa: BLE001 - the cache is an optimisation only
+                pass
+    return report
+
+
+def dispatch(backend: AthenaBackend, name: str, arguments: dict):
     from ..workflow import tools as workflow_tools
     arguments = dict(arguments)
     access = arguments.pop("_access_context", None)
@@ -73,7 +246,7 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict, storage_fixture
     if name in workflow_tools.FIELDS:
         return workflow_tools.dispatch(backend, name, arguments, context)
     if context and (not context.unrestricted or context.teams):
-        if name.startswith("dashboard_") or context.teams:
+        if name.startswith("dashboard_") or name in INVESTIGATION_NAMES or context.teams:
             raise PermissionError("Use a scoped workflow tool for this view.")
         backend = workflow_tools.narrow_backend(backend, context)
     if name not in NAMES or not isinstance(arguments, dict):
@@ -84,53 +257,19 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict, storage_fixture
     if name.startswith("dashboard_"):
         from ..query import cloud_dashboard
         if name == "dashboard_governance":
-            report_path = Path(__file__).resolve().parents[2]/"governance_summary.json"
-            if not report_path.exists():
-                return {"status": "unavailable", "reason": "Governance analysis is not published yet"}
-            report = json.loads(report_path.read_text())
-            if not backend.scope.synthetic or report.get("synthetic_data") is not True or report.get("workflow_read_only") is not True:
-                raise PermissionError("Governance report is outside the synthetic read-only pilot")
-            if set(report.get("registered_accounts", [])) != set(backend.scope.accounts):
-                raise PermissionError("Governance account scope differs from this workspace")
-            if "volume_checks" in report and report["volume_checks"]["account"] not in backend.scope.accounts:
-                raise PermissionError("Volume inventory exceeds workspace scope")
-            if any(v["account_id"] not in backend.scope.accounts for v in report.get("violations", [])):
-                raise PermissionError("Governance finding exceeds workspace scope")
-            if any(row["account"] not in backend.scope.accounts for row in report.get("service_checks", [])):
-                raise PermissionError("Service finding exceeds workspace scope")
-            if any(row["account"] not in backend.scope.accounts for row in report.get("policy_observations", [])):
-                raise PermissionError("Policy evidence exceeds workspace scope")
-            if any(t["id"] not in backend.scope.accounts for g in report.get("guardrails", []) for t in g["targets"]):
-                raise PermissionError("Governance draft target exceeds workspace scope")
-            if not report.get("source_provenance"):
-                raise PermissionError("Governance report has no source provenance")
-            for origin in report["source_provenance"]:
-                configured = backend.scope.locations.get(origin["source"], "")
-                # Recommendation manifests identify the run root; Glue points
-                # at its one registered snapshot partition. Accept that exact
-                # parent only, never an arbitrary ancestor bucket/prefix.
-                run_root = re.sub(r"snapshot_date=\d{4}-\d{2}-\d{2}/$", "", configured)
-                if origin.get("raw_location") != run_root:
-                    raise PermissionError("Governance source locations differ from this workspace")
-            if report.get("service_checks"):
-                from .service_checks import storage_checks
-                rows = report["service_checks"]
-                rows.extend(storage_checks(rows, storage_fixture or [], report["window"]["end"]))
-            return {"status": "ok", "summary": report}
-        if name=="dashboard_optimization":
-            report_path=Path(__file__).resolve().parents[2]/"optimization_summary.json"
-            if not report_path.exists():
-                return {"status":"unavailable","reason":"Optimization analysis is not published yet"}
-            report=json.loads(report_path.read_text())
-            if not backend.scope.synthetic or report.get("synthetic_data") is not True:
-                return {"status":"unavailable","reason":"This report is for the synthetic pilot only"}
-            allowed=set(backend.scope.accounts)
-            if any(f["account_id"] not in allowed for f in report.get("opportunities",[])):
-                raise PermissionError("report account scope differs from this workspace")
-            for origin in report.get("source_provenance",[]):
-                if not origin.get("raw_location") or not backend.scope.locations.get(origin["source"],"").startswith(origin["raw_location"]):
-                    raise PermissionError("report source locations differ from this workspace")
-            return {"status":"ok","summary":report}
+            return _cached(backend, name, lambda: _governance(backend))
+        if name == "dashboard_optimization":
+            from ..query import optimize_lake
+            view = arguments.get("view") or "overview"
+            if not isinstance(view, str) or not re.fullmatch(r"overview|commitments|governance|service:[a-z0-9_]{1,40}", view):
+                raise ValueError("view must be overview, commitments, governance or service:<key>")
+            report = _optimization_report(backend)
+            if report.get("state") != "ok":
+                return {"status": "unavailable", "reason": report.get("reason", "No optimization evidence")}
+            return {"status": "ok", "summary": optimize_lake.view(report, view)}
+        if name == "dashboard_commitments":
+            from ..query import commitments_console
+            return commitments_console.dashboard(backend, arguments.get("page"), arguments.get("params") or {})
         if name == "dashboard_query":
             return cloud_dashboard.dashboard(backend,arguments["query"])
         if name == "dashboard_dimensions":
@@ -150,6 +289,11 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict, storage_fixture
         return backend.query(raw)
     if name == "data_coverage":
         return backend.coverage(**arguments)
+    if name == "recommendation_detail":
+        return recommendation_detail(backend, arguments["recommendation_id"])
+    if name in ("resource_usage", "peer_resources", "bucket_profile"):
+        from ..query import resource_evidence
+        return getattr(resource_evidence, name)(backend, **arguments)
     if name == "list_recommendations":
         return backend.recommendations(**arguments)
     if name == "list_opportunities":
@@ -158,13 +302,7 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict, storage_fixture
         raise ValueError("storage selectors must be strings")
     if arguments["account"] and arguments["account"] not in backend.scope.accounts:
         raise PermissionError("requested account is outside this workspace")
-    if not backend.scope.synthetic:
-        return {"status": "unavailable", "reason": "Production storage telemetry connector is not configured; configuration APIs are not usage metrics."}
-    rows = [row for row in storage_fixture or [] if row["account_id"] in backend.scope.accounts
-            and (not arguments["account"] or row["account_id"] == arguments["account"])
-            and (not arguments["bucket"] or row["bucket"] == arguments["bucket"])]
-    return {"status": "ok" if rows else "insufficient_data", "synthetic_data": True, "metrics": rows,
-            "note": "Invented storage metrics, not live AWS readings or a dollar savings estimate."}
+    return backend.storage_metrics(arguments["account"], arguments["bucket"])
 
 
 def lambda_handler(event, context):
@@ -176,16 +314,17 @@ def lambda_handler(event, context):
         raise PermissionError("request did not identify a registered Gateway tool")
     import boto3
     from botocore.config import Config
-    scope = AthenaScope.from_dict(json.loads(os.environ["COSTLENS_ATHENA_SCOPE"]))
+    raw = os.environ.get("COSTLENS_ATHENA_SCOPE")
+    if not raw:
+        # Large scopes (many accounts) exceed Lambda's 4 KB environment limit and ship in the package.
+        with open(os.environ["COSTLENS_ATHENA_SCOPE_FILE"], encoding="utf-8") as handle:
+            raw = handle.read()
+    scope = AthenaScope.from_dict(json.loads(raw))
     sdk_config = Config(connect_timeout=3, read_timeout=10, retries={"max_attempts": 2})
     backend = AthenaBackend(scope, boto3.client("athena", region_name=scope.region, config=sdk_config),
                             boto3.client("glue", region_name=scope.region, config=sdk_config))
-    fixture = json.loads(os.environ.get("COSTLENS_STORAGE_FIXTURE", "[]"))
-    fixture_path = os.environ.get("COSTLENS_STORAGE_FIXTURE_PATH")
-    if scope.synthetic and fixture_path:
-        fixture = json.loads(Path(fixture_path).read_text())
     try:
-        return dispatch(backend, name[len(prefix):], event, fixture)
+        return dispatch(backend, name[len(prefix):], event)
     except ValueError as exc:
         return {"status": "rejected", "reason": "Invalid typed input: " + str(exc)[:300]}
     except (TypeError, KeyError, PermissionError, TimeoutError):

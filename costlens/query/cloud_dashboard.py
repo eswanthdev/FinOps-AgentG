@@ -16,8 +16,7 @@ def cents(value):
 
 
 def account_names(backend):
-    from ..fixtures import ACCOUNTS
-    return {account: ACCOUNTS.get(account, account) if backend.scope.synthetic else account for account in backend.scope.accounts}
+    return {account: backend.scope.account_names.get(account, account) for account in backend.scope.accounts}
 
 
 def coverage_from_days(q, days, evidence):
@@ -31,8 +30,7 @@ def coverage_from_days(q, days, evidence):
                         "data_through": max(dates) if dates else None})
         cursor = date(cursor.year + (cursor.month == 12), 1 if cursor.month == 12 else cursor.month + 1, 1)
     return {"periods": periods, "has_data": bool(days), "data_through": max(days) if days else None,
-            "notes": ["Live Athena query over synthetic S3 data." if evidence.get("synthetic", False) else "Live Athena query.",
-                      "Billing finality is unknown. Unobserved days are not filled with zero."]}
+            "notes": ["Live Athena query.", "Billing finality is unknown. Unobserved days are not filled with zero."]}
 
 
 def dashboard(backend, raw):
@@ -40,7 +38,6 @@ def dashboard(backend, raw):
     names = account_names(backend)
     label = lambda key: names.get(key, key) if q.group_by == "account" else key
     rows, evidence = backend._aggregate(q)
-    evidence["synthetic"] = backend.scope.synthetic
     days = sorted({day for row in rows for day in row["days"]})
     cov = coverage_from_days(q, days, evidence)
     if not rows or not days:
@@ -55,11 +52,10 @@ def dashboard(backend, raw):
                      "export_timestamp": None, "status": "observed", "data_through": max(days)}]}
     result = {"status": "ok", "query": q.to_dict(), "title": title, "metric_label": metric, "group_label": group,
               "coverage": cov, "warnings": list(cov["notes"]), "calculation": calculation, "backend": "cloud",
-              "athena_evidence": [evidence], "synthetic_data": backend.scope.synthetic}
+              "athena_evidence": [evidence]}
     if q.kind == "variance":
         before_q = CostQuery.from_dict({**q.to_dict(), "kind": "explore", "start": q.compare_start.isoformat(), "end": q.compare_end.isoformat()})
         before, before_evidence = backend._aggregate(before_q)
-        before_evidence["synthetic"] = backend.scope.synthetic
         before_days = sorted({day for row in before for day in row["days"]})
         if not before_days:
             return {"status": "insufficient_data", "query": q.to_dict(), "coverage": cov, "reason": "No comparison-period billing evidence."}
@@ -68,7 +64,7 @@ def dashboard(backend, raw):
             bases[row["key"]] = bases.get(row["key"], 0) + row["nanos"]
         for row in rows:
             currents[row["key"]] = currents.get(row["key"], 0) + row["nanos"]
-        keys = sorted(set(bases) | set(currents), key=lambda key: (-abs(currents.get(key, 0)-bases.get(key, 0)), key))
+        keys = sorted(set(bases) | set(currents), key=lambda key: (key == "Other", -abs(currents.get(key, 0)-bases.get(key, 0)), key))
         keep = keys[:q.top_n]
         combined = [(key, bases.get(key, 0), currents.get(key, 0)) for key in keep]
         if len(keys) > q.top_n:
@@ -93,8 +89,8 @@ def dashboard(backend, raw):
     totals = {}
     for row in rows:
         totals[row["key"]] = totals.get(row["key"], 0)+row["nanos"]
-    keep = sorted(totals,key=lambda key:(-totals[key],key))[:q.top_n]
-    extra = len(totals)>q.top_n
+    keep = sorted((key for key in totals if key != "Other"),key=lambda key:(-totals[key],key))[:q.top_n]
+    extra = len(totals)>len(keep)
     cells = {}
     for row in rows:
         key = row["key"] if row["key"] in keep else "Other"
@@ -118,13 +114,23 @@ def dashboard(backend, raw):
 
 
 def dimensions(backend):
+    # Filter values come from the latest ~3 billing months, ranked by spend, so the scan stays bounded.
+    ref = date.fromisoformat(backend.scope.reference_date)
+    start = (ref.replace(day=1) - timedelta(days=62)).replace(day=1)
+    q = CostQuery.from_dict({"start": start.isoformat(), "end": (ref + timedelta(days=1)).isoformat(), "group_by": None})
+    where, where_params = backend._where(q)
+    names_list = ("service","account","region","usage_type","line_item_type",*("tag:"+key for key in backend.scope.tag_keys))
+    per_dimension = max(1, backend.scope.max_rows // len(names_list) - 1)
     selections = []
     params = []
-    for dimension in ("service","account","region","usage_type","line_item_type",*("tag:"+key for key in backend.scope.tag_keys)):
+    for dimension in names_list:
         expr = backend._dimension(dimension)
-        selections.append(f"SELECT DISTINCT {_literal(dimension)} AS dimension, {expr} AS value FROM \"{backend.scope.database}\".\"{backend.scope.tables['cur']}\" WHERE line_item_usage_account_id IN ({','.join('?' for _ in backend.scope.accounts)})")
-        params.extend(map(_literal,backend.scope.accounts))
-    sql = "SELECT dimension,value FROM ("+" UNION ALL ".join(selections)+f") WHERE value IS NOT NULL AND value <> '' ORDER BY 1,2 LIMIT {backend.scope.max_rows+1}"
+        selections.append(f"SELECT {_literal(dimension)} AS dimension, {expr} AS value, sum(line_item_unblended_cost) AS cost "
+                          f"FROM {backend._table('cur')} WHERE {where} GROUP BY 2")
+        params.extend(where_params)
+    sql = ("SELECT dimension, value FROM (SELECT dimension, value, row_number() OVER (PARTITION BY dimension ORDER BY cost DESC, value) AS rn "
+           "FROM (" + " UNION ALL ".join(selections) + f")) WHERE rn <= {per_dimension} AND value IS NOT NULL AND value <> '' "
+           f"ORDER BY 1,2 LIMIT {backend.scope.max_rows+1}")
     rows,_ = backend._execute("cur",sql,params)
     result = {key:[] for key in ("service","account","region","usage_type","line_item_type")}
     result["tags"] = {}
@@ -142,7 +148,7 @@ def status(backend):
     start = (ref-timedelta(days=120)).replace(day=1)
     raw = backend.coverage(start.isoformat(),ref.isoformat())
     days = sorted({day for p in raw["periods"] for day in (p["first_day"],p["data_through"])})
-    evidence = {**raw["evidence"][0],"synthetic":backend.scope.synthetic}
+    evidence = raw["evidence"][0]
     cov = coverage_from_days(CostQuery(start=start,end=ref),days,evidence)
     by_period = {p["period"]:p for p in raw["periods"]}
     deliveries = []
@@ -151,11 +157,21 @@ def status(backend):
             deliveries.append({"billing_period":period["period"],"execution_id":evidence["query_execution_id"],"export_timestamp":None,
                                "status":"observed","row_count":int(by_period[period["period"]]["rows"]),"detail":"Queried live from S3 through scoped Athena; export finality is unknown."})
     names = account_names(backend)
-    mapping = {"cur":"cur2","cost-optimization-hub":"coh","compute-optimizer":"compute_optimizer","trusted-advisor":"trusted_advisor","savings-plans":"savings_plans","opportunities":"opportunities"}
-    sources = [{"key":mapping[source],"name":source.replace("-"," ").title(),"purpose":"Scoped S3 evidence","state":"connected",
+    labels = {"cur": ("cur2", "CUR 2.0 billing", "Billing line items"),
+              "cost-optimization-hub": ("coh", "Cost Optimization Hub", "Deduplicated savings recommendations"),
+              "storage-lens": ("storage_lens", "S3 Storage Lens", "Storage usage evidence"),
+              "trusted-advisor": ("trusted_advisor", "Trusted Advisor", "Best-practice checks"),
+              "savings-plans": ("savings_plans", "Savings Plans", "Commitment recommendations"),
+              "opportunities": ("opportunities", "Common opportunities", "Deduplicated opportunity table")}
+    for source in backend.scope.tables:
+        if source.startswith("compute-optimizer-"):
+            kind = source.rsplit("-", 1)[1]
+            labels[source] = ("compute_optimizer_" + kind, f"Compute Optimizer ({kind.upper() if len(kind) <= 3 else kind.title()})", "Rightsizing recommendations")
+    sources = [{"key":labels[source][0],"name":labels[source][1],"purpose":labels[source][2],"state":"connected",
                 "detail":"Registered Athena source: "+backend.scope.tables[source]} for source in backend.scope.tables]
-    sources.append({"key":"storage_lens","name":"Storage metrics","purpose":"MCP storage evidence","state":"synthetic_fixture" if backend.scope.synthetic else "not_connected","detail":"Synthetic fixture through MCP" if backend.scope.synthetic else "Telemetry connector not configured"})
-    return {"backend":"cloud","data_mode":"synthetic-cloud" if backend.scope.synthetic else "cloud","synthetic":backend.scope.synthetic,
+    if "storage-lens" not in backend.scope.tables:
+        sources.append({"key":"storage_lens","name":"S3 Storage Lens","purpose":"Storage usage evidence","state":"not_connected","detail":"Storage Lens export is not registered"})
+    return {"backend":"cloud","data_mode":"cloud",
             "reference_date":ref.isoformat(),"data_through":cov["data_through"],"lag_days":(ref-date.fromisoformat(cov["data_through"])).days if days else None,
             "freshness":"snapshot","accounts":[{"id":key,"name":value} for key,value in names.items()],"coverage":cov,"sources":sources,
-            "deliveries":deliveries,"delivery_issues":[],"permissions":{"aws_access":"scoped_read","detail":"Charts query S3 through scoped Athena and authenticated MCP. Chat runs in AgentCore. The app cannot write source buckets."}}
+            "deliveries":deliveries,"delivery_issues":[],"permissions":{"aws_access":"scoped_read","detail":"Charts and the agent query S3 only through the scoped Athena workgroup and registered Glue tables. The app cannot write source buckets."}}

@@ -27,7 +27,7 @@
 
   async function renderMemory() {
     const p = page("memoryPage", "Memory", "Only you can add memory, here or by saying “remember that …” in chat. The agent cannot change it. Amounts are not kept, because they go stale.");
-    const input = el("input", { type: "text", maxlength: "300", placeholder: "e.g. I care about prod-data first", "aria-label": "New memory" });
+    const input = el("input", { type: "text", maxlength: "300", placeholder: "e.g. I care about production accounts first", "aria-label": "New memory" });
     const add = async () => {
       if (!input.value.trim()) return;
       try { await U().api("/api/memories", { method: "POST", body: { text: input.value } }); renderMemory(); } catch (e) { U().toast(e.message); }
@@ -45,7 +45,7 @@
     const lines = [`# ${r.title}`, "", `Saved: ${r.created_at}`, "", `Question: ${r.question}`, "", r.answer, "", "## Current figures"];
     r.current.forEach(c => lines.push(`- ${c.title}: ${c.summary}`));
     lines.push("", "## What the agent did");
-    r.trace.forEach(t => lines.push(`- ${t.tool} (${t.status})`));
+    r.trace.filter(t => t.tool || t.event === "handoff").forEach(t => lines.push(t.event === "handoff" ? `- Coordinator → ${t.agent} (${t.status})` : `- ${t.agent ? t.agent + ": " : ""}${t.tool} (${t.status})`));
     return lines.join("\n");
   }
 
@@ -82,19 +82,32 @@
     let d;
     try { d = await U().api("/api/agent/runs"); } catch (e) { return failed(p, e); }
     const t = d.last_30_days;
+    const usd = v => v == null ? "—" : v < 0.01 && v > 0 ? "< $0.01" : "$" + v.toFixed(v < 1 ? 3 : 2);
     p.appendChild(el("div", { class: "card" }, el("div", { class: "kpis" },
       U().kpi("Runs, 30 days", String(t.runs), `${t.failed} failed`, t.failed ? "up" : ""),
       U().kpi("Median time", t.median_ms === null ? "—" : `${(t.median_ms / 1000).toFixed(1)} s`, `${t.repaired} needed a repair`),
       U().kpi("Tokens this month", d.tokens_this_month.toLocaleString(), `limit ${d.monthly_token_cap.toLocaleString()}`),
+      U().kpi("Est. cost this month", d.cost_this_month_usd == null ? "Not configured" : usd(d.cost_this_month_usd),
+        d.pricing ? Object.keys(d.pricing.models).length + " model price(s) + Athena" : "set COSTLENS_MODEL_PRICES"),
       U().kpi("Feedback", `${t.thumbs_up} up / ${t.thumbs_down} down`, "from users")),
       el("div", { class: "notice neutral", text: d.cost_note })));
     if (!d.runs.length) return p.appendChild(empty("No agent runs yet."));
+    const tools = list => Object.entries(list.reduce((m, t) => (m[t] = (m[t] || 0) + 1, m), {}))
+      .map(([t, n]) => n > 1 ? `${t} ×${n}` : t).join(", ") || "none";
     p.appendChild(el("div", { class: "tbl-wrap agent-table" }, el("table", { class: "tbl" },
-      el("thead", {}, el("tr", {}, ["Time", "Status", "Tools", "Turns", "Tokens", "Seconds"].map(x => el("th", { text: x })))),
+      el("thead", {}, el("tr", {}, ["Time", "Status", "Est. cost", "Agents", "Tools", "Turns", "Tokens (in / out)", "Seconds"].map(x => el("th", { text: x })))),
       el("tbody", {}, d.runs.map(r => el("tr", { "data-run": r.id, title: r.note },
         el("td", { text: U().fmtTs(r.started_at) }), el("td", {}, U().statusPill(r.status === "ok" ? "active" : "failed")),
-        el("td", { text: r.tools.join(", ") || "none" }), el("td", { text: String(r.turns) }),
-        el("td", { text: String(r.input_tokens + r.output_tokens) }), el("td", { text: (r.duration_ms / 1000).toFixed(1) })))))));
+        el("td", { class: "num", text: r.cost ? usd(r.cost.total_usd) : "—",
+          title: r.cost ? `Model ${usd(r.cost.model_usd)}${Object.keys(r.cost.by_model || {}).length ? " (" + Object.entries(r.cost.by_model).map(([m, v]) => m + " " + usd(v)).join(", ") + ")" : ""} · Athena ${usd(r.cost.athena_usd)} (${r.cost.athena_queries} queries, ${(r.cost.athena_bytes / 1e6).toFixed(1)} MB)` : "" }),
+        el("td", { text: (r.routes && r.routes.length ? r.routes.map(x => {
+            const name = x.agent.charAt(0).toUpperCase() + x.agent.slice(1);
+            const model = x.tier === "code" ? "code" : x.model ? (window.CostLensModelName ? window.CostLensModelName(x.model) : x.model) : "";
+            return model ? `${name} (${model}${x.escalated ? ", escalated" : ""})` : name;
+          }) : (r.agents || []).map(a => a.charAt(0).toUpperCase() + a.slice(1))).join(", ") || "—" }),
+        el("td", { text: tools(r.tools) }), el("td", { text: String(r.turns) }),
+        el("td", { text: `${(r.input_tokens + r.output_tokens).toLocaleString()} (${r.input_tokens.toLocaleString()} / ${r.output_tokens.toLocaleString()})` }),
+        el("td", { text: (r.duration_ms / 1000).toFixed(1) })))))));
   }
 
   function runActions(resp) {

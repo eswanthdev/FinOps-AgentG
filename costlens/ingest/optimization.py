@@ -2,8 +2,8 @@
 
 A snapshot is one folder holding a manifest plus a Cost Optimization Hub export
 and/or a Compute Optimizer EC2 export. Column names follow the real AWS exports
-but are a subset, and the files are synthetic. They have not been tested against
-real exports (see docs/DATA_CONTRACTS.md).
+but are a subset. Validate this adapter against the registered source schema
+before enabling production ingestion (see docs/DATA_CONTRACTS.md).
 
 Recommendations are a point-in-time view, not a ledger: a newer snapshot replaces
 the previous one completely, so nothing is ever carried over or added twice.

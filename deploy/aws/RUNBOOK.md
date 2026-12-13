@@ -1,12 +1,9 @@
-# Hosting the synthetic demo on AWS
+# Hosting CostLens on AWS
 
-For the active cloud-connected UI, use [Cloud UI release/rollback](../../docs/CLOUD_UI.md) and the
-[documentation index](../../docs/README.md). The commands below describe the original hosting bootstrap.
-The current UI uses `Dockerfile.cloud` and `release_cloud_ui.py`; changing only this stack's ImageUri does not
-replace the running container. Release/rollback IDs are retained in local `var/` records and on the server.
-
-**Status: deployed from this runbook, with the investigator live on Nova Lite.** **Synthetic data only.** Do not load
-real billing data on this setup.
+This stack hosts the application UI behind an HTTPS load balancer and Cognito. It does not configure customer
+source exports, S3/Glue/Athena access, Storage Lens telemetry, or cloud recommendation publishers. Follow
+[AWS onboarding](../../docs/AWS_ONBOARDING.md) and [Cloud UI](../../docs/CLOUD_UI.md) before enabling live data.
+The deployment has not been validated against your AWS account; review the template and permissions before use.
 
 Every step below creates or changes paid AWS resources. Each one needs explicit approval first. Do not put credentials
 in code or chat: sign in on your own machine with `aws sso login`.
@@ -59,9 +56,9 @@ Sign-up is off. Add each person in the Cognito user pool. Cognito sends them a t
 - [ ] Opening the site asks for a login.
 - [ ] Port 8765 on the server's public IP does not answer.
 - [ ] The target group shows the server as healthy.
-- [ ] The app shows "Synthetic data" and "Deterministic mode".
+- [ ] The app reports the expected backend and current source coverage.
 - [ ] Logs appear in the `/costlens/demo` log group.
-- [ ] A daily snapshot appears after the first scheduled run.
+- [ ] The scheduled volume backup is present; it backs up application state only.
 - [ ] The budget alert email address is right.
 - [ ] The top bar says "AI-assisted mode", and a question shows "What the agent did".
 - [ ] With the model turned off, answers fall back to fixed rules and say so.

@@ -271,6 +271,30 @@ CREATE TABLE IF NOT EXISTS gov_authored_rules (
     instruction TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS rec_investigations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    recommendation_id TEXT NOT NULL,
+    service TEXT NOT NULL DEFAULT '',
+    user_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    status TEXT NOT NULL,
+    verdict TEXT,
+    confidence TEXT,
+    answer TEXT NOT NULL DEFAULT '',
+    trace_json TEXT NOT NULL DEFAULT '[]',
+    model TEXT,
+    run_id INTEGER
+);
+CREATE INDEX IF NOT EXISTS rec_investigations_rec ON rec_investigations(recommendation_id, id);
+CREATE TABLE IF NOT EXISTS rec_outcomes (
+    recommendation_id TEXT PRIMARY KEY,
+    service TEXT NOT NULL DEFAULT '',
+    outcome TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    user_id TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    investigation_id INTEGER
+);
 """
 
 

@@ -56,7 +56,7 @@ def price(kind, values, region, hours, rates):
         return {"usd": None, "complete": False, "reason": "Pricing does not cover the complete configuration."}
     amount = sum(number(c["usd"])*(hours if c["unit"] == "Hrs" else Decimal(1)) for c in quote["components"]) if quote["unit"] == "components" else number(quote["usd"]) * (hours if quote["unit"] == "hour" else Decimal(1))
     return {"usd": str(amount), "complete": True, "quote_id": quote.get("id", digest(quote)),
-            "source": quote["source"], "as_of": quote["as_of"], "synthetic": quote.get("synthetic", False), "assumptions": quote.get("assumptions", []), "components": quote.get("components", [])}
+            "source": quote["source"], "as_of": quote["as_of"], "assumptions": quote.get("assumptions", []), "components": quote.get("components", [])}
 
 
 def review(plan, *, region, hours, rates, policies=()):

@@ -1,4 +1,4 @@
-"""Release boundaries and the complete synthetic gp2 remediation workflow."""
+"""Release boundaries and the complete gp2 remediation workflow."""
 import json
 from datetime import datetime, timezone, timedelta, date
 from fractions import Fraction
@@ -93,10 +93,12 @@ def test_end_to_end_gp2_review_configuration_compliance_and_savings(fresh_conn):
     row = implemented(fresh_conn)
     with transaction(fresh_conn):
         governance.save(fresh_conn, ADMIN, "mark all gp2 volumes as non-compliant", governance.compile_instruction("mark all gp2 volumes as non-compliant"), activate=True)
-        evidence = dict(account_id=ACCOUNT, resource_id="vol-1", service="ebs", region="eu-central-1", observed_at="2026-10-14", source="synthetic acceptance", synthetic=True, facts={"volume_type": "gp2"})
+        evidence = dict(account_id=ACCOUNT, resource_id="vol-1", service="ebs", region="eu-central-1",
+                        observed_at=datetime.now(timezone.utc).isoformat(), source="acceptance test", facts={"volume_type": "gp2"})
         resource = resources.record(fresh_conn, ADMIN, evidence)
         assert governance.evaluate(fresh_conn, ADMIN)[0]["result"] == "non_compliant"
-        resources.record(fresh_conn, ADMIN, dict(evidence, observed_at="2026-10-16", facts={"volume_type": "gp3"}))
+        refreshed_at = datetime.now(timezone.utc).isoformat()
+        resources.record(fresh_conn, ADMIN, dict(evidence, observed_at=refreshed_at, facts={"volume_type": "gp3"}))
         assert governance.evaluate(fresh_conn, ADMIN)[0]["result"] == "compliant"
     first = savings.refresh(fresh_conn, ADMIN, Evidence(growth=True))[0]
     assert first["state"] == "verified" and first["realised_nanos"] == 560_000_000_000

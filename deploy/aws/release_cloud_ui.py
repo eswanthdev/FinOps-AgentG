@@ -94,8 +94,9 @@ headers={'Host':'costlens.cloudaip.com','x-amzn-oidc-identity':'deployment-check
 request=urllib.request.Request('http://127.0.0.1:8765/api/status',headers=headers)
 with urllib.request.urlopen(request,timeout=175) as response:
     status=json.load(response)
-assert status['backend']=='cloud' and status['synthetic'] is True
-print(json.dumps({'cloud_backend':status['backend'],'synthetic':status['synthetic'],'data_through':status['data_through']}))
+assert status['backend']=='cloud'
+assert status.get('data_through')
+print(json.dumps({'cloud_backend':status['backend'],'data_through':status['data_through']}))
 PY
 trap - ERR
 printf 'Cloud UI healthy. Rollback container: %s\\n' "$BACKUP"

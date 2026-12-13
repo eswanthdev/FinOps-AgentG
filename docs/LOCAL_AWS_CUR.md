@@ -4,7 +4,7 @@ Status: first adapter slice. CSV and gzip CSV ingestion is implemented. Native A
 Parquet, S3 access and real-customer reconciliation are not implemented or verified.
 Tests use constructed AWS-shaped rows, not captured customer exports.
 
-Use a dedicated database for one payer and one export. Do not mix real snapshots with the demo database.
+Use a dedicated database for one payer and one export. Keep each payer's billing records in a separate database.
 Download one complete delivery and preserve its file list, source generation timestamp and execution identity.
 The caller currently supplies those values; the adapter cannot establish manifest completeness or authenticity.
 

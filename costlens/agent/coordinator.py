@@ -93,10 +93,22 @@ class ScopedTools:
             active.set(status=result.get("status", "ok"))
             if name == "dashboard_optimization" and self.contract.name == "operate" and result.get("status") == "ok":
                 report = result["summary"]
+                if "top_recommendations" in report:
+                    items = report["top_recommendations"]
+                    wanted = {key for key, word in (("ec2", "EC2"), ("ebs", "EBS"), ("rds", "RDS"), ("s3", "S3"), ("lambda", "Lambda"),
+                                                    ("ecs", "ECS|Fargate"), ("vpc", "NAT|VPC"), ("elb", "load balancer|ELB"))
+                              if re.search(r"\b(" + word + r")\b", self.question, re.I)}
+                    if wanted:
+                        items = [item for item in items if item.get("service") in wanted]
+                    return {"status": "ok", "workflow_read_only": True, "data_window": report.get("window"),
+                            "candidates": [{key: item.get(key) for key in ("id", "service", "title", "action", "account", "region", "resource_id",
+                                            "monthly_savings_usd", "risk", "effort", "confidence", "recommendation_source", "evidence_source", "logic")}
+                                           for item in items[:5]],
+                            "note": "Recommendations from AWS and CostLens rules. Plans are proposals; CostLens executes nothing."}
                 opportunities = report.get("opportunities", [])
                 if re.search(r"\bEC2\b", self.question, re.I):
                     opportunities = [item for item in opportunities if item.get("service") == "AmazonEC2"]
-                return {"status": "ok", "workflow_read_only": True, "synthetic_data": report.get("synthetic_data"),
+                return {"status": "ok", "workflow_read_only": True,
                         "source_snapshot_as_of": report.get("source_snapshot_as_of"),
                         "published_plans": [{"opportunity_id": item["id"], "title": item["title"],
                             "plan": item.get("action_plan"), "blockers": item.get("blockers", [])}
@@ -139,7 +151,8 @@ def assigned_question(question, agent):
     """Project compound requests into bounded module tasks, keeping service context."""
     if len(plan(question)) == 1:
         return question
-    parts = re.split(r"[.?!;]\s+|\b(?:and\s+)?then\s+|(?:\band\s+|,\s*)(?=(?:optimi[sz]e|prepare|implement|execute|verify)\b)", question, flags=re.I)
+    parts = re.split(r"[.?!;]\s+|\b(?:and\s+)?then\s+|(?:\band\s+|,\s*)(?=(?:optimi[sz]e|prepare|implement|execute|verify)\b)"
+                     r"|,?\s+and\s+(?=(?:what|which|how|show|list|give|why|where|who|find)\b)", question, flags=re.I)
     selected = []
     owner = None
     for part in parts:
@@ -157,7 +170,11 @@ def assigned_question(question, agent):
                 "optimize": "Investigate common optimization opportunities; do not produce an implementation plan.",
                 "operate": "Prepare a short proposed action plan; execution and approvals are unavailable."}
     services = sorted(set(re.findall(r"\b(?:EC2|EBS|RDS|S3|Lambda|Savings Plans)\b", question, re.I)))
-    text = " ".join(selected) if selected else fallback[agent]
+    # The fallback keeps the original request so periods, accounts and services are never lost.
+    text = " ".join(selected) if selected else fallback[agent] + "\nOriginal request (answer only your part): " + question
+    accounts = [a for a in dict.fromkeys(re.findall(r"\b\d{12}\b", question)) if a not in text]
+    if accounts:
+        text += "\nAccount context: " + ", ".join(accounts)
     return (text + ("\nService context: "+", ".join(services) if services and agent != "visualize" else ""))[:2000]
 
 
@@ -176,11 +193,14 @@ def coordinate(question: str, execute, *, clock=time.monotonic, timeout_seconds=
     trace = []
     evidence = []
     messages = []
-    tokens = {key: 0 for key in ("tokens", "input_tokens", "output_tokens")}
+    tokens = {key: 0 for key in ("tokens", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")}
+    last = started
     for name in agents:
-        if clock() - started >= timeout_seconds:
+        last = clock()
+        if last - started >= timeout_seconds:
             outputs.append({"agent": name, "status": "not_started", "limitation": "Coordinator deadline reached"})
             continue
+        began = last
         try:
             with span("agent.invoke", agent=name, task_id=task_id, planned_agents=len(agents)) as active:
                 result = execute(active_contracts()[name])
@@ -190,8 +210,17 @@ def coordinate(question: str, execute, *, clock=time.monotonic, timeout_seconds=
             # Do not leak SDK errors, credentials, prompts or customer data.
             result = {"status": "failed", "note": "Specialist unavailable"}
         status = result.get("status", "failed")
-        outputs.append({"agent": name, "status": status})
-        trace.append({"agent": name, "task_id": task_id, "status": status, "event": "handoff"})
+        steps = [step for step in result.get("trace", []) if step.get("tool")]
+        last = clock()
+        routing = {key: result[key] for key in ("model", "tier", "route_reason", "escalated_from") if result.get(key) is not None}
+        outputs.append({"agent": name, "status": status, "seconds": round(last - began, 1),
+                        "task": assigned_question(question, name)[:400], "tools": [step["tool"] for step in steps],
+                        "athena_bytes": sum(q.get("bytes_scanned", 0) for step in steps for q in step.get("athena_queries", [])),
+                        "input_tokens": result.get("input_tokens", 0), "output_tokens": result.get("output_tokens", 0),
+                        "cache_read_tokens": result.get("cache_read_tokens", 0), "cache_write_tokens": result.get("cache_write_tokens", 0),
+                        "turns": result.get("turns", 0), **routing, **({"note": result["note"]} if status != "ok" and result.get("note") else {})})
+        trace.append({"agent": name, "task_id": task_id, "status": status, "event": "handoff", **routing,
+                      "model_usage": result.get("model_usage", [])})
         trace.extend({**step, "agent": name, "task_id": task_id} for step in result.get("trace", []))
         for key in tokens:
             tokens[key] += result.get(key, 0)
@@ -207,4 +236,5 @@ def coordinate(question: str, execute, *, clock=time.monotonic, timeout_seconds=
         text += ("\n\n" if text else "") + "Some requested work could not be completed. No result was inferred for unavailable specialists."
     return {"status": state, "kind": "investigation", "worker": "coordinator", "task_id": task_id,
             "message": text, "trace": trace, "evidence_queries": evidence[:6], "suggestions": [],
-            "repaired": False, "agents": outputs, **tokens}
+            "repaired": False, "agents": outputs, "seconds": round(last - started, 1),
+            "coordinator": {"planned": list(agents), "available": list(active_contracts())}, **tokens}

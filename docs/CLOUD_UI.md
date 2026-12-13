@@ -1,193 +1,75 @@
-# Cloud-connected application
+# Cloud UI
 
-Govern is connected in the latest hosted release. See [cloud governance](CLOUD_GOVERNANCE.md)
-for the synthetic policy checks, published report and disabled mutation workflows.
+The UI can use the local SQLite backend or the configured AgentCore runtime. Set `COSTLENS_BACKEND=cloud` and
+`COSTLENS_AGENTCORE_RUNTIME_ARN` only after the runtime, gateway, and scoped Athena configuration are ready.
 
-Current AWS release: the hosted app targets the separately deployed
-`costlens_coordinator-LWrSxhBsKJ`, with independent Visualize, Optimize and Operate
-runtimes. See [deployment and verification](DEPLOYED_MODULE_AGENTS.md).
+The cloud boundary is in `costlens/cloud_app.py`. It accepts a configured runtime ARN from server-side environment
+only, forwards bounded requests, and does not fall back to local data when cloud calls fail.
 
-The hosted app connects chat to AgentCore and dashboards to Athena through authenticated MCP. Export-backed
-pilot views use synthetic data. Anomalies, Budgets and forecasting use live AWS billing APIs in the hosting account.
-The existing application database keeps conversations, memory, reports, feedback and pins.
+Cloud status, dashboards, Optimize and Govern query the registered data-lake tables through the deployed agent. Start
+the UI with `deploy/aws/run_local_ui.ps1`; see [AWS live deployment](LIVE_DEPLOYMENT.md).
 
-Anomalies shows AWS findings, expected and actual spend, impact, and root causes including usage type.
-Cost monitors and alert subscriptions are read from AWS. Users can create monitors, rename them, create or
-edit alert subscriptions, and submit AWS anomaly assessments. AWS owns detection and notification delivery.
-Email confirmation and SNS publishing policies follow AWS requirements. The app can display 7, 30 or 90 days
-of anomalies. The current setup supports managed dimensions and customer-managed linked account, tag and
-cost category monitors. AWS validates account eligibility and quotas.
+## Optimize navigation
 
-The browser calls the authenticated server, which calls Cost Explorer in us-east-1 using the instance role.
-Account identity is checked against the configured runtime account. The release option
-`--native-anomalies` grants the server the specific CE read, create, update and feedback actions.
-Use `check_cloud_ui.py --anomalies` to verify the deployed read path. Mocked tests exercise configuration
-changes without creating subscriptions or sending notifications.
+Use the Services dropdown to open the all-services overview or a specific service's recommendations. Commitments
+is a separate view beside the dropdown; Savings Plan and reservation estimates remain separate from resource savings.
+On smaller screens, service and recommendation tables use stacked, labeled rows.
 
-Budgets reads existing AWS cost, usage and other budgets, including actual and forecasted balances. Users can
-create cost, usage, reservation and Savings Plans budgets, update their settings, and delete a budget by
-confirming its exact name. Advanced settings supports fixed, planned (12 monthly or 4 quarterly periods),
-historical moving-average and forecast-based automatic limits, recurring/custom periods and active dates.
-Coverage/utilization budgets use AWS's fixed 100% base; configure target percentages with actual alerts.
-AWS may reset calculated balances while refreshing an updated budget. Auto-adjustment eligibility and
-available history remain controlled by AWS.
+## Commitments module
 
-Updates preserve sections not selected for editing and reject stale revisions. The editor handles both
-modern metric/filter expressions and legacy cost inclusion flags/filters without silently converting or
-discarding them. Scope rules support dimensions, tags, cost categories and product attributes with nested
-all/any/exclude groups. Legacy filters keep their exact AWS keys and values. Billing views are restricted
-to ARNs in the hosting account. Product attribute and budget-type filter restrictions are validated by AWS.
+The Commitments sidebar module mirrors the AWS Billing and Cost Management console pages for Savings Plans
+(Overview, Inventory, Recommendations, Utilization report, Coverage report) and Reservations (the same five pages).
+`/api/commitments?page=<page>&<selector>=<value>` serves one page; pages and selector values are a fixed list in
+`costlens/query/commitments_console.py`, and anything else is rejected before an AWS call. Data is payer level and
+comes straight from Cost Explorer (plus the free `savingsplans:DescribeSavingsPlans`, used for queued and retired plans
+when permitted). Cost Explorer reports a new Savings Plan one to two days after purchase, so the inventory also lists plans
+already billed in CUR (fee rows, cached 3 hours), marked "CUR (Cost Explorer pending)" until Cost Explorer has their utilization.
+It shares the Optimize Cost Explorer cache and monthly call cap. Purchasing is not offered: buy
+commitments in the AWS console. Savings Plans coverage can be grouped only by service, Region or instance family
+(a Cost Explorer limit). Every table has a CSV download.
 
-Actual and forecast alerts support thresholds, email recipients and an SNS topic in this account. Existing
-alert thresholds and individual recipients can be edited, added or removed. Recipient edits check the current
-alert revision, enforce recipient counts and keep at least one subscriber. AWS delivers notifications and
-enforces its confirmation, topic-policy, eligibility and quota requirements. No automatic budget actions run.
+## Live governance evidence
 
-The Forecasting tab calls Cost Explorer GetCostForecast or GetUsageForecast with daily or monthly granularity,
-an end date and prediction confidence. Optional service, linked account, region and usage-type filters apply
-to creation and forecasts. Usage requires one usage type and, for budgets, an explicit AWS unit. The app
-displays AWS totals and prediction bounds. Insufficient history produces AWS's unavailable response without
-a local estimate. This UI bounds daily forecasts to 90 days and monthly forecasts to one year.
+Workspace guardrails use live, read-only AWS inventory for EBS volumes and ELBv2 load balancers wherever
+live access is configured. Accounts and regions without live access fall back to CUR billing evidence for
+EBS volume types (the latest billed day of each volume in the governance window). CUR evidence is labelled,
+cannot show unbilled volumes, later changes, or attachment state, and never overrides a live observation.
+Load-balancer target-group attachments are not in CUR, so ELB guardrails await live access. EBS
+fields include `volume_type`, `state`, `attached`, `size_gib`, `iops`, and `throughput_mibps`; ELB fields
+include `attached_target_group_count`, `load_balancer_type`, and `state`. Both include `account`, `region`,
+and `resource_id`. Classic Load Balancers are not included. Other services or unavailable fields remain
+unknown; they are not assumed compliant.
 
-Native billing routes are authenticated and use the server role in the verified hosting account. AWS clients
-use us-east-1; no AWS credentials reach the browser. `release_cloud_ui.py --native-budgets` grants ViewBudget,
-account-scoped ModifyBudget and GetCostForecast/GetUsageForecast. It does not grant budget actions. Native
-budget state lives in AWS, while the app records successful mutations in its existing audit log. Settings use
-`POST /api/budgets/settings`; individual recipients use `POST /api/budgets/subscribers`. Advanced creation uses
-the existing create route with a `settings` payload. Each write performs one AWS mutation, so a recipient
-edit cannot partially replace an entire notification. These routes
-call AWS directly without model requests; the export-backed AgentCore/MCP flows remain separate.
+Set `COSTLENS_COLLECTOR_CONFIG` on the UI server to a JSON object with explicit `accounts`, `regions`,
+and a `roles` map of account IDs to approved read-only cross-account role ARNs. The server credentials must
+be able to assume those roles; the roles need `ec2:DescribeVolumes`, `elasticloadbalancing:DescribeLoadBalancers`,
+and `elasticloadbalancing:DescribeTargetGroups` as applicable. The collector intersects those accounts with
+the governance scope and respects trusted access restrictions. Account/region errors, missing permissions,
+and collector pagination or resource limits are shown as incomplete coverage. Only registered regions are
+checked; inventory is a point-in-time observation and is not an enforcement mechanism. Restart the server
+after configuring it. No AWS resources are changed.
 
-Run `check_cloud_ui.py --budgets` for live reads and one forecast request. Adding `--budget-lifecycle` creates
-a uniquely named temporary budget without alerts, changes its limit and deletes it, leaving existing budgets
-untouched. Mocked API and Chrome tests cover limit preservation, stale revisions, confirmation, alert creation,
-forecast responses and unavailable history. `--advanced-budgets` checks planned and automatic limits,
-custom dates and all six budget types using temporary budgets without alerts, then verifies cleanup and
-unchanged pre-existing settings. No live recipient notification is sent during smoke checks. Budget actions,
-SNS topic policies and billing-view creation are separate AWS administration features, not budget settings.
+## Voice input in Visualize
 
-Implementation follows the [AWS Budget schema](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_budgets_Budget.html),
-[auto-adjustment options](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_budgets_HistoricalOptions.html),
-[filter expressions](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_budgets_Expression.html) and
-[subscriber updates](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_budgets_UpdateSubscriber.html).
+Select the microphone beside the question field and allow microphone access when prompted. Select it again to
+stop. The transcript updates as you speak and is not sent until you submit the question. Typing in the question
+while listening stops voice input so your edits are preserved.
+Voice input requires HTTPS or localhost and a browser with Web Speech recognition support. Availability varies
+by browser and configuration. The browser's speech recognition provider may receive audio and may require a
+network connection; use typed input if that is not acceptable. Leaving Visualize cancels an active session.
 
-Verified on 11 November 2026: 27 focused native billing, cloud API and Chrome tests passed. Hosted release
-`native-budgets-20261111-v1` deployed successfully with tracing and the existing coordinator retained. The
-live check read the existing `costlens-demo` budget, returned a daily unblended-cost forecast for the next
-30 days, and created, updated and deleted a unique temporary budget without alerts. Cleanup was verified;
-the existing budget was not modified. The anomaly read and existing dashboard/optimization checks also
-passed. Verification command: `dee87a12-9143-4c8a-a275-f87aa398d7c3`. No live alert was sent by these tests.
-
-Advanced settings verified on 12 November 2026: release `advanced-budgets-20261112-v3`, digest
-`sha256:dfae51f773752fe2f10cbf17851e6811e5f8f15afd9a8ee2a25db6dbab4e6e8c`. The 24 budget API and browser
-checks passed, including responsive layout, stale edits and scope preservation. Live command
-`373e3a81-7763-433c-90b8-20b9de1b042b` passed monthly and quarterly plans, both auto-adjustment methods,
-custom dates, conversion back to fixed limits, usage, RI utilization/coverage and Savings Plans
-utilization/coverage. All six temporary budgets were deleted; pre-existing budget revisions were unchanged.
-The hosted forecast and existing export-backed dashboard checks also passed. Recipient changes were tested
-with a fake AWS client, without sending live notifications.
-
-AWS-specific request normalization: only one of BudgetLimit, PlannedBudgetLimits or AutoAdjustData is sent.
-Describe responses can contain a calculated BudgetLimit alongside the selected method, so that calculated
-limit and nested auto-adjustment output fields are removed before updates. Coverage/utilization uses unit
-`PERCENTAGE`, displayed as `%`, with a 100 base and actual, below-target alert defaults. Revision checking
-excludes AWS-calculated amounts and timestamps but includes the editable budget configuration.
-
-```text
-Browser -> existing proxy-protected HTTP app
-  chat -> Coordinator -> scoped specialist runtimes -> MCP -> bounded evidence tools
-  chart/filter/status -> Coordinator -> owning specialist -> MCP -> Athena (no model call)
-  personal/workspace state -> existing persistent application database
-  anomalies/budgets/forecasts -> native Cost Explorer and AWS Budgets APIs
-```
-
-## Configuration
-
-`COSTLENS_BACKEND=cloud` selects this path. `COSTLENS_AGENTCORE_RUNTIME_ARN` identifies the one registered runtime.
-The server uses its AWS role; the browser receives no AWS credentials. Local development may set
-`COSTLENS_AWS_PROFILE=costlens-demo`. The default backend remains local.
+## Local run
 
 ```powershell
-$env:COSTLENS_BACKEND = 'cloud'
-$env:COSTLENS_AGENTCORE_RUNTIME_ARN = '<registered-runtime-arn>'
-$env:COSTLENS_AWS_PROFILE = 'costlens-demo'
-python -m costlens serve --db var/cloud-ui-state.sqlite --port 8765
+python -m costlens ingest --source <delivery-folder> --db <database-file>
+python -m costlens serve --db <database-file> --port 8765
 ```
 
-Install the optional `cloud` dependency group for the AWS SDK. Dashboard responses preserve the existing chart,
-table and filter contract, with exact money conversion and Athena query IDs. Missing days are not filled with
-zero and billing finality remains unknown. Variance charts do not yet include resource-level drivers.
+## Hosting
 
-## Behaviour
+`Dockerfile.cloud` runs the application as a non-root user. Keep the existing authentication proxy as the only
+public path; configure `COSTLENS_BEHIND_AUTH_PROXY=true` and `COSTLENS_ALLOWED_HOSTS` only when that proxy is
+actually enforced. Use the [AWS runbook](../deploy/aws/RUNBOOK.md) for the application host.
 
-- The top bar shows `AI-assisted · Cloud` and `Synthetic data`.
-- Cost investigations automatically open their first evidence query as an adjustable dashboard.
-- Filters, saved dashboards, CSV data and saved-report refreshes use the cloud result path.
-- Optimize restores the original summary cards, phase tabs, expandable evidence, confidence, risks and action plans.
-  Its validated estimates are calculated from the verified S3 export snapshot and published with source checksums.
-  The common deduplicated source view remains available separately. Planning/implementation mutations are still disabled.
-- The server passes only the requesting user's bounded recent history and saved preferences to the runtime.
-- Govern uses the published synthetic report and authored guardrails. Anomalies and Budgets use native AWS
-  billing APIs with explicit live-data labels. Legacy local fixture mutations remain blocked in cloud mode.
-- Cloud failures show errors. No local billing dataset is silently substituted.
-
-The runtime has no durable personal state. The app checks its existing monthly token limit before model requests.
-Direct operator invocation of the runtime bypasses app-level workflow controls and should remain restricted.
-
-## Hosted release and rollback
-
-`Dockerfile.cloud` runs the UI as a non-root user and serves the existing database without generating fixtures at
-startup. The server role gains scoped runtime invocation and the enabled native billing API permissions,
-without raw S3 or Athena access. Cognito, HTTPS and the load-balancer-only inbound network rule remain in place.
-
-`deploy/aws/release_cloud_ui.py` deploys a previously published immutable image through Systems Manager. It
-preserves `/data`, retains the previous stopped container and automatically rolls back if cloud-status checking
-fails. Actual release IDs and rollback names are in ignored `var/cloud-ui-release.json`. Original container
-metadata is saved in a root-only `/var/lib/costlens-deployments/<release>/` directory on the host.
-
-To roll back, stop and retain the new container, rename the recorded rollback container to `costlens` and start
-it. Do not delete the data directory. The previous image and container have not been removed.
-
-## Verification on 6 November 2026
-
-- 547 non-browser tests and three cloud browser flows passed.
-- Chrome verified chat/chart rendering, pinning, report refreshes, source labels and disabled navigation using a
-  fake transport, with no paid AWS calls.
-- Live app status and dimensions returned the scoped S3 source metadata and eight services.
-- Hosted `/api/query` returned the synthetic October bill of $18,561.93 with eight chart series.
-- Hosted `/api/opportunities` returned 29 common opportunities.
-- A paid hosted chat smoke check answered: "Our total unblended AWS cost in October 2026 was $18,561.93. This is
-  synthetic data." Opening its evidence through `/api/query` returned the same amount.
-
-The hosted smoke command is recorded in `var/cloud-ui-check.json`. Run read/query checks with
-`python deploy/aws/check_cloud_ui.py --profile costlens-demo`. Adding `--model` runs one explicitly approved
-paid chat investigation and verifies its evidence chart.
-
-Production native schemas, managed workflow state, per-user resource authorization and the remaining FinOps
-modules still need separate work. This release is the live synthetic pilot.
-
-## Optimize restoration
-
-The initial cloud UI reduced Optimize to a bare list. The richer original layout is restored using a deterministic
-report built by `costlens/ingest/optimization_report.py` from freshly fetched, checksum-verified S3 Parquet files.
-It uses the existing optimization pipeline and overlap rules, yielding 26 findings and the $3,272.06 monthly
-counted synthetic estimate. The common source database still contains 29 canonical source opportunities; these
-are a different layer and are not added to the validated total.
-
-The application-only `dashboard_optimization` MCP tool serves the published report, checks its account/source
-locations against the configured workspace, and refuses it outside synthetic mode. No new model tool or source
-write permission is introduced. The page shows the source snapshot time explicitly. Rebuild/redeploy the report
-when source snapshots change; it is not recomputed from Athena on each page request.
-
-Planning decisions and implementation recording remain unavailable in cloud mode, and their buttons are not shown.
-The restored page was checked in Chrome, including phase filtering, expandable evidence/calculation sections and
-the absence of unavailable mutation controls. The focused UI/report/optimization suite passed 83 tests.
-
-## Service tabs
-
-Optimize now offers All services, EC2, EBS, RDS, S3 and any additional services represented in the report, including
-Savings Plans. A service selection resets the phase to All, filters recommendations and recalculates the monetary
-summary with the existing exact-money rules. Phase tabs then narrow that selected service. EBS recommendations
-are separated from EC2 even though their billing product is EC2. Services without recommendations display an
-explicit empty state; no findings are generated to fill a tab. Report-wide source-quality checks remain labelled
-as report-wide. Read-only cloud workflow controls are unchanged.
+Do not treat a healthy UI or runtime as proof that all source tables are current or complete. Verify source freshness,
+Athena scope, and evidence returned for each requested question.
