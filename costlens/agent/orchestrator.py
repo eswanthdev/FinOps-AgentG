@@ -10,9 +10,11 @@ is called: the orchestrator is deterministic code and says so in every reply.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import re
+import time
 from dataclasses import dataclass
 from datetime import date
 from typing import Any, Callable
@@ -55,11 +57,20 @@ def redact(text: str) -> str:
 
 
 def model_mode() -> dict:
-    provider = os.environ.get("COSTLENS_MODEL_PROVIDER", "").strip()
+    from .. import cloud_app
+    if cloud_app.enabled():
+        return cloud_app.mode()
+    provider = os.environ.get("COSTLENS_MODEL_PROVIDER", "").strip().lower()
+    if provider in ("bedrock", "bedrock-nova", "bedrock-converse"):
+        if importlib.util.find_spec("anthropic" if provider == "bedrock" else "boto3"):
+            return {"mode": "model", "label": "AI-assisted mode",
+                    "detail": "A model chooses read-only tools and writes the answer. Every number comes from code. "
+                              "If the model fails, answers fall back to fixed rules."}
+        return {"mode": "deterministic", "label": "Deterministic mode",
+                "detail": "Bedrock is selected but the optional package is not installed. Running fixed rules only."}
     if provider:
         return {"mode": "deterministic", "label": "Deterministic mode",
-                "detail": f"Model provider '{provider}' is configured but model-backed interpretation is not "
-                          "implemented in this release. Running deterministic rules only."}
+                "detail": f"Model provider '{provider}' is not supported. Running deterministic rules only."}
     return {"mode": "deterministic", "label": "Deterministic mode",
             "detail": "No AI model is configured. Questions are interpreted by fixed rules and every number is "
                       "computed by code."}
@@ -160,14 +171,14 @@ class Orchestrator:
             self.audit.record("tool.call", {"worker": "budgets", "tool": "parse_budget", "status": parsed["status"]})
             if parsed["status"] != "ok":
                 return {"kind": "budget_clarify", "message": parsed["message"], "worker": "budgets",
-                        "suggestions": ["Set up a monthly budget of $5,000 for prod-data and alert ops@example.com at 80% and 100%"]}
+                        "suggestions": ["Set up a monthly budget of $5,000 for account 123456789012 and alert ops@example.com at 80% and 100%"]}
             return {"kind": "budget_preview", "worker": "budgets", "preview": parsed,
                     "message": "Here is the budget I understood. Check it, then press Create budget. Nothing is saved until you do."}
         if _LIST_BUDGETS_RE.search(text):
             items = budgets.list_status(self.conn)
             return {"kind": "budget_list", "worker": "budgets", "budgets": items,
                     "message": f"You have {len(items)} budget{'s' if len(items) != 1 else ''}." if items
-                    else "No budgets yet. Describe one in plain English, for example: set up a monthly budget of $5,000 for prod-data."}
+                    else "No budgets yet. Describe one in plain English, for example: set up a monthly budget of $5,000 for account 123456789012."}
         if _GOVERN_RE.search(text):
             from . import govern
             understood: list[str] = []
@@ -197,7 +208,7 @@ class Orchestrator:
             if re.search(r"\bnext (month|quarter|year)\b", text, re.I):
                 return {"kind": "forecast_clarify", "worker": "budgets",
                         "message": "This release forecasts only to the end of the current month, quarter or year.",
-                        "suggestions": ["Forecast this month's cost", "Forecast prod-data cost for this quarter"]}
+                        "suggestions": ["Forecast this month's cost", "Forecast EC2 cost for this quarter"]}
             understood: list[str] = []
             filters = self.interpreter._filters(text.lower(), self.vocabulary(), understood)
             period = "quarterly" if re.search(r"quarter", text, re.I) else "yearly" if re.search(r"\byear", text, re.I) else "monthly"
@@ -227,8 +238,67 @@ class Orchestrator:
         scope = f" for {' and '.join(parts)}" if parts else ""
         return f"Set up a {period} budget of ${dollars:,}{scope} and alert me at 80% and 100%"
 
-    def ask(self, question: str, previous: dict | None = None) -> dict:
+    def ask(self, question: str, previous: dict | None = None, *, user_id: str = "local", conversation_id: str | None = None,
+            on_event=None) -> dict:
+        """Answer inside a saved conversation. An empty question is answered but not saved."""
+        from . import session
         question = (question or "")[:2000]
+        if not question.strip():
+            return self._ask_deterministic(question, previous)
+        conversation = session.ensure_conversation(self.conn, user_id, conversation_id, question)
+        past = session.history(self.conn, user_id, conversation)
+        session.add_message(self.conn, conversation, "user", question)
+        response = self._answer(question, previous, user_id, conversation, past, on_event)
+        session.add_message(self.conn, conversation, "assistant", str(response.get("message") or ""), response.get("run_id"))
+        response["conversation_id"] = conversation
+        return response
+
+    def _answer(self, question: str, previous: dict | None, user_id: str, conversation: str, past: list[dict], on_event) -> dict:
+        """Use the investigator when a model is configured. Budget creation stays on its reviewed preview flow."""
+        from .. import budgets
+        from . import investigator, session
+        wanted = session.remember_request(question)
+        if wanted:
+            try:
+                session.add_memory(self.conn, user_id, wanted)
+                message = "Saved to your memory. You can see or delete it on the Memory page."
+            except session.SessionError as exc:
+                message = f"I did not save that: {exc}"
+            return {"kind": "memory", "worker": "memory", "message": message, "suggestions": [], "mode": model_mode(), "result": None,
+                    "interpretation": {"status": "ok", "module": "memory", "understood": [], "assumptions": [], "query": None}}
+        from .. import cloud_app
+        if cloud_app.enabled():
+            return cloud_app.ask(self.conn,question,previous,user_id,conversation,past,on_event)
+        if budgets.is_budget_request(question):
+            return self._ask_deterministic(question, previous)
+        client = investigator.make_client()
+        if client is None:
+            return self._ask_deterministic(question, previous)
+        if session.tokens_this_month(self.conn) >= session.monthly_token_cap():
+            response = self._ask_deterministic(question, previous)
+            response["model_note"] = "The monthly model limit has been reached. This answer comes from fixed rules."
+            return response
+        notes = [m["text"] for m in session.list_memories(self.conn, user_id)]
+        started = time.monotonic()
+        result = investigator.investigate(self.conn, client, question, previous, history=past, notes=notes, on_event=on_event)
+        run_id = session.record_run(self.conn, user_id, conversation, investigator.model_name(client), question, result,
+                                    int((time.monotonic() - started) * 1000))
+        if result["status"] == "ok":
+            self.audit.record("question.received", {"question": redact(question[:500]), "interpretation": "investigation",
+                                                    "module": "investigator"})
+            response = investigator.reply(result)
+            response["mode"] = model_mode()
+            response["interpretation"] = {"status": "ok", "module": "investigator", "understood": [], "assumptions": [], "query": None}
+            response["result"] = None
+            response["run_id"] = run_id
+            response["memories_used"] = len(notes)
+            return response
+        response = self._ask_deterministic(question, previous)
+        response["model_note"] = f"{result['note']} This answer comes from fixed rules."
+        response["mode"] = {"mode": "deterministic", "label": "Deterministic mode", "detail": result["note"]}
+        return response
+
+    def _ask_deterministic(self, question: str, previous: dict | None = None) -> dict:
         qhash = hashlib.sha256(question.encode()).hexdigest()[:16]
         special = self._special(question) if question.strip() else None
         if special:
@@ -265,6 +335,7 @@ class Orchestrator:
     def run_query(self, query: dict) -> dict:
         q = CostQuery.from_dict(query)
         self.audit.record("query.direct", {"query": q.to_dict()})
-        result = self.visualization.call("query_costs", q=q)
+        from .. import cloud_app
+        result = cloud_app.query(q.to_dict()) if cloud_app.enabled() else self.visualization.call("query_costs", q=q)
         return {"mode": model_mode(), "result": result, "worker": self.visualization.name,
                 "suggestions": self.visualization.follow_ups(result)}

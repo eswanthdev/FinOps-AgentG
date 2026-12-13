@@ -1,65 +1,51 @@
-# CostLens (working name)
+# CostLens
 
-Evidence-backed FinOps agent for AWS. Original product; do not copy any other vendor's code, branding, wording or screens.
-Everything runs locally on synthetic CUR 2.0 fixtures. No real AWS access. No AI model ("Deterministic mode").
+CostLens is an evidence-backed FinOps investigation agent for AWS. Target data flow:
+
+```text
+CUR / FOCUS, Storage Lens, Compute Optimizer, Cost Optimization Hub
+                         -> S3 -> Athena -> Investigation Agent
+```
+
+No sample billing dataset or source credentials belong in the repository. Treat live source registration and IAM scope
+as operator configuration, not model input.
 
 ## Run and test
 
-Needs Python 3.11+. Standard library only at runtime.
+Requires Python 3.11+.
 
-```bash
-python -m costlens demo --reset-db   # fixtures -> ./var, ingest, serve http://127.0.0.1:8765
-python -m costlens demo --scenario savings --reset-db   # separate demo with billing after recorded changes
-python -m costlens status --db ./var/<db>.sqlite
-python -m pytest -q                              # expected: 382 passed
-python -m pytest -q --ignore=tests/test_ui.py    # without a browser
+```powershell
+python -m costlens ingest --source <delivery-folder> --db <database-file>
+python -m costlens status --db <database-file>
+python -m costlens serve --db <database-file> --port 8765
+python -m pytest -q
 ```
 
-UI tests need Playwright and Chrome/Chromium (`COSTLENS_CHROME=/path/to/chrome`); they skip otherwise.
-On Windows the variable is always needed, because the tests cannot find Chrome by themselves.
-Do not edit tests just to make them pass.
+## Architecture
 
-## Architecture (see docs/ARCHITECTURE.md)
-
-- `costlens/ingest/` - delivery folder -> validate -> checksum -> parse -> idempotent apply (CUR 2.0 subset).
-- `costlens/store.py` - SQLite (deliveries, line_items, accounts, pins, audit).
-- `costlens/query/model.py` - `CostQuery`, the only query shape. `query/engine.py` runs it (explore, variance, coverage).
-- `costlens/agent/` - `interpreter.py` (deterministic text -> CostQuery), `orchestrator.py` (routes to workers; per-worker tool allow-list; audit).
-- `costlens/agent/optimize.py` - Cost Optimization Engineer workers and savings rules. `costlens/ingest/optimization.py` - COH and Compute Optimizer snapshots.
-- `costlens/agent/verify.py` - savings verification: change records, baseline, attribution, result states.
-- `costlens/agent/govern.py` - Governance workers, guardrail drafts, workflow, exceptions. `costlens/ingest/governance.py` - organization file and typed policies.
-- `costlens/anomalies.py`, `budgets.py`, `notify.py` (outbox by default, SMTP via env vars).
-- `costlens/server.py` - localhost HTTP API + static UI in `costlens/web/` (plain JS/HTML/CSS).
-- Docs: `docs/ARCHITECTURE.md`, `DATA_CONTRACTS.md`, `SECURITY.md`, `ROADMAP.md`. Read them before changing anything.
-
-## Build order
-
-Visualize (done) -> Cost Optimization Engineer (first slice done) -> Governance (first slice done). Savings verification first slice is also done.
-Also done: Anomalies, Budgets & forecasting.
-Sidebar order: Visualize, Optimize, Govern, Anomalies, Budgets & forecasting.
+- `costlens/ingest/` validates and ingests CUR and recommendation source deliveries.
+- `costlens/query/model.py` defines the validated `CostQuery`; query backends must enforce fixed scope.
+- `costlens/query/engine.py` implements local exact-money exploration; `query/athena.py` is the scoped cloud backend.
+- `costlens/agent/` contains the bounded investigator, specialist routing, and read-only tool contracts.
+- `costlens/workflow/` contains application-owned workflow state, authorization, and source refresh jobs.
+- `costlens/web/` contains the static application UI.
+- `docs/README.md` indexes data-source, security, and workflow documentation.
 
 ## Coding rules
 
-- Money is integer nano-USD. No floats for money. Round half-even to cents only for display.
-- Only a typed, validated `CostQuery` reaches the engine. Never free-form SQL. Parameterised SQL only.
-- UI inserts data with `textContent` only. No `innerHTML` with data.
-- Strict CSP: no inline script, no eval, no external assets.
-- Workers get a fixed allow-list of typed, bounded tools. Any other call raises `PermissionError`.
-- Never add up overlapping savings. Keep estimated savings separate from realised savings.
-- If evidence is not enough, say so. Do not invent findings or numbers.
-- Realised savings are computed from CUR, never stored and never added to estimates. Usage drops are not credited to a rightsizing change.
-- Guardrails are drafts only. "Approved" records a decision; no code path may apply anything to AWS.
-- Match surrounding code style. Add tests with every change.
+- Money is integer nano-USD. Do not use floats for money; round half-even only for display.
+- Only validated `CostQuery` objects reach query engines. Never accept model-provided SQL.
+- Keep account, team, date, and source scopes operator-controlled.
+- UI inserts data with `textContent`; do not pass untrusted values to `innerHTML`.
+- Workers get a fixed allow-list of typed, bounded tools. Reject all other calls.
+- Never add overlapping savings claims. Keep estimated and realised savings separate.
+- If evidence is insufficient, say so. Do not invent findings or amounts.
+- The investigator must remain read-only; money in answers must be present in tool evidence.
+- Match surrounding style and add focused tests for behavior changes.
 
-## Safety rules (always)
+## Safety
 
-- Do not create or change AWS resources, IAM roles, billing exports or paid services. No AWS API call without separate, explicit user approval.
-- Never ask the user to paste credentials, secrets or tokens into chat or code. SMTP and AWS settings come only from environment variables.
-- Do not push, open or merge a PR, deploy, or touch `main` without asking. Commit locally on a feature branch (current: `feature/savings-verification`, stacked on `feature/governance-slice` and `feature/optimize-slice`).
-- Do not delete or overwrite existing work. Ask before any destructive action.
-- Do not install new third-party packages without asking.
-- Be honest about what is implemented, tested, simulated, or only planned. Never present estimates as real savings.
-
-## Reporting style
-
-Simple, clear Indian English. Short sentences, plain words. Give exact commands run and their results.
+- Do not create or change AWS resources, export configuration, or paid services without explicit approval.
+- Never request credentials in chat or commit them. Read AWS and SMTP credentials from approved local configuration.
+- Do not deploy, push, open a PR, or change branches without approval.
+- Preserve unrelated work and report what is implemented, tested, and still unconfigured.

@@ -410,7 +410,11 @@ def _totals(violations: list[dict], guardrails: list[dict]) -> dict:
 
 
 def summary(conn) -> dict:
-    return GovernancePipeline(conn).run()
+    from .service_checks import evaluate
+    report = GovernancePipeline(conn).run()
+    if report["state"] == "ok":
+        report["service_checks"] = evaluate(conn, report)
+    return report
 
 
 def set_guardrail_status(conn, guardrail_id: str, status: str, note: str = "") -> dict:
@@ -456,7 +460,11 @@ def set_policy_enabled(conn, policy_id: str, enabled: bool) -> None:
 
 def answer(conn, understood: list[str], filters: dict, text: str) -> dict:
     """The chat reply. Every number comes from the same pipeline as the Govern page."""
-    s = summary(conn)
+    return answer_from_summary(summary(conn), understood, filters, text)
+
+
+def answer_from_summary(s: dict, understood: list[str], filters: dict, text: str) -> dict:
+    """Shared deterministic reply for local and published cloud evidence."""
     reply = {"kind": "govern", "worker": "govern", "state": s["state"], "understood": understood, "totals": s["totals"],
              "violations": [], "guardrails": [], "suggestions": []}
     if s["state"] != "ok":

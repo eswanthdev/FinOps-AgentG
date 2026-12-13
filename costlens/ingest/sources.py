@@ -97,7 +97,6 @@ class S3ExportSource:
 
     name = "s3"
 
-    def __init__(self, *_args, **_kwargs):
-        raise NotImplementedError(
-            "S3 ingestion is not implemented in this release. No AWS access is attempted."
-        )
+    def __new__(cls, registration, client):
+        from .native import RegisteredS3Source
+        return RegisteredS3Source(registration, client)

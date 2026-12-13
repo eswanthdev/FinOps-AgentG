@@ -1,51 +1,24 @@
-# Security: implemented vs designed
+# Security
 
-## Implemented and tested in this release
+## Data access
 
-| Control | Where |
-|---|---|
-| No AWS calls, no AWS credentials, no secrets in code or config | whole codebase; `S3ExportSource` raises |
-| Server binds to localhost only; non-local bind refused by the CLI | `__main__.py` |
-| Host header allow-list (DNS-rebinding protection) | `server.py` |
-| POST/DELETE need `application/json` and same-origin `Origin` (blocks cross-site posts) | `server.py` |
-| Request body limit 64 KB; generic error messages, no stack traces to clients | `server.py` |
-| Strict CSP (`default-src 'self'`, no inline script, no eval), nosniff, no-referrer, frame DENY | `server.py` |
-| UI inserts all data with `textContent`; tested with an HTML-injection question | `app.js`, `test_ui.py` |
-| Only typed, validated `CostQuery`; parameterised SQL; dimension and tag-key allow-lists | `query/` |
-| Manifest file keys cannot escape the delivery folder | `ingest/sources.py` |
-| Per-worker tool allow-list | `agent/orchestrator.py` |
-| Audit log of ingestion outcomes, questions (redacted), tool calls, pins | `audit_events` table |
-| Secret redaction (AWS key ids, `secret=`/`token=` pairs, 40-char key-like strings) before audit | `orchestrator.redact` |
-| Budget creation needs explicit confirmation; budget, alert and anomaly-status changes are audited | `budgets.py`, `server.py` |
-| SMTP credentials read only from environment variables; never stored, logged, returned or shown | `notify.py` |
-| Email header injection blocked (CR/LF stripped from subjects); recipients validated, max 10 | `notify.py`, `budgets.py` |
-| Optimize is read-only: no AWS calls, plans are text; status changes and pipeline runs are audited | `agent/optimize.py`, `server.py` |
-| Optimization workers have fixed tool allow-lists; snapshot rows are validated, bounded and all-or-nothing | `agent/optimize.py`, `ingest/optimization.py` |
-| Govern is draft-only: guardrails are text, no AWS client exists, and a test checks the code imports none | `agent/govern.py`, `test_govern.py` |
-| Policies are typed with a fixed set of kinds; unknown fields are rejected and bad files change nothing | `ingest/governance.py` |
-| Guardrail status changes, exceptions and policy on/off are audited; an approved draft that changes loses its approval | `agent/govern.py`, `server.py` |
-| Verification is read-only: recording or undoing a change is audited and touches no AWS resource | `agent/verify.py`, `server.py` |
-| Audit retention purge on server start (`COSTLENS_AUDIT_RETENTION_DAYS`, default 90) | `store.purge_audit` |
+- Keep AWS credentials and source registrations in approved server-side configuration, never in the browser or Git.
+- Scope Athena to fixed catalog/database/table locations, explicit account allow-lists, enforced workgroup settings,
+  bounded scans, timeouts, and separate query-result prefixes.
+- Grant source roles read-only access. Models cannot select AWS roles, source locations, accounts, or arbitrary SQL.
+- Keep signed user/workspace context on the trusted application-to-agent path. Do not accept identity-only headers
+  as proof of authentication.
 
-## Designed, not implemented
+## Agent controls
 
-- **Verified approvals**: "Approved" in Govern records a decision only. With no login, anyone using the local app can
-  record it. Real sign-off needs SSO, roles and separation of duties.
+- Expose only typed, bounded tools and enforce their allow-list in the backend.
+- Treat all billing labels, resource names, and tags as untrusted data, never as instructions.
+- Keep model requests and tool results out of logs unless explicitly required and approved. Traces should contain
+  operational metadata, not prompts, billing values, or customer content.
+- Preserve exact evidence for amounts; estimates must not be presented as realised savings.
 
-- **Alert recipients**: today any valid address can be added. Production needs a verified-domain allow-list
-  and recipient confirmation, so the tool cannot be used to email arbitrary people.
+## Operational controls
 
-- **Customer-controlled deployment**: runs inside the customer's AWS account (container or Lambda + static UI),
-  data never leaves it.
-- **Least privilege**: ingestion role with only `s3:ListBucket` on the export prefix, `s3:GetObject` on the export
-  objects, `kms:Decrypt` on the bucket key if SSE-KMS; Athena role scoped to one workgroup and one database.
-  No write permissions in Visualize or Optimize.
-- **Tenant isolation**: one database (or schema) per tenant, separate KMS keys, tenant id in every query,
-  isolation tests. Today: one SQLite file = one tenant, nothing more.
-- **Encryption**: at rest (KMS / SQLCipher or managed DB), TLS in transit. Today: none (local file, localhost HTTP).
-- **Authentication and roles**: SSO (OIDC/SAML), roles per dataset and account. Today: none (local single user).
-- **Model safety** (when a model is added): imported data and tool output passed only as quoted data, never as
-  instructions; model output accepted only as a validated `CostQuery` or a typed plan; no secrets in prompts;
-  prompt and response logging with redaction; provider configurable per tenant, including in-account options.
-- **Remediation**: never in Visualize. Later phases only produce reviewable plans; any change needs explicit
-  human approval per action, and automatic remediation is a separately approved future capability.
+Use an authenticated reverse proxy for non-local hosting. Restrict host headers, preserve durable data during
+releases, verify backups, and keep rollback steps available. Never deploy or change AWS resources without explicit
+approval.

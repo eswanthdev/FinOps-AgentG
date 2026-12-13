@@ -21,7 +21,7 @@ SOURCES = [
 def data_status(conn, source_label: str | None = None) -> dict:
     ref = engine.reference_date(conn)
     expected_start = get_meta(conn, "expected_start_period") or None
-    mode = get_meta(conn, "data_mode", "unknown")
+    mode = get_meta(conn, "data_mode", "customer-local")
     deliveries = [dict(r) for r in conn.execute(
         "SELECT billing_period, execution_id, export_timestamp, status, detail, row_count, period_complete, "
         "data_through, ingested_at FROM deliveries ORDER BY id")]
@@ -42,16 +42,15 @@ def data_status(conn, source_label: str | None = None) -> dict:
         elif key in ("coh", "compute_optimizer") and opt:
             rows = opt["coh_rows"] if key == "coh" else opt["co_rows"]
             state = "connected" if rows else "no_data"
-            detail = f"{'Synthetic local' if mode == 'synthetic' else 'Local'} snapshot {opt['execution_id']} · {rows} rows"
+            detail = f"Local snapshot {opt['execution_id']} · {rows} rows"
         elif key == "organizations" and get_meta(conn, "org_structure"):
-            state, detail = "connected", f"{'Synthetic local' if mode == 'synthetic' else 'Local'} organization file"
+            state, detail = "connected", "Local organization file"
         else:
             state, detail = "not_connected", "Not connected in this release"
         sources.append({"key": key, "name": name, "purpose": purpose, "state": state, "detail": detail})
     issues = [d for d in deliveries if d["status"].startswith("rejected_")]
     return {
         "data_mode": mode,
-        "synthetic": mode == "synthetic",
         "reference_date": ref.isoformat(),
         "data_through": data_through,
         "lag_days": lag_days,

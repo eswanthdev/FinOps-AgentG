@@ -1,0 +1,75 @@
+# Cloud UI
+
+The UI can use the local SQLite backend or the configured AgentCore runtime. Set `COSTLENS_BACKEND=cloud` and
+`COSTLENS_AGENTCORE_RUNTIME_ARN` only after the runtime, gateway, and scoped Athena configuration are ready.
+
+The cloud boundary is in `costlens/cloud_app.py`. It accepts a configured runtime ARN from server-side environment
+only, forwards bounded requests, and does not fall back to local data when cloud calls fail.
+
+Cloud status, dashboards, Optimize and Govern query the registered data-lake tables through the deployed agent. Start
+the UI with `deploy/aws/run_local_ui.ps1`; see [AWS live deployment](LIVE_DEPLOYMENT.md).
+
+## Optimize navigation
+
+Use the Services dropdown to open the all-services overview or a specific service's recommendations. Commitments
+is a separate view beside the dropdown; Savings Plan and reservation estimates remain separate from resource savings.
+On smaller screens, service and recommendation tables use stacked, labeled rows.
+
+## Commitments module
+
+The Commitments sidebar module mirrors the AWS Billing and Cost Management console pages for Savings Plans
+(Overview, Inventory, Recommendations, Utilization report, Coverage report) and Reservations (the same five pages).
+`/api/commitments?page=<page>&<selector>=<value>` serves one page; pages and selector values are a fixed list in
+`costlens/query/commitments_console.py`, and anything else is rejected before an AWS call. Data is payer level and
+comes straight from Cost Explorer (plus the free `savingsplans:DescribeSavingsPlans`, used for queued and retired plans
+when permitted). Cost Explorer reports a new Savings Plan one to two days after purchase, so the inventory also lists plans
+already billed in CUR (fee rows, cached 3 hours), marked "CUR (Cost Explorer pending)" until Cost Explorer has their utilization.
+It shares the Optimize Cost Explorer cache and monthly call cap. Purchasing is not offered: buy
+commitments in the AWS console. Savings Plans coverage can be grouped only by service, Region or instance family
+(a Cost Explorer limit). Every table has a CSV download.
+
+## Live governance evidence
+
+Workspace guardrails use live, read-only AWS inventory for EBS volumes and ELBv2 load balancers wherever
+live access is configured. Accounts and regions without live access fall back to CUR billing evidence for
+EBS volume types (the latest billed day of each volume in the governance window). CUR evidence is labelled,
+cannot show unbilled volumes, later changes, or attachment state, and never overrides a live observation.
+Load-balancer target-group attachments are not in CUR, so ELB guardrails await live access. EBS
+fields include `volume_type`, `state`, `attached`, `size_gib`, `iops`, and `throughput_mibps`; ELB fields
+include `attached_target_group_count`, `load_balancer_type`, and `state`. Both include `account`, `region`,
+and `resource_id`. Classic Load Balancers are not included. Other services or unavailable fields remain
+unknown; they are not assumed compliant.
+
+Set `COSTLENS_COLLECTOR_CONFIG` on the UI server to a JSON object with explicit `accounts`, `regions`,
+and a `roles` map of account IDs to approved read-only cross-account role ARNs. The server credentials must
+be able to assume those roles; the roles need `ec2:DescribeVolumes`, `elasticloadbalancing:DescribeLoadBalancers`,
+and `elasticloadbalancing:DescribeTargetGroups` as applicable. The collector intersects those accounts with
+the governance scope and respects trusted access restrictions. Account/region errors, missing permissions,
+and collector pagination or resource limits are shown as incomplete coverage. Only registered regions are
+checked; inventory is a point-in-time observation and is not an enforcement mechanism. Restart the server
+after configuring it. No AWS resources are changed.
+
+## Voice input in Visualize
+
+Select the microphone beside the question field and allow microphone access when prompted. Select it again to
+stop. The transcript updates as you speak and is not sent until you submit the question. Typing in the question
+while listening stops voice input so your edits are preserved.
+Voice input requires HTTPS or localhost and a browser with Web Speech recognition support. Availability varies
+by browser and configuration. The browser's speech recognition provider may receive audio and may require a
+network connection; use typed input if that is not acceptable. Leaving Visualize cancels an active session.
+
+## Local run
+
+```powershell
+python -m costlens ingest --source <delivery-folder> --db <database-file>
+python -m costlens serve --db <database-file> --port 8765
+```
+
+## Hosting
+
+`Dockerfile.cloud` runs the application as a non-root user. Keep the existing authentication proxy as the only
+public path; configure `COSTLENS_BEHIND_AUTH_PROXY=true` and `COSTLENS_ALLOWED_HOSTS` only when that proxy is
+actually enforced. Use the [AWS runbook](../deploy/aws/RUNBOOK.md) for the application host.
+
+Do not treat a healthy UI or runtime as proof that all source tables are current or complete. Verify source freshness,
+Athena scope, and evidence returned for each requested question.

@@ -8,7 +8,7 @@ BASE.update({
     "bill_billing_period_start_date": "2026-10-01T00:00:00Z",
     "bill_payer_account_id": "110987654321",
     "line_item_usage_account_id": "210987654321",
-    "line_item_usage_account_name": "prod-commerce",
+    "line_item_usage_account_name": "shop-production",
     "line_item_line_item_type": "Usage",
     "line_item_usage_start_date": "2026-10-05T00:00:00Z",
     "line_item_usage_end_date": "2026-10-06T00:00:00Z",

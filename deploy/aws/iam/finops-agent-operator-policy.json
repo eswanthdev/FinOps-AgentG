@@ -1,0 +1,31 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "InvokeDeployedAgent",
+      "Effect": "Allow",
+      "Action": "bedrock-agentcore:InvokeAgentRuntime",
+      "Resource": "arn:aws:bedrock-agentcore:<aws-region>:<aws-account-id>:runtime/costlens_finops-*"
+    },
+    {
+      "Sid": "NativeAnomaliesAndForecastsReadOnly",
+      "Effect": "Allow",
+      "Action": ["ce:GetAnomalies", "ce:GetAnomalyMonitors", "ce:GetAnomalySubscriptions",
+                 "ce:GetCostForecast", "ce:GetUsageForecast"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "BudgetsReadOnly",
+      "Effect": "Allow",
+      "Action": "budgets:ViewBudget",
+      "Resource": "arn:aws:budgets::<aws-account-id>:budget/*"
+    },
+    {
+      "Sid": "AgentLogsReadOnly",
+      "Effect": "Allow",
+      "Action": ["logs:DescribeLogStreams", "logs:GetLogEvents", "logs:FilterLogEvents"],
+      "Resource": ["arn:aws:logs:<aws-region>:<aws-account-id>:log-group:/aws/lambda/costlens-finops-tools:*",
+                   "arn:aws:logs:<aws-region>:<aws-account-id>:log-group:/aws/bedrock-agentcore/runtimes/costlens_finops-*"]
+    }
+  ]
+}

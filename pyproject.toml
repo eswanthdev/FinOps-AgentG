@@ -1,12 +1,18 @@
 [project]
 name = "costlens"
 version = "0.1.0"
-description = "Evidence-backed FinOps agent for AWS - Visualization module (local, synthetic data)"
+description = "Evidence-backed FinOps agent for AWS"
 requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "playwright>=1.40"]
+bedrock = ["anthropic[bedrock]"]
+bedrock-nova = ["boto3"]
+parquet = ["pyarrow>=18"]
+cloud = ["boto3>=1.43"]
+workflow = ["PyJWT[crypto]>=2.10,<3", "pyarrow>=18", "boto3>=1.43"]
+observability = ["aws-opentelemetry-distro==0.21.0"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

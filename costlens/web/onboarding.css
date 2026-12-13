@@ -1,0 +1,26 @@
+.ob-shell { max-width: 1040px; margin: 0 auto; }
+.ob-steps { display: flex; gap: 12px; flex-wrap: wrap; padding: 0; list-style: none; margin: 24px 0; }
+.ob-steps li { padding: 9px 14px; border: 1px solid var(--line); border-radius: 20px; color: var(--ink-2); }
+.ob-steps li[aria-current="step"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.ob-panel { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 24px; margin: 16px 0; }
+.ob-panel h3 { margin: 0 0 14px; }
+.ob-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+.ob-field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 600; min-width: 0; }
+.ob-field input, .ob-field select, .ob-field textarea { box-sizing: border-box; width: 100%; min-width: 0; border: 1px solid var(--line); border-radius: 7px; padding: 10px; background: var(--surface); color: var(--ink); font: inherit; }
+.ob-field small { font-weight: 400; color: var(--ink-2); }
+.ob-buttons { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 22px; }
+.ob-button { padding: 10px 16px; background: var(--surface); border: 1px solid var(--line); border-radius: 7px; color: var(--ink); cursor: pointer; font: inherit; }
+.ob-button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.ob-button:disabled { cursor: default; opacity: .5; }
+.ob-button:focus-visible, .ob-field :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.ob-source { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--line); }
+.ob-check { border-top: 1px solid var(--line); padding: 16px 0; overflow-wrap: anywhere; }
+.ob-check strong { display: block; margin-bottom: 6px; }
+.ob-check p { margin: 6px 0; }
+.ob-status { display: inline-block; padding: 5px 9px; border-radius: 5px; background: var(--surface-2); font-size: 13px; }
+.ob-status.ready, .ob-status.passed, .ob-status.validated { background: var(--accent-soft); color: var(--accent); }
+.ob-status.failed, .ob-status.needs_attention { background: var(--err-bg); color: var(--err-ink); }
+.ob-status.waiting, .ob-status.waiting_for_data { background: var(--warn-bg); color: var(--warn-ink); }
+.ob-modules { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+.ob-modules span { border: 1px solid var(--line); padding: 5px 9px; border-radius: 5px; font-size: 12px; }
+@media (max-width: 650px) { .ob-fields { grid-template-columns: 1fr; } .ob-panel { padding: 16px; } .ob-steps { gap: 6px; } .ob-steps li { padding: 7px 9px; font-size: 12px; } }

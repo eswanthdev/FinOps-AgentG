@@ -308,16 +308,3 @@ def mark_implemented(conn, finding_id: str, implemented_on: str, note: str = "")
 def undo(conn, finding_id: str) -> bool:
     return conn.execute("DELETE FROM opt_changes WHERE finding_id=?", (finding_id,)).rowcount > 0
 
-
-def load_savings_scenario(conn, root) -> list:
-    """SYNTHETIC demo: record the changes on the "before" data, then let the later billing arrive."""
-    from .. import fixtures
-    from ..ingest.loader import ingest_source
-    from ..ingest.sources import LocalDirectorySource
-    from ..store import set_meta
-    set_meta(conn, "reference_date", fixtures.SAVINGS_REFERENCE_DATE.isoformat())
-    if not conn.execute("SELECT 1 FROM opt_changes LIMIT 1").fetchone():
-        ids = {f["recommendation_id"]: f["id"] for f in optimize.OptimizationPipeline(conn).run()["opportunities"]}
-        for c in fixtures.savings_changes():
-            mark_implemented(conn, ids[c["recommendation_id"]], c["implemented_on"], c["note"])
-    return ingest_source(conn, LocalDirectorySource(fixtures.generate_savings_after(root)))

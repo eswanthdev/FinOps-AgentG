@@ -8,11 +8,11 @@ from costlens.query.model import CostQuery
 TODAY = date(2026, 11, 3)
 VOCAB = Vocabulary(
     services=["AmazonEC2", "AmazonS3", "AmazonRDS", "AWSLambda", "AWSGlue", "ComputeSavingsPlans"],
-    accounts={"210987654321": "prod-commerce", "310987654321": "prod-data", "410987654321": "staging",
-              "510987654321": "sandbox"},
+    accounts={"210987654321": "shop-production", "310987654321": "prod-analytics", "410987654321": "preprod",
+              "510987654321": "experiments"},
     regions=["us-east-1", "eu-west-1", "ap-south-1", "global"],
     usage_types=["NatGateway-Bytes", "NatGateway-Hours", "BoxUsage:m6i.xlarge"],
-    tags={"user:team": ["checkout", "data-platform"], "user:env": ["dev", "prod", "staging"],
+    tags={"user:team": ["checkout", "data-platform"], "user:env": ["dev", "prod", "preprod"],
           "user:app": ["checkout-api", "etl-batch"]},
 )
 I = DeterministicInterpreter()
@@ -43,14 +43,14 @@ def test_filters_and_grouping():
 
 
 def test_account_name_not_matched_as_env_tag():
-    q = ask("NAT gateway spend in prod data by day").query
+    q = ask("NAT gateway spend in prod analytics by day").query
     assert q.filters.get("account") == ["310987654321"]
     assert "tag:user:env" not in q.filters
     assert set(q.filters["usage_type"]) == {"NatGateway-Bytes", "NatGateway-Hours"}
 
 
-def test_staging_prefers_account():
-    q = ask("staging cost in october").query
+def test_account_name_preferred_over_same_tag_value():
+    q = ask("preprod cost in october").query
     assert q.filters == {"account": ["410987654321"]}
 
 
@@ -64,7 +64,7 @@ def test_follow_up_inherits_previous():
     prev = ask("Daily EC2 cost by account for the last 30 days").query
     q = ask("now by region", prev).query
     assert q.group_by == "region" and q.filters == prev.filters and (q.start, q.end) == (prev.start, prev.end)
-    q2 = ask("only prod-data", q).query
+    q2 = ask("only prod-analytics", q).query
     assert q2.filters["account"] == ["310987654321"] and q2.filters["service"] == ["AmazonEC2"]
     q3 = ask("why did it change", prev).query
     assert q3.kind == "variance" and (q3.start, q3.end) == (prev.start, prev.end)

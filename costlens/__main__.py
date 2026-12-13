@@ -1,7 +1,5 @@
 """Command line: python -m costlens <command>
 
-  demo               generate synthetic fixtures, ingest them and start the app
-  generate-fixtures  write synthetic CUR 2.0 deliveries to a folder
   ingest             ingest deliveries from a local folder into a database
   status             print data coverage and delivery outcomes
   serve              start the local web app on an existing database
@@ -15,8 +13,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import fixtures
-from .agent.verify import load_savings_scenario
+from . import hosting
 from .ingest.governance import load_governance
 from .ingest.loader import ingest_source
 from .ingest.optimization import ingest_optimization
@@ -26,18 +23,13 @@ from .status import data_status
 from .store import connect, purge_audit, set_meta
 
 
-def _ingest(db: Path, source: Path, synthetic: bool) -> list:
+def _ingest(db: Path, source: Path) -> list:
     conn = connect(db)
     try:
         outcomes = ingest_source(conn, LocalDirectorySource(source))
-        outcomes += ingest_optimization(conn, source / fixtures.OPT_FOLDER)
-        outcomes += load_governance(conn, source / fixtures.GOV_FOLDER)
-        if synthetic:
-            set_meta(conn, "data_mode", "synthetic")
-            set_meta(conn, "reference_date", fixtures.REFERENCE_DATE.isoformat())
-            set_meta(conn, "expected_start_period", fixtures.EXPECTED_START_PERIOD)
-        else:
-            set_meta(conn, "data_mode", "customer-local")
+        outcomes += ingest_optimization(conn, source / "optimization")
+        outcomes += load_governance(conn, source / "governance")
+        set_meta(conn, "data_mode", "customer-local")
         from .budgets import evaluate
         for n in evaluate(conn):
             print(f"  budget alert: {n['budget']} {n['threshold']} -> {n['status']}")
@@ -54,11 +46,14 @@ def _print_outcomes(outcomes) -> None:
 def _run_server(db: Path, host: str, port: int, label: str) -> None:
     conn = connect(db)
     removed = purge_audit(conn, int(os.environ.get("COSTLENS_AUDIT_RETENTION_DAYS", "90")))
+    from .agent import session
+    removed += session.purge(conn, int(os.environ.get("COSTLENS_CHAT_RETENTION_DAYS", session.DEFAULT_RETENTION_DAYS)))
     conn.close()
     if removed:
         print(f"Purged {removed} audit events past the retention window.")
-    if host not in ("127.0.0.1", "localhost", "::1"):
-        print("Refusing to bind to a non-local address in this release.", file=sys.stderr)
+    if not hosting.bind_allowed(host):
+        print("Refusing to bind to a non-local address: the app has no login of its own. It needs "
+              "COSTLENS_BEHIND_AUTH_PROXY=true and COSTLENS_ALLOWED_HOSTS. See deploy/aws/RUNBOOK.md.", file=sys.stderr)
         sys.exit(2)
     httpd = serve(str(db), host, port, label)
     print(f"CostLens running at http://{host}:{port}  (Ctrl+C to stop)")
@@ -71,24 +66,22 @@ def _run_server(db: Path, host: str, port: int, label: str) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
+    logging.basicConfig(level=hosting.log_level(), format="%(levelname)s %(name)s: %(message)s")
     p = argparse.ArgumentParser(prog="costlens")
     sub = p.add_subparsers(dest="cmd", required=True)
-
-    d = sub.add_parser("demo", help="synthetic demo: fixtures + ingest + serve")
-    d.add_argument("--data-dir", default="var")
-    d.add_argument("--port", type=int, default=8765)
-    d.add_argument("--no-serve", action="store_true")
-    d.add_argument("--reset-db", action="store_true", help="delete the demo database file first")
-    d.add_argument("--scenario", choices=["savings"], help="savings: a separate demo with billing after recorded changes")
-
-    g = sub.add_parser("generate-fixtures")
-    g.add_argument("--out", required=True)
 
     i = sub.add_parser("ingest")
     i.add_argument("--source", required=True)
     i.add_argument("--db", required=True)
-    i.add_argument("--synthetic", action="store_true")
+
+    native = sub.add_parser("ingest-aws-cur", help="ingest an explicitly listed local CUR CSV snapshot (no AWS access)")
+    native.add_argument("--source", required=True)
+    native.add_argument("--file", action="append", required=True, dest="files")
+    native.add_argument("--db", required=True)
+    native.add_argument("--export-name", required=True)
+    native.add_argument("--execution-id", required=True)
+    native.add_argument("--billing-period", required=True)
+    native.add_argument("--generated-at", required=True)
 
     s = sub.add_parser("status")
     s.add_argument("--db", required=True)
@@ -98,34 +91,69 @@ def main(argv: list[str] | None = None) -> int:
     sv.add_argument("--host", default="127.0.0.1")
     sv.add_argument("--port", type=int, default=8765)
 
+    preview = sub.add_parser("plan-review", help="review Terraform JSON without executing Terraform")
+    preview.add_argument("--file", required=True)
+    preview.add_argument("--rates", help="dated configuration price evidence JSON")
+    preview.add_argument("--aws-prices", action="store_true", help="read public AWS price evidence using the configured profile")
+    preview.add_argument("--profile")
+    preview.add_argument("--region", required=True)
+    preview.add_argument("--hours", default="730")
+    backup = sub.add_parser("backup", help="create and integrity-check a new SQLite backup")
+    backup.add_argument("--db", required=True)
+    backup.add_argument("--out", required=True)
+    worker_cmd = sub.add_parser("workflow-worker", help="run registered refresh/evaluation jobs on the existing host")
+    worker_cmd.add_argument("--db", required=True)
+    worker_cmd.add_argument("--config", required=True)
+    worker_cmd.add_argument("--once", action="store_true")
     a = p.parse_args(argv)
-    if a.cmd == "generate-fixtures":
-        out = fixtures.generate(a.out)
-        print(f"Synthetic fixtures in {out}")
+    if a.cmd == "plan-review":
+        from .workflow.plan_review import review
+        if Path(a.file).stat().st_size>5_000_000 or a.rates and Path(a.rates).stat().st_size>2_000_000:
+            p.error("Plan or pricing evidence exceeds the input limit")
+        plan = json.loads(Path(a.file).read_text(encoding="utf-8"))
+        rates = json.loads(Path(a.rates).read_text(encoding="utf-8")) if a.rates else []
+        warnings = []
+        if a.aws_prices:
+            from .workflow.pricing import PriceEvidence
+            import boto3
+            rates, warnings = PriceEvidence(boto3.Session(profile_name=a.profile).client("pricing", region_name="us-east-1")).for_plan(plan, a.region)
+        result = review(plan, region=a.region, hours=a.hours, rates=rates)
+        result["pricing_warnings"] = warnings
+        print(json.dumps(result, indent=2))
+        return 0 if result["complete"] else 2
+    if a.cmd == "backup":
+        from .workflow.storage import backup as create_backup
+        conn = connect(a.db)
+        try:
+            print(create_backup(conn, a.out))
+        finally:
+            conn.close()
         return 0
-    if a.cmd == "demo":
-        data_dir = Path(a.data_dir)
-        data_dir.mkdir(parents=True, exist_ok=True)
-        db = data_dir / ("costlens-savings.sqlite" if a.scenario else "costlens-demo.sqlite")
-        if a.reset_db:
-            for suffix in ("", "-wal", "-shm"):
-                Path(str(db) + suffix).unlink(missing_ok=True)
-        fx = fixtures.generate(data_dir / "fixtures")
-        print(f"Ingesting synthetic deliveries from {fx}")
-        _print_outcomes(_ingest(db, fx, synthetic=True))
-        if a.scenario:
-            conn = connect(db)
+    if a.cmd == "workflow-worker":
+        from .workflow.cli import run
+        run(a.db, a.config, a.once)
+        return 0
+    if a.cmd == "ingest-aws-cur":
+        from .ingest.aws_cur import LocalAwsCurDelivery
+        try:
+            source = LocalAwsCurDelivery(a.source, files=a.files, export_name=a.export_name,
+                                         execution_id=a.execution_id, billing_period=a.billing_period,
+                                         generated_at=a.generated_at)
+            conn = connect(a.db)
             try:
-                _print_outcomes(load_savings_scenario(conn, fx))
+                outcome = source.ingest(conn)
+                if outcome.status == "active":
+                    set_meta(conn, "data_mode", "customer-local")
+                _print_outcomes([outcome])
             finally:
                 conn.close()
-        if a.no_serve:
-            return 0
-        _run_server(db, "127.0.0.1", a.port, "Synthetic fixtures (local folder)")
-        return 0
+            return 0 if outcome.status in ("active", "duplicate", "stale") else 1
+        except (OSError, ValueError, EOFError) as exc:
+            print(f"CUR snapshot rejected: {exc}", file=sys.stderr)
+            return 1
     if a.cmd == "ingest":
         try:
-            _print_outcomes(_ingest(Path(a.db), Path(a.source), a.synthetic))
+            _print_outcomes(_ingest(Path(a.db), Path(a.source)))
         except SourceUnavailable as exc:
             print(f"Source unavailable: {exc}", file=sys.stderr)
             return 1

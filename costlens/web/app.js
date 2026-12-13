@@ -4,6 +4,7 @@
   const C = window.CostCharts;
   const state = { previous: null, status: null, dims: null, history: [], view: "chat" };
   const $ = id => document.getElementById(id);
+  let cancelVoice = () => {};
 
   // ------------------------------------------------------------ helpers
   function h(tag, attrs, ...kids) {
@@ -57,6 +58,90 @@
   function pctClass(p) { if (p === null || p === undefined) return ""; return p.startsWith("-") ? "down" : "up"; }
   function statusPill(st) { return h("span", { class: "status-pill st-" + st, text: st.replace(/_/g, " ") }); }
 
+  function parseCostBreakdown(message) {
+    if (typeof message !== "string" || !/\bbreakdown\b/i.test(message)) return null;
+    const totalMatch = message.match(/^\s*(?:\*\*)?Total(?:\s+[^:\n*]+)?(?:\*\*)?\s*:\s*\*{0,2}\$([\d,]+(?:\.\d{1,2})?)\*{0,2}/im);
+    if (!totalMatch) return null;
+    const totalCents = Math.round(Number(totalMatch[1].replace(/,/g, "")) * 100);
+    if (!Number.isSafeInteger(totalCents) || totalCents <= 0) return null;
+
+    const groupingMatch = message.match(/\bby\s+(service|usage type)\b/i);
+    if (!groupingMatch) return null;
+    const periodMatch = message.match(/\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(20\d{2})\b/i);
+    const heading = message.split(/\r?\n/).find(line => /\bby\s+(service|usage type)\b/i.test(line));
+    const title = heading ? heading.replace(/^\s*(?:Visualize:\s*)?/i, "").replace(/:?\s*$/, "") : "";
+    const entries = [];
+    const names = new Set();
+    const entryPattern = /^\s*[-•]\s+(?:\*\*)?(.+?)(?:\*\*)?\s*:\s*\*{0,2}\$([\d,]+(?:\.\d{1,2})?)\*{0,2}\s*$/gm;
+    let match;
+    while ((match = entryPattern.exec(message))) {
+      const name = match[1].trim();
+      const key = name.toLocaleLowerCase();
+      const cents = Math.round(Number(match[2].replace(/,/g, "")) * 100);
+      if (!name || key === "total" || names.has(key) || !Number.isSafeInteger(cents) || cents < 0) return null;
+      names.add(key);
+      entries.push({ name, cents });
+    }
+    if (!entries.length) return null;
+
+    const listedCents = entries.reduce((sum, entry) => sum + entry.cents, 0);
+    if (!Number.isSafeInteger(listedCents) || listedCents > totalCents) return null;
+    return {
+      entries: entries.sort((a, b) => b.cents - a.cents),
+      listedCents,
+      totalCents,
+      unitemizedCents: totalCents - listedCents,
+      groupLabel: groupingMatch[1].toLowerCase(),
+      periodLabel: periodMatch ? `${periodMatch[1]} ${periodMatch[2]}` : "",
+      title,
+      billingFinalityUnknown: /billing finality.{0,80}unknown|finality is unknown/i.test(message),
+    };
+  }
+
+  function textBreakdownCard(data) {
+    const total = data.totalCents;
+    const rows = data.entries.slice();
+    if (data.unitemizedCents > 0) rows.push({ name: "Unitemized difference*", cents: data.unitemizedCents });
+    const money = cents => "$" + (cents / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const share = cents => (cents / total * 100).toFixed(2) + "%";
+    const top = data.entries[0];
+    const group = data.groupLabel === "usage type" ? "usage type" : "service";
+    const title = data.title || `Cost by ${group}`;
+    const heading = h("div", { class: "card-head" },
+      h("div", {}, h("div", { class: "card-title", text: title }),
+        h("div", { class: "card-range", text: data.periodLabel ? `${data.periodLabel} · From answer text` : "From answer text" })));
+    const kpis = h("div", { class: "kpis" },
+      kpi("Total", money(total), data.billingFinalityUnknown ? "Billing finality unknown" : "As stated in the answer"),
+      kpi("Largest " + group, top.name, `${money(top.cents)} · ${share(top.cents)}`),
+      kpi("Listed items", money(data.listedCents), `${data.entries.length} ${group}${data.entries.length === 1 ? "" : "s"} · ${share(data.listedCents)}`));
+    const chartTitle = h("div", { class: "section-title", text: "Spend ranked by " + group });
+    const chart = h("div", { style: "padding:0 12px 4px" });
+    const chartRows = rows.map(row => ({ key: row.name, name: row.name, total: row.cents / 100 }));
+    requestAnimationFrame(() => C.render(chart, {
+      kind: "explore", chart: "hbar", title, buckets: ["total"], series: chartRows,
+    }, "hbar"));
+
+    const table = h("table", { class: "tbl" },
+      h("thead", {}, h("tr", {}, h("th", { text: group === "service" ? "Service" : "Usage type" }),
+        h("th", { class: "num", text: "Cost" }), h("th", { class: "num", text: "Share" }))),
+      h("tbody", {}, rows.map(row => h("tr", {},
+        h("td", { text: row.name }), h("td", { class: "num", text: money(row.cents) }),
+        h("td", { class: "num", text: share(row.cents) })))),
+      h("tfoot", {}, h("tr", {}, h("td", { text: "Total" }),
+        h("td", { class: "num", text: money(total) }), h("td", { class: "num", text: "100.00%" }))));
+    const note = data.billingFinalityUnknown
+      ? "Billing finality is unknown; the data may be incomplete or change."
+      : "This chart is based on the figures stated in the answer.";
+    const card = h("div", { class: "card" }, heading, kpis, chartTitle, chart,
+      h("div", { class: "tbl-wrap" }, table),
+      data.unitemizedCents > 0
+        ? h("div", { class: "notice neutral", text: `* Unitemized difference is calculated as total minus listed items; it is not a reported ${group}.` })
+        : null,
+      h("div", { class: "notice neutral", text: note }),
+      h("p", { class: "composer-note", style: "text-align:left;margin:10px 16px 14px", text: "Amounts extracted from the answer text; this view does not independently verify them against billing data." }));
+    return card;
+  }
+
   // ------------------------------------------------------------ presets
   function presets() {
     const ref = (state.status && state.status.reference_date) || new Date().toISOString().slice(0, 10);
@@ -76,21 +161,23 @@
     const s = state.status, card = $("dataCard");
     card.textContent = "";
     if (!s) { card.appendChild(h("div", { class: "muted", text: "Data status unavailable." })); return; }
-    const head = h("div", { class: "dc-head" }, "Data", s.synthetic ? h("span", { class: "badge-synth", text: "SYNTHETIC" }) : null);
+    const head = h("div", { class: "dc-head" }, "Data");
     const cur = s.sources.find(x => x.key === "cur2");
     const missing = s.coverage.periods.filter(p => p.status === "missing").map(p => p.period);
-    card.append(head,
+    card.append(...[head,
       h("div", { class: "row" }, "Data through", h("b", { text: fmtDate(s.data_through) })),
       h("div", { class: "row" }, "Accounts", h("b", { text: String(s.accounts.length) })),
       h("div", { class: "row" }, "CUR 2.0", h("b", { text: cur && cur.state === "connected" ? "Loaded" : "No data" })),
       h("div", { class: "row" }, "Other sources", h("b", { text: `${s.sources.filter(x => x.state === "not_connected").length} not connected` })),
       missing.length ? h("div", { class: "row" }, "Missing months", h("b", { class: "up", text: missing.join(", ") })) : null,
       s.delivery_issues.length ? h("div", { class: "row" }, "Rejected deliveries", h("b", { class: "up", text: String(s.delivery_issues.length) })) : null,
-      h("button", { class: "link", type: "button", text: "View coverage and deliveries →", onclick: () => showView("data") }));
+      h("button", { class: "link", type: "button", text: "View coverage and deliveries →", onclick: () => showView("data") })].filter(Boolean));
+    $("modePill").textContent = s.model.label;
     $("modePill").title = s.model.detail;
     $("modePill").setAttribute("aria-label", s.model.label + ". " + s.model.detail);
-    $("dataPill").hidden = !s.synthetic;
-    if (s.synthetic) $("composerNote").textContent = "Synthetic demo data. Numbers are computed by code from CUR line items; no AI model is used.";
+    $("composerNote").textContent = s.model.mode === "model"
+      ? "An AI model chooses read-only tools and writes the answer. Every number comes from tool results over your billing data."
+      : "Numbers are computed by code from CUR line items. No AI model is used in this mode.";
   }
   async function loadStatus() {
     try { state.status = await api("/api/status"); }
@@ -103,16 +190,24 @@
 
   // ------------------------------------------------------------ views
   function showView(v) {
+    if (v !== "chat") cancelVoice();
     state.view = v;
-    ["chat", "dashboards", "data", "optimize", "govern", "anomalies", "budgets"].forEach(x => { $("view-" + x).hidden = x !== v; });
+    ["chat", "dashboards", "data", "optimize", "commitments", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workflow"].forEach(x => { $("view-" + x).hidden = x !== v; });
     document.querySelectorAll(".nav-item[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === v));
     $("topbarTitle").textContent = { chat: "Visualize", dashboards: "Saved dashboards", data: "Data & coverage",
-                                     optimize: "Optimize", govern: "Govern", anomalies: "Anomalies", budgets: "Budgets & forecasting" }[v];
+                                     conversations: "Conversations", reports: "Reports", memory: "Memory", runs: "Agent runs", actions:"Actions",workflow:"Workspace tools",
+                                     optimize: "Optimize", commitments: "Commitments", govern: "Govern", anomalies: "Anomalies", budgets: "Budgets & forecasting" }[v];
     $("app").classList.remove("nav-open");
     C.hideTip();
     if (v === "dashboards") renderDashboards();
     if (v === "data") renderDataPage();
+    if (v === "conversations") window.CostLensAgent.renderConversations();
+    if (v === "reports") window.CostLensAgent.renderReports();
+    if (v === "memory") window.CostLensAgent.renderMemory();
+    if (v === "runs") window.CostLensAgent.renderRuns();
+    if (v === "actions") window.CostLensWorkflow.renderActions();
     if (v === "optimize") window.CostLensOptimize.render();
+    if (v === "commitments") window.CostLensCommitments.render();
     if (v === "govern") window.CostLensGovern.render();
     if (v === "anomalies") window.CostLensFeatures.renderAnomalies();
     if (v === "budgets") window.CostLensFeatures.renderBudgets();
@@ -126,16 +221,18 @@
     ["Trend", "Daily EC2 cost by account for the last 30 days"],
     ["Optimize", "How can I reduce EC2 cost?"],
     ["Anomalies", "Any cost anomalies in the last 90 days?"],
-    ["Budget", "Set up a monthly budget of $5,000 for prod-data and alert ops@example.com at 80% and 100%"],
+    ["Budget", "Set up a monthly budget of $5,000 for account 123456789012 and alert ops@example.com at 80% and 100%"],
   ];
   function renderStarters() {
     const box = $("starterSuggestions");
     box.textContent = "";
-    STARTERS.forEach(([k, q]) => box.appendChild(h("button", { class: "suggestion", type: "button", onclick: () => ask(q) },
+    const starters = state.status && state.status.backend === "cloud" ? STARTERS.slice(0,4).concat([["Commitments","Show Savings Plans recommendations without adding them to rightsizing savings"],["Storage","Show available storage metrics"]]) : STARTERS;
+    starters.forEach(([k, q]) => box.appendChild(h("button", { class: "suggestion", type: "button", onclick: () => ask(q) },
       h("small", { text: k }), q)));
   }
   function newConversation() {
-    state.previous = null; state.history = [];
+    cancelVoice();
+    state.previous = null; state.history = []; state.conversationId = null;
     const th = $("thread");
     [...th.children].forEach(c => { if (c.id !== "emptyState") c.remove(); });
     $("emptyState").hidden = false;
@@ -151,9 +248,43 @@
   }
   function scrollToBottom() { const th = $("thread"); th.scrollTop = th.scrollHeight; }
 
+  async function askStream(payload, onStep) {
+    const res = await fetch("/api/ask/stream", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    if (!res.ok || !res.body) { let d = null; try { d = await res.json(); } catch (e) { /* non-JSON */ } throw new Error((d && d.error) || `Request failed (${res.status})`); }
+    const reader = res.body.getReader(), decoder = new TextDecoder();
+    let buffer = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) throw new Error("The answer stopped before it finished. Try again.");
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop();
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const event = JSON.parse(line);
+        if (event.type === "step") onStep(event.text);
+        if (event.type === "error") throw new Error(event.error);
+        if (event.type === "done") return event.response;
+      }
+    }
+  }
+
+  async function openConversation(id) {
+    newConversation();
+    const c = await api("/api/conversations/" + id).catch(e => { toast(e.message); return null; });
+    if (!c) return;
+    state.conversationId = c.id;
+    $("emptyState").hidden = true;
+    c.messages.forEach(m => $("thread").append(m.role === "user"
+      ? h("div", { class: "msg msg-user" }, h("div", { class: "bubble", text: m.text }))
+      : h("div", { class: "msg msg-assistant" }, h("div", { class: "avatar" }, icon.logo()), h("div", { class: "msg-body" }, h("p", { class: "msg-text inv-answer", text: m.text })))));
+    scrollToBottom();
+  }
+
   async function ask(question) {
     question = (question || "").trim();
     if (!question) return;
+    cancelVoice();
     showView("chat");
     $("emptyState").hidden = true;
     const userMsg = h("div", { class: "msg msg-user" }, h("div", { class: "bubble", text: question }));
@@ -165,7 +296,11 @@
     renderHistory();
     scrollToBottom();
     try {
-      const resp = await api("/api/ask", { method: "POST", body: { question, previous: state.previous } });
+      const payload = { question, previous: state.previous, conversation_id: state.conversationId };
+      const live = state.status && state.status.model.mode === "model";
+      const resp = live ? await askStream(payload, text => { const t = body.querySelector(".thinking"); if (t) t.lastChild.textContent = text; })
+        : await api("/api/ask", { method: "POST", body: payload });
+      if (resp.conversation_id) state.conversationId = resp.conversation_id;
       body.textContent = "";
       renderAssistant(body, resp);
     } catch (e) {
@@ -177,9 +312,32 @@
   }
 
   function renderAssistant(body, resp) {
+    if (resp.model_note) body.appendChild(h("div", { class: "notice", text: resp.model_note }));
+    if (resp.kind === "investigation") {
+      window.CostLensInvestigate.render(body, resp);
+      if (resp.backend === "cloud" && resp.evidence_queries && resp.evidence_queries.length) {
+        const q = resp.evidence_queries[0].query;
+        state.previous = q;
+        const holder = h("div", {}, h("div", {class:"notice neutral",text:"Loading live dashboard…"}));
+        body.appendChild(holder);
+        api("/api/query", {method:"POST",body:{query:q}}).then(r => mountCard(holder,r.result,{holder,onResult:x=>{if(x.status==="ok")state.previous=x.query;}}))
+          .catch(e => {holder.textContent="";holder.appendChild(h("div",{class:"notice error",text:e.message}));});
+      }
+      return;
+    }
+    if (resp.kind === "memory") { body.appendChild(h("p", { class: "msg-text", text: resp.message })); return; }
     if (resp.kind === "optimize") { window.CostLensOptimize.renderChat(body, resp); followups(body, resp.suggestions); return; }
     if (resp.kind === "govern") { window.CostLensGovern.renderChat(body, resp); followups(body, resp.suggestions); return; }
     if (resp.kind) { window.CostLensFeatures.renderChatSpecial(body, resp); followups(body, resp.suggestions); return; }
+    if (!resp.result || !["ok", "insufficient_data"].includes(resp.result.status)) {
+      const breakdown = parseCostBreakdown(resp.message);
+      if (breakdown) {
+        body.appendChild(h("p", { class: "msg-text", text: resp.message }));
+        body.appendChild(textBreakdownCard(breakdown));
+        followups(body, resp.suggestions);
+        return;
+      }
+    }
     const it = resp.interpretation;
     if (it.status !== "ok") {
       if (it.module && it.module !== "visualize") body.appendChild(h("div", { class: "module-note", text: it.module === "optimize" ? "Optimize" : "Govern" }));
@@ -308,7 +466,7 @@
           h("dt", { text: "Query" }), h("dd", { text: JSON.stringify(r.query) })),
         h("pre", { text: c.sql_template + (c.parameters.length ? "\n-- parameters: " + c.parameters.join(", ") : "") }),
         src.length ? h("div", { class: "tbl-wrap" }, h("table", { class: "tbl" },
-          h("thead", {}, h("tr", {}, ["Billing period", "Delivery (execution id)", "Exported", "Status", "Data through"].map(t => h("th", { text: t })))),
+          h("thead", {}, h("tr", {}, ["Billing period", "Source execution / query id", "Exported", "Status", "Data through"].map(t => h("th", { text: t })))),
           h("tbody", {}, src.map(s => h("tr", {}, h("td", { text: s.billing_period }), h("td", { text: s.execution_id }),
             h("td", { text: fmtTs(s.export_timestamp) }), h("td", {}, statusPill(s.status)), h("td", { text: fmtDate(s.data_through) }))))))
           : null));
@@ -328,7 +486,7 @@
       kpi("Daily average", r.daily_average_display),
       r.comparison ? kpi("vs previous period", (r.comparison.change_pct === null ? "—" : (r.comparison.change_pct.startsWith("-") ? "" : "+") + r.comparison.change_pct + "%"),
         `${r.comparison.total_display} · ${r.comparison.label}`, pctClass(r.comparison.change_pct))
-        : kpi("vs previous period", "—", "Not enough data"),
+        : kpi("vs previous period", "—", r.backend === "cloud" ? "Comparison not requested" : "Not enough data"),
       r.series.length && q.group_by ? kpi("Top " + (r.group_label || "").toLowerCase(), r.series[0].name.length > 22 ? r.series[0].name.slice(0, 21) + "…" : r.series[0].name, `${r.series[0].total_display} · ${r.series[0].share_pct}%`) : null);
 
     const pr = presets();
@@ -432,7 +590,7 @@
       rows = [["bucket"].concat(r.series.map(s => s.name), ["total"])];
       r.buckets.forEach((b, i) => rows.push([b].concat(r.series.map(s => (s.values_cents[i] / 100).toFixed(2)), [(r.bucket_totals_cents[i] / 100).toFixed(2)])));
     }
-    rows.unshift([`# ${r.title} | ${r.kind === "variance" ? r.current.label + " vs " + r.baseline.label : r.range_label} | ${r.metric_label} USD${state.status && state.status.synthetic ? " | SYNTHETIC DATA" : ""}`]);
+    rows.unshift([`# ${r.title} | ${r.kind === "variance" ? r.current.label + " vs " + r.baseline.label : r.range_label} | ${r.metric_label} USD`]);
     const blob = new Blob([rows.map(x => x.map(csvCell).join(",")).join("\n") + "\n"], { type: "text/csv" });
     const a = h("a", { href: URL.createObjectURL(blob), download: (r.title || "costlens").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") + ".csv" });
     document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
@@ -475,15 +633,16 @@
     const page = $("dataPage");
     page.textContent = "";
     await loadStatus();
+    window.CostLensWorkflow.setup();
+    renderStarters();
     const s = state.status;
     if (!s) { page.appendChild(h("div", { class: "notice error", text: "Could not load data status." })); return; }
     let audit = [];
     try { audit = (await api("/api/audit")).events; } catch (e) { /* shown as empty */ }
     page.append(
       h("div", { class: "page-head" }, h("h2", { text: "Data & coverage" }),
-        h("p", { class: "muted", text: `Mode: ${s.synthetic ? "synthetic demo data (not real AWS)" : s.data_mode}. Reference date ${fmtDate(s.reference_date)}. Data through ${fmtDate(s.data_through)}${s.lag_days !== null ? ` (${s.lag_days} day lag, ${s.freshness})` : ""}.` })),
+        h("p", { class: "muted", text: `Mode: ${s.backend === "cloud" ? "live cloud connection" : s.data_mode}. Reference date ${fmtDate(s.reference_date)}. Data through ${fmtDate(s.data_through)}${s.lag_days !== null ? ` (${s.lag_days} day lag, ${s.freshness})` : ""}.` })),
       h("div", { class: "data-grid" },
-        s.synthetic ? h("div", { class: "notice", text: "All accounts, resources and amounts here are synthetic fixtures generated for local testing. They resemble the AWS CUR 2.0 export format but are not real billing data." }) : null,
         panel("Billing period coverage", h("div", { class: "tbl-wrap" }, h("table", { class: "tbl" },
           h("thead", {}, h("tr", {}, ["Period", "Status", "Active delivery", "Exported", "Data through", "Revisions", "Note"].map(t => h("th", { text: t })))),
           h("tbody", {}, s.coverage.periods.map(p => h("tr", {}, h("td", { text: p.period }), h("td", {}, statusPill(p.status)),
@@ -494,7 +653,7 @@
           h("thead", {}, h("tr", {}, ["Source", "Purpose", "State", "Detail"].map(t => h("th", { text: t })))),
           h("tbody", {}, s.sources.map(x => h("tr", {}, h("td", { text: x.name }), h("td", { text: x.purpose }), h("td", {}, statusPill(x.state)), h("td", { text: x.detail }))))))),
         panel("Access and permissions", h("p", { text: s.permissions.detail }),
-          h("p", { text: "Planned for the live pilot: a read-only role in the customer account with s3:GetObject and s3:ListBucket on the export prefix only (plus kms:Decrypt if needed). Not implemented yet." })),
+          h("p", { text: s.backend === "cloud" ? "Source data is read-only. Athena writes execution results to its separate results prefix." : "Planned for the live pilot: a read-only role in the customer account with s3:GetObject and s3:ListBucket on the export prefix only (plus kms:Decrypt if needed). Not implemented yet." })),
         panel("Delivery log", h("div", { class: "tbl-wrap" }, h("table", { class: "tbl" },
           h("thead", {}, h("tr", {}, ["Period", "Execution id", "Exported", "Outcome", "Rows", "Detail"].map(t => h("th", { text: t })))),
           h("tbody", {}, s.deliveries.slice().reverse().map(d => h("tr", {}, h("td", { text: d.billing_period || "—" }), h("td", { text: d.execution_id || "—" }),
@@ -505,13 +664,110 @@
   }
   function panel(title, ...kids) { return h("div", { class: "panel" }, h("h3", { text: title }), kids); }
 
+  function wireVoice(ta) {
+    const button = $("voiceBtn"), status = $("voiceStatus");
+    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!Recognition || !window.isSecureContext) {
+      button.disabled = true;
+      status.textContent = !window.isSecureContext
+        ? "Voice input requires HTTPS or localhost."
+        : "Voice input is not supported in this browser. You can still type your question.";
+      return;
+    }
+    let active = null;
+    function reset(message) {
+      active = null;
+      button.disabled = false;
+      button.setAttribute("aria-pressed", "false");
+      button.setAttribute("aria-label", "Start voice input");
+      status.textContent = message;
+    }
+    cancelVoice = () => {
+      if (!active) return;
+      const recognition = active.recognition;
+      reset("Voice input cancelled.");
+      recognition.abort();
+    };
+    ta.addEventListener("input", () => {
+      if (!active || active.updating) return;
+      cancelVoice();
+      status.textContent = "Voice input stopped while editing. Select the microphone to resume.";
+    });
+    button.addEventListener("click", () => {
+      if (active) {
+        active.stopping = true;
+        button.disabled = true;
+        status.textContent = "Stopping voice input...";
+        active.recognition.stop();
+        return;
+      }
+      const recognition = new Recognition();
+      const session = { recognition, stopping: false, start: ta.selectionStart, end: ta.selectionEnd, hasResult: false, updating: false };
+      active = session;
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.lang = document.documentElement.lang || navigator.language;
+      button.setAttribute("aria-pressed", "true");
+      button.setAttribute("aria-label", "Stop voice input");
+      status.textContent = "Starting voice input. Allow microphone access if prompted.";
+      recognition.onstart = () => {
+        if (active === session && !session.stopping) status.textContent = "Listening... Select the microphone again to stop.";
+      };
+      recognition.onresult = event => {
+        if (active !== session) return;
+        const results = Array.from(event.results);
+        const text = results.map(result => result[0].transcript.trim()).filter(Boolean).join(" ");
+        if (!text && !session.hasResult) return;
+        const before = ta.value.slice(0, session.start), after = ta.value.slice(session.end);
+        const insertion = text ? (before && !/\s$/.test(before) ? " " : "") + text + (after && !/^\s/.test(after) ? " " : "") : "";
+        const available = Math.max(0, ta.maxLength - before.length - after.length);
+        const displayed = insertion.slice(0, available);
+        ta.setRangeText(displayed, session.start, session.end, "end");
+        session.end = session.start + displayed.length;
+        session.hasResult = true;
+        session.updating = true;
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+        session.updating = false;
+        session.limitReached = insertion.length > available;
+        if (session.limitReached && results.every(result => result.isFinal) && !session.stopping) {
+          session.stopping = true;
+          button.disabled = true;
+          status.textContent = "Question reached the 500-character limit; voice input stopped.";
+          recognition.stop();
+        } else if (!session.stopping) {
+          status.textContent = session.limitReached
+            ? "Question is limited to 500 characters. Listening..."
+            : "Listening... Select the microphone again to stop.";
+        }
+      };
+      recognition.onerror = event => {
+        if (active !== session) return;
+        const messages = {
+          "not-allowed": "Microphone access was denied. Check your browser permissions and try again.",
+          "service-not-allowed": "Your browser's speech service is not allowed. Check browser settings.",
+          "audio-capture": "No microphone is available. Check your microphone and try again.",
+          "no-speech": "No speech was detected. Try again.",
+          "network": "The browser's speech service could not be reached. Check your connection."
+        };
+        reset(messages[event.error] || `Voice input failed (${event.error || "unknown error"}). Try again.`);
+      };
+      recognition.onend = () => {
+        if (active === session) reset(session.limitReached ? "Question reached the 500-character limit. Review your text." : "Voice input stopped. Review your text before sending.");
+      };
+      try { recognition.start(); }
+      catch (error) { reset("Could not start voice input: " + error.message); }
+    });
+    window.addEventListener("pagehide", cancelVoice);
+  }
+
   // ------------------------------------------------------------ boot
   function wire() {
     const ta = $("question"), send = $("sendBtn");
     const resize = () => { ta.style.height = "auto"; ta.style.height = Math.min(160, ta.scrollHeight) + "px"; send.disabled = !ta.value.trim(); };
     ta.addEventListener("input", resize);
     ta.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("composer").requestSubmit(); } });
-    $("composer").addEventListener("submit", e => { e.preventDefault(); const q = ta.value; ta.value = ""; resize(); ask(q); });
+    $("composer").addEventListener("submit", e => { e.preventDefault(); cancelVoice(); const q = ta.value; ta.value = ""; resize(); ask(q); });
+    wireVoice(ta);
     document.querySelectorAll(".nav-item[data-view]").forEach(b => b.addEventListener("click", () => showView(b.dataset.view)));
     $("newChat").addEventListener("click", newConversation);
     $("menuBtn").addEventListener("click", () => $("app").classList.toggle("nav-open"));
@@ -522,11 +778,13 @@
     wire();
     renderStarters();
     await loadStatus();
+    window.CostLensWorkflow.setup();
+    renderStarters();
     try { state.dims = await api("/api/dimensions"); } catch (e) { state.dims = null; }
     refreshPinCount();
-    window.CostLensFeatures.refreshCounts();
+    if (!(state.status && state.status.backend === "cloud")) window.CostLensFeatures.refreshCounts();
     window.CostLensOptimize.refreshCount();
-    window.CostLensGovern.refreshCount();
+    if (!(state.status && state.status.backend === "cloud")) window.CostLensGovern.refreshCount();
     $("question").focus();
   }
   async function openQuery(query, label) {
@@ -548,6 +806,6 @@
 
   document.addEventListener("DOMContentLoaded", boot);
   window.CostLens = { ask, showView };
-  window.CostLensUI = { h, api, toast, kpi, statusPill, fmtDate, fmtTs, addDays, mountCard, showView, ask, openQuery,
+  window.CostLensUI = { h, api, toast, kpi, statusPill, fmtDate, fmtTs, addDays, mountCard, showView, ask, openQuery, openConversation,
                         state, icon, loadStatus };
 })();

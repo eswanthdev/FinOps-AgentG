@@ -1,0 +1,838 @@
+{
+ "source": "Customer-defined RDS and Aurora rules",
+ "common_logic": "COMMON CALCULATION LOGIC\n\nCURRENT PERIOD:\n- Latest 7 complete CUR days\n\nCOMPARISON PERIOD:\n- Previous 7 complete CUR days\n\nSHORT-TERM BASELINE:\n- Previous 28 complete days\n\nARCHITECTURE AND COMMITMENT MODELING:\n- Use at least 30 days\n- Prefer 60 to 90 days for stable commitment decisions\n\nPROJECTED MONTHLY COST:\n- Latest 7-day cost / 7 * 30\n\nGROWTH FINDING:\n- Percentage increase must satisfy the rule threshold\n- AND absolute cost increase must satisfy the rule threshold\n\nCOMPUTE OPTIMIZER EXPORT SELECTION:\n- Use the latest successful export per account and Region\n- Do not combine old and new recommendation snapshots\n- Record the export timestamp\n- Record LookbackPeriodInDays\n- Never assume enhanced infrastructure metrics are enabled\n\nJOIN METHOD:\n- Primary:\n  Account ID + Region + normalized ResourceArn/ResourceId\n- Fallback:\n  Account ID + Region + engine + DB instance class\n- Fallback joins must be classified as PARTIAL_EVIDENCE\n- Never merge savings across several databases using only class and Region\n\nSAVINGS SOURCE PRIORITY:\n1. Compute Optimizer estimated monthly savings\n2. Compute Optimizer current and recommended price fields\n3. CUR current cost plus validated AWS target price\n4. Scenario model clearly marked SCENARIO_ONLY\n\nSAVINGS EXCLUSIONS:\n- Credits\n- Refunds\n- Taxes\n- Support\n- One-time migration cost unless explicitly modeled\n- Storage cost from shutdown savings\n- Backup cost from shutdown savings\n- Zero-cost or free-tier usage\n\nEVIDENCE LEVELS:\n- FULL:\n  Compute Optimizer provides a resource-level finding and recommendation.\n\n- COST_SIGNAL:\n  CUR confirms cost behavior but not configuration.\n\n- PARTIAL_EVIDENCE:\n  One or more required fields or reliable joins are unavailable.\n\n- INVESTIGATE:\n  Evidence indicates an opportunity but action needs validation.\n\n- SCENARIO_ONLY:\n  Savings are modeled rather than provided by AWS.\n\n- PERFORMANCE_RISK:\n  Resource is underprovisioned or has elevated performance risk.\n\n- NOT_EVALUATED:\n  Required evidence is unavailable.\n\nAUTOMATIC REMEDIATION:\n- Always false\n\nREQUIRED VALIDATION BEFORE ACTION:\n- Database owner\n- Application owner\n- Availability owner\n- RTO and RPO\n- Backup and retention requirements\n- Engine and extension compatibility\n- Maintenance window\n- Replication and failover topology\n- Licensing requirements\n- Security and compliance requirements",
+ "rules": [
+  {
+   "id": "rds-compute-optimizer-rightsize-instance",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Read the latest Compute Optimizer RDS/Aurora export per account and Region.\n- Select resources where:\n  - InstanceFinding is Overprovisioned\n  - A ranked instance recommendation option exists\n  - Recommended DB instance class differs from the current class\n  - Recommended option performance risk is acceptable\n- Prefer the rank-1 recommendation.\n- Join Compute Optimizer ResourceArn to hourly CUR using:\n  - Account ID\n  - Region\n  - Resource ID or ARN\n- Generate a finding when:\n  - Estimated monthly savings >= $25\n  - OR estimated savings percentage >= 10%\n- Report:\n  - Current DB class\n  - Recommended DB class\n  - Engine and engine version\n  - Lookback period\n  - Current performance risk\n  - Recommended performance risk\n  - Estimated monthly savings\n  - Estimated savings percentage\n- Evidence level: FULL\n- Requires database-owner validation: Yes",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-rightsize-low-utilization-instance",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Use Compute Optimizer utilization and recommendation fields.\n- Generate an investigation when:\n  - CPU maximum < 30%\n  - Database connections maximum is low relative to the available evidence\n  - Read and write IOPS or throughput remain below 30% of supported/provisioned capacity where comparable capacity fields exist\n  - Compute Optimizer marks the instance Overprovisioned\n- Require a valid recommendation option before proposing a target DB class.\n- If no recommendation option exists:\n  - Classification: PARTIAL_EVIDENCE\n  - Recommendation: Investigate rightsizing\n  - Do not invent a target class\n- Estimated savings must come from Compute Optimizer or from a CUR-backed price comparison.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-rightsize-high-cost-instance",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Join Compute Optimizer recommendations with CUR instance cost.\n- Generate a finding when:\n  - Projected monthly instance cost >= $500\n  - InstanceFinding is Overprovisioned\n  - Estimated savings >= $50/month or 10%\n- Rank findings by:\n  - Estimated monthly savings\n  - Current monthly cost\n  - Recommendation performance risk\n- High-cost databases should receive priority even when percentage savings is moderate.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-underprovisioned-instance",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Select Compute Optimizer records where:\n  - InstanceFinding is Underprovisioned\n  - InstanceFindingReasonCodes indicate CPU, memory, network, connections, IOPS or throughput pressure\n- Generate a risk finding rather than a cost-saving finding.\n- Report:\n  - Current DB class\n  - Recommended DB class\n  - Performance risk\n  - Constrained metrics\n  - Estimated monthly cost increase\n- Estimated savings must be:\n  - Zero\n  - Or not applicable\n- Category: PERFORMANCE_RISK\n- This rule prevents unsafe downsizing recommendations.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-idle-database",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Use the Compute Optimizer Idle field as the primary idle signal.\n- Generate a finding when:\n  - Idle = True\n  - The database has incurred instance-hour cost for at least 7 consecutive complete days\n  - Projected monthly instance cost >= $25\n- Validate available utilization evidence:\n  - CPU maximum\n  - Database connections maximum\n  - Network throughput\n  - Read/write IOPS\n  - Read/write throughput\n- If Compute Optimizer marks the database idle:\n  - Evidence level: FULL\n- If Idle is not populated but CPU and connections appear low:\n  - Evidence level: PARTIAL_EVIDENCE\n  - Classification: POSSIBLY_IDLE\n- Never infer confirmed idle status from CUR instance hours alone.\n- Estimated savings:\n  - Recurring instance-hour cost\n  - Exclude storage, backup and provisioned IOPS because these may continue after stopping.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-possibly-idle-low-connections",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Use Compute Optimizer metrics.\n- Generate an investigation when:\n  - DatabaseConnections maximum = 0 or within the configured negligible threshold\n  - CPU maximum < 5%\n  - Read and write IOPS are negligible\n  - Network receive and transmit throughput are negligible\n  - Evidence covers the Compute Optimizer lookback period\n- If any required metric is missing:\n  - Classification: PARTIAL_EVIDENCE\n- Do not use this rule for automatic deletion.\n- Recommended action:\n  - Confirm application ownership\n  - Confirm scheduled or batch use\n  - Perform a reversible stop test where supported",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-idle-cost-continuing",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Join Compute Optimizer idle RDS/Aurora resources with hourly CUR.\n- Generate a finding when:\n  - Compute Optimizer Idle = True\n  - Billable database instance usage continues during every hour for 7 days\n  - Projected instance cost >= $25/month\n- Report:\n  - Number of continuously billed hours\n  - Instance cost\n  - Storage cost\n  - Backup cost\n  - Total projected cost\n- Calculate avoidable compute separately from persistent storage and backup costs.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-nightly-shutdown-candidate",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Restrict the rule to non-production accounts or resources identified through:\n  - Account classification\n  - Environment tags\n  - Resource tags\n- Use hourly CUR to confirm the database is billed continuously.\n- Use Compute Optimizer utilization as supporting evidence.\n- Generate an investigation when:\n  - Database instance cost occurs during every hour for at least 14 days\n  - Resource is classified as dev, test, QA, UAT, sandbox or non-production\n  - CPU maximum < 30%\n  - Compute Optimizer does not mark the instance Underprovisioned\n  - Projected monthly instance cost >= $50\n- Model a schedule such as:\n  - 12 hours stopped per weekday\n  - 48 hours stopped during weekends\n- Only count instance compute savings.\n- Do not include storage, backup or provisioned IOPS as shutdown savings.\n- Classification: SCENARIO_ONLY",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-nonproduction-always-on",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Identify non-production databases using account mapping or tags.\n- Generate an investigation when:\n  - Instance usage appears in all 24 hours on at least 14 days\n  - Projected monthly instance cost >= $50\n  - Compute Optimizer does not show high utilization or an underprovisioned finding\n- Report:\n  - Business-hours cost\n  - Out-of-hours cost\n  - Weekend cost\n  - Modeled schedule savings\n- Out-of-hours definitions must be configurable by organization and time zone.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-stopped-instance-storage-cost",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Detect RDS resources with:\n  - Ongoing storage, IOPS or backup costs\n  - No matching DB instance-hour charges\n- Require the pattern to continue for at least 7 consecutive days.\n- Generate an investigation when:\n  - Projected persistent cost >= $25/month\n- Report:\n  - Storage cost\n  - Provisioned IOPS cost\n  - Backup cost\n  - Snapshot cost\n  - Number of days without instance-hour usage\n- Classification: STOPPED_OR_NONRUNNING_SIGNAL\n- CUR cannot prove the instance state.\n- A stopped RDS database continues to incur storage, provisioned IOPS and backup charges.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-stopped-long-term-review",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Identify resource IDs with storage-related RDS charges but no compute charges.\n- Generate an investigation when:\n  - Pattern continues for at least 30 days\n  - Projected persistent monthly cost >= $50\n- Recommend validating whether:\n  - The database should be restarted\n  - A final snapshot should be retained\n  - The database can be deleted after approval\n- Do not recommend deletion automatically.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-gp2-to-gp3-storage",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Use Compute Optimizer storage recommendations.\n- Select databases where:\n  - Current storage type is gp2\n  - Recommended storage type is gp3\n  - StorageFinding indicates overprovisioning or optimization potential\n  - Recommended configuration performance risk is acceptable\n- Join to CUR storage cost.\n- Generate a finding when:\n  - Estimated monthly savings >= $10\n  - OR estimated savings percentage >= 10%\n- Report:\n  - Current and recommended storage type\n  - Allocated storage\n  - IOPS\n  - Throughput\n  - Estimated savings\n  - Performance risk",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-rightsize-allocated-storage",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Use Compute Optimizer current and recommended storage configurations.\n- Generate a finding when:\n  - Recommended allocated storage is lower than current allocated storage\n  - StorageFinding is Overprovisioned\n  - Recommended storage configuration is valid\n  - Estimated monthly savings >= $10 or 10%\n- Do not recommend reducing below:\n  - Current consumed storage\n  - Engine minimums\n  - Required growth headroom\n- If consumed-storage evidence is incomplete:\n  - Classification: PARTIAL_EVIDENCE\n- Note that RDS storage generally cannot be reduced in place and may require migration or restoration to a new database.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-rightsize-provisioned-iops",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Use Compute Optimizer current and recommended storage IOPS.\n- Generate a finding when:\n  - Current provisioned IOPS > recommended IOPS\n  - StorageFinding indicates overprovisioning\n  - Recommended performance risk is acceptable\n  - Estimated monthly IOPS savings >= $10 or 10%\n- Report:\n  - Current IOPS\n  - Recommended IOPS\n  - Maximum observed read/write IOPS\n  - Current and recommended storage types\n  - Savings\n- Do not recommend reducing IOPS solely from CUR.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-rightsize-gp3-throughput",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Use Compute Optimizer current and recommended storage-throughput fields.\n- Generate a finding when:\n  - Current paid throughput > recommended throughput\n  - Recommended storage configuration meets performance requirements\n  - Estimated monthly savings >= $10\n- Report:\n  - Current throughput\n  - Recommended throughput\n  - Maximum observed read/write throughput\n  - Paid throughput cost\n  - Estimated savings\n- Keep the included gp3 baseline separate from paid additional throughput.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-storage-overprovisioned",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Select records where:\n  - StorageFinding = Overprovisioned\n  - One or more reason codes identify allocated storage, IOPS or throughput\n  - A recommendation option exists\n- Generate one consolidated finding per database.\n- Break potential savings into:\n  - Storage capacity\n  - IOPS\n  - Throughput\n- Avoid producing three duplicate recommendations for the same recommended storage configuration.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-storage-underprovisioned",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Select records where:\n  - StorageFinding = Underprovisioned\n  - StorageFindingReasonCodes indicate storage, IOPS or throughput pressure\n- Generate a performance-risk finding.\n- Report:\n  - Current storage configuration\n  - Recommended storage configuration\n  - Constrained metrics\n  - Estimated monthly cost increase\n- Savings must be zero or not applicable.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-storage-autoscaling-headroom-review",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Use Compute Optimizer fields:\n  - Current allocated storage\n  - Current maximum allocated storage\n  - Storage-space utilization\n  - Recommended allocated and maximum storage\n- Generate an investigation when:\n  - Maximum allocated storage is materially higher than the recommended maximum\n  - Storage usage is low\n  - Compute Optimizer identifies storage overprovisioning\n- Because direct RDS configuration is unavailable:\n  - Classification: PARTIAL_EVIDENCE\n- Do not infer the configured autoscaling policy from CUR alone.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-storage-cost-growth",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Filter CUR for RDS storage, IOPS and throughput charges.\n- Group by account, Region and ResourceId.\n- Compare the latest and previous 14 complete days.\n- Generate a finding when:\n  - Projected monthly storage-related cost >= $100\n  - Cost grows by >= 10%\n  - Absolute projected monthly increase >= $25\n  - Cost does not return to baseline\n- Report growth separately for:\n  - Storage GB\n  - Provisioned IOPS\n  - Provisioned throughput",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-magnetic-or-legacy-storage-review",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Detect RDS storage usage types or Compute Optimizer records representing:\n  - Magnetic\n  - gp2\n  - io1 where gp3 or io2 may be more suitable\n- Generate an investigation when:\n  - Projected monthly storage cost >= $25\n  - No safe Compute Optimizer storage recommendation exists\n- Do not automatically recommend gp3 for every engine or high-performance workload.\n- Use gp3 migration as a recommendation only when Compute Optimizer or supported pricing evidence confirms compatibility.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-multi-az-nonproduction-review",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Use the Compute Optimizer MultiAZDBInstance field.\n- Identify non-production through account mapping or tags.\n- Generate an investigation when:\n  - MultiAZDBInstance = True\n  - Environment is dev, test, QA, UAT or sandbox\n  - Projected monthly database cost >= $100\n  - Resource has been billed continuously for at least 30 days\n- Report a Single-AZ cost scenario.\n- Do not recommend changing to Single-AZ automatically.\n- Require:\n  - Application-owner approval\n  - Availability-owner approval\n  - RTO/RPO review\n  - Maintenance-impact review\n- Classification: SCENARIO_ONLY",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-multi-az-low-criticality-scenario",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Use MultiAZDBInstance from Compute Optimizer and low-criticality tags from CUR.\n- Generate a scenario when:\n  - Multi-AZ is enabled\n  - Resource is explicitly tagged low criticality\n  - Availability is less important than cost\n  - Projected monthly cost >= $100\n- Compare current cost with a Single-AZ scenario.\n- Do not infer low criticality from low utilization.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-single-az-production-risk",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Use MultiAZDBInstance and production tags.\n- Generate a governance/risk finding when:\n  - MultiAZDBInstance = False\n  - Environment is production\n  - Database cost or resource criticality exceeds configured thresholds\n- This is not a cost-saving rule.\n- Category: AVAILABILITY_RISK\n- Savings must be zero.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-read-replica-low-utilization-signal",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Identify RDS/Aurora resources that can be associated with replica-related resource naming, CUR operations or Compute Optimizer metadata.\n- Generate an investigation when:\n  - Instance is billed continuously\n  - CPU maximum < 10%\n  - Connections are negligible\n  - Network and read IOPS are negligible\n  - Projected monthly instance cost >= $50\n- Classification: PARTIAL_EVIDENCE\n- CUR and Compute Optimizer may not reliably prove replica role for every engine.\n- Do not recommend deletion without replication-topology validation.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-cluster-reader-low-utilization",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Use Compute Optimizer ClusterWriter to distinguish writer and non-writer instances where populated.\n- Select non-writer instances.\n- Generate an investigation when:\n  - CPU maximum < 10%\n  - Database connections are negligible\n  - Network and read activity are negligible\n  - Projected monthly instance cost >= $50\n- Report cluster-level context where available.\n- Do not remove the last failover-capable reader without availability review.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-cluster-reader-fleet-review",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Group Aurora instances by cluster identity where it can be derived from ResourceArn or CUR.\n- Generate an investigation when:\n  - At least two reader instances exist\n  - Each reader is billed continuously\n  - Reader utilization is low\n  - Combined projected reader cost >= $200/month\n- Calculate a scenario removing one reader at a time.\n- Classification: SCENARIO_ONLY\n- Require failover, read-scaling and maintenance review.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-aurora-io-cost-high",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Identify Aurora storage I/O charges in CUR.\n- Group by account, Region and cluster ResourceId where available.\n- Generate a finding when:\n  - Projected monthly Aurora I/O cost >= $100\n  - I/O cost is >= 25% of total Aurora database cost\n  - OR I/O cost grows by >= 20% and >= $25\n- Recommend evaluating Aurora Standard versus Aurora I/O-Optimized.\n- Do not recommend conversion until both pricing models are calculated using the same trailing usage period.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-aurora-standard-vs-io-optimized",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Use at least 30 complete days of CUR.\n- Calculate current Aurora Standard cost:\n  - Instance cost\n  - Storage cost\n  - I/O operation cost\n- Calculate modeled Aurora I/O-Optimized cost:\n  - I/O-Optimized instance rate\n  - I/O-Optimized storage rate\n  - No separate I/O operation charge where pricing applies\n- Generate a scenario when:\n  - Modeled monthly savings >= $50\n  - AND modeled savings >= 10%\n- Classification: SCENARIO_ONLY\n- Use engine, Region and instance-class-specific prices.\n- Do not use a fixed 25% threshold as the final financial decision; it is only a rule trigger.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-aurora-io-optimized-vs-standard",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Identify Aurora I/O-Optimized clusters using CUR usage and operation labels.\n- Model Aurora Standard using actual I/O volume.\n- Generate a scenario when:\n  - Standard model is cheaper by >= $50/month and 10%\n  - I/O usage is stable for at least 30 days\n- Include expected I/O cost in the Standard model.\n- Classification: SCENARIO_ONLY",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-aurora-serverless-capacity-cost-growth",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Filter CUR for Aurora Serverless ACU usage.\n- Group by account, Region and ResourceId.\n- Generate a finding when:\n  - Projected monthly ACU cost >= $100\n  - Current 7-day usage grows by >= 20% and >= $25\n  - ACU usage occurs continuously during every hour for 14 days\n- CUR can detect ACU cost and timing but cannot inspect configured minimum and maximum ACU values.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-aurora-serverless-always-on-review",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Identify Aurora Serverless resources with ACU usage in every hour.\n- Generate an investigation when:\n  - Usage exists during all 24 hours on at least 14 days\n  - Resource is non-production\n  - Projected monthly cost >= $50\n  - Hourly usage shows little variation\n- Recommend reviewing minimum ACU configuration and auto-pause eligibility.\n- Classification: PARTIAL_EVIDENCE",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-aurora-serverless-vs-provisioned-scenario",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Use at least 30 complete days of hourly ACU usage.\n- Calculate:\n  - Current Serverless cost\n  - Average ACU\n  - Peak hourly ACU\n  - P95 hourly ACU\n  - Cost of comparable provisioned Aurora instances\n- Generate a scenario when:\n  - Modeled provisioned savings >= $100/month and 15%\n  - Usage is stable enough for fixed capacity\n- Also model serverless for provisioned clusters with highly variable utilization.\n- Classification: SCENARIO_ONLY",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-backup-storage-high-cost",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Filter CUR for RDS automated backup and snapshot storage usage.\n- Group by account, Region and ResourceId where available.\n- Generate a finding when:\n  - Projected monthly backup cost >= $100\n  - Backup cost grows by >= 10% over 14 days\n  - Backup cost represents >= 20% of total RDS cost\n- Report:\n  - Backup storage quantity\n  - Snapshot storage quantity\n  - Current and previous cost\n- CUR cannot identify backup retention settings.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-backup-storage-cost-growth",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Compare the latest 14 complete days with the previous 14 days.\n- Generate a finding when:\n  - Backup storage cost grows by >= 10%\n  - Absolute projected monthly increase >= $25\n  - Growth persists without returning to baseline\n- Classification: COST_SIGNAL\n- Recommend reviewing automated retention, manual snapshots and cross-Region backups.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-aged-manual-snapshot-investigation",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Where CUR provides a dependable snapshot ResourceId:\n  - Identify snapshot-related storage charges recurring for at least 180 days\n- Generate an investigation when:\n  - Snapshot age in billing history >= 180 days\n  - Projected monthly snapshot cost >= $5\n- Label the result:\n  - AGE_IN_BILLING_DATA\n- Do not claim the snapshot is safe to delete.\n- Require validation for:\n  - Compliance\n  - Legal hold\n  - Disaster recovery\n  - Application dependency",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-orphaned-snapshot-signal",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Identify snapshot ResourceIds with recurring storage charges.\n- Check whether a matching active database ResourceId is visible in available CUR history.\n- Generate an investigation when:\n  - Snapshot charges continue for 90 days\n  - No matching active database can be identified\n  - Projected monthly cost >= $10\n- Classification: PARTIAL_EVIDENCE\n- Absence of a database in CUR does not prove that the snapshot is orphaned.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-cross-region-backup-cost",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Detect RDS cross-Region automated backup, snapshot-copy and related transfer usage.\n- Group by source Region, destination Region and ResourceId where available.\n- Generate a finding when:\n  - Projected monthly cost >= $50\n  - Cost grows by >= 20% and >= $20\n  - Cross-Region backup usage continues daily for 30 days\n- Report storage and data-transfer costs separately.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-snapshot-export-cost",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Detect RDS snapshot export charges and associated Amazon S3 storage or data transfer where attributable.\n- Generate a finding when:\n  - Projected monthly export-related cost >= $25\n  - Export cost grows by >= 20%\n  - Similar exports occur repeatedly on a daily or weekly pattern\n- Classification: INVESTIGATE\n- CUR cannot establish whether each export is required.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-on-demand-commitment-candidate",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Identify eligible RDS usage that is:\n  - On-Demand\n  - Stable for at least 60 days\n  - Active for >= 80% of hours\n  - Not already discounted by a matching reservation or commitment\n- Group by:\n  - Engine\n  - Region\n  - DB instance family\n  - Deployment type\n- Generate a finding when:\n  - Stable projected eligible monthly cost >= $100\n- Use actual Reserved DB Instance or Database Savings Plans pricing and eligibility.\n- Classification: COMMITMENT_SCENARIO",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-reservation-coverage-below-80",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Calculate covered and eligible RDS instance usage from CUR discount and usage records.\n- Coverage:\n  - covered eligible hours / total eligible hours * 100\n- Generate a finding when:\n  - Coverage < 80%\n  - Eligible On-Demand projected monthly cost >= $100\n  - Usage is stable for at least 30 days\n- Report:\n  - Current coverage\n  - Uncovered normalized usage\n  - Eligible recurring spend\n- Do not recommend purchasing from CUR alone unless pricing and commitment eligibility are validated.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-reservation-utilization-below-80",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Use reservation fee and discounted-usage records available in CUR.\n- Calculate utilization where matching reservation capacity can be derived reliably.\n- Generate an investigation when:\n  - Utilization < 80%\n  - Unused effective reservation cost >= $25/month\n- If reservation quantity or matching dimensions cannot be reconstructed:\n  - Classification: PARTIAL_EVIDENCE\n- Do not mix coverage and utilization.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-reservation-expiration-risk",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Use CUR reservation-related term or pricing attributes when available.\n- Generate a planning finding when:\n  - A reservation expires within 30, 60 or 90 days\n  - Covered database usage remains stable\n  - Projected post-expiration On-Demand increase >= $100/month\n- If expiration details are unavailable in CUR:\n  - Rule status: NOT_EVALUATED\n- Do not invent expiration dates.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-extended-support-cost",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Detect RDS Extended Support billing usage through product family, UsageType, Operation and pricing descriptions.\n- Group by account, Region, engine, ResourceId and engine version where available.\n- Generate a finding when:\n  - Any Extended Support charge is present\n  - Projected monthly cost >= $25\n- Report:\n  - Engine\n  - Engine version if available\n  - Extended Support cost\n  - First observed date\n  - Projected annual cost\n- Recommend planning an engine upgrade.\n- Do not recommend immediate upgrade without compatibility testing.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-extended-support-cost-growth",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Compare current and previous 7-day Extended Support costs.\n- Generate a finding when:\n  - Cost grows by >= 20% and >= $10\n  - New databases begin incurring Extended Support charges\n  - Projected annual cost exceeds $1,000\n- Classification: COST_AND_TECHNICAL_DEBT",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-performance-insights-cost",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Detect paid Performance Insights or Database Insights usage from CUR.\n- Group by account, Region and ResourceId where available.\n- Generate a finding when:\n  - Projected monthly cost >= $50\n  - Cost grows by >= 20% and >= $10\n  - Paid monitoring exists continuously in non-production for 30 days\n- Do not recommend disabling Performance Insights solely based on cost.\n- Compute Optimizer may depend on Performance Insights for some vCPU-reduction recommendations.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-database-insights-advanced-cost",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Filter CUR for advanced Database Insights usage, including identifiable:\n  - DatabaseInsights-vCPU-Hours\n  - DatabaseInsights-ACU-Hours\n- Generate a finding when:\n  - Projected monthly cost >= $100\n  - Cost grows by >= 20% and >= $20\n  - Non-production contributes >= 25% of total Database Insights cost\n- Report vCPU-hour and ACU-hour components separately.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-enhanced-monitoring-cost",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Identify Enhanced Monitoring-related RDS and CloudWatch Logs costs where billing attribution is reliable.\n- Generate an investigation when:\n  - Projected monthly monitoring/logging cost >= $50\n  - Cost grows by >= 20%\n  - Non-production contributes >= 25%\n- Classification: PARTIAL_EVIDENCE\n- CUR cannot reveal the configured monitoring interval.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-proxy-low-utilization",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Detect RDS Proxy capacity, hourly or usage-related charges in CUR.\n- Group by account, Region and ResourceId where available.\n- Generate an investigation when:\n  - Proxy charges continue for at least 30 days\n  - Matching database usage is low or absent\n  - Projected monthly proxy cost >= $25\n- CUR cannot prove the proxy has no active connections.\n- Classification: PARTIAL_EVIDENCE",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-proxy-high-cost",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Aggregate RDS Proxy costs by account, Region and ResourceId.\n- Generate a finding when:\n  - Projected monthly cost >= $100\n  - Current 7-day cost grows by >= 20% and >= $20\n  - Proxy cost represents >= 20% of associated RDS compute cost\n- Recommend reviewing connection-pooling requirements and application adoption.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-data-transfer-high-cost",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Identify RDS-attributable:\n  - Inter-AZ data transfer\n  - Inter-Region data transfer\n  - Internet egress\n  - Cross-Region replica transfer\n- Group by account, Region, ResourceId and transfer category.\n- Generate a finding when:\n  - Projected monthly cost >= $100\n  - Cost grows by >= 20% and >= $20\n  - Transfer represents >= 10% of total RDS cost\n- Do not assume the traffic cause without application and topology data.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-cross-region-replica-cost",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Detect recurring RDS instance cost and inter-Region transfer associated with a source/destination Region pair.\n- Generate an investigation when:\n  - Combined projected monthly replica and transfer cost >= $250\n  - Cost continues for 30 days\n  - Transfer grows by >= 20%\n- Classification: ARCHITECTURE_REVIEW\n- Do not recommend removing replication without disaster-recovery review.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-license-included-high-cost",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Identify RDS for Oracle, SQL Server, Db2 or other license-included engine charges.\n- Group by engine, edition, instance class and deployment type.\n- Generate a finding when:\n  - Projected monthly cost >= $1,000\n  - Cost grows by >= 20% and >= $100\n  - Compute Optimizer provides a lower-cost compatible recommendation\n- Report license-related cost separately where CUR exposes it.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-license-optimization-scenario",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- For supported commercial engines, compare valid licensing and edition options using:\n  - Current engine and edition\n  - Instance class\n  - Deployment model\n  - Applicable licensing terms\n- Generate a scenario only when:\n  - Compatibility has been identified as requiring validation\n  - Modeled savings >= $500/month and 15%\n- Never recommend an edition or licensing change solely from CUR.\n- Classification: SCENARIO_ONLY",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-graviton-recommendation",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Use Compute Optimizer recommendation options and CPU architecture preferences.\n- Select recommendations where:\n  - Recommended DB class uses AWS Graviton\n  - Engine and version support the target architecture\n  - Performance risk is acceptable\n  - Estimated savings >= $25/month or 10%\n- Report:\n  - Current class\n  - Recommended Graviton class\n  - Engine/version\n  - Performance risk\n  - Savings\n- Require extension, driver and workload compatibility testing.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-previous-generation-instance",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Identify previous-generation DB classes through:\n  - Compute Optimizer recommendation\n  - Instance-class mapping\n  - Pricing catalog evidence\n- Generate a finding when:\n  - A current-generation recommendation exists\n  - Performance risk is acceptable\n  - Estimated savings >= $25/month or 10%\n- Do not recommend a target class without a valid Compute Optimizer or pricing-backed option.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-cost-growth",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Sum all RDS/Aurora CUR costs by account and Region.\n- Compare the latest 7 complete days with the previous 7 complete days.\n- Generate a finding when:\n  - Projected monthly cost >= $250\n  - Current 7-day cost grows by >= 20%\n  - Absolute 7-day increase >= $50\n- Break growth into:\n  - Instance compute\n  - Storage\n  - IOPS\n  - Throughput\n  - Backup/snapshots\n  - Aurora I/O\n  - Monitoring\n  - Proxy\n  - Extended Support\n  - Data transfer\n  - Other",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-hourly-cost-spike",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Sum hourly RDS/Aurora cost by account, Region and cost component.\n- Compare each hour with the same-hour 28-day baseline.\n- Generate a finding when:\n  - Current hourly cost >= 2 times baseline\n  - Increase above baseline >= $10/hour\n  - Elevated cost continues for at least 3 consecutive hours\n- Identify the component driving the spike.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-new-resource-cost",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Compare current RDS ResourceIds with the previous 90-day CUR catalog.\n- Generate a finding when:\n  - A new database ResourceId begins incurring cost\n  - Usage continues for at least 24 hours\n  - Projected monthly cost >= $100\n- Classification: NEW_COST_DRIVER\n- Do not classify a newly created database as waste.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-cost-allocation-gap",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Calculate RDS costs without:\n  - Owner tag\n  - Application tag\n  - Environment tag\n  - Business unit tag\n  - Cost center tag\n- Generate a governance finding when:\n  - Untagged projected monthly cost >= $100\n  - OR unallocated cost >= 20% of total RDS cost\n- Report account, Region, engine and ResourceId where available.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-resource-id-coverage-gap",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Calculate the percentage of RDS cost with a dependable ResourceId.\n- Generate a finding when:\n  - Resource-attributed cost coverage < 80%\n  - Total projected RDS cost >= $100/month\n- Report:\n  - Total cost\n  - Attributed cost\n  - Unattributed cost\n  - Coverage percentage",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-compute-optimizer-coverage-gap",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Compare distinct billed RDS/Aurora ResourceIds in CUR with ResourceArns present in the latest Compute Optimizer export.\n- Calculate:\n  - Resource coverage percentage\n  - Cost-weighted coverage percentage\n  - Accounts represented\n  - Regions represented\n- Generate a finding when:\n  - Resource coverage < 80%\n  - OR cost-weighted coverage < 80%\n- Do not report “no recommendations” as “fully optimized” when coverage is incomplete.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-stale-compute-optimizer-export",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Determine the newest Compute Optimizer export timestamp by account and Region.\n- Generate a data-quality finding when:\n  - Latest export is older than 7 days\n  - OR CUR contains active RDS resources newer than the export\n- Do not evaluate affected resources using a stale recommendation snapshot.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-unmapped-usage-type",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Find RDS/Aurora billing rows not mapped to:\n  - Instance compute\n  - Storage\n  - IOPS\n  - Throughput\n  - Backup\n  - Snapshots\n  - Aurora I/O\n  - Serverless ACU\n  - Monitoring\n  - RDS Proxy\n  - Extended Support\n  - Data transfer\n  - Licensing\n  - Other known components\n- Generate a finding when unmapped projected cost is:\n  - >= $10/month\n  - OR >= 1% of total RDS cost\n- Report:\n  - ProductCode\n  - ProductFamily\n  - UsageType\n  - Operation\n  - Unit\n  - ResourceId coverage",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  },
+  {
+   "id": "rds-top-cost-driver",
+   "service": "rds",
+   "action": "Review the evidence with the database, application and availability owners; never change a database automatically.",
+   "criteria": "LOGIC TO EVALUATE THE RULE:\n- Group RDS/Aurora cost by:\n  - Normalized component\n  - Account\n  - Region\n  - Engine\n  - Instance class where available\n  - ResourceId\n- Generate a finding when a component:\n  - Contributes >= 20% of total RDS cost\n  - OR projected monthly cost >= $1,000\n  - OR is above the organization’s 95th percentile\n- Rank by projected monthly cost and potential savings.",
+   "quality": "precise",
+   "data_sources": [
+    "Hourly CUR / FOCUS",
+    "AWS Compute Optimizer RDS and Aurora recommendation export"
+   ],
+   "source": "Customer-defined RDS and Aurora rules",
+   "notes": "General restrictions: Never stop, resize, convert or delete a database automatically. Never disable Multi-AZ without availability-owner approval. Never delete a snapshot based only on age in CUR. Never treat missing Compute Optimizer metrics as zero. Never claim a database is unused unless Compute Optimizer marks it idle or sufficient utilization evidence exists. Automatic remediation is always false."
+  }
+ ]
+}

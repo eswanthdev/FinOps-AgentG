@@ -1,0 +1,496 @@
+{
+  "rules": [
+    {
+      "id": "network-firewall-no-traffic",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Filter CUR records for AWS Network Firewall.\n- Identify firewall endpoint-hour and traffic-processing usage using:\n  - ProductCode\n  - ProductName\n  - ProductFamily\n  - UsageType\n  - Operation\n- Group records by:\n  - Linked account ID\n  - Region\n  - Availability Zone when available\n  - Firewall or endpoint ResourceId when available\n- Calculate endpoint hours and processed GB for the latest 30 complete days.\n- Generate an investigation when:\n  - Endpoint-hour charges exist for at least 30 consecutive days\n  - Traffic-processing quantity is zero\n  - Projected monthly endpoint cost >= $25\n- Classification:\n  - POSSIBLY_UNUSED when endpoint ResourceId and matching processing records are available\n  - PARTIAL_EVIDENCE when resource-level matching is unavailable\n- Do not recommend deletion.\n- A firewall may be maintained for standby, disaster recovery or compliance purposes.",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-low-traffic-endpoint",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Filter CUR for:\n  - Firewall endpoint-hour charges\n  - Firewall traffic-processing charges\n- Group by account, Region, Availability Zone and ResourceId where available.\n- Calculate:\n  - Total endpoint hours\n  - Total processed GB\n  - Average processed GB per day\n  - Average processed GB per endpoint hour\n  - Projected monthly endpoint cost\n  - Projected monthly processing cost\n- Generate an investigation when:\n  - Endpoint hours >= 168 during the latest 7 complete days\n  - Processed traffic < 1 GB/day\n  - Projected monthly endpoint cost >= $25\n- Classification: INVESTIGATE\n- Configuration validated: No\n- Automatic remediation: No",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-low-traffic-multi-az-deployment",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Identify Network Firewall endpoint-hour charges across multiple Availability Zones in the same account and Region.\n- Generate an investigation when:\n  - At least two Availability Zones incur endpoint-hour charges\n  - Each endpoint runs for at least 168 hours during 7 days\n  - Total firewall traffic is < 2 GB/day\n  - Combined projected monthly endpoint cost >= $100\n- Report cost and traffic by Availability Zone when available.\n- Do not recommend reducing Availability Zone coverage automatically.\n- Multi-AZ deployment may be required for availability, routing symmetry or security policy.",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-high-endpoint-hour-cost",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Filter CUR for Network Firewall endpoint-hour usage.\n- Group by account, Region, Availability Zone and ResourceId.\n- Calculate:\n  - Latest 7-day cost\n  - Previous 7-day cost\n  - Projected monthly cost\n  - Organization-wide account percentile\n  - Share of total Network Firewall cost\n- Generate a finding when any condition is true:\n  - Projected monthly endpoint cost >= $250\n  - Current 7-day endpoint cost grows by >= 20%\n    AND absolute growth >= $50\n  - Account is above the organization’s 90th percentile\n  - Endpoint-hour cost represents >= 50% of total Network Firewall cost\n- Report endpoint-hour cost separately from traffic-processing cost.",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-high-processing-cost",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Filter CUR for Network Firewall traffic-processing usage.\n- Group by account, Region, Availability Zone and ResourceId where possible.\n- Calculate:\n  - Processed GB\n  - Processing cost\n  - Effective cost per GB\n  - Current 7-day usage and cost\n  - Previous 7-day usage and cost\n  - Projected monthly processing cost\n- Generate a finding when any condition is true:\n  - Projected monthly processing cost >= $250\n  - Current 7-day processing cost grows by >= 20%\n    AND absolute growth >= $50\n  - Processed quantity grows by >= 25%\n  - Processing cost represents >= 50% of total Network Firewall cost\n  - Account is above the organization’s 95th percentile",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-hour-to-traffic-imbalance",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Calculate the ratio:\n  - processed_gb_per_endpoint_hour =\n    total_processed_gb / total_endpoint_hours\n- Compare each firewall or account/Region deployment with:\n  - Its own previous 28-day baseline\n  - The organization-wide median\n- Generate an investigation when:\n  - Endpoint hours remain stable or increase\n  - Processed GB per endpoint hour falls by >= 50%\n  - Current processed GB per endpoint hour is below the organization’s 10th percentile\n  - Projected monthly endpoint cost >= $100\n- This is a cost-efficiency signal, not proof that the firewall is unnecessary.",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-cost-growth",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Sum all AWS Network Firewall costs by account and Region, including:\n  - Endpoint hours\n  - Traffic processing\n  - Advanced Inspection\n  - Advanced Threat Protection\n  - Secondary endpoints\n  - Other identifiable Network Firewall charges\n- Compare the latest 7 complete days with the preceding 7 complete days.\n- Generate a finding when:\n  - Projected monthly Network Firewall cost >= $250\n  - Current 7-day cost grows by >= 20%\n  - Absolute 7-day increase >= $50\n- Report the cost growth by billing component.",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-hourly-cost-spike",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Sum Network Firewall costs hourly by account and Region.\n- Compare each hour with the same-hour baseline over the preceding 28 days.\n- Generate a finding when:\n  - Current hourly cost >= 2 times the baseline\n  - Increase above baseline >= $10/hour\n  - Elevated cost continues for at least 3 consecutive hours\n- Identify whether the spike is driven by:\n  - Endpoint hours\n  - Traffic processing\n  - Advanced Inspection\n  - Advanced Threat Protection\n  - Other Network Firewall usage",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-processing-hourly-spike",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Filter for Network Firewall traffic-processing usage.\n- Compare hourly processed GB with the same-hour 28-day baseline.\n- Generate a finding when:\n  - Current processed quantity >= 2 times baseline\n  - Increase above baseline >= 10 GB/hour\n  - Elevated traffic continues for at least 3 consecutive hours\n- Show:\n  - Baseline GB/hour\n  - Current GB/hour\n  - Increase percentage\n  - Incremental processing cost\n  - Duration of the spike",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-new-deployment-cost",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Compare current Network Firewall endpoint-hour usage with the previous 90-day usage catalog.\n- Identify a new:\n  - ResourceId\n  - Account and Region combination\n  - Availability Zone billing pattern\n- Generate a finding when:\n  - New endpoint-hour usage persists for at least 24 hours\n  - Projected monthly cost >= $50\n  - No matching endpoint-hour usage existed during the previous 90 days\n- Classification: NEW_COST_DRIVER\n- Do not classify a newly deployed firewall as waste.",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-endpoint-count-growth",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Use endpoint ResourceIds when they are populated in CUR.\n- Otherwise estimate endpoint-equivalent usage from hourly quantities.\n- Compare current and previous 7-day endpoint-hour quantities.\n- Generate a finding when:\n  - At least two new endpoint ResourceIds appear\n  - OR endpoint-equivalent usage increases by >= 25%\n  - Increase persists for at least 72 hours\n  - Projected additional monthly cost >= $100\n- Do not report an exact endpoint count when CUR does not contain dependable ResourceIds.",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-duplicate-deployment-signal",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Identify multiple firewall or endpoint ResourceIds in the same account and Region.\n- Compare their hourly:\n  - Endpoint usage\n  - Processing usage\n  - Costs\n- Generate an investigation when:\n  - At least two ResourceIds run continuously for 14 days\n  - Their hourly processing patterns have >= 90% similarity\n  - Each processes < 1 GB/day\n  - Combined projected monthly cost >= $100\n- Classification: DUPLICATE_SIGNAL\n- CUR cannot confirm firewall policies, route tables, protected VPCs or failover requirements.",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-nonproduction-always-on",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Identify non-production accounts or resources using:\n  - Account classification\n  - Environment tags\n  - Resource tags where populated\n- Generate an investigation when:\n  - Firewall endpoint charges occur during every hour for at least 30 days\n  - Projected monthly non-production cost >= $100\n  - Non-production contributes >= 25% of organization-wide Network Firewall cost\n- Do not recommend scheduling or deletion without validating shared inspection and test requirements.",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-nonproduction-high-cost",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Group Network Firewall costs by environment.\n- Generate a finding when:\n  - Non-production projected monthly cost >= $250\n  - Non-production contributes >= 25% of total Network Firewall cost\n  - Cost continues for at least 30 days\n- Break down cost into:\n  - Endpoint hours\n  - Traffic processing\n  - Advanced Inspection\n  - Advanced Threat Protection\n  - Other charges",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-multi-region-low-traffic",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Identify accounts with Network Firewall endpoint charges in at least two Regions.\n- Calculate processed GB and cost by Region.\n- Generate an investigation when:\n  - At least one Region runs for 30 days\n  - The Region processes < 1 GB/day\n  - Projected monthly cost in that Region >= $50\n  - That Region contributes < 5% of the account’s firewall traffic\n- Do not recommend removing a Region because it may support disaster recovery or regulatory requirements.",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-multi-region-cost-growth",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Group Network Firewall cost by account and Region.\n- Generate a finding when:\n  - A new Region begins incurring firewall cost\n  - Usage persists for at least 72 hours\n  - Projected monthly cost for the new Region >= $100\n- Also generate a finding when:\n  - Existing multi-Region cost grows by >= 20%\n  - Absolute projected monthly increase >= $100",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-advanced-inspection-cost",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Filter CUR for Network Firewall Advanced Inspection or TLS inspection usage.\n- Use ProductFamily, UsageType, Operation and rate-code descriptions to discover the actual billing labels.\n- Group by account, Region, Availability Zone and ResourceId where available.\n- Generate a finding when:\n  - Projected monthly Advanced Inspection cost >= $100\n  - Current 7-day cost grows by >= 20% and >= $20\n  - Advanced Inspection represents >= 20% of Network Firewall cost\n  - Paid Advanced Inspection exists continuously for 30 days in non-production\n- Report the actual billing labels detected.\n- Do not assume TLS inspection can be disabled.",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-advanced-inspection-low-traffic",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Correlate Advanced Inspection hourly charges with Network Firewall traffic processing.\n- Match by account, Region, Availability Zone and ResourceId where possible.\n- Generate an investigation when:\n  - Advanced Inspection is billed for at least 168 hours\n  - Processed firewall traffic is < 1 GB/day\n  - Projected monthly Advanced Inspection cost >= $50\n- Classification: INVESTIGATE\n- CUR cannot determine what percentage of traffic is inspected through TLS inspection.",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-advanced-inspection-no-visible-traffic",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Identify Advanced Inspection hourly charges without matching Network Firewall processed-byte usage.\n- Generate an investigation when:\n  - Advanced Inspection charges continue for 7 days\n  - Matching traffic-processing quantity is zero or unavailable\n  - Projected monthly Advanced Inspection cost >= $50\n- Classification:\n  - POSSIBLY_UNUSED when dependable ResourceId matching exists\n  - PARTIAL_EVIDENCE when processing attribution is missing\n- Never treat missing CUR processing rows as confirmed zero traffic.",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-advanced-threat-protection-high-cost",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Filter CUR for Advanced Threat Protection traffic-processing charges.\n- Discover usage using:\n  - ProductFamily\n  - UsageType\n  - Operation\n  - RateCode description\n- Group by account, Region, Availability Zone and ResourceId.\n- Generate a finding when:\n  - Projected monthly cost >= $100\n  - Current 7-day cost grows by >= 20% and >= $20\n  - Advanced Threat Protection contributes >= 20% of total Network Firewall cost\n  - Processed quantity is above the organization’s 95th percentile\n- Do not recommend disabling threat-protection rule groups without security approval.",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-advanced-threat-protection-spike",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Compare hourly Advanced Threat Protection processed GB with the same-hour 28-day baseline.\n- Generate a finding when:\n  - Current usage >= 2 times baseline\n  - Increase above baseline >= 10 GB\n  - Elevated usage continues for at least 3 consecutive hours\n- Report incremental cost and duration.\n- This may represent legitimate traffic growth or an attack and must not be presented only as waste.",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-secondary-endpoint-cost",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Identify billing records for secondary Network Firewall VPC-associated endpoints.\n- Use ProductFamily, UsageType, Operation and pricing descriptions to distinguish primary and secondary endpoints.\n- Group by account, Region, Availability Zone and ResourceId.\n- Generate a finding when:\n  - Projected monthly secondary endpoint cost >= $100\n  - Current 7-day cost grows by >= 20% and >= $20\n  - At least three secondary endpoint ResourceIds are identifiable\n- Report secondary endpoint cost separately from the primary firewall endpoint.",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-secondary-endpoint-low-traffic",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Correlate secondary endpoint-hour charges with Network Firewall processing in the same account, Region and Availability Zone.\n- Generate an investigation when:\n  - Secondary endpoint charges continue for at least 168 hours\n  - Matching processed traffic is < 1 GB/day\n  - Projected monthly secondary endpoint cost >= $25\n- Do not recommend deletion because secondary endpoints may protect separate VPCs or support routing isolation.",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-secondary-endpoint-growth",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Compare current and previous 7-day secondary endpoint-hour usage.\n- Generate a finding when:\n  - At least two new secondary endpoint ResourceIds appear\n  - OR secondary endpoint-equivalent usage grows by >= 25%\n  - Increase continues for at least 72 hours\n  - Projected additional monthly cost >= $50",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-cross-az-data-transfer-signal",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Correlate Network Firewall processing usage with:\n  - DataTransfer-Regional-Bytes\n  - Other identifiable inter-AZ transfer charges\n- Match by account, Region and hour.\n- Generate an investigation when:\n  - Combined projected monthly firewall processing and inter-AZ transfer cost >= $250\n  - At least 70% of elevated firewall-processing hours overlap with regional data-transfer charges\n  - Regional transfer represents >= 10% of combined cost\n- Classification: ROUTING_SIGNAL\n- CUR does not prove that inter-AZ traffic traversed the firewall.",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-cross-region-data-transfer-signal",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Correlate Network Firewall processing with inter-Region usage types containing:\n  - AWS-Out-Bytes\n  - AWS-In-Bytes\n- Match by account, Region and hour.\n- Generate an investigation when:\n  - Combined projected monthly firewall and billed outbound transfer cost >= $250\n  - At least 70% of elevated inter-Region hours overlap with firewall processing\n- Calculate potential transfer optimization using billed outbound lines only.\n- Classification: ROUTING_SIGNAL",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-centralized-inspection-cost",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Identify a centralized networking account with:\n  - Network Firewall endpoint charges\n  - High Network Firewall processing\n  - Transit Gateway processing or attachment charges\n  - Cross-account networking cost\n- Generate an architecture review when:\n  - Combined projected monthly cost >= $1,000\n  - Network Firewall plus Transit Gateway processing contributes >= 50% of centralized networking cost\n  - Cost persists for at least 30 days\n- Report Network Firewall, Transit Gateway and data-transfer components separately.\n- Do not recommend distributed or centralized architecture solely from CUR.",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-centralized-vs-distributed-scenario",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Identify centralized firewall cost patterns using:\n  - Shared networking account\n  - Network Firewall processing\n  - Transit Gateway processing\n  - Inter-AZ transfer\n  - Cross-account allocation\n- Model a distributed firewall scenario.\n- Generate a scenario only when:\n  - At least 90 days of stable usage exists\n  - Modeled monthly savings >= 15%\n  - Absolute modeled savings >= $500/month\n- Include:\n  - Additional distributed endpoint-hour cost\n  - Reduced Transit Gateway processing\n  - Potential inter-AZ transfer reduction\n  - Operational complexity\n- Classification: SCENARIO_ONLY",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-distributed-vs-centralized-scenario",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Identify multiple accounts or VPC-related ResourceIds each incurring Network Firewall endpoint-hour charges.\n- Model centralized inspection using Network Firewall plus Transit Gateway.\n- Generate a scenario only when:\n  - At least five distributed endpoint patterns exist\n  - Combined projected monthly cost >= $1,000\n  - Usage is stable for at least 90 days\n  - Modeled savings >= 15% and >= $500/month\n- Include Transit Gateway attachment, processing and data-transfer costs.\n- Classification: SCENARIO_ONLY",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-nat-discount-validation-signal",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Correlate Network Firewall processing and NAT Gateway usage in the same account, Region and hour.\n- Calculate:\n  - Network Firewall processed GB\n  - NAT Gateway processed GB\n  - NAT Gateway processing cost\n  - Network Firewall processing cost\n- Generate a billing investigation when:\n  - Both services process material traffic in the same hours\n  - Projected combined monthly processing cost >= $250\n  - NAT Gateway processing cost remains material\n  - At least 70% of elevated usage hours overlap\n- Do not assert that a Network Firewall NAT Gateway discount is missing.\n- CUR cannot prove that both services are in the same traffic path.\n- Classification: BILLING_PATH_INVESTIGATION",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-logging-high-ingestion-cost",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Identify Network Firewall log ingestion using available:\n  - ProductName\n  - ProductFamily\n  - Operation\n  - ResourceId\n  - Tags\n- Include attributable CloudWatch Logs, S3 or Firehose delivery cost.\n- Generate a finding when:\n  - Projected monthly log ingestion or delivery cost >= $100\n  - Current 7-day cost grows by >= 20% and >= $20\n  - Firewall logs contribute >= 20% of organization-wide logging cost\n- If log attribution is unavailable, evaluate at account and Region level with PARTIAL_EVIDENCE.",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-logging-hourly-spike",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Compare hourly Network Firewall-attributable log ingestion with the same-hour 28-day baseline.\n- Generate a finding when:\n  - Current ingestion >= 2 times baseline\n  - Increase above baseline >= 5 GB\n  - Elevated ingestion continues for at least 3 consecutive hours\n- Show incremental ingestion cost and duration.",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-duplicate-log-destination-signal",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Detect overlapping Network Firewall-related delivery charges for:\n  - CloudWatch Logs\n  - Amazon S3\n  - Kinesis Data Firehose\n- Match by account, Region and hour.\n- Generate an investigation when:\n  - At least two destination categories are present\n  - At least 70% of billed delivery hours overlap\n  - Combined projected monthly logging cost >= $100\n- Multiple destinations are a duplication signal, not proof of duplicate content.",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-log-storage-growth",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Identify log-storage cost attributable to Network Firewall logging.\n- Generate a finding when:\n  - Projected monthly log-storage cost >= $50\n  - Stored volume grows by >= 10% over 14 days\n  - Storage does not return to its previous baseline\n- Do not state that the retention period is missing or incorrect because retention configuration is unavailable.",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-cost-allocation-gap",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Calculate Network Firewall cost without:\n  - Application tag\n  - Environment tag\n  - Business unit tag\n  - Owner tag\n  - Cost center tag\n- Generate a governance finding when:\n  - Untagged or unattributed projected cost >= $100/month\n  - OR unattributed cost >= 20% of total Network Firewall cost\n- Report account, Region, UsageType, Operation and ResourceId where available.",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-resource-id-coverage-gap",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Calculate the percentage of Network Firewall cost with a populated ResourceId.\n- Generate a visibility finding when:\n  - Resource-attributed cost coverage < 80%\n  - Total projected Network Firewall cost >= $100/month\n- Report:\n  - Total cost\n  - Resource-attributed cost\n  - Unattributed cost\n  - Coverage percentage\n- Do not report firewall-level findings when resource coverage is insufficient.",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-new-usage-type",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Compare current Network Firewall UsageTypes, Operations and ProductFamilies with the preceding 90-day billing catalog.\n- Generate a mapping finding when:\n  - A previously unseen billing label begins incurring cost\n  - Usage continues for at least 24 hours\n  - Cost reaches >= $10 during 7 days\n- Place the billing label into UNMAPPED until validated.",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-unmapped-cost",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Find AWS Network Firewall billing rows that do not match:\n  - Endpoint hours\n  - Standard traffic processing\n  - Advanced Inspection\n  - Advanced Threat Protection\n  - Secondary endpoints\n  - Logging attribution\n  - Data-transfer correlation\n- Generate a finding when unmapped projected cost is:\n  - >= $10/month\n  - OR >= 1% of total Network Firewall cost\n- Report the actual:\n  - ProductCode\n  - ProductFamily\n  - UsageType\n  - Operation\n  - Unit\n  - RateCode description",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-top-cost-driver",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Group Network Firewall cost by:\n  - Normalized component\n  - Account\n  - Region\n  - Availability Zone\n  - UsageType\n  - Operation\n  - ResourceId when available\n- Generate a finding when a component:\n  - Contributes >= 20% of total Network Firewall cost\n  - OR has projected monthly cost >= $500\n  - OR is above the organization’s 95th percentile\n- Rank findings by projected monthly cost.",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-effective-cost-per-gb",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Calculate:\n  - effective_cost_per_gb =\n    total Network Firewall cost / total processed GB\n- Include:\n  - Endpoint-hour cost\n  - Standard processing cost\n  - Advanced Inspection cost\n  - Advanced Threat Protection cost\n  - Secondary endpoint cost\n- Exclude logging and unrelated data transfer unless shown separately.\n- Generate an investigation when:\n  - Processed traffic >= 1 GB\n  - Effective cost per GB is above the organization’s 95th percentile\n  - Projected monthly total cost >= $100\n- Do not evaluate when processed GB is zero because the ratio is undefined.",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    },
+    {
+      "id": "network-firewall-unit-rate-anomaly",
+      "service": "networkfirewall",
+      "action": "Review the billing signal with the network and security owners; do not make automatic changes.",
+      "criteria": "LOGIC TO EVALUATE THE RULE:\n- Calculate effective unit rates separately for:\n  - Endpoint hour\n  - Processed GB\n  - Advanced Inspection hour\n  - Advanced Threat Protection GB\n  - Secondary endpoint hour\n- Compare the observed rate with:\n  - Previous 28-day median for the same account and Region\n  - Organization-wide median for the same Region and component\n- Generate a billing investigation when:\n  - Observed effective rate differs by >= 10%\n  - Difference persists for at least 24 hours\n  - Incremental projected monthly cost >= $25\n- Exclude credits, refunds, taxes and support charges.\n- Separate On-Demand charges from discount and adjustment line items.",
+      "quality": "precise",
+      "data_sources": [
+        "Hourly CUR / FOCUS"
+      ],
+      "source": "Customer-defined Network Firewall rules",
+      "notes": "Security and network-owner validation required; automatic remediation is not permitted."
+    }
+  ]
+}

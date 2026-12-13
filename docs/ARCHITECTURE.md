@@ -1,66 +1,36 @@
 # Architecture
 
-```
- deliveries (folder)          ┌──────────────────────── costlens (Python, stdlib only) ───────────────────────┐
- manifest.json + CSV  ──────▶ │ ingest/sources.py   ExportSource protocol: LocalDirectorySource (done),      │
-                              │                     S3ExportSource (interface only)                         │
-                              │ ingest/loader.py    validate → checksum → parse → idempotent apply          │
-                              │ ingest/cur2.py      CUR 2.0 row contract + amortization rules               │
-                              │ store.py            SQLite: deliveries, line_items, accounts, pins, audit   │
-                              │ query/model.py      CostQuery: the only query shape (typed, bounded)        │
-                              │ query/engine.py     explore + variance + coverage, integer nano-USD         │
-                              │ agent/interpreter.py DeterministicInterpreter → Interpretation(CostQuery)   │
-                              │ agent/orchestrator.py Orchestrator → VisualizationWorker → tools            │
-                              │ anomalies.py        14-day median/MAD daily detection, drivers, owner       │
-                              │ budgets.py          budget spec + plain-English parser, forecast, alerts    │
-                              │ notify.py           OutboxNotifier (default) / SmtpNotifier (env-configured)│
-                              │ server.py           localhost HTTP API + static UI                          │
-                              └────────────────────────────────────────────────────────────────────────────┘
-                                              ▲ JSON
-                              web/index.html, app.js, charts.js, styles.css (no external assets)
+## Target data flow
+
+```text
+CUR / FOCUS ───────────────┐
+S3 Storage Lens ───────────┤
+Compute Optimizer ─────────┤──> S3 data lake -> Athena -> Investigation Agent
+Cost Optimization Hub ─────┘
 ```
 
-## Request flow: a question
+The source accounts, buckets, Glue tables, workgroup, and permissions are operator-owned. The model receives neither
+source locations nor SQL authority.
 
-1. UI posts `{question, previous}` to `POST /api/ask`. `previous` is the last `CostQuery`, used for follow-ups.
-2. `Orchestrator.ask` loads a `Vocabulary` (known services, accounts, regions, usage types, tag keys/values)
-   from the data and calls the interpreter.
-3. `DeterministicInterpreter` returns an `Interpretation`: `ok` with a validated `CostQuery`, or `clarify`,
-   or `unsupported` (with the module that would own it: optimize / govern).
-4. For `ok`, the orchestrator calls the `VisualizationWorker` tool `query_costs(CostQuery)`. Tools are a fixed
-   allow-list per worker; calling anything else raises `PermissionError`. Each call is audited.
-5. `engine.run` computes coverage, then the numbers, and returns the result with its calculation, SQL template,
-   parameters, source deliveries and warnings.
-6. The UI renders the summary and a dashboard card. Controls on the card call `POST /api/query` with a modified
-   `CostQuery` directly (no interpreter), so adjusting a view is exact.
+## Code paths
 
-## Agent design
+- `costlens/ingest/` validates local CUR, Cost Optimization Hub, Compute Optimizer, and registered S3 deliveries.
+- `costlens/query/model.py` defines the validated `CostQuery`. `query/engine.py` runs local queries;
+  `query/athena.py` compiles scoped Athena queries.
+- `costlens/agent/cloud_runtime.py` validates cloud requests and delegates to fixed tools. `coordinator.py` routes
+  questions to bounded Visualize, Optimize, and Operate contracts.
+- `costlens/workflow/` owns durable application state, authorization, refresh jobs, resource evidence, and review
+  history. Resource changes and commitment purchases are not executed by the agent.
+- `costlens/server.py` serves the local API and static UI; `cloud_app.py` is the browser-to-AgentCore boundary.
 
-- **Orchestrator**: routes a request to a worker. Active workers: `visualization`, `optimize`, `govern`, `anomalies`,
-  `budgets` (budget, governance, savings, anomaly and forecast requests are routed before the cost interpreter).
-  `PLANNED_WORKERS` is empty today.
-- **Governance pipeline** (`agent/govern.py`): four workers with fixed tool allow-lists. Policy check evaluates typed
-  policies through a `CostQuery`; impact simulates a guardrail on billing data and links Optimize findings; risk adds
-  risks and limits; guardrail drafting writes JSON as text. No code path applies anything.
-- **Optimization pipeline** (`agent/optimize.py`): five workers, each with a fixed tool allow-list. Data quality
-  checks the snapshot and the evidence; investigation reads CUR through a typed `CostQuery`; optimization estimates,
-  deduplicates and sequences commitments; risk sets confidence, risks and limitations; action planning writes
-  reviewable plans. The Optimize page and chat share this pipeline, so their numbers match.
-- **Workers**: own a small set of typed tools. The visualization worker has `query_costs` and `data_coverage`.
-- **Interpreter protocol**: `interpret(question, vocab, today, previous) -> Interpretation`. A model-backed
-  interpreter must return the same structure. Its output is validated by `CostQuery.validate()` exactly like
-  the deterministic one, so a model can never run free-form SQL or exceed limits.
-- **Mode labelling**: every response carries `mode: deterministic` and the UI shows "Deterministic mode".
+## Evidence rules
 
-- **Verification pipeline** (`agent/verify.py`): four workers with fixed tool allow-lists. Change record lists what a
-  person recorded; baseline measures windows through a `CostQuery`; attribution splits rate, usage and commitment
-  effects; verification sets the result state. Results are recalculated on every run and never stored.
+All amounts use integer nano-USD internally. Queries accept typed dimensions, filters, and dates only. Results retain
+source/query evidence; unknown billing finality and missing telemetry are surfaced rather than guessed. Estimated
+savings and measured post-change savings remain separate.
 
-## Why these choices
+## Integration boundary
 
-- **SQLite + stdlib HTTP**: zero install, easy to review, good enough for one tenant's CUR at daily
-  granularity in local mode. The engine is isolated behind `CostQuery`, so an Athena/DuckDB backend can replace
-  the SQL layer for real exports without changing the UI or the interpreter.
-- **Integer nano-USD**: CUR has up to 10 decimals; storing 9 decimals as integers makes every SUM exact.
-- **Replace-per-period revisions**: CUR revisions restate a whole billing period, so replacing is the only way
-  to never double count.
+This repository holds no customer export files; deployment-specific source registrations live in the git-ignored
+`var/` folder. Confirm the actual delivery schema, account
+scope, freshness rules, and Athena table locations before enabling a live integration.
