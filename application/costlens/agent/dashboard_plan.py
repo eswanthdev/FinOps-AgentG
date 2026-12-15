@@ -49,7 +49,7 @@ _MODULES = [
      r"gp2 to gp3|waste|incomplete multi ?part|optimi[sz]|low traffic|below \d+% of baseline|reduce .*cost|oldest instances", "optimize", "Optimize"),
     (r"savings? plans?|\bsp'?s?\b|\bris?\b|\bri'?s\b|reserv\w*|\bri_sp\b|commitment|on-?demand coverage|spot coverage|"
      r"\bsavings?\b|covered usage", "commitments", "Commitments"),
-    (r"guard ?rails?|\bscps?\b|governance|tagging policy", "govern", "Govern"),
+    (r"guard ?rails?|\bscps?\b|governance|\bpolic(?:y|ies)\b|\bviolations?\b|\bcomplian\w*|non-?complian\w*", "govern", "Govern"),
 ]
 # Questions that name a saving but are really a charge lookup are handled before the modules.
 _CHARGES = [
@@ -305,6 +305,9 @@ _POINTS = [  # words that point at a group in the last dashboard, and its positi
     (rf"\b(?:the|that|this|our|your) (?:{_BIGGEST}|first) {_NOUN}\b", 0), (rf"^(?:the )?{_BIGGEST}(?: one)?\??$", 0)]
 _POINTS_MOVER = r"\bthe (?:one|service|account|region) (?:that |which )?(?:rose|grew|increased|changed|went up|jumped|moved) (?:the )?most\b|\bbiggest (?:increase|change|jump|mover)\b"
 # About the conversation or the last answer, not a request for another view.
+# Short words that change the last dashboard without naming a service, split or period. Anything else is a new question.
+_ADJUSTS = (r"\b(?:daily|weekly|monthly|hourly|day|week|month|top|bottom|more|less|fewer|detail\w*|why|credits?|tax|amortized|unblended|chart|graph|table|"
+            r"bars?|lines?|pie|compare\w*|previous|before|versus|vs|increas\w*|decreas\w*|chang\w*|grew|grow\w*|rose|rise|rising|fell|drop\w*|jump\w*|went|most|least|biggest|largest|highest|lowest|drivers?|caus\w*|reason|total|only|same|again|that|this|it|them|those|these)\b")
 _TALK = (r"\b(?:did|have|had) (?:i|we)\b.*\b(?:ask\w*|said|say|talk\w*|discuss\w*|start\w*|look\w*)\b|\bi (?:just |first )?(?:asked|said|meant)\b|"
          r"\b(?:did you (?:say|mean)|you (?:just |have )?(?:said|told|mean|meant|showed|answered))\b|\b(?:my|your) (?:first|last|previous|earlier) (?:question|answer|message)\b|"
          r"^(?:(?:hi|hello|hey|thanks?|thank you|ok|okay|yes|no|great|good|there|costlens|morning|evening|job|so much|a lot) ?)+[.!]*$|"
@@ -444,7 +447,7 @@ def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | No
     swap = previous is not None and bool(topic) and bool(REFINE_START.match(text))  # "what about load balancers?" keeps period and split
     widen = previous is not None and not topic and _has(r"\ball (?:the )?services|every service|clear filters|remove (?:the )?filters?|\beverything\b|(?:whole|entire|total) bill", text)
     refine = swap or points or widen or previous is not None and not topic and not charge and (
-        bool(REFINE_START.match(text)) or (window is None and len(text.split()) <= 6))
+        bool(REFINE_START.match(text)) or (window is None and len(text.split()) <= 6 and bool(dims or filters or cost_words or net or _has(_ADJUSTS, text))))
     if refine:
         kept = {k: list(v) for k, v in previous.filters.items() if not (swap and k in ("service", "usage_type", "resource", "line_item_type", "instance_type", "operation"))}
         filters = {**kept, **filters}

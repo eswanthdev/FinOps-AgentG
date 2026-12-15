@@ -109,6 +109,24 @@ def report():
             "commitments": {"savings_plans": {"current": {}}, "reservations": {"current": None}}, "hub_commitment_options": {}}
 
 
+def test_recommendations_can_become_actions_with_exact_money(fresh_conn):
+    from costlens.workflow import actions, storage
+    from costlens.store import transaction
+    from tests.test_workflow import ADMIN
+    data = report()
+    data["recommendations"][0]["monthly_savings_usd"] = 0.01
+    data["recommendations"].append({**rec("co-9", "ec2", "i-1", 5), "alternative_to": "coh-1"})
+    data["recommendations"] = [{"account_id": "111111111111", "title": r["id"], "action": "Rightsize", "resource_id": r["resource_key"], **r}
+                               for r in data["recommendations"]]
+    found = optimize_lake.view(data, "actions")["opportunities"]
+    assert [f["id"] for f in found] == ["coh-1", "rule-1"]  # an alternative for the same resource is not a second action
+    assert found[0]["savings_nanos"] == 10_000_000 and found[0]["counted"]
+    assert found[1]["savings_nanos"] is None and not found[1]["counted"]
+    with transaction(fresh_conn):
+        rows = [actions.create(fresh_conn, ADMIN, f) for f in found]
+    assert [r["estimate_nanos"] for r in rows] == [10_000_000, None] and len(storage.objects(fresh_conn, "action", ADMIN)) == 2
+
+
 def test_views_are_bounded_slices_with_honest_empty_state():
     overview = optimize_lake.view(report(), "overview")
     assert [r["id"] for r in overview["top_recommendations"]] == ["coh-1"] and "recommendations" not in overview

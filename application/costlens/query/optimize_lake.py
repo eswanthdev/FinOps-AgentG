@@ -19,6 +19,7 @@ from __future__ import annotations
 import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
+from decimal import Decimal
 
 from .athena import CO_TYPES, _literal
 from .optimization_rules import CHECKS, DEFINITIONS, SOURCE, Rules, category
@@ -1425,6 +1426,17 @@ IDLE_TEXT = {
 }
 
 
+def _opportunity(r):
+    """A recommendation as the Actions workflow expects it: exact money, and an amount only where the report counts it."""
+    savings = r.get("monthly_savings_usd")
+    plan = [r["action"], r.get("logic"), r.get("savings_note")]
+    return {"id": r["id"], "account_id": r["account_id"], "region": r.get("region") or "", "service": r["service"], "resource_id": r.get("resource_id") or "",
+            "title": r["title"], "action": r["action"], "recommended": r.get("recommended") or "",
+            "savings_nanos": int(Decimal(str(savings)) * 1_000_000_000) if savings is not None else None, "counted": bool(r["counted"]),
+            "action_plan": "\n".join(str(p) for p in plan if p), "risks": [f"Risk: {r['risk']}"] if r.get("risk") else [], "blockers": [],
+            "source": r.get("recommendation_source"), "evidence_source": r.get("evidence_source") or [], "last_evaluated": r.get("last_evaluated")}
+
+
 def view(report, name="overview"):
     """A bounded slice of the report for one UI view (keeps tool responses well under 1 MB)."""
     if report.get("state") != "ok":
@@ -1437,6 +1449,11 @@ def view(report, name="overview"):
                 "commitments_summary": {"savings_plans": (commitments.get("savings_plans") or {}).get("current"),
                                         "reservations": (commitments.get("reservations") or {}).get("current"),
                                         "best": report["totals"]["commitments"], "cost_explorer": commitments.get("cost_explorer")}}
+    if name == "actions":
+        rows = sorted((r for r in report["recommendations"] if r.get("kind", "resource") == "resource" and not r.get("alternative_to")),
+                      key=lambda r: (not r["counted"], -(r.get("monthly_savings_usd") or 0), -(r.get("current_monthly_cost_usd") or 0), r["id"]))
+        return _bounded({**base, "view": "actions", "source_snapshot_as_of": (report.get("window") or {}).get("end"),
+                         "opportunities": [_opportunity(r) for r in rows[:400]]}, "opportunities")
     if name == "commitments":
         rds_rule = [r for r in report["recommendations"] if r.get("rule_id") == "rds-reservation-coverage"]
         return {**base, "view": "commitments", "commitments": report.get("commitments"), "rules": rds_rule,

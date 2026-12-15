@@ -14,7 +14,7 @@ def reports(conn):
     native = conn.execute("SELECT 1 FROM wf_objects WHERE kind='delivery' AND json_extract(payload,'$.source_kind')='cur' AND json_extract(payload,'$.status')='active' LIMIT 1").fetchone()
     if native:
         return optimize.summary(conn), govern.summary(conn)
-    return (cloud_app.optimization("overview"), cloud_app.governance()) if cloud_app.enabled() else (optimize.summary(conn), govern.summary(conn))
+    return (cloud_app.optimization("actions"), cloud_app.governance()) if cloud_app.enabled() else (optimize.summary(conn), govern.summary(conn))
 
 
 def synchronize(conn, context):

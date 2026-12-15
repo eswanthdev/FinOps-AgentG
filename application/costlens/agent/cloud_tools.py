@@ -263,8 +263,8 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
         if name == "dashboard_optimization":
             from ..query import optimize_lake
             view = arguments.get("view") or "overview"
-            if not isinstance(view, str) or not re.fullmatch(r"overview|commitments|governance|service:[a-z0-9_]{1,40}", view):
-                raise ValueError("view must be overview, commitments, governance or service:<key>")
+            if not isinstance(view, str) or not re.fullmatch(r"overview|actions|commitments|governance|service:[a-z0-9_]{1,40}", view):
+                raise ValueError("view must be overview, actions, commitments, governance or service:<key>")
             report = _optimization_report(backend)
             if report.get("state") != "ok":
                 return {"status": "unavailable", "reason": report.get("reason", "No optimization evidence")}

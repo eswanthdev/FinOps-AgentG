@@ -87,6 +87,19 @@ def test_follow_up_keeps_filters_and_period():
     assert q["filters"] == {"service": ["AmazonBedrock"]} and q["group_by"] == "account" and q["start"] == "2026-11-01"
 
 
+@pytest.mark.parametrize("question", ["Show policy violations", "hello there", "who are you", "list the idle servers"])
+def test_a_new_subject_does_not_repeat_the_last_dashboard(question):
+    first = ask("Show cost by service for last month")
+    assert ask(question, CostQuery.from_dict(first["query"]))["status"] in ("module", "clarify")
+
+
+@pytest.mark.parametrize("question", ["daily", "in a table", "more detail", "why?", "by region", "top 5", "after credits"])
+def test_short_changes_still_refine_the_last_dashboard(question):
+    first = ask("EC2 cost by account for last month")
+    second = ask(question, CostQuery.from_dict(first["query"]))
+    assert second["status"] == "ok" and second["query"]["filters"] == first["query"]["filters"]
+
+
 def test_baseline_is_the_previous_calendar_month():
     change = next(w for w in ask("cost by service last month")["widgets"] if w["type"] == "change")["query"]
     assert (change["compare_start"], change["compare_end"]) == ("2026-10-01", "2026-11-01")
