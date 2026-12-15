@@ -1,8 +1,26 @@
 """Browser acceptance for the internal action workflow and supporting views."""
+from costlens.store import connect, transaction
+from costlens.workflow import storage
 from tests.test_ui import app_url, browser, page, pytestmark
 
 
+def add_recommendation(db):
+    conn = connect(db)
+    with transaction(conn):
+        storage.put(conn, "finding", "finding-1", dict(account_id="111111111111", team="", title="Rightsize i-1", service="ec2", region="us-east-1",
+                    resource_id="i-1", savings_nanos=None, counted=False, action="Rightsize", action_plan="Review and resize."), "test")
+    conn.close()
+
+
+def test_choosing_opportunities_without_any_says_where_they_come_from(page):
+    page.locator("#actionsNav").click()
+    page.get_by_role("button", name="Browse opportunities", exact=True).click()
+    page.get_by_role("heading", name="No opportunities yet", exact=True).wait_for()
+    assert not page.errors
+
+
 def test_actions_create_assign_review_and_mobile(page, tmp_path):
+    add_recommendation(str(tmp_path / "ui.sqlite"))
     page.locator("#actionsNav").click()
     page.get_by_role("button", name="Browse opportunities", exact=True).wait_for()
     page.get_by_role("button", name="Browse opportunities", exact=True).click()

@@ -1,13 +1,18 @@
 # Cloud UI
 
-The UI can use the local SQLite backend or the configured AgentCore runtime. Set `COSTLENS_BACKEND=cloud` and
-`COSTLENS_AGENTCORE_RUNTIME_ARN` only after the runtime, gateway, and scoped Athena configuration are ready.
+The UI has three ways to run:
 
-The cloud boundary is in `costlens/cloud_app.py`. It accepts a configured runtime ARN from server-side environment
+| Setup | Settings |
+|---|---|
+| Live site: agents inside the website's Lambda function | `COSTLENS_BACKEND=cloud`, `COSTLENS_RUNTIME=local` |
+| Agents in a separate AgentCore runtime (not deployed) | `COSTLENS_BACKEND=cloud`, `COSTLENS_AGENTCORE_RUNTIME_ARN` |
+| Local files only | none: the SQLite backend is the default |
+
+The cloud boundary is in `costlens/cloud_app.py`. It reads its settings from the server-side environment
 only, forwards bounded requests, and does not fall back to local data when cloud calls fail.
 
-Cloud status, dashboards, Optimize and Govern query the registered data-lake tables through the deployed agent. Start
-the UI with `infrastructure/agentcore/run_local_ui.ps1`; see [AgentCore deployment](../../infrastructure/agentcore/README.md).
+Cloud status, dashboards, Optimize and Govern query the registered data-lake tables through the agent. To run
+the UI on your own machine, use `infrastructure/agentcore/run_local_ui.ps1`; see [AgentCore deployment](../../infrastructure/agentcore/README.md).
 
 ## Optimize navigation
 

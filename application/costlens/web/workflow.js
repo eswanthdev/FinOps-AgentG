@@ -57,6 +57,8 @@
   async function addFindings() {
     const page=document.getElementById("actionsPage");page.replaceChildren(heading("Choose opportunities","Actions retain links to the original finding and evidence.",button("Back",renderActions)));
     const data=await get("findings");
+    if(!data.findings.length){page.append(h("div",{class:"wf-empty"},h("h3",{text:"No opportunities yet"}),
+      h("p",{text:"They appear here when Cost Optimization Hub, Compute Optimizer or a CostLens rule finds a possible saving."}),button("Data health",()=>open("sources"))));return;}
     const search=input("Search opportunities"), service=select("Service",["All",...new Set(data.findings.map(f=>f.service))]);
     const holder=h("div");
     function paint(){const rows=data.findings.filter(f=>(service.field.value==="All"||f.service===service.field.value)&&JSON.stringify([f.title,f.resource_id,f.account_id]).toLowerCase().includes(search.field.value.toLowerCase()));

@@ -18,7 +18,8 @@ Live source adapters and operator registrations determine which evidence each ro
 
 ## Deployment and visibility
 
-All four agents run in one AgentCore runtime (`COSTLENS_AGENT_ROLE=combined`). The coordinator runs only the
+On the live site all four agents run inside the website's Lambda function (`COSTLENS_RUNTIME=local`). They can also run in one
+AgentCore runtime (`COSTLENS_AGENT_ROLE=combined`), which is not deployed. The coordinator runs only the
 specialists a question needs; the others are reported as skipped. Every answer includes an **Agents** panel:
 the coordinator's routing, then each specialist's task, status, tool calls, Athena bytes scanned, tokens and duration.
 While a question runs, the UI shows which specialists the coordinator routed it to. Running the specialists as
