@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Protocol
 
-from ..query.model import CostQuery, QueryError, dimension_label
+from ..query.model import CostQuery, QueryError, dimension_label, tag_name
 
 MONTHS = {name.lower(): i for i, name in enumerate(calendar.month_name) if name}
 MONTHS.update({name.lower(): i for i, name in enumerate(calendar.month_abbr) if name})
@@ -102,6 +102,15 @@ def _month_start(d: date) -> date:
 def _add_months(d: date, n: int) -> date:
     y, m = d.year + (d.month - 1 + n) // 12, (d.month - 1 + n) % 12 + 1
     return date(y, m, 1)
+
+
+TEAM_TAGS, APP_TAGS, ENV_TAGS = ("team", "owner"), ("app", "application"), ("env", "environment", "stage")
+ENV_VALUES = (("prod", "production", "prd"), ("dev", "development"), ("staging", "stage", "stg"), ("test", "testing"), ("uat",), ("qa",), ("sandbox",))
+
+
+def find_tag(vocab: Vocabulary, names: tuple[str, ...]) -> str | None:
+    """The active tag key with one of these names, first name first."""
+    return next((key for name in names for key in vocab.tags if tag_name(key) == name), None)
 
 
 def _word(text: str, phrase: str) -> bool:
@@ -220,20 +229,23 @@ class DeterministicInterpreter:
         for alias, region in REGION_ALIASES.items():
             if region in vocab.regions and _word(text, alias):
                 add("region", region, f"region {region} ({alias})")
-        env_aliases = {"production": "prod", "prod": "prod", "dev": "dev", "development": "dev", "staging": "staging"}
-        env_values = vocab.tags.get("user:env", [])
-        for word, val in env_aliases.items():
-            if val in env_values and val.lower() not in claimed and _word(text, word):
-                add("tag:user:env", val, f"environment {val}")
-        for key in ("user:team", "user:app"):
-            for val in vocab.tags.get(key, []):
+        env = find_tag(vocab, ENV_TAGS)
+        for words in ENV_VALUES:  # prod, Prod and Production are one environment, however the tag was typed
+            if env and any(_word(text, w) for w in words) and not claimed & set(words):
+                for val in vocab.tags[env]:
+                    if val.lower() in words:
+                        add("tag:" + env, val, f"environment {val}")
+        for label, names in (("team", TEAM_TAGS), ("app", APP_TAGS)):
+            key = find_tag(vocab, names)
+            for val in vocab.tags.get(key, []) if key else []:
                 v = val.lower()
                 if v in claimed:
                     continue
                 if _word(text, v) or _word(text, v.replace("-", " ")):
-                    add("tag:" + key, val, f"{key[5:]} {val}")
+                    add("tag:" + key, val, f"{label} {val}")
         if re.search(r"\buntagged\b|\bwithout (a )?(team )?tags?\b|\bno tags?\b", text):
-            add("tag:user:team", "(untagged)", "untagged (no user:team tag)")
+            key = find_tag(vocab, TEAM_TAGS) or "user:team"
+            add("tag:" + key, "(untagged)", f"untagged (no {key} tag)")
         return filters
 
     # -------------------------------------------------------------- main
@@ -277,6 +289,8 @@ class DeterministicInterpreter:
 
         group_by = None
         for pattern, dim in GROUP_WORDS:
+            if dim.startswith("tag:"):
+                dim = "tag:" + (find_tag(vocab, {"team": TEAM_TAGS, "env": ENV_TAGS, "app": APP_TAGS}[tag_name(dim[4:])]) or dim[4:])
             if re.search(r"\b(by|per|across|each|which|split by|grouped by|break(?:down)?(?: it)? down by)\s+(?:the\s+)?(?:"
                          + pattern + r")\b", text) or re.search(r"\btop\s+\d*\s*(?:" + pattern + r")\b", text) or \
                     re.search(r"\b(?:" + pattern + r")\s+(?:breakdown|split)\b", text):

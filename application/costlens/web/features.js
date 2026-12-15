@@ -112,7 +112,7 @@
   // ------------------------------------------------------------------ budgets
   function fmtScope(scope) {
     if (!scope || !scope.length) return [el("span", { class: "chip", text: "All spend" })];
-    return scope.map(s => el("span", { class: "chip", text: `${s.dimension.replace(/^tag:user:/, "")}: ${s.values.join(", ").replace("(untagged)", "untagged")}` }));
+    return scope.map(s => el("span", { class: "chip", text: `${s.dimension.replace(/^tag:(user[:_])?/, "")}: ${s.values.join(", ").replace("(untagged)", "untagged")}` }));
   }
 
   function previewCard(parsed, onDone) {

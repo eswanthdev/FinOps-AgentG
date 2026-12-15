@@ -47,13 +47,18 @@ class QueryError(ValueError):
     pass
 
 
+def tag_name(key: str) -> str:
+    """The name people gave a tag. CUR 2.0 writes user:team as user_team, and older exports as user:team."""
+    return re.sub(r"^user[:_]", "", key).lower()
+
+
 def is_dimension(name: str | None) -> bool:
     return bool(name) and (name in DIMENSIONS or bool(TAG_RE.match(name)))
 
 
 def dimension_label(name: str) -> str:
     if name.startswith("tag:"):
-        return f"Tag {name[4:]}"
+        return f"Tag {re.sub('^user[:_]', '', name[4:])}"
     return DIMENSION_LABELS.get(name, name)
 
 

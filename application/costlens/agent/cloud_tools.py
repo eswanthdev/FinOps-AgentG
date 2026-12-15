@@ -7,6 +7,7 @@ import copy
 import re
 
 from ..query.athena import AthenaBackend, AthenaScope
+from ..query.model import tag_name
 from .investigator import TOOL_SPECS
 
 SPECS = copy.deepcopy([spec for spec in TOOL_SPECS if spec["name"] in ("query_costs", "data_coverage")])
@@ -14,7 +15,7 @@ _query_properties = SPECS[0]["input_schema"]["properties"]
 _query_properties["start"] = {"type":"string","description":"Inclusive start date, YYYY-MM-DD."}
 _query_properties["end"] = {"type":"string","description":"EXCLUSIVE end date, YYYY-MM-DD. For a full calendar month use the first day of the NEXT month."}
 _query_properties["group_by"] = {"type":"string","enum":["service","account","region","usage_type","line_item_type","resource",
-    "tag:user:team","tag:user:env","tag:user:app",""],"description":"For total bills use service. For no grouping use the zero-length string, never the word empty."}
+    "tag:team","tag:env","tag:app",""],"description":"For total bills use service. For no grouping use the zero-length string, never the word empty."}
 SPECS += [
     {"name":"dashboard_governance","description":"Published, source-backed governance checks and guardrail drafts; no enforcement or workflow writes.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
     {"name": "list_opportunities", "description": "Use first for savings questions: common, deduplicated opportunities with source links and alternatives. Claims remain unvalidated and are not additive.",
@@ -287,7 +288,13 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             if not isinstance(entry, dict) or set(entry) != {"dimension", "values"} or entry["dimension"] in mapped:
                 raise ValueError("invalid or duplicate filter dimension")
             mapped[entry["dimension"]] = entry["values"]
-        raw["filters"] = mapped
+        def actual(dimension):  # tag:team names the tag; the bill may call it user_team
+            wanted = dimension[4:] if isinstance(dimension, str) and dimension.startswith("tag:") else None
+            if wanted is None or wanted in backend.scope.tag_keys:
+                return dimension
+            return next(("tag:" + k for k in backend.scope.tag_keys if tag_name(k) == tag_name(wanted)), dimension)
+        raw["filters"] = {actual(k): v for k, v in mapped.items()}
+        raw["group_by"] = actual(raw.get("group_by"))
         return backend.query(raw)
     if name == "data_coverage":
         return backend.coverage(**arguments)

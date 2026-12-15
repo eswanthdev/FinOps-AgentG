@@ -258,3 +258,19 @@
   #governPage .gov-editor form { padding: 4px 16px 18px; }
   #governPage :is(.gov-rule, .gov-draft) > summary { padding: 16px; }
 }
+
+/* Saved dashboards */
+.pin-grid { display: block; }
+.saved-card { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; padding: 16px 18px; margin-bottom: 12px; flex-wrap: wrap; }
+.saved-main { min-width: 0; flex: 1 1 300px; }
+.saved-main p { margin: 4px 0 8px; }
+.saved-name { background: none; border: 0; padding: 0; font: inherit; font-size: 16px; font-weight: 650; color: var(--ink); text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.saved-name:hover { text-decoration: underline; }
+.saved-rename { display: flex; gap: 8px; flex-wrap: wrap; }
+.saved-rename input { flex: 1 1 220px; min-width: 0; }
+.saved-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.saved-start { margin-top: 28px; }
+.saved-role { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+.saved-role h4 { margin: 0; flex: 0 0 130px; font-size: 13px; color: var(--ink-2); font-weight: 600; }
+.saved-card .filters-row { padding: 0; margin: 0; }
+.saved-card .card-actions { flex-wrap: wrap; }

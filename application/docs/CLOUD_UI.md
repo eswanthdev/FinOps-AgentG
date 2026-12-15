@@ -14,6 +14,12 @@ only, forwards bounded requests, and does not fall back to local data when cloud
 Cloud status, dashboards, Optimize and Govern query the registered data-lake tables through the agent. To run
 the UI on your own machine, use `infrastructure/agentcore/run_local_ui.ps1`; see [AgentCore deployment](../../infrastructure/agentcore/README.md).
 
+## Saved dashboards
+
+*Save* keeps the whole dashboard (`costlens/dashboards.py`). Periods such as "this month" and "last 30 days" move with the calendar, and
+the owner can fix them. A dashboard is private until its owner shares it with everybody who can sign in. `/?d=<number>` opens one, also
+after signing in. Viewers can open shared dashboards but cannot save.
+
 ## Optimize navigation
 
 Use the Services dropdown to open the all-services overview or a specific service's recommendations. Commitments

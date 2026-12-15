@@ -208,11 +208,11 @@
     renderDataCard();
   }
   async function refreshPinCount() {
-    try { const r = await api("/api/pins"); $("pinCount").textContent = r.pins.length ? String(r.pins.length) : ""; } catch (e) { /* ignore */ }
+    try { const n = (await api("/api/dashboards")).dashboards.length; $("pinCount").textContent = n ? String(n) : ""; } catch (e) { /* ignore */ }
   }
 
   // ------------------------------------------------------------ views
-  function showView(v) {
+  function showView(v, id) {
     if (v !== "chat") cancelVoice();
     state.view = v;
     ["chat", "dashboards", "data", "optimize", "commitments", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workflow"].forEach(x => { $("view-" + x).hidden = x !== v; });
@@ -222,7 +222,7 @@
                                      optimize: "Optimize", commitments: "Commitments", govern: "Govern", anomalies: "Anomalies", budgets: "Budgets & forecasting" }[v];
     $("app").classList.remove("nav-open");
     C.hideTip();
-    if (v === "dashboards") renderDashboards();
+    if (v === "dashboards") { if (id) openDashboard(id); else renderDashboards(); } else setLink(null);
     if (v === "data") renderDataPage();
     if (v === "conversations") window.CostLensAgent.renderConversations();
     if (v === "reports") window.CostLensAgent.renderReports();
@@ -487,7 +487,7 @@
     const card = h("div", { class: "card" },
       h("div", { class: "card-head" }, h("div", {}, h("div", { class: "card-title", text: "Not enough data to answer" }),
         h("div", { class: "card-range", text: `${fmtDate(r.query.start)} – ${fmtDate(addDays(r.query.end, -1))}` })),
-        opts.pinId ? pinRemoveBtn(opts) : null),
+        null),
       h("div", { class: "notice neutral", text: r.reason + " CostLens does not estimate or fill in missing billing data." }),
       periods.length ? h("div", { class: "tbl-wrap" }, h("table", { class: "tbl" },
         h("thead", {}, h("tr", {}, h("th", { text: "Billing period" }), h("th", { text: "Status" }), h("th", { text: "Data through" }))),
@@ -498,16 +498,10 @@
   function header(r, opts, extraActions) {
     const actions = h("div", { class: "card-actions" }, extraActions,
       h("button", { class: "btn-ghost", type: "button", title: "Download CSV", onclick: () => downloadCsv(r) }, icon.dl(), "CSV"),
-      opts.pinId ? pinRemoveBtn(opts) : h("button", { class: "btn-ghost", type: "button", title: "Pin to saved dashboards", onclick: () => pin(r) }, icon.pin(), "Pin"));
+      h("button", { class: "btn-ghost", type: "button", title: "Keep this in Saved dashboards", onclick: () => pin(r) }, icon.pin(), "Save"));
     return h("div", { class: "card-head" },
       h("div", {}, h("div", { class: "card-title", text: r.title }), h("div", { class: "card-range", text: r.kind === "variance" ? `${r.current.label} vs ${r.baseline.label}` : `${r.range_label} · ${r.metric_label}` })),
       actions);
-  }
-  function pinRemoveBtn(opts) {
-    return h("button", { class: "btn-ghost", type: "button", title: "Remove from dashboards", onclick: async () => {
-      try { await api("/api/pins/" + opts.pinId, { method: "DELETE", body: {} }); toast("Removed from saved dashboards"); refreshPinCount(); renderDashboards(); }
-      catch (e) { toast(e.message); }
-    } }, icon.x(), "Remove");
   }
   function kpi(label, value, sub, valueClass) {
     return h("div", { class: "kpi" }, h("div", { class: "kpi-label", text: label }), h("div", { class: "kpi-value " + (valueClass || ""), text: value }),
@@ -522,7 +516,7 @@
   function groupOptions(includeNone) {
     const o = [["service", "Service"], ["account", "Account"], ["region", "Region"], ["usage_type", "Usage type"], ["line_item_type", "Charge type"], ["instance_type", "Instance type"], ["operation", "Operation"], ["resource", "Resource"]];
     const tags = (state.dims && state.dims.tags) ? Object.keys(state.dims.tags) : [];
-    tags.forEach(t => o.push(["tag:" + t, "Tag: " + t.replace(/^user:/, "")]));
+    tags.forEach(t => o.push(["tag:" + t, "Tag: " + t.replace(/^user[:_]/, "")]));
     if (includeNone) o.unshift(["none", "No grouping"]);
     return o;
   }
@@ -533,7 +527,7 @@
     const names = {};
     if (state.status) state.status.accounts.forEach(a => { names[a.id] = a.name; });
     return h("div", { class: "filters-row" }, "Filters:", keys.flatMap(k => f[k].map(v => h("span", { class: "chip removable" },
-      `${k.replace(/^tag:user:/, "")}: ${k === "account" && names[v] ? names[v] : v}`,
+      `${k.replace(/^tag:(user[:_])?/, "")}: ${k === "account" && names[v] ? names[v] : v}`,
       h("button", { type: "button", "aria-label": `Remove filter ${k} ${v}`, text: "×", onclick: () => {
         const q = JSON.parse(JSON.stringify(r.query));
         q.filters[k] = q.filters[k].filter(x => x !== v);
@@ -688,37 +682,76 @@
     const a = h("a", { href: URL.createObjectURL(blob), download: (r.title || "costlens").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") + ".csv" });
     document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
   }
-  async function pin(r) {
+  async function saveDashboard(view) {
     try {
-      await api("/api/pins", { method: "POST", body: { title: r.title, query: r.query } });
-      toast("Pinned to saved dashboards");
+      const d = await api("/api/dashboards", { method: "POST", body: view });
+      toast(d.follow ? `Saved. It will always show: ${d.period.toLowerCase()}.` : "Saved with these fixed dates.");
       refreshPinCount();
     } catch (e) { toast(e.message); }
   }
+  // A single answer card is saved as the dashboard for the same question.
+  const pin = r => saveDashboard({ title: r.title, query: r.query, asked: r.kind === "variance" ? "change" : null, subject: "", second: null });
 
   // ------------------------------------------------------------ dashboards page
+  const linkTo = id => location.origin + "/?d=" + id;
+  const setLink = id => { const to = id ? "/?d=" + id : "/"; if (location.pathname + location.search !== to) history.replaceState(null, "", to); };
+  function period(d) { return d.follow ? `${d.period} · ${fmtRange(d.start, d.end)}` : fmtRange(d.start, d.end); }
+  function fmtRange(start, end) { const last = addDays(end, -1); return start === last ? fmtDate(start) : `${fmtDate(start)} – ${fmtDate(last)}`; }
+
+  async function openDashboard(id) {
+    const grid = $("pinGrid");
+    setLink(id);
+    grid.textContent = "";
+    grid.appendChild(h("div", { class: "thinking" }, h("span", { class: "dots" }, h("span"), h("span"), h("span")), "Opening the dashboard…"));
+    const back = h("button", { class: "btn-ghost", type: "button", text: "← All saved dashboards", onclick: renderDashboards });
+    try {
+      const plan = await api("/api/dashboards/" + id), holder = h("div");
+      grid.textContent = "";
+      grid.append(h("div", { class: "saved-bar" }, back, h("span", { class: "muted", text: period(plan.saved) }),
+        h("button", { class: "btn-ghost", type: "button", text: "Copy link", onclick: () => copyLink(plan.saved) })), holder);
+      window.CostLensDashboard.render(holder, plan, {});
+    } catch (e) { grid.textContent = ""; grid.append(h("div", { class: "saved-bar" }, back), h("div", { class: "notice error", text: e.message })); }
+  }
+  function copyLink(d) {
+    navigator.clipboard.writeText(linkTo(d.id)).then(() => toast(d.shared ? "Link copied. People who can sign in can open it." : "Link copied. Only you can open it until you share it."),
+      () => toast("The browser did not allow copying."));
+  }
   async function renderDashboards() {
     const grid = $("pinGrid");
+    setLink(null);
     grid.textContent = "";
-    grid.appendChild(h("div", { class: "empty-pins" }, h("div", { class: "thinking", style: "justify-content:center" }, h("span", { class: "dots" }, h("span"), h("span"), h("span")), "Loading saved views…")));
-    let pins;
-    try { pins = (await api("/api/pins")).pins; }
+    grid.appendChild(h("div", { class: "empty-pins" }, h("div", { class: "thinking", style: "justify-content:center" }, h("span", { class: "dots" }, h("span"), h("span"), h("span")), "Loading saved dashboards…")));
+    let list;
+    try { list = (await api("/api/dashboards")).dashboards; }
     catch (e) { grid.textContent = ""; grid.appendChild(h("div", { class: "notice error", text: e.message })); return; }
     grid.textContent = "";
-    if (!pins.length) {
-      grid.appendChild(h("div", { class: "empty-pins" }, h("p", { text: "No saved dashboards yet." }),
-        h("p", { class: "muted", text: "Ask a question in Visualize, then press Pin on any answer to keep it here." }),
-        h("button", { class: "followup", type: "button", text: "Go to Visualize", onclick: () => showView("chat") })));
-      return;
-    }
-    pins.forEach(p => {
-      const holder = h("div", {}, h("div", { class: "card loading" }, h("div", { class: "card-head" }, h("div", { class: "card-title", text: p.title })), h("div", { class: "notice neutral", text: "Running query…" })));
-      grid.appendChild(holder);
-      const opts = { holder, pinId: p.id, compact: false };
-      api("/api/query", { method: "POST", body: { query: p.query } })
-        .then(resp => mountCard(holder, resp.result, opts))
-        .catch(e => { holder.textContent = ""; holder.appendChild(h("div", { class: "card" }, h("div", { class: "card-head" }, h("div", { class: "card-title", text: p.title }), h("div", { class: "card-actions" }, pinRemoveBtn(opts))), h("div", { class: "notice error", text: e.message }))); });
-    });
+    const change = async (d, body, done) => {
+      try { await api("/api/dashboards/" + d.id, { method: "POST", body }); toast(done); renderDashboards(); } catch (e) { toast(e.message); }
+    };
+    const row = d => {
+      const name = h("button", { class: "saved-name", type: "button", text: d.title, onclick: () => openDashboard(d.id) });
+      const rename = () => {
+        const field = h("input", { type: "text", value: d.title, maxlength: "120", "aria-label": "Dashboard name" });
+        const form = h("form", { class: "saved-rename", onsubmit: e => { e.preventDefault(); change(d, { title: field.value }, "Renamed"); } }, field,
+          h("button", { class: "btn", type: "submit", text: "Save name" }), h("button", { class: "btn-ghost", type: "button", text: "Cancel", onclick: () => form.replaceWith(name) }));
+        name.replaceWith(form); field.focus(); field.select();
+      };
+      const act = (text, title, run) => h("button", { class: "btn-ghost", type: "button", text, title, onclick: run });
+      return h("article", { class: "card saved-card" },
+        h("div", { class: "saved-main" }, name, h("p", { class: "muted", text: period(d) }),
+          h("div", { class: "filters-row" }, h("span", { class: "chip", text: d.mine ? (d.shared ? "Shared by you" : "Private") : "Shared with you" }), d.follow ? h("span", { class: "chip", text: "Moves with the calendar" }) : h("span", { class: "chip", text: "Fixed dates" }))),
+        h("div", { class: "card-actions" }, act("Copy link", "Copy a link to this dashboard", () => copyLink(d)),
+          ...(d.mine ? [act(d.shared ? "Stop sharing" : "Share", d.shared ? "Make it private again" : "Let everybody who can sign in open it", () => change(d, { shared: !d.shared }, d.shared ? "Private again" : "Shared with everybody who can sign in")),
+            d.can_follow ? act(d.follow ? "Fix dates" : "Move dates", d.follow ? "Keep the dates it shows today" : "Follow the calendar again", () => change(d, { follow: !d.follow }, d.follow ? "Dates are fixed now" : "Dates move again")) : null,
+            act("Rename", "Change the name", rename),
+            act("Remove", "Delete this saved dashboard", async () => { try { await api("/api/dashboards/" + d.id, { method: "DELETE", body: {} }); toast("Removed"); refreshPinCount(); renderDashboards(); } catch (e) { toast(e.message); } })].filter(Boolean) : [])));
+    };
+    if (list.length) list.forEach(d => grid.appendChild(row(d)));
+    else grid.appendChild(h("div", { class: "empty-pins" }, h("p", { text: "No saved dashboards yet." }),
+      h("p", { class: "muted", text: "Ask a question in Visualize and press Save on the dashboard, or start from one of these." })));
+    grid.appendChild(h("section", { class: "saved-start", "aria-label": "Start from a role" }, h("h3", { text: "Start from a role" }),
+      ...ROLE_QUESTIONS.map(([role, questions]) => h("div", { class: "saved-role" }, h("h4", { text: role }),
+        ...fitPeriod(questions).slice(0, 4).map(q => h("button", { class: "followup", type: "button", text: q, onclick: () => { showView("chat"); ask(q); } }))))));
   }
 
   // ------------------------------------------------------------ data page
@@ -873,13 +906,15 @@
     await loadStatus();
     window.CostLensWorkflow.setup();
     renderStarters();
+    const linked = /^\?d=(\d{1,12})$/.exec(location.search);
+    if (linked) showView("dashboards", linked[1]);
     window.CostLensDashboard.glance($("glance"), ask);
     try { state.dims = await api("/api/dimensions"); } catch (e) { state.dims = null; }
     refreshPinCount();
     if (!(state.status && state.status.backend === "cloud")) window.CostLensFeatures.refreshCounts();
     window.CostLensOptimize.refreshCount();
     if (!(state.status && state.status.backend === "cloud")) window.CostLensGovern.refreshCount();
-    $("question").focus();
+    if (state.view === "chat") $("question").focus();
   }
   async function openQuery(query, label) {
     showView("chat");
@@ -900,6 +935,6 @@
 
   document.addEventListener("DOMContentLoaded", boot);
   window.CostLens = { ask, showView };
-  window.CostLensUI = { presets, groupOptions, downloadCsv, pin, observeResize, h, api, toast, kpi, statusPill, fmtDate, fmtTs, addDays, mountCard, showView, ask, openQuery, openConversation,
+  window.CostLensUI = { presets, groupOptions, downloadCsv, pin, saveDashboard, observeResize, h, api, toast, kpi, statusPill, fmtDate, fmtTs, addDays, mountCard, showView, ask, openQuery, openConversation,
                         state, icon, loadStatus };
 })();

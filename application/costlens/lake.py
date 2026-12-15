@@ -12,8 +12,11 @@ import threading
 import time
 
 from .query.athena import AthenaScope
+from .query.model import tag_name
 
 SECONDS = 900
+# Only ten tag keys are read, so the ones people split cost by come before technical ones.
+BUSINESS_TAGS = {"team", "owner", "env", "environment", "app", "application", "project", "product", "department", "business_unit", "cost_center", "costcenter", "component"}
 _CACHE = {"until": 0.0, "raw": None}
 _LOCK = threading.Lock()
 
@@ -62,7 +65,8 @@ def build(glue, athena, sleep=time.sleep) -> dict:
     scope = {"region": env["AWS_REGION"], "account_id": account, "workspace_id": env["COSTLENS_WORKSPACE_ID"], "database": database,
              "workgroup": lake, "results_uri": f"s3://{lake}-athena-{account}/costlens/", "accounts": sorted(names),
              "account_names": {k: v[:128] for k, v in sorted(names.items()) if v}, "tables": tables, "locations": locations,
-             "tag_keys": sorted(k for k in tags if k and re.fullmatch(r"[A-Za-z0-9_:/.-]{1,128}", k))[:10],
+             "tag_keys": sorted((k for k in tags if k and re.fullmatch(r"[A-Za-z0-9_:/.-]{1,128}", k)),
+                                key=lambda k: (tag_name(k) not in BUSINESS_TAGS, k))[:10],
              "max_scan_bytes": 1_073_741_824, "timeout_seconds": 60, "max_rows": 1000}
     AthenaScope.from_dict(scope)
     return scope

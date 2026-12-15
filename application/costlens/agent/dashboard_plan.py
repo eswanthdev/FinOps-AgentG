@@ -10,8 +10,8 @@ import re
 from dataclasses import dataclass
 from datetime import date, timedelta
 
-from ..query.model import MAX_FILTER_VALUES, CostQuery, QueryError, dimension_label
-from .interpreter import REFINE_START, DeterministicInterpreter, Vocabulary, _add_months, _month_start
+from ..query.model import MAX_FILTER_VALUES, CostQuery, QueryError, dimension_label, tag_name
+from .interpreter import REFINE_START, DeterministicInterpreter, Vocabulary, _add_months, _month_start, find_tag
 
 MAX_QUESTION = 500
 DEFAULT_TOP_N = 8
@@ -170,10 +170,8 @@ def _topic(text: str, vocab: Vocabulary) -> tuple[str, dict, bool] | None:
 
 
 def _tag_key(vocab: Vocabulary, names: tuple[str, ...]) -> str | None:
-    for key in vocab.tags:
-        if re.sub(r"^user:", "", key).lower() in names:
-            return "tag:" + key
-    return None
+    key = find_tag(vocab, names)
+    return "tag:" + key if key else None
 
 
 def _dimensions(text: str, vocab: Vocabulary, notes: list[str]) -> list[str]:
@@ -339,7 +337,7 @@ def _nothing(status: str, message: str, **extra) -> dict:
     return {"status": status, "message": message, "widgets": [], "understood": [], "notes": [], "suggestions": [], **extra}
 
 
-def from_query(raw: dict, label: str = "", asked: str | None = None, subject: str = "") -> dict:
+def from_query(raw: dict, label: str = "", asked: str | None = None, subject: str = "", second: str | None = None) -> dict:
     """Rebuild the dashboard for an adjusted query (split, period, filter or cost type)."""
     asked = asked if asked in ("change", "trend") else None
     q = CostQuery.from_dict({**raw, "kind": "explore", "compare_start": None, "compare_end": None, "chart": "auto"})
@@ -348,7 +346,8 @@ def from_query(raw: dict, label: str = "", asked: str | None = None, subject: st
     q.granularity = "daily" if (q.end - q.start).days <= 62 else "monthly"
     q.validate()
     return {"status": "ok", "title": label[:120] or "AWS cost", "message": "", "query": q.to_dict(), "understood": [], "notes": [], "suggestions": [],
-            "asked": asked, "subject": subject[:80] if q.filters else "", "bill": _bill(q), "widgets": _widgets(q, [q.group_by], asked)}
+            "asked": asked, "subject": subject[:80] if q.filters else "", "bill": _bill(q), "second": second if second and second != q.group_by else None,
+            "widgets": _widgets(q, [q.group_by, second] if second and second != q.group_by else [q.group_by], asked)}
 
 
 def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | None = None, seen: Seen | None = None,
@@ -359,6 +358,9 @@ def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | No
     if not text or len(text) > MAX_QUESTION:
         return _nothing("clarify", "Ask a question about your AWS cost, in up to 500 characters.")
 
+    if _has(r"\bcost categor(?:y|ies)\b", text) and not _has(r"cost cent", text):
+        return _nothing("unavailable", "CostLens cannot split cost by AWS Cost Categories yet, so I did not show another split in its place.",
+                        suggestions=_ideas(days, today, "Show cost by service for last month", "Show cost by account for last month"))
     for pattern, what, fix in _UNAVAILABLE:
         if _has(pattern, text):
             return _nothing("unavailable", f"{what}: this data is not available in CostLens yet, so I did not build a dashboard from other numbers. {fix}",
@@ -393,12 +395,14 @@ def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | No
             if not match:
                 return _nothing("unavailable", f"No cost allocation tag named {named.group(1)} is active in the loaded bills. Active tags: {', '.join(keys[:8])}.")
             keys = [match[4:]]
+        if not named:
+            keys = [k for k in (find_tag(vocab, ("team", "owner", "project", "app", "application", "env", "environment")),) if k] or keys
         key = "tag:" + keys[0]
-        title = f"Cost by tag {keys[0]}"
-        understood.append(f"tag {keys[0]}")
+        title = f"Cost by tag {tag_name(keys[0])}"
+        understood.append(f"tag {tag_name(keys[0])}")
         if _has(r"untagged|not covered by any tags|missing tags", text) and not _has(r"tagged vs|tagged, ", text):
             filters[key] = ["(untagged)"]
-            title = f"Cost with no {keys[0]} tag"
+            title = f"Cost with no {tag_name(keys[0])} tag"
     else:
         topic = _topic(text, vocab)
         module = next((m for m in _MODULES if _has(m[0], text)), None)
@@ -420,7 +424,9 @@ def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | No
     dims = _dimensions(text, vocab, notes)
     if untagged and not filters and key not in dims:
         dims.insert(0, key)
-    environment = re.search(r"\b(uat|qa|test|staging|prod(?:uction)?|dev(?:elopment)?|sandbox) env", text)
+    environment = (re.search(r"\b(uat|qa|test|staging|prod(?:uction)?|dev(?:elopment)?|sandbox) env", text) or
+                   re.search(r"\b(uat|qa|staging|prod(?:uction)?|dev(?:elopment)?|sandbox) (?:aws )?(?:cost|spend|bill)", text) or
+                   re.search(r"\b(?:cost|spend|bill)s? (?:of|for|in) (?:the )?(uat|qa|staging|prod(?:uction)?|dev(?:elopment)?|sandbox)\b", text))
     if environment and not any(d == "account" or d.startswith("tag:") for d in filters):
         return _nothing("not_in_bill", f"I found no environment tag or account named {environment.group(1)} in your recent bills.",
                         suggestions=_ideas(days, today, "Show cost by account for last month"))
@@ -437,6 +443,9 @@ def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | No
         notes.append(f"Only accounts and Regions with {topic[0]} charges are listed. One that is missing here had no charges for it.")
     if _has(r"\baverage\b", text):
         notes.append("CostLens cannot calculate an average per item yet. This shows the cost of each item.")
+    chart = re.search(r"\b(heat ?map|tree ?map|waterfall|sankey|pie|donut|scatter|gauge)\b", text)
+    if chart:
+        notes.append(f"CostLens does not draw a {chart.group(1)} chart yet. The same numbers are shown as bars and columns.")
     window = _time(text, today, understood)
     metric = "amortized" if "amortized" in text or "effective cost" in text else "unblended"
     net = _has(r"\b(?:after|net of|including|incl\.?|minus|less) (?:all |aws )?credits\b|\binvoiced?\b|\bnet (?:cost|spend|bill|amount)|"
@@ -529,4 +538,4 @@ def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | No
     if asked == "change" and not untagged:
         name = f"What changed in {'your AWS' if not title else title} cost"
     return {"status": "ok", "title": name, "message": "", "query": q.to_dict(), "understood": list(dict.fromkeys(understood)), "notes": notes,
-            "suggestions": [], "asked": asked, "subject": subject, "bill": _bill(q), "widgets": widgets}
+            "suggestions": [], "asked": asked, "subject": subject, "second": dims[1] if len(dims) > 1 else None, "bill": _bill(q), "widgets": widgets}

@@ -19,9 +19,10 @@ import traceback
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse, parse_qs
+from datetime import date
+from urllib.parse import quote, urlparse, parse_qs
 
-from . import anomalies, budgets, hosting, login, notify, cloud_app, aws_anomalies, aws_budgets, recommendation_reviews
+from . import anomalies, budgets, dashboards, hosting, login, notify, cloud_app, aws_anomalies, aws_budgets, recommendation_reviews
 from .agent import govern, optimize, session, verify
 from .agent.orchestrator import ACTIVE_WORKERS, Orchestrator, PLANNED_WORKERS, model_mode
 from .query import engine
@@ -60,6 +61,15 @@ def bundle() -> tuple[bytes, dict]:
         files[name] = (STATIC[names[0]], body)
         page = re.sub(tag, lambda m: new.format(name) if m[1] == names[0] else "", page)
     return page.encode(), files
+
+
+def reference_day(conn) -> date:
+    return date.today() if cloud_app.enabled() else engine.reference_date(conn)
+
+
+def dashboard_admin() -> bool:
+    context = workflow_access.CURRENT.get()
+    return context is not None and context.role == "administrator"
 
 
 class ApiError(Exception):
@@ -115,7 +125,8 @@ def make_handler(db_path: str, source_label: str):
             path = urlparse(self.path).path
             answer = login.route(self.path, self.headers)
             if answer is None and path in ("/", "/index.html") and login.claims(self.headers) is None:
-                answer = login.route("/oauth2/login", self.headers)
+                wanted = re.fullmatch(r"/\?d=\d{1,12}", self.path)  # a link to a saved dashboard opens it after sign-in
+                answer = login.route("/oauth2/login" + (f"?next={quote(self.path, safe='')}" if wanted else ""), self.headers)
             if answer is None:
                 return False
             status, address, cookie, text = answer
@@ -388,6 +399,11 @@ def make_handler(db_path: str, source_label: str):
                              "created_at": r["created_at"]}
                             for r in conn.execute("SELECT * FROM pins ORDER BY id DESC")]
                     return self._json(200, {"pins": pins})
+                if path == "/api/dashboards":
+                    return self._json(200, {"dashboards": dashboards.listing(conn, self._user(), reference_day(conn))})
+                opened = re.match(r"^/api/dashboards/(\d+)$", path)
+                if opened:
+                    return self._json(200, dashboards.open_(conn, self._user(), int(opened.group(1)), reference_day(conn)))
                 if path == "/api/audit":
                     rows = [dict(r) for r in conn.execute(
                         "SELECT ts, event_type, detail FROM audit_events ORDER BY id DESC LIMIT 100")]
@@ -544,6 +560,15 @@ def make_handler(db_path: str, source_label: str):
                     return self._json(201, {"id": bid, "notifications": handled})
                 if path == "/api/budgets/evaluate":
                     return self._json(200, {"notifications": budgets.evaluate(conn)})
+                if path == "/api/dashboards":
+                    saved = dashboards.save(conn, user, data, reference_day(conn))
+                    orch.audit.record("dashboard.saved", {"id": saved["id"], "user": user})
+                    return self._json(201, saved)
+                changed = re.match(r"^/api/dashboards/(\d+)$", path)
+                if changed:
+                    saved = dashboards.change(conn, user, int(changed.group(1)), data, reference_day(conn), dashboard_admin())
+                    orch.audit.record("dashboard.changed", {"id": saved["id"], "user": user, "shared": saved["shared"]})
+                    return self._json(200, saved)
                 if path == "/api/pins":
                     title = data.get("title")
                     if not isinstance(title, str) or not 0 < len(title.strip()) <= 120:
@@ -589,6 +614,11 @@ def make_handler(db_path: str, source_label: str):
                     if not budgets.delete(conn, int(mb.group(1))):
                         raise ApiError(404, "Budget not found")
                     return self._json(200, {"deleted": int(mb.group(1))})
+                saved = re.match(r"^/api/dashboards/(\d+)$", path)
+                if saved:
+                    dashboards.remove(conn, user, int(saved.group(1)), dashboard_admin())
+                    Orchestrator(conn).audit.record("dashboard.deleted", {"id": int(saved.group(1)), "user": user})
+                    return self._json(200, {"deleted": int(saved.group(1))})
                 m = re.match(r"^/api/pins/(\d+)$", path)
                 if not m:
                     raise ApiError(404, "Not found")
