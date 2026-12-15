@@ -14,6 +14,13 @@ only, forwards bounded requests, and does not fall back to local data when cloud
 Cloud status, dashboards, Optimize and Govern query the registered data-lake tables through the agent. To run
 the UI on your own machine, use `infrastructure/agentcore/run_local_ui.ps1`; see [AgentCore deployment](../../infrastructure/agentcore/README.md).
 
+## KPI dashboard
+
+`costlens/query/kpis.py` reads one row of exact sums per day for up to four months in a single Athena query, and turns them into 13 KPIs.
+Every card shows its formula, target and trend. Days that are still being billed are left out. A KPI without evidence says
+"Not enough data" and why. Targets are shared by the workspace (`kpi_targets`); changing one needs the operator role or higher.
+Ratios use public on-demand prices. They are never added to savings from Cost Optimization Hub or Compute Optimizer.
+
 ## Saved dashboards
 
 *Save* keeps the whole dashboard (`costlens/dashboards.py`). Periods such as "this month" and "last 30 days" move with the calendar, and

@@ -267,6 +267,13 @@ def status():
     return result["data_status"]
 
 
+def kpi_facts():
+    result = Client().invoke("kpis")
+    if result.get("status") != "ok":
+        raise CloudUnavailable("The KPI figures could not be read from the bill")
+    return result["facts"]
+
+
 def opportunities():
     result = Client().invoke("opportunities",account="")
     if result.get("status")!="ok":

@@ -93,6 +93,13 @@ CREATE TABLE IF NOT EXISTS notifications (
     UNIQUE (budget_id, threshold_key, period_start)
 );
 
+CREATE TABLE IF NOT EXISTS kpi_targets (
+    kpi TEXT PRIMARY KEY,
+    target TEXT,
+    updated_by TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS dashboards (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     owner TEXT NOT NULL,

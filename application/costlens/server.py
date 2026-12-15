@@ -25,7 +25,7 @@ from urllib.parse import quote, urlparse, parse_qs
 from . import anomalies, budgets, dashboards, hosting, login, notify, cloud_app, aws_anomalies, aws_budgets, recommendation_reviews
 from .agent import govern, optimize, session, verify
 from .agent.orchestrator import ACTIVE_WORKERS, Orchestrator, PLANNED_WORKERS, model_mode
-from .query import engine
+from .query import engine, kpis
 from .query.model import CostQuery, QueryError
 from .status import data_status
 from .store import connect, utc_now
@@ -34,7 +34,7 @@ from .workflow import enabled as workflow_enabled, stages as workflow_stages
 from .workflow import api as workflow_api, access as workflow_access, storage as workflow_storage
 
 WEB_DIR = Path(__file__).parent / "web"
-STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
+STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "kpis.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
           "optimize.js": "text/javascript", "commitments.js": "text/javascript", "govern.js": "text/javascript", "aws-anomalies.js": "text/javascript", "aws-budgets.js": "text/javascript", "budget-settings.js": "text/javascript",
           "investigate.js": "text/javascript", "agent.js": "text/javascript", "workflow.js": "text/javascript",
           "onboarding.js": "text/javascript", "onboarding.css": "text/css",
@@ -399,6 +399,13 @@ def make_handler(db_path: str, source_label: str):
                              "created_at": r["created_at"]}
                             for r in conn.execute("SELECT * FROM pins ORDER BY id DESC")]
                     return self._json(200, {"pins": pins})
+                if path == "/api/kpis":
+                    self._user()
+                    today = reference_day(conn)
+                    facts = cloud_app.kpi_facts() if cloud_app.enabled() else kpis.local_facts(conn, today)
+                    targets = {r["kpi"]: r["target"] for r in conn.execute("SELECT kpi, target FROM kpi_targets")}
+                    context = workflow_access.CURRENT.get()
+                    return self._json(200, {**kpis.report(facts, targets, today), "can_edit": context is None or "write" in workflow_access.ROLES[context.role]})
                 if path == "/api/dashboards":
                     return self._json(200, {"dashboards": dashboards.listing(conn, self._user(), reference_day(conn))})
                 opened = re.match(r"^/api/dashboards/(\d+)$", path)
@@ -560,6 +567,15 @@ def make_handler(db_path: str, source_label: str):
                     return self._json(201, {"id": bid, "notifications": handled})
                 if path == "/api/budgets/evaluate":
                     return self._json(200, {"notifications": budgets.evaluate(conn)})
+                goal = re.match(r"^/api/kpis/([a-z0-9_]{1,40})$", path)
+                if goal:
+                    if set(data) != {"target"}:
+                        raise ApiError(400, "Send the target.")
+                    target = kpis.parse_target(goal.group(1), data["target"])
+                    conn.execute("INSERT INTO kpi_targets(kpi, target, updated_by, updated_at) VALUES (?,?,?,?) ON CONFLICT(kpi) DO UPDATE SET "
+                                 "target=excluded.target, updated_by=excluded.updated_by, updated_at=excluded.updated_at", (goal.group(1), target, user, utc_now()))
+                    orch.audit.record("kpi.target", {"kpi": goal.group(1), "target": target, "user": user})
+                    return self._json(200, {"kpi": goal.group(1), "target": target})
                 if path == "/api/dashboards":
                     saved = dashboards.save(conn, user, data, reference_day(conn))
                     orch.audit.record("dashboard.saved", {"id": saved["id"], "user": user})

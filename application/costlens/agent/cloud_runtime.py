@@ -54,7 +54,7 @@ def _invoke(payload: dict, *, tools=None, client=None):
         raise ValueError("invocation must be an object")
     operation = payload.get("operation","ask")
     allowed = {"ask":{"question","previous","operation","history","notes"},"health":{"operation"},
-               "query":{"operation","query"},"dimensions":{"operation"},"status":{"operation"},"optimization":{"operation","view"},"governance":{"operation"},"opportunities":{"operation","account"}}
+               "query":{"operation","query"},"dimensions":{"operation"},"status":{"operation"},"kpis":{"operation"},"optimization":{"operation","view"},"governance":{"operation"},"opportunities":{"operation","account"}}
     allowed["compile_policy"] = {"operation", "instruction"}
     allowed["workflow"] = {"operation", "tool", "arguments"}
     allowed["investigate_recommendation"] = {"operation", "recommendation_id"}
@@ -72,7 +72,7 @@ def _invoke(payload: dict, *, tools=None, client=None):
         if operation != "ask":
             return remote.direct(operation, payload)
     if role in CONTRACTS:
-        direct = {"visualize": {"query", "dimensions", "status"}, "optimize": {"opportunities", "investigate_recommendation"}, "operate": {"optimization", "governance", "compile_policy", "commitments"}}
+        direct = {"visualize": {"query", "dimensions", "status", "kpis"}, "optimize": {"opportunities", "investigate_recommendation"}, "operate": {"optimization", "governance", "compile_policy", "commitments"}}
         if operation == "workflow":
             from ..workflow.tools import OWNERS
             if OWNERS.get(payload.get("tool")) != role:
@@ -109,8 +109,8 @@ def _invoke(payload: dict, *, tools=None, client=None):
         if not isinstance(payload.get("page"), str) or not isinstance(params, dict):
             raise ValueError("Invalid commitments page")
         return {"status": "ok", "result": tools.call("dashboard_commitments", page=payload["page"], params=params)}
-    if operation in ("query","dimensions","status","opportunities","optimization","governance"):
-        name = {"query":"dashboard_query","dimensions":"dashboard_dimensions","status":"dashboard_status","optimization":"dashboard_optimization","governance":"dashboard_governance","opportunities":"list_opportunities"}[operation]
+    if operation in ("query","dimensions","status","kpis","opportunities","optimization","governance"):
+        name = {"query":"dashboard_query","dimensions":"dashboard_dimensions","status":"dashboard_status","kpis":"dashboard_kpis","optimization":"dashboard_optimization","governance":"dashboard_governance","opportunities":"list_opportunities"}[operation]
         arguments = ({"query":payload.get("query")} if operation=="query" else {"account":payload.get("account","")} if operation=="opportunities"
                      else {"view":payload["view"]} if operation=="optimization" and payload.get("view") else {})
         backend = ScopedTools(tools, CONTRACTS["operate"]) if operation == "governance" else tools

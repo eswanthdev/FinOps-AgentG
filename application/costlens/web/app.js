@@ -215,14 +215,15 @@
   function showView(v, id) {
     if (v !== "chat") cancelVoice();
     state.view = v;
-    ["chat", "dashboards", "data", "optimize", "commitments", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workflow"].forEach(x => { $("view-" + x).hidden = x !== v; });
+    ["chat", "kpis", "dashboards", "data", "optimize", "commitments", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workflow"].forEach(x => { $("view-" + x).hidden = x !== v; });
     document.querySelectorAll(".nav-item[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === v));
-    $("topbarTitle").textContent = { chat: "Visualize", dashboards: "Saved dashboards", data: "Data & coverage",
+    $("topbarTitle").textContent = { chat: "Visualize", kpis: "KPI dashboard", dashboards: "Saved dashboards", data: "Data & coverage",
                                      conversations: "Conversations", reports: "Reports", memory: "Memory", runs: "Agent runs", actions:"Actions",workflow:"Workspace tools",
                                      optimize: "Optimize", commitments: "Commitments", govern: "Govern", anomalies: "Anomalies", budgets: "Budgets & forecasting" }[v];
     $("app").classList.remove("nav-open");
     C.hideTip();
     if (v === "dashboards") { if (id) openDashboard(id); else renderDashboards(); } else setLink(null);
+    if (v === "kpis") window.CostLensKpis.render();
     if (v === "data") renderDataPage();
     if (v === "conversations") window.CostLensAgent.renderConversations();
     if (v === "reports") window.CostLensAgent.renderReports();

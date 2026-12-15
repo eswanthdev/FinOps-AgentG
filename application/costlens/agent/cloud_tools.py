@@ -5,6 +5,7 @@ import json
 import os
 import copy
 import re
+from datetime import date
 
 from ..query.athena import AthenaBackend, AthenaScope
 from ..query.model import tag_name
@@ -37,6 +38,7 @@ SPECS += [
         "type":"object","additionalProperties":False,"properties":{"query":{"type":"object","description":"CostQuery JSON object, validated by the service"}},"required":["query"]}},
     {"name":"dashboard_dimensions","description":"Scoped dimension values for application filters.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
     {"name":"dashboard_status","description":"Live source coverage for the application.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
+    {"name":"dashboard_kpis","description":"Daily billing sums behind the KPI dashboard.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
     {"name":"dashboard_commitments","description":"Commitments console (read-only, payer level): Savings Plans and Reservations overview, inventory, recommendations, utilization and coverage from AWS Cost Explorer, cached and capped.","input_schema":{"type":"object","additionalProperties":False,"properties":{
         "page":{"type":"string","description":"sp_overview | sp_inventory | sp_recs | sp_util | sp_cov | ri_overview | ri_inventory | ri_util | ri_cov | ri_recs"},
         "params":{"type":"object","description":"Page selectors, each from a fixed list (period, granularity, group_by, plan_type, term, payment, lookback, scope, service, offering_class)"}},"required":["page"]}},
@@ -259,6 +261,9 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
         raise ValueError("tool fields do not match its schema")
     if name.startswith("dashboard_"):
         from ..query import cloud_dashboard
+        if name == "dashboard_kpis":
+            from ..query import kpis
+            return _cached(backend, name, lambda: {"status": "ok", "facts": kpis.athena_facts(backend, date.fromisoformat(backend.scope.reference_date))})
         if name == "dashboard_governance":
             return _cached(backend, name, lambda: _governance(backend))
         if name == "dashboard_optimization":

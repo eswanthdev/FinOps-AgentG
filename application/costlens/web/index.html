@@ -12,6 +12,7 @@
 <script src="/static/charts.js" defer></script>
 <script src="/static/app.js" defer></script>
 <script src="/static/dashboard.js" defer></script>
+<script src="/static/kpis.js" defer></script>
 <script src="/static/features.js" defer></script>
 <script src="/static/aws-anomalies.js" defer></script>
 <script src="/static/aws-budgets.js" defer></script>
@@ -41,6 +42,7 @@
     <nav class="nav">
       <div class="nav-label">Modules</div>
       <button class="nav-item active" data-view="chat" type="button"><span class="dot dot-live"></span>Visualize</button>
+      <button class="nav-item" data-view="kpis" type="button"><span class="dot dot-live"></span>KPI dashboard</button>
       <button class="nav-item" data-view="optimize" type="button"><span class="dot dot-live"></span>Optimize<span class="count" id="optimizeCount"></span></button>
       <button class="nav-item" data-view="commitments" type="button"><span class="dot dot-live"></span>Commitments</button>
       <button class="nav-item" data-view="govern" type="button"><span class="dot dot-live"></span>Govern<span class="count alert-count" id="governCount"></span></button>
@@ -103,6 +105,10 @@
         <p class="composer-note voice-status" id="voiceStatus" role="status" aria-live="polite"></p>
         <p class="composer-note" id="composerNote">Numbers are computed by code from CUR line items. No AI model is used in this mode.</p>
       </form>
+    </section>
+
+    <section class="view view-kpis" id="view-kpis" hidden>
+      <div class="page" id="kpiPage"></div>
     </section>
 
     <section class="view view-dashboards" id="view-dashboards" hidden>
