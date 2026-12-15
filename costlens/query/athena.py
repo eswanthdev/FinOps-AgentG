@@ -64,7 +64,7 @@ def _literal(value: str) -> str:
 def display(nanos: int) -> str:
     amount = nanos_to_cents_str(abs(nanos))
     whole, fraction = amount.split(".")
-    return f"{'-' if nanos < 0 else ''}${int(whole):,}.{fraction}"
+    return f"{'-' if nanos < 0 and amount != '0.00' else ''}${int(whole):,}.{fraction}"
 
 
 @dataclass(frozen=True)

@@ -10,6 +10,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -18,6 +19,7 @@ from http.cookies import CookieError, SimpleCookie
 from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import Request, urlopen
 
+log = logging.getLogger("costlens.login")
 SESSION, PENDING = "__Host-costlens", "__Host-costlens-login"
 _KEYS = {"at": 0.0, "keys": {}}
 _SECRET = {}
@@ -131,6 +133,8 @@ def finish(headers, query, exchange=None):
         token = (exchange or _exchange)(query["code"][0], pending["verifier"])
         found = check(token, pending["nonce"])
     except (ValueError, KeyError, TypeError, OSError, PermissionError) as exc:
+        reason = exc.read(300).decode("utf-8", "replace") if hasattr(exc, "read") else str(exc)  # Cognito's error name, never a code or token
+        log.warning("sign-in did not finish: %s: %s", type(exc).__name__, reason)
         raise PermissionError("Sign-in did not finish.") from exc
     return pending["next"], _set(SESSION, token, max(60, int(found["exp"] - time.time())))
 

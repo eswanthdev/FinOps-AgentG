@@ -8,6 +8,9 @@ S3 conditional writes keep two environments from overwriting each other:
   * An explicit transaction starts from the newest copy and is published at COMMIT. If someone else published in between, it fails
     with Conflict, because its checks were made against older data. Nothing is saved and the user retries.
 
+New record IDs leave a random gap, so two environments saving at the same moment do not give two records one ID, and an ID that was
+already sent to a browser stays valid when the statement runs again.
+
 Audit events alone do not cause a write. They are published with the next saved change, or after a few minutes, and are also
 written to the server log at once, because a host can disappear before then.
 Enabled by COSTLENS_STATE_URI=s3://bucket/key.sqlite. Bucket versioning is the backup.
@@ -18,6 +21,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import sqlite3
 import tempfile
 import threading
@@ -27,6 +31,7 @@ from .workflow.storage import Conflict
 
 log = logging.getLogger("costlens.shared_store")
 _WRITE = re.compile(r"\s*(INSERT|UPDATE|DELETE|REPLACE)\b", re.I)
+_INSERT = re.compile(r"\s*INSERT\s+(?:OR\s+\w+\s+)?INTO\s+(\w+)", re.I)
 _AUDIT = re.compile(r"\s*INSERT\s+INTO\s+audit_events\b", re.I)
 AUDIT_LIMIT, AUDIT_SECONDS, ATTEMPTS, BATCH_SECONDS = 50, 300, 6, 2
 _STATE = None
@@ -107,8 +112,21 @@ class SharedConnection(sqlite3.Connection):
         self._since = 0.0
 
     def replay(self, statements) -> None:
-        for sql, parameters in statements:
-            super().execute(sql, parameters)
+        """Run statements again on a newer copy. A record keeps the ID it was first given."""
+        for sql, parameters, table, record in statements:
+            again = super().execute(sql, parameters)
+            if record and again.rowcount == 1 and again.lastrowid != record:
+                super().execute(f"UPDATE {table} SET id = ? WHERE id = ?", (record, again.lastrowid))
+
+    def _numbered(self, sql) -> str | None:
+        """The table, when the statement adds a record with a counted ID. Moves its counter by a random step."""
+        found = _INSERT.match(sql)
+        if not found or not super().execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? AND sql LIKE '%AUTOINCREMENT%'", (found[1],)).fetchone():
+            return None
+        step = 1 + secrets.randbelow(1_000_000)
+        if not super().execute("UPDATE sqlite_sequence SET seq = seq + ? WHERE name = ?", (step, found[1])).rowcount:
+            super().execute("INSERT INTO sqlite_sequence(name, seq) VALUES (?, ?)", (found[1], step))
+        return found[1]
 
     def execute(self, sql, parameters=()):
         if self.state is None:
@@ -142,7 +160,7 @@ class SharedConnection(sqlite3.Connection):
         if _AUDIT.match(sql):
             if not self.state.audit:
                 self.state.audit_since = time.monotonic()
-            self.state.audit.append((sql, parameters))
+            self.state.audit.append((sql, parameters, None, None))
             print(json.dumps({"event": "audit", "values": list(parameters)}, default=str), flush=True)
             return super().execute(sql, parameters)
         # Start each group of changes from the newest copy, so new record IDs do not collide with another environment's.
@@ -154,8 +172,9 @@ class SharedConnection(sqlite3.Connection):
                 self.state.refresh(self)
             except sqlite3.OperationalError:
                 pass  # a read is still open on this connection; publishing checks the version again
+        table = self._numbered(sql)
         cursor = super().execute(sql, parameters)
-        self.pending.append((sql, parameters))
+        self.pending.append((sql, parameters, table, cursor.lastrowid if table and cursor.rowcount == 1 else None))
         return cursor
 
     def flush(self) -> None:

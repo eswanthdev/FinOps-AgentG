@@ -22,7 +22,7 @@ def _fmt_usd(nanos: int) -> str:
     s = nanos_to_cents_str(abs(nanos))
     whole, frac = s.split(".")
     whole = f"{int(whole):,}"
-    return f"{'-' if nanos < 0 else ''}${whole}.{frac}"
+    return f"{'-' if nanos < 0 and (whole, frac) != ('0', '00') else ''}${whole}.{frac}"
 
 
 def _cents(nanos: int) -> int:

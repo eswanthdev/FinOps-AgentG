@@ -48,7 +48,7 @@ def nanos_to_decimal(nanos: int) -> Decimal:
 
 def nanos_to_cents_str(nanos: int) -> str:
     """Exact display value rounded half-even to cents, e.g. '1234.57'."""
-    return str(nanos_to_decimal(nanos).quantize(_CENT, rounding=ROUND_HALF_EVEN))
+    return str(nanos_to_decimal(nanos).quantize(_CENT, rounding=ROUND_HALF_EVEN) + 0)  # + 0: no "-0.00"
 
 
 def pct_change(current_nanos: int, base_nanos: int) -> str | None:

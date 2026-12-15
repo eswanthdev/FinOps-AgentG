@@ -22,20 +22,23 @@
     kids.flat(Infinity).forEach(c => { if (c !== null && c !== undefined && c !== false) n.appendChild(typeof c === "string" ? document.createTextNode(c) : c); });
     return n;
   }
-  // At most four requests at a time. When the host in front of CostLens is briefly full it answers without an "error" field,
-  // before CostLens has seen the request, so waiting and sending it again is safe.
+  // At most four requests at a time. When the host in front of CostLens is briefly full it answers at once, without an "error"
+  // field, before CostLens has seen the request. Requests that only read are then sent again; a change is never sent twice.
+  const READS = /^\/api\/(query|dashboard\/plan|ask|ask\/stream)$/;
+  class Busy extends Error {}
   const lane = { active: 0, waiting: [] };
   async function request(path, o) {
     if (lane.active >= 4) await new Promise(go => lane.waiting.push(go)); else lane.active++;
     try {
       for (let attempt = 0; ; attempt++) {
-        const res = await fetch(path, o);
+        const sent = Date.now(), res = await fetch(path, o);
         if (res.status === 401) { // the session ended: the page itself leads to the sign-in page
           const last = +(sessionStorage.getItem("costlens-signin") || 0);
           if (Date.now() - last > 30000) { sessionStorage.setItem("costlens-signin", String(Date.now())); location.reload(); }
         }
-        if (attempt < 4 && (res.status === 429 || res.status === 503)) {
+        if ([429, 500, 502, 503].includes(res.status) && Date.now() - sent < 5000) {
           const busy = await res.clone().json().then(d => !d || !d.error, () => true);
+          if (busy && (attempt === 5 || !(o.method === undefined || o.method === "GET" || READS.test(path)))) throw new Busy("CostLens is busy. Nothing was changed. Try again in a moment.");
           if (busy) { await new Promise(go => setTimeout(go, 400 * 2 ** attempt + Math.random() * 300)); continue; }
         }
         return res;
@@ -46,7 +49,7 @@
     const o = Object.assign({ headers: {} }, opts || {});
     if (o.body !== undefined) { o.headers["Content-Type"] = "application/json"; o.body = JSON.stringify(o.body); }
     let res;
-    try { res = await request(path, o); } catch (e) { throw new Error("Cannot reach the CostLens server. Is it still running?"); }
+    try { res = await request(path, o); } catch (e) { throw e instanceof Busy ? e : new Error("Cannot reach the CostLens server. Is it still running?"); }
     let data = null;
     try { data = await res.json(); } catch (e) { /* non-JSON */ }
     if (!res.ok) throw new Error((data && data.error) || `Request failed (${res.status})`);

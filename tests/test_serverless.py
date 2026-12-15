@@ -82,11 +82,12 @@ def test_reading_never_writes_to_s3(hosts):
 def test_two_hosts_saving_at_once_keep_both_changes(hosts):
     _, host = hosts
     one, two = host(0), host(1)
-    pin(one, "a")
-    pin(two, "b")
+    first, second = pin(one, "a").lastrowid, pin(two, "b").lastrowid
     one.flush()
     two.flush()
     assert sorted(titles(host(0))) == ["a", "b"] == sorted(titles(two))
+    saved = {r["title"]: r["id"] for r in host(0).execute("SELECT id, title FROM pins")}
+    assert saved == {"a": first, "b": second}  # the IDs already sent to the browsers
 
 
 def test_a_transaction_that_lost_the_race_saves_nothing(hosts):
