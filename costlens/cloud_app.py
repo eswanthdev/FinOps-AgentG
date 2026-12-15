@@ -83,6 +83,7 @@ class LocalTools:
 
 _BACKEND = {}
 _BACKEND_LOCK = threading.Lock()
+_DIMENSIONS_LOCK = threading.Lock()
 
 
 def local_backend():
@@ -190,6 +191,26 @@ def dimensions():
     if result.get("status")!="ok":
         raise CloudUnavailable("Cloud dimensions are unavailable")
     return result["dimensions"]
+
+
+_DIMENSIONS = {}
+DIMENSIONS_SECONDS = 1800
+
+
+def cached_dimensions():
+    """Filter values for this workspace. They change once a day, so repeated questions do not repeat the Athena scan."""
+    with _DIMENSIONS_LOCK:
+        if _DIMENSIONS.get("until", 0) < time.monotonic():
+            _DIMENSIONS.update(value=dimensions(), until=time.monotonic() + DIMENSIONS_SECONDS)
+        return _DIMENSIONS["value"]
+
+
+def vocabulary():
+    from .agent.interpreter import Vocabulary
+    values = cached_dimensions()
+    names = lambda key: [item["value"] for item in values.get(key, []) if item.get("value")]
+    return Vocabulary(names("service"), {item["value"]: str(item.get("label") or item["value"]) for item in values.get("account", [])},
+                      names("region"), names("usage_type"), values.get("tags") or {})
 
 
 def status():

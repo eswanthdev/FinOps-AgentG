@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="/static/onboarding.css">
 <script src="/static/charts.js" defer></script>
 <script src="/static/app.js" defer></script>
+<script src="/static/dashboard.js" defer></script>
 <script src="/static/features.js" defer></script>
 <script src="/static/aws-anomalies.js" defer></script>
 <script src="/static/aws-budgets.js" defer></script>
@@ -76,7 +77,8 @@
       <div class="thread" id="thread" aria-live="polite">
         <div class="empty" id="emptyState">
           <h1 class="greeting">Where is your AWS money going?</h1>
-          <p class="sub">Ask in plain English. Each answer opens as a dashboard you can adjust, with the evidence behind every number.</p>
+          <p class="sub">Ask any AWS cost question. The dashboard builds live from your bill, and every bar can be opened.</p>
+          <div class="role-tabs" id="roleTabs" role="group" aria-label="Show questions for"></div>
           <div class="suggestions" id="starterSuggestions"></div>
         </div>
       </div>

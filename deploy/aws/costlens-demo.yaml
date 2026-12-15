@@ -131,11 +131,12 @@ Resources:
               - Effect: Allow
                 Action: [ecr:BatchCheckLayerAvailability, ecr:BatchGetImage, ecr:GetDownloadUrlForLayer]
                 Resource: !Ref RepositoryArn
-              - Effect: Allow  # Nova Lite only, through its EU inference profile
+              - Effect: Allow  # Amazon Ergo only. Its global inference profile can route outside the EU
                 Action: bedrock:InvokeModel
                 Resource:
-                  - !Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/eu.amazon.nova-lite-v1:0"
-                  - arn:aws:bedrock:*::foundation-model/amazon.nova-lite-v1:0
+                  - !Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/global.amazon.ergo-1.0"
+                  - "arn:aws:bedrock:::foundation-model/amazon.ergo-1.0"
+                  - arn:aws:bedrock:*::foundation-model/amazon.ergo-1.0
               - Effect: Allow
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource: !Sub "${LogGroup.Arn}:*"
@@ -189,7 +190,8 @@ Resources:
           aws ecr get-login-password --region ${AWS::Region} | docker login --username AWS --password-stdin "$registry"
           docker run -d --name costlens --restart unless-stopped -p 8765:8765 -v /data:/data \
             -e COSTLENS_BEHIND_AUTH_PROXY=true -e COSTLENS_ALLOWED_HOSTS=${DomainName} -e COSTLENS_LOG_LEVEL=INFO \
-            -e COSTLENS_MODEL_PROVIDER=bedrock-nova -e COSTLENS_BEDROCK_REGION=${AWS::Region} \
+            -e COSTLENS_MODEL_PROVIDER=bedrock-converse -e COSTLENS_BEDROCK_REGION=${AWS::Region} \
+            -e COSTLENS_BEDROCK_MODEL=global.amazon.ergo-1.0 \
             --log-driver awslogs --log-opt awslogs-region=${AWS::Region} --log-opt awslogs-group=${LogGroup} \
             '${ImageUri}'
 

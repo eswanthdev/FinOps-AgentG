@@ -198,7 +198,17 @@
       bar.addEventListener("pointermove", on);
       bar.addEventListener("pointerdown", on);
       bar.addEventListener("pointerleave", hideTip);
+      if (opts.onSelect && opts.canSelect(r.key)) {
+        // The whole row opens the item, by mouse, touch or keyboard.
+        const hit = s("rect", { x: 0, y, width: W, height: rowH, fill: "transparent", class: "hit", tabindex: 0, role: "button", "aria-label": `Open ${r.name}, ${money(r.value)}` }, svg);
+        const open = () => { hideTip(); opts.onSelect(r.key, r.name); };
+        hit.addEventListener("pointermove", on);
+        hit.addEventListener("pointerleave", hideTip);
+        hit.addEventListener("click", open);
+        hit.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
+      }
     });
+    if (opts.onSelect) svg.setAttribute("role", "group");
     container.appendChild(svg);
   }
 
@@ -217,7 +227,7 @@
     container.appendChild(lg);
   }
 
-  function render(container, result, chartType) {
+  function render(container, result, chartType, options) {
     container.textContent = "";
     hideTip();
     const type = chartType || result.chart;
@@ -225,14 +235,14 @@
     plot.className = "chart-wrap";
     container.appendChild(plot);
     if (result.kind === "variance") {
-      horizontal(plot, result.rows.map(r => ({ name: r.name, value: r.delta_cents })),
-                 { diverging: true, valueLabel: "Change", label: "Change by " + result.group_label });
+      horizontal(plot, result.rows.map(r => ({ key: r.key, name: r.name, value: r.delta_cents })),
+                 { ...options, diverging: true, valueLabel: "Change", label: "Change by " + result.group_label });
       return;
     }
     if (type === "table") { container.removeChild(plot); return; }
     if (type === "hbar" || result.buckets.length === 1) {
-      horizontal(plot, result.series.map((se, i) => ({ name: se.name, value: Math.round(Number(se.total) * 100),
-                                                     color: colorFor(i, se.key) })), { label: result.title });
+      horizontal(plot, result.series.map((se, i) => ({ key: se.key, name: se.name, value: Math.round(Number(se.total) * 100),
+                                                     color: colorFor(i, se.key) })), { ...options, label: result.title });
       return;
     }
     const out = vertical(plot, result, type === "stacked" || type === "bar" || type === "line" ? type : "stacked");

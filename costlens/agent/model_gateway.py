@@ -7,7 +7,8 @@
 Routing is a fixed, explainable rule on the specialist's assigned task; the model never chooses
 its own tier. If an answer fails for a quality reason (for example the money check rejects it),
 the task is retried once on the next tier up. Configure tiers with COSTLENS_MODEL_TIERS (JSON);
-without it every tier uses COSTLENS_BEDROCK_MODEL, as before.
+without it every tier uses COSTLENS_BEDROCK_MODEL, as before. COSTLENS_VISUALIZE_MODEL, when set, is the
+model Visualize starts on for every question; a failed answer still moves up the tiers.
 """
 from __future__ import annotations
 
@@ -77,6 +78,9 @@ class ModelGateway:
 
     def route(self, agent, task, planned=()) -> Route:
         tier, reason = classify(agent, task, planned)
+        visualize = os.environ.get("COSTLENS_VISUALIZE_MODEL", "").strip()
+        if agent == "visualize" and re.fullmatch(r"[a-z0-9.:-]{3,120}", visualize):
+            return Route(tier, visualize, "Visualize model")
         return Route(tier, self.tiers[tier], reason)
 
     def client(self, route: Route):

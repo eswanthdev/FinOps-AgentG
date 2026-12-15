@@ -234,6 +234,8 @@ The runtime artifact needs a vendored `boto3` for Linux:
   every resource until tags are activated in Billing → Cost allocation tags.
 - Reports are cached for an hour per Lambda container (`COSTLENS_REPORT_CACHE_SECONDS`).
 - Each question has a 60k-token budget. The local UI also enforces a monthly cap (`run_local_ui.ps1 -MonthlyTokens`).
+- **Visualize model:** `visualize_model` is Amazon Ergo 1.0 (`global.amazon.ergo-1.0`). It has no EU profile, so prompts can be processed
+  outside the EU. Remove the key to use the tiers below for Visualize too.
 - **Model gateway** (`costlens/agent/model_gateway.py`): each specialist task is routed by a fixed rule to a model tier set
   in `model_tiers` (`var/finops-lake.json`): summaries, breakdowns and lists use Haiku 4.5; comparisons and trends use
   Sonnet 4.6; root-cause investigations, plans and governance use Opus 5.5. Plain bill totals are answered by code without a model. If an answer fails the

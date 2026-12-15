@@ -41,8 +41,22 @@ docker push <repository-uri>:<tag>
 aws cloudformation deploy --region eu-central-1 --stack-name costlens-demo --template-file deploy/aws/costlens-demo.yaml --capabilities CAPABILITY_IAM --parameter-overrides DomainName=<domain> CertificateArn=<arn> ImageUri=<repository-uri>:<tag> RepositoryArn=<arn> CognitoDomainPrefix=<prefix> BudgetEmail=<email>
 ```
 
-The investigator uses Amazon Nova Lite through the `eu.amazon.nova-lite-v1:0` inference profile, so requests stay on EU
-regions. Model calls are paid per use. The Claude client exists but got a 403 here and is not used.
+The investigator uses Amazon Ergo 1.0 through the `global.amazon.ergo-1.0` inference profile and the Converse API. Model calls
+are paid per use. Two things to know before the update:
+
+- **Data location:** Ergo has no EU profile. The global profile can process prompts in any commercial Region, and prompts hold
+  account names and cost figures. Confirm that this is acceptable for each customer.
+- **Request shape:** Ergo rejects `temperature` and `cachePoint`. Effort is set with `COSTLENS_REASONING_EFFORT` (default `low`).
+
+### Switch the deployed Visualize agent
+
+The live site answers through AgentCore, so the model is set on the `costlens_visualize` runtime, not on the web server:
+
+1. Allow `bedrock:InvokeModel` on the runtime's role for `arn:aws:bedrock:eu-central-1:<account>:inference-profile/global.amazon.ergo-1.0`,
+   `arn:aws:bedrock:*::foundation-model/amazon.ergo-1.0` and `arn:aws:bedrock:::foundation-model/amazon.ergo-1.0`.
+2. Update the runtime code, with `COSTLENS_MODEL_PROVIDER=bedrock-converse` and `COSTLENS_BEDROCK_MODEL=global.amazon.ergo-1.0`.
+   Update the code too: the old code allows a specialist 45 seconds, and Ergo test calls took 8 to 19 seconds each (Dec 2026).
+3. Release the web image, then ask three questions in one conversation.
 
 Point the domain at the `LoadBalancerDns` output with a CNAME record.
 

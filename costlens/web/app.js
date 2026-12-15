@@ -215,6 +215,14 @@
   }
 
   // ------------------------------------------------------------ chat
+  // Questions customers ask, by role. Each one builds a live dashboard from AWS billing data.
+  const ROLE_QUESTIONS = [
+    ["Executives", ["Top 10 spending accounts last month", "Which services went up compared to last month?", "Total spend month over month", "Total tax paid in the last 3 months", "Cost by region last month", "EDP discounts received last month"]],
+    ["Finance", ["Cost split by charge type last month", "Total tax paid in the last 3 months", "Credits received in the last 3 months", "Refunds received in the last 3 months", "Amortized cost by account last month", "Cost by account month over month"]],
+    ["Product owners", ["Cost by product last month", "Cost by team month over month", "Tagged vs untagged spend last month", "Cost by environment last month", "Top 20 untagged resources with the highest cost", "Networking cost by service in the last 3 months"]],
+    ["FinOps", ["Cost by pricing model last month", "Top 10 resources by daily spend", "Compute cost last month", "Cost by usage type last month", "Top 20 untagged resources with the highest cost", "Why did cost increase last month?"]],
+    ["Engineering", ["EC2 cost by account last month", "NAT gateway cost by account and region month over month", "Daily Bedrock cost by account", "Top 10 S3 buckets by cost", "RDS cost by usage type last month", "Top 20 EBS volumes by cost"]],
+  ];
   const STARTERS = [
     ["Breakdown", "Show cost by service for last month"],
     ["Investigate", "Why did costs increase in October compared to September?"],
@@ -224,8 +232,21 @@
     ["Budget", "Set up a monthly budget of $5,000 for account 123456789012 and alert ops@example.com at 80% and 100%"],
   ];
   function renderStarters() {
-    const box = $("starterSuggestions");
+    const box = $("starterSuggestions"), tabs = $("roleTabs");
+    let role = state.role;
+    try { role = role || localStorage.getItem("costlens-role"); } catch (e) { /* storage is optional */ }
     box.textContent = "";
+    tabs.textContent = "";
+    ROLE_QUESTIONS.forEach(([name]) => tabs.appendChild(h("button", { class: "role-tab", type: "button", "aria-pressed": String(name === role), text: name, onclick: () => {
+      state.role = name === role ? "" : name;
+      try { localStorage.setItem("costlens-role", state.role); } catch (e) { /* storage is optional */ }
+      renderStarters();
+    } })));
+    const chosen = ROLE_QUESTIONS.find(([name]) => name === role);
+    if (chosen) {
+      chosen[1].forEach(q => box.appendChild(h("button", { class: "suggestion", type: "button", onclick: () => ask(q) }, q)));
+      return;
+    }
     const starters = state.status && state.status.backend === "cloud" ? STARTERS.slice(0,4).concat([["Commitments","Show Savings Plans recommendations without adding them to rightsizing savings"],["Storage","Show available storage metrics"]]) : STARTERS;
     starters.forEach(([k, q]) => box.appendChild(h("button", { class: "suggestion", type: "button", onclick: () => ask(q) },
       h("small", { text: k }), q)));
@@ -298,11 +319,47 @@
     try {
       const payload = { question, previous: state.previous, conversation_id: state.conversationId };
       const live = state.status && state.status.model.mode === "model";
+      // Plan first: the dashboard builds from billing data and does not wait for, or depend on, the model.
+      const plan = await api("/api/dashboard/plan", { method: "POST", body: payload }).catch(() => null);
+      if (plan && plan.conversation_id) state.conversationId = plan.conversation_id;
+      const elsewhere = plan && plan.status === "module" && plan.view === "commitments" && !live; // fixed rules cannot read commitments
+      if (plan && (elsewhere || plan.status === "unavailable" || plan.status === "not_in_bill")) {
+        body.textContent = "";
+        window.CostLensDashboard.explain(body, plan, ask);
+        if (elsewhere) body.appendChild(h("div", { class: "followups" }, h("button", { class: "btn", type: "button", text: "Open " + plan.label, onclick: () => showView(plan.view) })));
+        userMsg.scrollIntoView({ behavior: "smooth", block: "start" });
+        return;
+      }
+      if (plan && plan.status === "ok") {
+        body.textContent = "";
+        asst.classList.add("msg-wide");
+        const holder = h("div"), note = h("div", { class: "dash-answer" });
+        body.append(holder, note);
+        window.CostLensDashboard.render(holder, plan, { onQuery: q => { state.previous = q; } });
+        userMsg.scrollIntoView({ behavior: "smooth", block: "start" });
+        if (!live) return;
+        const thinking = h("div", { class: "thinking" }, h("span", { class: "dots" }, h("span"), h("span"), h("span")), "Writing the explanation…");
+        note.appendChild(thinking);
+        try {
+          const resp = await askStream(payload, text => { thinking.lastChild.textContent = text; });
+          if (resp.conversation_id) state.conversationId = resp.conversation_id;
+          const keep = state.previous;
+          note.textContent = "";
+          if (resp.kind === "investigation") window.CostLensInvestigate.render(note, resp);
+          else if (resp.model_note) note.appendChild(h("div", { class: "notice neutral", text: resp.model_note.replace(/ ?This answer comes from fixed rules\.$/, "") + " The dashboard above is complete: it comes straight from your billing data." }));
+          state.previous = keep;
+        } catch (e) {
+          note.textContent = "";
+          note.appendChild(h("div", { class: "notice neutral" }, h("div", { text: "The AI explanation is not available: " + e.message + " The dashboard above is complete: it comes straight from your billing data." })));
+        }
+        return;
+      }
       const resp = live ? await askStream(payload, text => { const t = body.querySelector(".thinking"); if (t) t.lastChild.textContent = text; })
         : await api("/api/ask", { method: "POST", body: payload });
       if (resp.conversation_id) state.conversationId = resp.conversation_id;
       body.textContent = "";
       renderAssistant(body, resp);
+      if (plan && plan.status === "module") body.appendChild(h("div", { class: "followups" }, h("button", { class: "btn", type: "button", text: "Open " + plan.label, onclick: () => showView(plan.view) })));
     } catch (e) {
       body.textContent = "";
       body.appendChild(h("div", { class: "notice error" }, h("div", { text: e.message }),
@@ -806,6 +863,6 @@
 
   document.addEventListener("DOMContentLoaded", boot);
   window.CostLens = { ask, showView };
-  window.CostLensUI = { h, api, toast, kpi, statusPill, fmtDate, fmtTs, addDays, mountCard, showView, ask, openQuery, openConversation,
+  window.CostLensUI = { presets, groupOptions, observeResize, h, api, toast, kpi, statusPill, fmtDate, fmtTs, addDays, mountCard, showView, ask, openQuery, openConversation,
                         state, icon, loadStatus };
 })();

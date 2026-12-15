@@ -35,7 +35,7 @@ from .orchestrator import AuditLog, Tool, redact
 from .telemetry import span
 
 DEFAULT_MODEL = "anthropic.claude-opus-5-5"
-DEFAULT_NOVA_MODEL = "eu.amazon.nova-lite-v1:0"
+DEFAULT_NOVA_MODEL = "eu.amazon.nova-lite-v1:0"  # only when COSTLENS_MODEL_PROVIDER=bedrock-nova is set by hand
 DEFAULT_CONVERSE_MODEL = "eu.anthropic.claude-opus-5-5"
 DEFAULT_REGION = "eu-central-1"
 _ANSWER_PREFIX_RE = re.compile(r"^\s*answer\s*:\s*", re.I)
@@ -104,6 +104,23 @@ is not final, missing months or missing evidence."""
 
 class ModelUnavailable(RuntimeError):
     pass
+
+
+_MODEL_ERRORS = {
+    "ThrottlingException": "Amazon Bedrock is limiting requests for this model (ThrottlingException). Check its requests and tokens "
+                           "quotas in Service Quotas",
+    "ServiceQuotaExceededException": "the Amazon Bedrock quota for this model is used up (ServiceQuotaExceededException)",
+    "AccessDeniedException": "this server is not allowed to use the model (AccessDeniedException). Check model access and the IAM role",
+    "ValidationException": "Amazon Bedrock rejected the request (ValidationException)",
+}
+
+
+def model_error(exc: Exception) -> str:
+    """The AWS error code in plain words. Never the raw message: it can repeat request content."""
+    response = getattr(exc, "response", None)
+    code = (response.get("Error") or {}).get("Code") if isinstance(response, dict) else None
+    code = code if isinstance(code, str) and re.fullmatch(r"[A-Za-z]{3,60}", code) else None
+    return _MODEL_ERRORS.get(code, code or type(exc).__name__)
 
 
 @dataclass
@@ -196,6 +213,7 @@ class NovaModelClient:
     temperature = 0
     max_output = 4096
     prompt_cache = False
+    reasoning_effort = None
 
     def __init__(self, region: str, model: str):
         try:
@@ -206,7 +224,10 @@ class NovaModelClient:
         self.client = None
         self.setup_error = ""
         try:
-            self.client = boto3.client("bedrock-runtime", region_name=region)
+            from botocore.config import Config
+            # Short throttles are retried with backoff. A used-up quota still fails, and says so.
+            self.client = boto3.client("bedrock-runtime", region_name=region, config=Config(
+                connect_timeout=5, read_timeout=60, retries={"mode": "standard", "total_max_attempts": 3}))
         except Exception as exc:  # noqa: BLE001 - each question then falls back and says why
             self.setup_error = type(exc).__name__
 
@@ -217,6 +238,9 @@ class NovaModelClient:
         from ..workflow.operations import output_allowance
         max_output = output_allowance(system, messages, specs, self.max_output)
         config = {"maxTokens": max_output}
+        extra = {}
+        if self.reasoning_effort:
+            extra["additionalModelRequestFields"] = {"reasoning_config": self.reasoning_effort}
         if self.temperature is not None:
             config["temperature"] = self.temperature
         system_blocks, tool_blocks = [{"text": system}], list(specs)
@@ -226,9 +250,9 @@ class NovaModelClient:
             tool_blocks.append({"cachePoint": {"type": "default"}})
         try:
             response = self.client.converse(modelId=self.model, system=system_blocks, messages=to_converse_messages(messages),
-                                            toolConfig={"tools": tool_blocks}, inferenceConfig=config)
+                                            toolConfig={"tools": tool_blocks}, inferenceConfig=config, **extra)
         except Exception as exc:  # noqa: BLE001 - API errors and SDK errors must all fall back
-            raise ModelUnavailable(type(exc).__name__) from exc
+            raise ModelUnavailable(model_error(exc)) from exc
         return from_converse(response)
 
 
@@ -241,6 +265,10 @@ class ConverseModelClient(NovaModelClient):
     def __init__(self, region: str, model: str):
         super().__init__(region, model)
         self.prompt_cache = "anthropic." in model and os.environ.get("COSTLENS_PROMPT_CACHE", "true").lower() != "false"
+        if "amazon.ergo" in model:
+            # Ergo always reasons, and it rejects temperature and cache points. Low effort keeps short billing answers quick.
+            effort = os.environ.get("COSTLENS_REASONING_EFFORT", "low").strip().lower()
+            self.reasoning_effort = effort if effort in ("low", "medium", "high", "xhigh", "max") else "low"
 
 
 @functools.lru_cache(maxsize=8)
@@ -502,6 +530,12 @@ def investigate(conn, client: ModelClient, question: str, previous: dict | None 
             audit.record("model.run", {"status": "rejected", "tools": calls, "tokens": tokens})
             return fail("The model's answer used numbers the tools did not return, so it was rejected.", "rejected")
         repaired = True
+        if not calls:
+            # Seen live on a third question: the model repeated amounts from earlier turns and never queried the bill.
+            messages.append({"role": "user", "content": "You answered without calling a tool. Amounts from earlier turns are not evidence. "
+                             "Call the tools you need now, then answer using only what they return. Reply with the answer only, "
+                             "and do not mention this check."})
+            continue
         messages.append({"role": "user", "content": f"These values are not in any tool result: {', '.join(sorted(set(bad)))}. "
                          "Rewrite the answer using only amounts and percentages exactly as tools returned them, in $ form. "
                          "Do not calculate. If you need a figure you do not have, say so. "
