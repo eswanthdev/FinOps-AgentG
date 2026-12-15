@@ -208,7 +208,7 @@ Resources:
       MethodSettings: [{HttpMethod: "*", ResourcePath: "/*", ThrottlingRateLimit: 50, ThrottlingBurstLimit: 100, MetricsEnabled: false, LoggingLevel: "OFF"}]
       AccessLogSetting:  # no query text: sign-in codes travel there
         DestinationArn: !GetAtt AccessLogs.Arn
-        Format: '{"time":"$context.requestTime","ip":"$context.identity.sourceIp","method":"$context.httpMethod","path":"$context.path","status":"$context.status","ms":"$context.responseLatency","bytes":"$context.responseLength","error":"$context.integrationErrorMessage"}'
+        Format: '{"id":"$context.requestId","time":"$context.requestTime","ip":"$context.identity.sourceIp","method":"$context.httpMethod","path":"$context.path","status":"$context.status","ms":"$context.responseLatency","bytes":"$context.responseLength","error":"$context.integrationErrorMessage"}'
   Domain:
     Type: AWS::ApiGateway::DomainName
     Properties: {DomainName: !Ref DomainName, RegionalCertificateArn: !Ref CertificateArn, EndpointConfiguration: {Types: [REGIONAL]}, SecurityPolicy: TLS_1_2}
