@@ -5,7 +5,7 @@ import json
 import os
 import copy
 import re
-from datetime import date
+from datetime import date, timedelta
 
 from ..query.athena import AthenaBackend, AthenaScope
 from ..query.model import tag_name
@@ -35,10 +35,11 @@ SPECS += [
     {"name":"dashboard_optimization","description":"Optimize report from the data lake: AWS-native recommendations (Cost Optimization Hub, Compute Optimizer, Cost Explorer commitments) and CostLens catalogue rules. view: overview (services, totals, top items), commitments, or service:<key> such as service:ec2.","input_schema":{"type":"object","additionalProperties":False,"properties":{
         "view":{"type":"string","description":"overview | commitments | service:<key> (for example service:ec2, service:rds, service:s3)"}},"required":[]}},
     {"name":"dashboard_query","description":"Render a validated dashboard query for the application.","input_schema":{
-        "type":"object","additionalProperties":False,"properties":{"query":{"type":"object","description":"CostQuery JSON object, validated by the service"}},"required":["query"]}},
+        "type":"object","additionalProperties":False,"properties":{"query":{"type":"object","description":"CostQuery JSON object, validated by the service"},"virtual":{"type":"object","description":"Virtual tag definitions used by the query"}},"required":["query"]}},
+    {"name":"dashboard_virtual","description":"Cost matched by each rule of a virtual tag over the last 30 days.","input_schema":{"type":"object","additionalProperties":False,"properties":{"definition":{"type":"object","description":"Virtual tag definition"}},"required":["definition"]}},
     {"name":"dashboard_dimensions","description":"Scoped dimension values for application filters.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
     {"name":"dashboard_status","description":"Live source coverage for the application.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
-    {"name":"dashboard_kpis","description":"Daily billing sums behind the KPI dashboard.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
+    {"name":"dashboard_kpis","description":"Daily billing sums behind the KPI dashboard.","input_schema":{"type":"object","additionalProperties":False,"properties":{"virtual":{"type":"object","description":"The virtual tag that names an owner"}},"required":[]}},
     {"name":"dashboard_commitments","description":"Commitments console (read-only, payer level): Savings Plans and Reservations overview, inventory, recommendations, utilization and coverage from AWS Cost Explorer, cached and capped.","input_schema":{"type":"object","additionalProperties":False,"properties":{
         "page":{"type":"string","description":"sp_overview | sp_inventory | sp_recs | sp_util | sp_cov | ri_overview | ri_inventory | ri_util | ri_cov | ri_recs"},
         "params":{"type":"object","description":"Page selectors, each from a fixed list (period, granularity, group_by, plan_type, term, payment, lookback, scope, service, offering_class)"}},"required":["page"]}},
@@ -263,7 +264,9 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
         from ..query import cloud_dashboard
         if name == "dashboard_kpis":
             from ..query import kpis
-            return _cached(backend, name, lambda: {"status": "ok", "facts": kpis.athena_facts(backend, date.fromisoformat(backend.scope.reference_date))})
+            made = backend.with_virtual(arguments.get("virtual") or {})
+            return _cached(backend, name + json.dumps(made.virtual, sort_keys=True),
+                           lambda: {"status": "ok", "facts": kpis.athena_facts(made, date.fromisoformat(backend.scope.reference_date))})
         if name == "dashboard_governance":
             return _cached(backend, name, lambda: _governance(backend))
         if name == "dashboard_optimization":
@@ -279,7 +282,11 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             from ..query import commitments_console
             return commitments_console.dashboard(backend, arguments.get("page"), arguments.get("params") or {})
         if name == "dashboard_query":
-            return cloud_dashboard.dashboard(backend,arguments["query"])
+            return cloud_dashboard.dashboard(backend.with_virtual(arguments["virtual"]) if arguments.get("virtual") else backend, arguments["query"])
+        if name == "dashboard_virtual":
+            from ..query import virtual_tags
+            today = date.fromisoformat(backend.scope.reference_date)
+            return {"status": "ok", "preview": virtual_tags.athena_preview(backend, arguments["definition"], today - timedelta(days=30), today)}
         if name == "dashboard_dimensions":
             return {"status":"ok","dimensions":cloud_dashboard.dimensions(backend)}
         return {"status":"ok","data_status":cloud_dashboard.status(backend)}

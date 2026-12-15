@@ -291,7 +291,7 @@ def test_a_repeated_dashboard_query_is_answered_from_memory(monkeypatch):
     from costlens import cloud_app
     calls = []
     monkeypatch.setattr(cloud_app, "_QUERIES", {})
-    monkeypatch.setattr(cloud_app, "_query", lambda q: calls.append(q) or {"status": "ok" if len(calls) > 1 else "insufficient_data"})
+    monkeypatch.setattr(cloud_app, "_query", lambda q, used=None: calls.append(q) or {"status": "ok" if len(calls) > 1 else "insufficient_data"})
     raw = {"start": "2026-06-01", "end": "2026-06-30", "group_by": "service"}
     assert [cloud_app.query(raw)["status"] for _ in range(3)] == ["insufficient_data", "ok", "ok"]
     assert len(calls) == 2  # an incomplete answer is asked again, a complete one is not

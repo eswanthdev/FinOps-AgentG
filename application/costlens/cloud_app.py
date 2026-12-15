@@ -189,17 +189,19 @@ QUERY_CACHE_SECONDS, QUERY_CACHE_ENTRIES = 600, 200
 def query(raw):
     """One dashboard query. Billing data changes about once a day, so an identical query by a user with the same access is
     answered from memory for ten minutes. Only complete answers are kept."""
+    from .query import virtual_tags
     from .query.model import CostQuery
     from .workflow.access import CURRENT
     validated = CostQuery.from_dict(raw)
     context = CURRENT.get()
+    used = virtual_tags.wanted(validated, virtual_tags.CURRENT.get())
     access = {k: v for k, v in context.to_dict().items() if k != "user_id"} if context else None
-    key = json.dumps([validated.to_dict(), access, time.strftime("%Y-%m-%d", time.gmtime())], sort_keys=True)
+    key = json.dumps([validated.to_dict(), used, access, time.strftime("%Y-%m-%d", time.gmtime())], sort_keys=True)
     with _QUERIES_LOCK:
         hit = _QUERIES.get(key)
         if hit and hit[0] > time.monotonic():
             return json.loads(hit[1])
-    result = _query(validated)
+    result = _query(validated, used)
     if result.get("status") == "ok":
         with _QUERIES_LOCK:
             if len(_QUERIES) >= QUERY_CACHE_ENTRIES:
@@ -208,8 +210,8 @@ def query(raw):
     return result
 
 
-def _query(validated):
-    result = Client().invoke("query",query=validated.to_dict())
+def _query(validated, used=None):
+    result = Client().invoke("query", query=validated.to_dict(), **({"virtual": used} if used else {}))
     if result.get("status") not in ("ok","insufficient_data"):
         raise CloudUnavailable(result.get("reason","Cloud query was rejected"))
     return result
@@ -252,12 +254,17 @@ def cached_days():
         return _DAYS["value"]
 
 
+def virtual_values():
+    from .query import virtual_tags
+    return {key: virtual_tags.values(d) for key, d in virtual_tags.CURRENT.get().items()}
+
+
 def vocabulary():
     from .agent.interpreter import Vocabulary
     values = cached_dimensions()
     names = lambda key: [item["value"] for item in values.get(key, []) if item.get("value")]
     return Vocabulary(names("service"), {item["value"]: str(item.get("label") or item["value"]) for item in values.get("account", [])},
-                      names("region"), names("usage_type"), values.get("tags") or {})
+                      names("region"), names("usage_type"), values.get("tags") or {}, virtual_values())
 
 
 def status():
@@ -267,8 +274,18 @@ def status():
     return result["data_status"]
 
 
+def virtual_preview(definition):
+    result = Client().invoke("virtual", definition=definition)
+    if result.get("status") != "ok":
+        raise CloudUnavailable("The preview could not be read from the bill")
+    return result["preview"]
+
+
 def kpi_facts():
-    result = Client().invoke("kpis")
+    from .query import kpis, virtual_tags
+    known = virtual_tags.CURRENT.get()
+    made = kpis.owner_tag(known)
+    result = Client().invoke("kpis", **({"virtual": {made: known[made]}} if made else {}))
     if result.get("status") != "ok":
         raise CloudUnavailable("The KPI figures could not be read from the bill")
     return result["facts"]

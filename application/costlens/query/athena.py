@@ -135,6 +135,18 @@ class AthenaBackend:
         database, table = self._parts(source)
         return f'"{database}"."{table}"'
 
+    virtual: dict = {}  # virtual tag definitions for one query; see with_virtual
+
+    def with_virtual(self, definitions):
+        """A copy of this backend that knows these virtual tags. The definitions are checked again here."""
+        import copy
+        from .virtual_tags import MAX_TAGS, validate
+        if not isinstance(definitions, dict) or len(definitions) > MAX_TAGS:
+            raise ValueError("invalid virtual tags")
+        twin = copy.copy(self)
+        twin.virtual = {str(key): validate(value) for key, value in definitions.items()}
+        return twin
+
     def _describe(self, source):
         """Column types and partition keys of a registered table (schema only; cached per process)."""
         if source not in self._tables:
@@ -302,6 +314,9 @@ class AthenaBackend:
     def _dimension(self, name):
         if name in _DIMENSIONS:
             return _DIMENSIONS[name]
+        if name and name.startswith("vtag:") and name[5:] in self.virtual:
+            from .virtual_tags import case
+            return case(self.virtual[name[5:]], self._dimension)
         if name and name.startswith("tag:") and name[4:] in self.scope.tag_keys:
             if self._describe("cur")[0].get("resource_tags", "string").startswith("map"):
                 return "element_at(resource_tags, " + _literal(name[4:]) + ")"

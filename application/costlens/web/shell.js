@@ -3,6 +3,7 @@
   "use strict";
   const paths = {
     chat: "M4 19V5M4 19h16M8 15v-4m4 4V7m4 8v-6m4 6V4",
+    virtual: "M3 12V4h8l10 10-7 7L3 12zM7.5 8h.01",
     kpis: "M4 15a8 8 0 1 1 16 0M12 15l4-5M4 19h16",
     commitments: "M7 3h10v18l-5-3-5 3zM10 8h4M10 12h4",
     optimize: "M4 16l5-5 4 3 7-9M15 5h5v5M4 21h16",

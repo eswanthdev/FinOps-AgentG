@@ -13,6 +13,7 @@
 <script src="/static/app.js" defer></script>
 <script src="/static/dashboard.js" defer></script>
 <script src="/static/kpis.js" defer></script>
+<script src="/static/virtual.js" defer></script>
 <script src="/static/features.js" defer></script>
 <script src="/static/aws-anomalies.js" defer></script>
 <script src="/static/aws-budgets.js" defer></script>
@@ -43,6 +44,7 @@
       <div class="nav-label">Modules</div>
       <button class="nav-item active" data-view="chat" type="button"><span class="dot dot-live"></span>Visualize</button>
       <button class="nav-item" data-view="kpis" type="button"><span class="dot dot-live"></span>KPI dashboard</button>
+      <button class="nav-item" data-view="virtual" type="button"><span class="dot dot-live"></span>Virtual tags</button>
       <button class="nav-item" data-view="optimize" type="button"><span class="dot dot-live"></span>Optimize<span class="count" id="optimizeCount"></span></button>
       <button class="nav-item" data-view="commitments" type="button"><span class="dot dot-live"></span>Commitments</button>
       <button class="nav-item" data-view="govern" type="button"><span class="dot dot-live"></span>Govern<span class="count alert-count" id="governCount"></span></button>
@@ -109,6 +111,10 @@
 
     <section class="view view-kpis" id="view-kpis" hidden>
       <div class="page" id="kpiPage"></div>
+    </section>
+
+    <section class="view view-virtual" id="view-virtual" hidden>
+      <div class="page" id="virtualPage"></div>
     </section>
 
     <section class="view view-dashboards" id="view-dashboards" hidden>

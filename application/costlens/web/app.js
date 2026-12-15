@@ -215,15 +215,16 @@
   function showView(v, id) {
     if (v !== "chat") cancelVoice();
     state.view = v;
-    ["chat", "kpis", "dashboards", "data", "optimize", "commitments", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workflow"].forEach(x => { $("view-" + x).hidden = x !== v; });
+    ["chat", "kpis", "virtual", "dashboards", "data", "optimize", "commitments", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workflow"].forEach(x => { $("view-" + x).hidden = x !== v; });
     document.querySelectorAll(".nav-item[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === v));
-    $("topbarTitle").textContent = { chat: "Visualize", kpis: "KPI dashboard", dashboards: "Saved dashboards", data: "Data & coverage",
+    $("topbarTitle").textContent = { chat: "Visualize", kpis: "KPI dashboard", virtual: "Virtual tags", dashboards: "Saved dashboards", data: "Data & coverage",
                                      conversations: "Conversations", reports: "Reports", memory: "Memory", runs: "Agent runs", actions:"Actions",workflow:"Workspace tools",
                                      optimize: "Optimize", commitments: "Commitments", govern: "Govern", anomalies: "Anomalies", budgets: "Budgets & forecasting" }[v];
     $("app").classList.remove("nav-open");
     C.hideTip();
     if (v === "dashboards") { if (id) openDashboard(id); else renderDashboards(); } else setLink(null);
     if (v === "kpis") window.CostLensKpis.render();
+    if (v === "virtual") window.CostLensVirtual.render();
     if (v === "data") renderDataPage();
     if (v === "conversations") window.CostLensAgent.renderConversations();
     if (v === "reports") window.CostLensAgent.renderReports();
@@ -372,7 +373,8 @@
           state.previous = q; state.seen = seen;
         } });
         userMsg.scrollIntoView({ behavior: "smooth", block: "start" });
-        if (!live) return;
+        // The model cannot query virtual tags yet: the dashboard answers from the bill on its own.
+        if (!live || JSON.stringify(plan.query).includes('"vtag:')) return;
         payload.previous = plan.query; // the written answer explains the dashboard above it
         delete payload.seen;
         const thinking = h("div", { class: "thinking" }, h("span", { class: "dots" }, h("span"), h("span"), h("span")), "Writing the explanation…");
@@ -518,6 +520,7 @@
     const o = [["service", "Service"], ["account", "Account"], ["region", "Region"], ["usage_type", "Usage type"], ["line_item_type", "Charge type"], ["instance_type", "Instance type"], ["operation", "Operation"], ["resource", "Resource"]];
     const tags = (state.dims && state.dims.tags) ? Object.keys(state.dims.tags) : [];
     tags.forEach(t => o.push(["tag:" + t, "Tag: " + t.replace(/^user[:_]/, "")]));
+    Object.keys((state.dims && state.dims.virtual) || {}).forEach(t => o.push(["vtag:" + t, "Virtual tag: " + t.replace(/_/g, " ")]));
     if (includeNone) o.unshift(["none", "No grouping"]);
     return o;
   }
@@ -528,7 +531,7 @@
     const names = {};
     if (state.status) state.status.accounts.forEach(a => { names[a.id] = a.name; });
     return h("div", { class: "filters-row" }, "Filters:", keys.flatMap(k => f[k].map(v => h("span", { class: "chip removable" },
-      `${k.replace(/^tag:(user[:_])?/, "")}: ${k === "account" && names[v] ? names[v] : v}`,
+      `${k.replace(/^v?tag:(user[:_])?/, "")}: ${k === "account" && names[v] ? names[v] : v}`,
       h("button", { type: "button", "aria-label": `Remove filter ${k} ${v}`, text: "×", onclick: () => {
         const q = JSON.parse(JSON.stringify(r.query));
         q.filters[k] = q.filters[k].filter(x => x !== v);
@@ -901,6 +904,7 @@
     $("scrim").addEventListener("click", () => $("app").classList.remove("nav-open"));
     $("thread").addEventListener("scroll", C.hideTip, { passive: true });
   }
+  async function loadDims() { try { state.dims = await api("/api/dimensions"); } catch (e) { state.dims = null; } }
   async function boot() {
     wire();
     renderStarters();
@@ -910,7 +914,7 @@
     const linked = /^\?d=(\d{1,12})$/.exec(location.search);
     if (linked) showView("dashboards", linked[1]);
     window.CostLensDashboard.glance($("glance"), ask);
-    try { state.dims = await api("/api/dimensions"); } catch (e) { state.dims = null; }
+    await loadDims();
     refreshPinCount();
     if (!(state.status && state.status.backend === "cloud")) window.CostLensFeatures.refreshCounts();
     window.CostLensOptimize.refreshCount();
@@ -937,5 +941,5 @@
   document.addEventListener("DOMContentLoaded", boot);
   window.CostLens = { ask, showView };
   window.CostLensUI = { presets, groupOptions, downloadCsv, pin, saveDashboard, observeResize, h, api, toast, kpi, statusPill, fmtDate, fmtTs, addDays, mountCard, showView, ask, openQuery, openConversation,
-                        state, icon, loadStatus };
+                        state, icon, loadStatus, loadDims };
 })();

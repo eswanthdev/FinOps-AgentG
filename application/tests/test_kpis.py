@@ -68,6 +68,7 @@ def test_the_athena_query_is_scoped_and_holds_no_user_text():
     backend = object.__new__(AthenaBackend)
     backend.scope = SimpleNamespace(accounts=("123456789012",), tag_keys=("Name", "user_team"), tables={"cur": "db.cur"}, max_rows=1000)
     backend._tables = {"cur": ({"resource_tags": "map<string,string>", "cost_analytics_effective_cost": "double", "savings_plan_savings_plan_effective_cost": "double"}, ["billing_period"])}
+    backend.virtual = {}
     backend._table = lambda source: '"db"."cur"'
     sent = {}
     backend._execute = lambda source, sql, params: (sent.update(sql=sql, params=params), ([{"day": "2026-12-01", "other_currency": "0", **dict.fromkeys(kpis.MEASURES, "7")}], {}))[1]
@@ -84,8 +85,8 @@ def test_targets_are_set_on_the_page(page):
     page.locator('.nav-item[data-view="kpis"]').click()
     tagged = page.locator('[data-kpi="tagged"]')
     tagged.get_by_text("Off target", exact=True).wait_for()
-    tagged.get_by_role("button", name="Change the target for Cost with an owner tag").click()
-    tagged.get_by_label("Target for Cost with an owner tag in percent").fill("20")
+    tagged.get_by_role("button", name="Change the target for Cost with an owner").click()
+    tagged.get_by_label("Target for Cost with an owner in percent").fill("20")
     with page.expect_response("**/api/kpis/tagged") as saved:
         tagged.get_by_role("button", name="Save", exact=True).click()
     assert saved.value.json() == {"kpi": "tagged", "target": "20"}

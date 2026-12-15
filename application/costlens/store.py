@@ -93,6 +93,23 @@ CREATE TABLE IF NOT EXISTS notifications (
     UNIQUE (budget_id, threshold_key, period_start)
 );
 
+CREATE TABLE IF NOT EXISTS virtual_tags (
+    key TEXT PRIMARY KEY,
+    spec_json TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    updated_by TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS virtual_tag_versions (
+    key TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    spec_json TEXT NOT NULL,
+    updated_by TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (key, version)
+);
+
 CREATE TABLE IF NOT EXISTS kpi_targets (
     kpi TEXT PRIMARY KEY,
     target TEXT,

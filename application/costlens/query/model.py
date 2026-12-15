@@ -38,6 +38,7 @@ GRANULARITIES = ("daily", "monthly", "total")
 KINDS = ("explore", "variance")
 CHARTS = ("auto", "stacked", "line", "bar", "hbar", "table")
 TAG_RE = re.compile(r"^tag:[A-Za-z0-9_.:/=+\-@ ]{1,128}$")
+VTAG_RE = re.compile(r"^vtag:[a-z0-9_]{1,40}$")  # a virtual tag: rules kept in the application
 MAX_RANGE_DAYS = 400
 MAX_FILTER_VALUES = 50
 MAX_TOP_N = 20
@@ -53,10 +54,12 @@ def tag_name(key: str) -> str:
 
 
 def is_dimension(name: str | None) -> bool:
-    return bool(name) and (name in DIMENSIONS or bool(TAG_RE.match(name)))
+    return bool(name) and (name in DIMENSIONS or bool(TAG_RE.match(name) or VTAG_RE.match(name)))
 
 
 def dimension_label(name: str) -> str:
+    if name.startswith("vtag:"):
+        return name[5:].replace("_", " ").capitalize()
     if name.startswith("tag:"):
         return f"Tag {re.sub('^user[:_]', '', name[4:])}"
     return DIMENSION_LABELS.get(name, name)

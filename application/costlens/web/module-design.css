@@ -301,3 +301,21 @@
 .kc-how { width: 100%; font-size: 12.5px; color: var(--ink-2); margin-top: auto; }
 .kc-how summary { cursor: pointer; }
 .kc-how p { margin: 6px 0 0; }
+
+/* Virtual tags */
+#virtualPage > .btn { align-self: flex-start; margin-bottom: 14px; }
+.vt-editor { padding: 18px; margin-bottom: 14px; }
+.vt-name { display: flex; flex-wrap: wrap; gap: 10px 24px; }
+.vt-rule { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin: 12px 0; }
+.vt-then, .vt-when { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.vt-when { margin-top: 8px; }
+.vt-word { width: 42px; color: var(--ink-3); font-size: 13px; }
+.vt-when input { flex: 1 1 200px; min-width: 0; }
+.vt-when select { max-width: 100%; }
+.vt-tools { margin-left: auto; display: flex; gap: 2px; }
+.vt-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+#vtPreview { margin-bottom: 18px; }
+#vtPreview.old { opacity: .45; }
+#vtPreview h3 { font-size: 15px; }
+.vt-ok { color: var(--accent); font-size: 13px; }
+:is(.vt-editor, .kc-goal, .saved-rename) :is(input, select) { font: inherit; font-size: 13.5px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); }

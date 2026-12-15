@@ -152,13 +152,14 @@ class Orchestrator:
         self.visualization = VisualizationWorker(conn, self.audit)
 
     def vocabulary(self) -> Vocabulary:
+        from ..cloud_app import virtual_values
         dv = engine.dimension_values(self.conn, limit=200)
         return Vocabulary(
             services=[x["value"] for x in dv["service"]],
             accounts=engine.account_names(self.conn),
             regions=[x["value"] for x in dv["region"]],
             usage_types=[x["value"] for x in dv["usage_type"]],
-            tags=dv["tags"],
+            tags=dv["tags"], virtual=virtual_values(),
         )
 
     def plan_dashboard(self, data: dict, user_id: str = "local") -> dict:

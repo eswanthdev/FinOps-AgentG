@@ -170,8 +170,9 @@ def _topic(text: str, vocab: Vocabulary) -> tuple[str, dict, bool] | None:
 
 
 def _tag_key(vocab: Vocabulary, names: tuple[str, ...]) -> str | None:
+    made = next((n for n in names if n in vocab.virtual), None)
     key = find_tag(vocab, names)
-    return "tag:" + key if key else None
+    return "vtag:" + made if made else "tag:" + key if key else None
 
 
 def _dimensions(text: str, vocab: Vocabulary, notes: list[str]) -> list[str]:
@@ -196,6 +197,10 @@ def _dimensions(text: str, vocab: Vocabulary, notes: list[str]) -> list[str]:
                 found.append((m.start(), key))
             else:
                 notes.append(f"No {label} tag is active in your bills, so cost cannot be split by {label}. Activate that cost allocation tag to use it.")
+    for key in vocab.virtual:
+        m = re.search(_PER.format(re.escape(key.replace("_", " ")) + "s?"), text)
+        if m:
+            found.append((m.start(), "vtag:" + key))
     m = re.search(_PER.format(_RESOURCE), text)
     if m:
         found.append((m.start(), "resource"))
@@ -417,7 +422,7 @@ def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | No
             understood.append(title)
 
     for dimension, values in DeterministicInterpreter()._filters(text, vocab, []).items():
-        if dimension in ("account", "region") or dimension.startswith("tag:") and values != ["(untagged)"]:
+        if dimension in ("account", "region") or dimension.startswith("vtag:") or dimension.startswith("tag:") and values != ["(untagged)"]:
             filters[dimension] = values
             understood.append(", ".join(vocab.accounts.get(v, v) for v in values))
 
@@ -427,7 +432,7 @@ def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | No
     environment = (re.search(r"\b(uat|qa|test|staging|prod(?:uction)?|dev(?:elopment)?|sandbox) env", text) or
                    re.search(r"\b(uat|qa|staging|prod(?:uction)?|dev(?:elopment)?|sandbox) (?:aws )?(?:cost|spend|bill)", text) or
                    re.search(r"\b(?:cost|spend|bill)s? (?:of|for|in) (?:the )?(uat|qa|staging|prod(?:uction)?|dev(?:elopment)?|sandbox)\b", text))
-    if environment and not any(d == "account" or d.startswith("tag:") for d in filters):
+    if environment and not any(d == "account" or d.startswith(("tag:", "vtag:")) for d in filters):
         return _nothing("not_in_bill", f"I found no environment tag or account named {environment.group(1)} in your recent bills.",
                         suggestions=_ideas(days, today, "Show cost by account for last month"))
     if not dims and topic and (_has(r"\btop[ -]?\d+\b", text) or _has(_PLURAL_RESOURCE, re.sub(r"in a table|table format|grouped table", "", text))):

@@ -32,7 +32,7 @@
     return r;
   }
   const filterLabel = (dim, v) => dim === "account" ? accountName(v) : shortName(dim, v, v);
-  const dimName = dim => ({ usage_type: "usage type", line_item_type: "charge type", instance_type: "instance type" }[dim] || dim.replace(/^tag:(user[:_])?/, "").replace(/_/g, " "));
+  const dimName = dim => ({ usage_type: "usage type", line_item_type: "charge type", instance_type: "instance type" }[dim] || dim.replace(/^v?tag:(user[:_])?/, "").replace(/_/g, " "));
 
   // ------------------------------------------------------------ periods
   const day = (iso, year) => `${+iso.slice(8)} ${MONTHS[+iso.slice(5, 7) - 1].slice(0, 3)}${year ? " " + iso.slice(0, 4) : ""}`;

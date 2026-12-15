@@ -78,6 +78,7 @@ class Vocabulary:
     regions: list[str]
     usage_types: list[str]
     tags: dict[str, list[str]]
+    virtual: dict[str, list[str]] = field(default_factory=dict)  # virtual tag -> its values
 
 
 class Interpreter(Protocol):
@@ -229,6 +230,13 @@ class DeterministicInterpreter:
         for alias, region in REGION_ALIASES.items():
             if region in vocab.regions and _word(text, alias):
                 add("region", region, f"region {region} ({alias})")
+        for key, values in vocab.virtual.items():  # a business grouping made in CostLens comes before an AWS tag
+            for val in values:
+                v = val.lower()
+                words = next((g for g in ENV_VALUES if v in g), (v,)) if key in ENV_TAGS else (v,)
+                if len(v) > 2 and v not in claimed and any(_word(text, w) for w in words):
+                    add("vtag:" + key, val, f"{key.replace('_', ' ')} {val}")
+                    claimed.update(words)
         env = find_tag(vocab, ENV_TAGS)
         for words in ENV_VALUES:  # prod, Prod and Production are one environment, however the tag was typed
             if env and any(_word(text, w) for w in words) and not claimed & set(words):

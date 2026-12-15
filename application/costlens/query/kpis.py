@@ -6,7 +6,6 @@ nano-USD. Ratios of on-demand prices are never added to savings estimates. A KPI
 from __future__ import annotations
 
 import calendar
-import json
 import re
 from datetime import date
 from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
@@ -22,7 +21,7 @@ INSTANCE = r"(BoxUsage|SpotUsage|DedicatedUsage)"
 ELIGIBLE = r"(BoxUsage|DedicatedUsage|InstanceUsage|Multi-AZUsage|NodeUsage|ESInstance|Fargate|Lambda-GB-Second)"
 GRAVITON = r"^(a1|[a-z]+[0-9]+[a-z]*g[a-z]*)\."
 OLD = r"^(t1|t2|m1|m2|m3|m4|c1|c3|c4|cc2|cr1|r3|r4|i2|d2|hs1|g2|g3|g3s|p2|p3)\."
-TEAM = ("team", "owner", "project", "department", "business_unit", "cost_center", "costcenter", "app", "application", "component")
+TEAM = ("team", "owner", "project", "department", "business_unit", "cost_center", "cost_centre", "costcenter", "app", "application", "component")
 
 # name: (amount, conditions). Amounts: cost = billed line amount, eff = effective cost, od = public on-demand price.
 MEASURES = {
@@ -56,13 +55,21 @@ def team_key(keys) -> str | None:
     return next((k for name in TEAM for k in keys if tag_name(k) == name), None)
 
 
+def owner_tag(known: dict) -> str | None:
+    """The virtual tag that names an owner, if there is one. It counts before an AWS tag."""
+    return next((name for name in TEAM if name in known), None)
+
+
 def athena_facts(backend, today: date) -> dict:
     """One scan of at most four months, one row per day."""
     start, end = _window(today)
     if start == end:
         end = date.fromordinal(end.toordinal() + 1)
     where, params = backend._where(CostQuery(start=start, end=end, group_by=None))
-    columns, key = backend._describe("cur")[0], team_key(backend.scope.tag_keys)
+    columns, made = backend._describe("cur")[0], owner_tag(backend.virtual)
+    key = "vtag:" + made if made else team_key(backend.scope.tag_keys)
+    owned = (f"{backend._dimension(key)} <> {_literal(backend.virtual[made]['default'])}" if made else
+             f"nullif({backend._dimension('tag:' + key)}, '') IS NOT NULL" if key else "false")
     effective = backend._workflow_amortized()
     if "cost_analytics_effective_cost" in columns:
         effective = f"coalesce(CAST(cost_analytics_effective_cost AS DECIMAL(28,10)), {effective})"
@@ -79,7 +86,7 @@ def athena_facts(backend, today: date) -> dict:
         if c.get("priced"):
             out.append("(pricing_public_on_demand_cost IS NOT NULL OR line_item_line_item_type IN ('SavingsPlanRecurringFee','RIFee'))")
         if c.get("tag"):
-            out.append(f"nullif({backend._dimension('tag:' + key)}, '') IS NOT NULL" if key else "false")
+            out.append(owned)
         return " AND ".join(out) or "true"
     sums = ", ".join(f"CAST(coalesce(SUM(CASE WHEN {condition(c)} THEN {backend._nanos(f'coalesce({amounts[a]}, 0)')} END), 0) AS VARCHAR) AS {name}"
                      for name, (a, c) in MEASURES.items())
@@ -92,17 +99,20 @@ def athena_facts(backend, today: date) -> dict:
 
 def local_facts(conn, today: date) -> dict:
     """The same sums from the local database."""
-    from . import engine
+    from . import engine, virtual_tags
     start, end = _window(today)
     if start == end:
         end = date.fromordinal(end.toordinal() + 1)
     where, params = engine._where(CostQuery(start=start, end=end, group_by=None), start, end)
-    key, days = team_key(engine.dimension_values(conn)["tags"]), {}
-    for r in conn.execute("SELECT usage_date AS day, service, usage_type, line_item_type, resource_tags, SUM(unblended_nanos) AS cost, "
+    made = owner_tag(virtual_tags.CURRENT.get())
+    key, days = "vtag:" + made if made else team_key(engine.dimension_values(conn)["tags"]), {}
+    owned = (f"{engine._dim_expr(key)[0]} <> {_literal(virtual_tags.CURRENT.get()[made]['default'])}" if made else
+             f"coalesce({virtual_tags.local_column('tag:' + key)}, '') <> ''" if key else "0")
+    for r in conn.execute("SELECT usage_date AS day, service, usage_type, line_item_type, " + owned + " AS owned, SUM(unblended_nanos) AS cost, "
                           f"SUM(coalesce(amortized_nanos, unblended_nanos)) AS eff, SUM(on_demand_nanos) AS od FROM line_items WHERE {where} GROUP BY 1,2,3,4,5", params):
         day = days.setdefault(r["day"], dict.fromkeys(MEASURES, 0))
         instance = r["usage_type"].rsplit(":", 1)[-1]
-        tagged = bool(key and json.loads(r["resource_tags"] or "{}").get(key))
+        tagged = bool(r["owned"])
         for name, (amount, c) in MEASURES.items():
             if (("type" not in c or r["line_item_type"] in c["type"]) and r["line_item_type"] not in c.get("not_type", ()) and (not c.get("tag") or tagged)
                     and all(re.search(c[f], v) for f, v in (("product", r["service"]), ("usage", r["usage_type"]), ("instance", instance)) if f in c)):
@@ -116,7 +126,7 @@ SPECS = [
     ("month_pace", "Month at this pace", "Spend", "usd", "max", None, "Average cost per billed day × days in the month. Set your monthly budget as the target.", "Needs at least 3 billed days."),
     ("month_change", "Change on last month", "Spend", "pct", "max", None, "(Cost so far − the same days last month) ÷ the same days last month. Finished months are compared as whole months.", "There is no bill for the same days last month yet."),
     ("ai_cost", "AI spend", "Spend", "usd", "max", None, "Amazon Bedrock, Bedrock AgentCore, SageMaker and Amazon Q charges this month, before credits.", "No billed days yet."),
-    ("tagged", "Cost with an owner tag", "Allocation and waste", "pct", "min", "80", "Cost of tagged usage ÷ cost of all usage. Tax, fees and credits are left out.", "No owner tag, such as team, is active in the bill yet."),
+    ("tagged", "Cost with an owner", "Allocation and waste", "pct", "min", "80", "Cost of usage with an owner, from a virtual tag such as Team or an AWS tag, ÷ cost of all usage. Tax, fees and credits are left out.", "No AWS tag such as team is active in the bill yet. Make a virtual tag called Team to fill this now."),
     ("idle_ip", "Unused public IP addresses", "Allocation and waste", "usd", "max", "0", "Charges this month for public IPv4 addresses attached to nothing.", "No billed days yet."),
     ("savings_rate", "Saved against on-demand prices", "Rates", "pct", "min", None, "1 − effective cost ÷ the same usage at public on-demand prices. Unused commitments count as cost.", "No usage with a public price."),
     ("coverage", "Commitment coverage", "Rates", "pct", "min", "70", "Usage covered by Savings Plans or reservations ÷ all usage they could cover, both at on-demand prices. Spot is left out.", "No usage that Savings Plans or reservations could cover."),
@@ -214,10 +224,12 @@ def report(facts: dict, targets: dict[str, str | None], today: date) -> dict:
         value = trend[-1]["value"]
         target = targets.get(kpi, default) if better else None
         goal = None if target is None else Decimal(target) * (1_000_000_000 if unit == "usd" else 1)
+        if unit == "usd" and value is not None and goal is not None:  # compare what is shown: a fraction of a cent is not over a $0.00 target
+            value, goal = (int((Decimal(v) / 10_000_000).quantize(Decimal(1), rounding=ROUND_HALF_EVEN)) * 10_000_000 for v in (value, goal))
         status = "no_data" if value is None else "no_target" if goal is None else "met" if (value >= goal if better == "min" else value <= goal) else "missed"
         top = max([abs(t["value"]) for t in trend if t["value"] is not None] or [0])
         key = facts["tag_key"]
-        group_by, filters = ("tag:" + key, {}) if kpi == "tagged" and key else BEHIND.get(kpi, ("service", {}))
+        group_by, filters = (key if key.startswith("vtag:") else "tag:" + key, {}) if kpi == "tagged" and key else BEHIND.get(kpi, ("service", {}))
         cards.append({"id": kpi, "title": title, "group": group, "unit": unit, "better": better, "status": status, "formula": formula,
                       "display": None if value is None else _show(unit, value), "reason": missing if value is None else None,
                       "target": target, "target_display": None if goal is None else _show(unit, int(goal) if unit == "usd" else goal),
@@ -228,4 +240,4 @@ def report(facts: dict, targets: dict[str, str | None], today: date) -> dict:
     days, (year, month) = months[current], map(int, current.split("-"))
     cost, billed = sum(r["cost"] for r in days), sum(r["billed"] for r in days)
     return {"status": "ok", "month": current, "start": days[0]["day"], "data_through": days[-1]["day"], "billed_days": len(days), "kpis": cards,
-            "tag": tag_name(facts["tag_key"]) if facts["tag_key"] else None, "bill": {"cost": display(cost), "credits": display(billed - cost), "billed": display(billed)}}
+            "tag": tag_name(facts["tag_key"].removeprefix("vtag:")) if facts["tag_key"] else None, "bill": {"cost": display(cost), "credits": display(billed - cost), "billed": display(billed)}}

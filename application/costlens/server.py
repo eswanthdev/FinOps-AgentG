@@ -19,13 +19,15 @@ import traceback
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from datetime import date
+from datetime import date, timedelta
+from decimal import Decimal
 from urllib.parse import quote, urlparse, parse_qs
 
 from . import anomalies, budgets, dashboards, hosting, login, notify, cloud_app, aws_anomalies, aws_budgets, recommendation_reviews
 from .agent import govern, optimize, session, verify
 from .agent.orchestrator import ACTIVE_WORKERS, Orchestrator, PLANNED_WORKERS, model_mode
-from .query import engine, kpis
+from .query import engine, kpis, virtual_tags
+from .query.athena import display
 from .query.model import CostQuery, QueryError
 from .status import data_status
 from .store import connect, utc_now
@@ -34,7 +36,7 @@ from .workflow import enabled as workflow_enabled, stages as workflow_stages
 from .workflow import api as workflow_api, access as workflow_access, storage as workflow_storage
 
 WEB_DIR = Path(__file__).parent / "web"
-STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "kpis.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
+STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "kpis.js": "text/javascript", "virtual.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
           "optimize.js": "text/javascript", "commitments.js": "text/javascript", "govern.js": "text/javascript", "aws-anomalies.js": "text/javascript", "aws-budgets.js": "text/javascript", "budget-settings.js": "text/javascript",
           "investigate.js": "text/javascript", "agent.js": "text/javascript", "workflow.js": "text/javascript",
           "onboarding.js": "text/javascript", "onboarding.css": "text/css",
@@ -222,7 +224,7 @@ def make_handler(db_path: str, source_label: str):
                     context = workflow_access.resolve(self.headers)
                     access_token = workflow_access.CURRENT.set(context)
                     if self.command in ("POST", "DELETE") and not path.startswith("/api/workflow/"):
-                        read_operations = {"/api/query", "/api/dashboard/plan", "/api/ask", "/api/ask/stream", "/api/budgets/forecast", "/api/recommendations/investigate"}
+                        read_operations = {"/api/query", "/api/dashboard/plan", "/api/virtual-tags/preview", "/api/ask", "/api/ask/stream", "/api/budgets/forecast", "/api/recommendations/investigate"}
                         personal = ("/api/conversations", "/api/reports", "/api/memories", "/api/agent/runs/")
                         if path not in read_operations and not path.startswith(personal):
                             context.require("admin" if path.startswith(("/api/budgets", "/api/anomalies", "/api/govern")) else "write")
@@ -240,6 +242,7 @@ def make_handler(db_path: str, source_label: str):
                 if cloud_app.enabled() and urlparse(self.path).path.startswith("/api/"):
                     self._user()
                 conn = self.conn = connect(db_path)
+                virtual_tags.CURRENT.set(virtual_tags.load(conn))
                 if path.startswith("/api/workflow/"):
                     if not workflow_enabled():
                         raise ApiError(404, "Workflow features are not enabled.")
@@ -393,12 +396,16 @@ def make_handler(db_path: str, source_label: str):
                         raise ApiError(400, "Select one budget.")
                     return self._json(200, aws_budgets.backend().detail(names[0]))
                 if path == "/api/dimensions":
-                    return self._json(200, cloud_app.cached_dimensions() if cloud_app.enabled() else engine.dimension_values(conn))
+                    return self._json(200, {**(cloud_app.cached_dimensions() if cloud_app.enabled() else engine.dimension_values(conn)), "virtual": cloud_app.virtual_values()})
                 if path == "/api/pins":
                     pins = [{"id": r["id"], "title": r["title"], "query": json.loads(r["query_json"]),
                              "created_at": r["created_at"]}
                             for r in conn.execute("SELECT * FROM pins ORDER BY id DESC")]
                     return self._json(200, {"pins": pins})
+                if path == "/api/virtual-tags":
+                    context = workflow_access.CURRENT.get()
+                    return self._json(200, {"tags": virtual_tags.listing(conn), "fields": virtual_tags.FIELDS, "operators": virtual_tags.OPERATORS,
+                                            "can_edit": context is None or "write" in workflow_access.ROLES[context.role]})
                 if path == "/api/kpis":
                     self._user()
                     today = reference_day(conn)
@@ -567,6 +574,17 @@ def make_handler(db_path: str, source_label: str):
                     return self._json(201, {"id": bid, "notifications": handled})
                 if path == "/api/budgets/evaluate":
                     return self._json(200, {"notifications": budgets.evaluate(conn)})
+                if path == "/api/virtual-tags/preview":
+                    definition, today = virtual_tags.validate(data.get("definition")), reference_day(conn)
+                    found = (cloud_app.virtual_preview(definition) if cloud_app.enabled() else
+                             virtual_tags.local_preview(conn, definition, today - timedelta(days=30), today))
+                    show = lambda nanos: {"display": display(nanos), "share": None if not found["total"] else str((Decimal(nanos) * 100 / found["total"]).quantize(Decimal("0.1")))}
+                    return self._json(200, {"total": display(found["total"]), "rest": show(found["rest"]), "default": definition["default"], "adds_up": found["adds_up"],
+                                            "rules": [{"value": r["value"], **show(r["nanos"]), "earlier": display(r["earlier"]) if r["earlier"] else None} for r in found["rules"]]})
+                if path == "/api/virtual-tags":
+                    saved = virtual_tags.save(conn, user, data.get("name"), data.get("definition"), utc_now(), data.get("replace") is True)
+                    orch.audit.record("virtual_tag.saved", {**saved, "user": user})
+                    return self._json(201, saved)
                 goal = re.match(r"^/api/kpis/([a-z0-9_]{1,40})$", path)
                 if goal:
                     if set(data) != {"target"}:
@@ -635,6 +653,11 @@ def make_handler(db_path: str, source_label: str):
                     dashboards.remove(conn, user, int(saved.group(1)), dashboard_admin())
                     Orchestrator(conn).audit.record("dashboard.deleted", {"id": int(saved.group(1)), "user": user})
                     return self._json(200, {"deleted": int(saved.group(1))})
+                made = re.match(r"^/api/virtual-tags/([a-z0-9_]{1,40})$", path)
+                if made:
+                    virtual_tags.remove(conn, made.group(1))
+                    Orchestrator(conn).audit.record("virtual_tag.deleted", {"key": made.group(1), "user": user})
+                    return self._json(200, {"deleted": made.group(1)})
                 m = re.match(r"^/api/pins/(\d+)$", path)
                 if not m:
                     raise ApiError(404, "Not found")

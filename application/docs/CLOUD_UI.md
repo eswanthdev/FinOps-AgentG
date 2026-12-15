@@ -21,6 +21,21 @@ Every card shows its formula, target and trend. Days that are still being billed
 "Not enough data" and why. Targets are shared by the workspace (`kpi_targets`); changing one needs the operator role or higher.
 Ratios use public on-demand prices. They are never added to savings from Cost Optimization Hub or Compute Optimizer.
 
+## Virtual tags
+
+`costlens/query/virtual_tags.py` holds business groupings made of ordered rules. The first matching rule gives a bill line its group and the
+rest goes to a default, so every line has one group and totals never change. Rules use fixed fields and comparisons; typed text only
+becomes quoted literals, and there is no SQL or regular expression to write.
+
+- A virtual tag is the dimension `vtag:<key>`. Split, filter, drill-down, saved dashboards and questions all accept it. It is applied when a query
+  runs, so a changed rule also regroups past cost.
+- The definitions live in the application database (`virtual_tags`, with every version in `virtual_tag_versions`). The server sends those a query
+  needs along with it, and the cloud tools check them again.
+- The preview covers the last 30 days before credits. It shows the cost per rule, what an earlier rule already took, and whether the groups add up.
+- A virtual tag called Team, Owner or Cost centre counts as the owner in the KPI dashboard, before an AWS tag.
+- Changing one needs the operator role or higher. One that a saved dashboard uses cannot be removed.
+- The AI explanation does not know virtual tags yet, so those dashboards show figures without it.
+
 ## Saved dashboards
 
 *Save* keeps the whole dashboard (`costlens/dashboards.py`). Periods such as "this month" and "last 30 days" move with the calendar, and

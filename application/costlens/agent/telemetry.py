@@ -22,11 +22,11 @@ _SESSION = ContextVar("costlens_session", default=None)
 _TOOLS = frozenset({"query_costs", "data_coverage", "list_opportunities", "list_recommendations", "storage_metrics",
                     "workflow_findings", "storage_lens_metrics",
                     "billing_coverage", "measure_resource", "measure_commitment", "allocation_costs", "resource_evidence", "list_actions", "savings_results", "policy_results", "commitment_scenarios", "unit_costs", "resource_configuration", "resource_metrics", "native_commitments",
-                    "dashboard_query", "dashboard_dimensions", "dashboard_status", "dashboard_kpis", "dashboard_optimization", "dashboard_governance", "dashboard_commitments"})
+                    "dashboard_query", "dashboard_dimensions", "dashboard_status", "dashboard_kpis", "dashboard_virtual", "dashboard_optimization", "dashboard_governance", "dashboard_commitments"})
 _LABELS = {
     "agent": {"coordinator", "visualize", "optimize", "operate"},
     "tool": _TOOLS,
-    "operation": {"ask", "health", "query", "dimensions", "status", "kpis", "opportunities", "optimization", "governance", "commitments", "workflow", "compile_policy", "initialize", "tools/list", "tools/call"},
+    "operation": {"ask", "health", "query", "dimensions", "status", "kpis", "virtual", "opportunities", "optimization", "governance", "commitments", "workflow", "compile_policy", "initialize", "tools/list", "tools/call"},
     "status": {"ok", "partial", "failed", "unavailable", "error", "rejected", "unsupported", "insufficient_data", "not_started", "unknown"},
     "reason": {"exception", "permission", "deadline", "model_error", "limit", "refused", "rejected", "stopped", "empty", "failed"},
 }
