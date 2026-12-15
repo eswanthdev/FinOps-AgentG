@@ -161,6 +161,35 @@ class Orchestrator:
             tags=dv["tags"],
         )
 
+    def plan_dashboard(self, data: dict, user_id: str = "local") -> dict:
+        """Plan a live dashboard for a question, or for an adjusted query. Runs no billing query and no model."""
+        from . import dashboard_plan
+        if data.get("query") is not None:
+            plan = dashboard_plan.from_query(data["query"], str(data.get("title") or ""))
+        else:
+            from .. import cloud_app
+            if cloud_app.enabled():
+                vocabulary, today = cloud_app.vocabulary(), date.today()
+            else:
+                vocabulary, today = self.vocabulary(), engine.reference_date(self.conn)
+            previous = None
+            if isinstance(data.get("previous"), dict):
+                try:
+                    previous = CostQuery.from_dict(data["previous"])
+                except QueryError:
+                    previous = None
+            question = str(data.get("question") or "")[:2000]
+            plan = dashboard_plan.plan(question, vocabulary, today, previous)
+            answered = plan["status"] in ("unavailable", "not_in_bill") or plan["status"] == "ok" and model_mode()["mode"] != "model"
+            if answered and question.strip():  # otherwise ask() keeps the question with the written answer
+                from . import session
+                conversation = session.ensure_conversation(self.conn, user_id, str(data.get("conversation_id") or "") or None, question)
+                session.add_message(self.conn, conversation, "user", question)
+                session.add_message(self.conn, conversation, "assistant", plan["message"] or f"Built a live dashboard: {plan['title']}.")
+                plan["conversation_id"] = conversation
+        self.audit.record("dashboard.planned", {"status": plan["status"], "widgets": len(plan["widgets"])})
+        return plan
+
     def _special(self, question: str) -> dict | None:
         """Route budget, anomaly and forecast requests to their workers."""
         from .. import anomalies, budgets

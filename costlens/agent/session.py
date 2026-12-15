@@ -74,9 +74,20 @@ def history(conn, user_id: str, conversation_id: str | None) -> list[dict]:
             break
         kept.append({"role": r["role"], "content": r["text"]})
     kept.reverse()
-    while kept and kept[0]["role"] != "user":
-        kept.pop(0)
-    return kept
+    # A question that failed has no answer. Leaving it out keeps user and assistant turns alternating, which some Bedrock
+    # models require, and keeps the model from answering the old question again.
+    turns = []
+    for message in kept:
+        if not message["content"].strip():
+            continue
+        if turns and turns[-1]["role"] == message["role"]:
+            turns.pop()
+        turns.append(message)
+    while turns and turns[0]["role"] != "user":
+        turns.pop(0)
+    if turns and turns[-1]["role"] == "user":
+        turns.pop()
+    return turns
 
 
 def list_conversations(conn, user_id: str) -> list[dict]:

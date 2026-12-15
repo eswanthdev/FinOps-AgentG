@@ -148,7 +148,7 @@ def _invoke(payload: dict, *, tools=None, client=None):
     planned = plan(question)
     conn = connect(":memory:")
     try:
-        deadline = time.monotonic() + (45 if role in CONTRACTS else 150)
+        deadline = time.monotonic() + (90 if role in CONTRACTS else 150)
         def execute(contract):
             assigned = question if role in CONTRACTS else assigned_question(question, contract.name)
             query = explicit_bill_query(assigned) if contract.name == "visualize" else None

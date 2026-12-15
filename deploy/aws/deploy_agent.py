@@ -114,13 +114,16 @@ class Deployment:
             tools.append(allow(["organizations:DescribeOrganization", "organizations:ListRoots", "organizations:ListOrganizationalUnitsForParent",
                                 "organizations:ListAccountsForParent", "organizations:ListPolicies", "organizations:ListTargetsForPolicy"], "*"))
         gateway = [allow("lambda:InvokeFunction", self.function_arn)]
-        models = sorted(set(self.tiers.values()))
+        models = sorted({*self.tiers.values(), *([self.c["visualize_model"]] if self.c.get("visualize_model") else [])})
         foundation = sorted({m.split(".", 1)[1] if m.split(".", 1)[0] in ("eu", "us", "apac", "global") else m for m in models})
         runtime = [
             allow("bedrock-agentcore:InvokeGateway", f"arn:aws:bedrock-agentcore:{r}:{a}:gateway/{NAME}-*"),
             allow(["s3:GetObject"], f"arn:aws:s3:::{self.artifact_bucket}/{self.artifact_prefix}runtime-*.zip"),
             allow("bedrock:InvokeModel", [*(f"arn:aws:bedrock:{r}:{a}:inference-profile/{m}" for m in models),
-                                          *(f"arn:aws:bedrock:{region}::foundation-model/{m}" for m in foundation for region in EU_REGIONS)]),
+                                          *(f"arn:aws:bedrock:{region}::foundation-model/{m}" for m in foundation for region in EU_REGIONS),
+                                          # A global profile also needs the model in any Region and the Region-less ARN.
+                                          *(arn + m.split(".", 1)[1] for m in models if m.startswith("global.")
+                                            for arn in ("arn:aws:bedrock:*::foundation-model/", "arn:aws:bedrock:::foundation-model/"))]),
             allow(["logs:CreateLogGroup", "logs:CreateLogStream", "logs:DescribeLogStreams", "logs:PutLogEvents"],
                   f"arn:aws:logs:{r}:{a}:log-group:/aws/bedrock-agentcore/runtimes/{RUNTIME_NAME}-*")]
         return {NAME + "-tools": ("lambda.amazonaws.com", None, tools),
@@ -270,6 +273,8 @@ class Deployment:
         env = {"COSTLENS_GATEWAY_URL": self.state["gateway_url"], "COSTLENS_MODEL_PROVIDER": "bedrock-converse",
                "COSTLENS_BEDROCK_MODEL": self.model, "COSTLENS_BEDROCK_REGION": self.region, "COSTLENS_TRACING": "json",
                "COSTLENS_MODEL_TIERS": json.dumps(self.tiers, separators=(",", ":"))}
+        if self.c.get("visualize_model"):
+            env["COSTLENS_VISUALIZE_MODEL"] = self.c["visualize_model"]
         common = dict(agentRuntimeArtifact=artifact, roleArn=self.state["roles"][NAME + "-runtime"],
                       networkConfiguration={"networkMode": "PUBLIC"}, protocolConfiguration={"serverProtocol": "HTTP"},
                       environmentVariables=env)

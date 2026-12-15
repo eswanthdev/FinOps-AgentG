@@ -49,6 +49,19 @@ and collector pagination or resource limits are shown as incomplete coverage. On
 checked; inventory is a point-in-time observation and is not an enforcement mechanism. Restart the server
 after configuring it. No AWS resources are changed.
 
+## Live dashboards in Visualize
+
+A question first goes to `/api/dashboard/plan` (`costlens/agent/dashboard_plan.py`). Fixed rules turn it into at most four
+validated `CostQuery` widgets, and the browser runs them through `/api/query` and draws each one as it arrives. No model is used, so
+the dashboard still builds when Bedrock throttles or fails. The model's written explanation, when one is configured, follows below it.
+
+- A dashboard runs up to five Athena queries. Filter values are cached for 30 minutes per server process.
+- Selecting a bar opens it: service, usage type, account, then resource. Split, period and cost type re-plan the dashboard.
+- If the data is not connected, the topic is not in the bill, or the engine lacks the split, the answer says so. It never shows
+  a different view as if it were the answer.
+- Commitment, savings, budget and anomaly questions are passed to their own modules.
+- AWS topics are listed in `_TOPICS`, and missing data in `_UNAVAILABLE`. Add customer wording there, with a test.
+
 ## Voice input in Visualize
 
 Select the microphone beside the question field and allow microphone access when prompted. Select it again to

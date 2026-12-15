@@ -70,7 +70,7 @@ docker pull "$IMAGE"
 docker inspect costlens --format '{{.Config.Image}}' > "$DEPLOY_DIR/previous-image.txt"
 docker inspect costlens > "$DEPLOY_DIR/previous-container.json"
 chmod 600 "$DEPLOY_DIR/previous-container.json"
-docker inspect costlens --format '{{range .Config.Env}}{{println .}}{{end}}' | grep -v -E '^(COSTLENS_BACKEND|COSTLENS_AGENTCORE_RUNTIME_ARN|COSTLENS_AWS_PROFILE|COSTLENS_TRACING|AWS_REGION|OTEL_SERVICE_NAME)=' > "$DEPLOY_DIR/cloud.env"
+docker inspect costlens --format '{{range .Config.Env}}{{println .}}{{end}}' | grep -v -E '^(COSTLENS_BACKEND|COSTLENS_AGENTCORE_RUNTIME_ARN|COSTLENS_AWS_PROFILE|COSTLENS_MODEL_PROVIDER|COSTLENS_BEDROCK_MODEL|COSTLENS_TRACING|AWS_REGION|OTEL_SERVICE_NAME)=' > "$DEPLOY_DIR/cloud.env"
 printf '%s\\n' 'COSTLENS_BACKEND=cloud' 'COSTLENS_AGENTCORE_RUNTIME_ARN=__RUNTIME__' >> "$DEPLOY_DIR/cloud.env"
 __TRACING_ENV__
 chmod 600 "$DEPLOY_DIR/cloud.env"

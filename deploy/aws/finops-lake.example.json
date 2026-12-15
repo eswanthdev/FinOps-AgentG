@@ -52,6 +52,13 @@
  },
  "pricing": {
   "models": {
+   "global.amazon.ergo-1.0": {
+    "label": "Ergo 1.0 (Global)",
+    "input": 1.0,
+    "output": 3.0,
+    "cache_read": 0.03,
+    "cache_write": 1.25
+   },
    "eu.anthropic.claude-haiku-4-5-20251001-v1:0": {
     "label": "Haiku 4.5 (EU)",
     "input": 1.1,
@@ -77,6 +84,7 @@
   "default_model": "eu.anthropic.claude-opus-5-5",
   "athena_per_tb": 5.0
  },
+ "visualize_model": "global.amazon.ergo-1.0",
  "model_tiers": {
   "summary": "eu.anthropic.claude-haiku-4-5-20251001-v1:0",
   "variance": "eu.anthropic.claude-sonnet-4-6",
