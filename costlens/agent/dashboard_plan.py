@@ -442,13 +442,15 @@ def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | No
     cost_words = _has(r"\b(costs?|spend\w*|spent|bill\w*|invoice\w*|charges?|expens\w*|money|usage|usd|amount|trends?)\b|\$", text)
     subject = title if topic or charge else ""
     swap = previous is not None and bool(topic) and bool(REFINE_START.match(text))  # "what about load balancers?" keeps period and split
-    refine = swap or points or previous is not None and not topic and not charge and (
+    widen = previous is not None and not topic and _has(r"\ball (?:the )?services|every service|clear filters|remove (?:the )?filters?|\beverything\b|(?:whole|entire|total) bill", text)
+    refine = swap or points or widen or previous is not None and not topic and not charge and (
         bool(REFINE_START.match(text)) or (window is None and len(text.split()) <= 6))
     if refine:
         kept = {k: list(v) for k, v in previous.filters.items() if not (swap and k in ("service", "usage_type", "resource", "line_item_type", "instance_type", "operation"))}
         filters = {**kept, **filters}
-        if _has(r"all services|clear filters|remove (the )?filters?|everything|(?:whole|entire|total) bill", text):
+        if widen:
             filters = {}
+            dims = dims or (["service"] if "service" in text else [])
         elif not swap:
             subject = seen.subject if filters else ""
         if group:

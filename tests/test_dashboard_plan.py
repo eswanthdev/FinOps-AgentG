@@ -234,8 +234,9 @@ def test_what_about_another_service_keeps_the_period_and_the_split():
     last = talk("Show cost by service this month", "split the biggest one by region", "what about load balancers?")[2]
     assert last["query"]["group_by"] == "region" and last["query"]["start"] == "2026-12-01" and last["title"] == "Load balancers cost by region"
     assert "AmazonBedrockAgentCore" not in str(last["query"]["filters"])
-    back = talk("load balancer cost this month", "now show all services")[1]
-    assert back["query"]["filters"] == {} and back["title"].startswith("AWS cost")
+    for question in ("now show all services", "show all services again for this month"):
+        back = talk("load balancer cost this month", question)[1]
+        assert back["query"]["filters"] == {} and back["title"] == "AWS cost by service"
 
 
 @pytest.mark.parametrize("question", ["which service did I ask about first?", "Hi", "thanks", "are you sure?", "explain this", "what did you say?", "check again"])
