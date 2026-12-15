@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass
 from datetime import date, timedelta
 
-from ..query.model import MAX_FILTER_VALUES, CostQuery, QueryError, dimension_label, tag_name
+from ..query.model import MAX_FILTER_VALUES, CostQuery, QueryError, dimension_label, is_dimension, tag_name
 from .interpreter import REFINE_START, DeterministicInterpreter, Vocabulary, _add_months, _month_start, find_tag
 
 MAX_QUESTION = 500
@@ -126,6 +126,7 @@ _DIMS = [
     ("account", r"accounts?(?: names?)?"), ("region", r"regions?|geographical area"),
     ("service", r"services?(?: categor(?:y|ies))?|products? categor(?:y|ies)"),
     ("instance_type", r"instance (?:famil(?:y|ies)|types?|sizes?|class(?:es)?)"), ("operation", r"(?:api )?operations?"),
+    ("model", r"(?:ai |bedrock |foundation |llm )?models?"), ("caller", r"(?:ai |bedrock )?callers?|iam (?:principals?|roles?|users?|identit(?:y|ies))"),
 ]
 _TAGS = [(r"environments?|envs?", ("env", "environment", "stage"), "environment"), (r"teams?|owners?|business owners?", ("team", "owner"), "team or owner"),
          (r"products?", ("product", "app", "application"), "product"), (r"projects?", ("project",), "project"),
@@ -245,8 +246,30 @@ def _next_dimension(used: list[str], filters: dict) -> str:
     return "resource" if "resource" not in used else "region"
 
 
-def _widgets(q: CostQuery, dims: list[str], asked: str | None) -> list[dict]:
-    """At most four widgets and five billing queries. Totals, the ranked list and the table reuse the trend result."""
+LOOKS = {"trend": ("columns", "heatmap"), "ranked": ("bars", "treemap", "table"), "change": ("bars", "waterfall")}  # chart types of a tile, default first
+_ASKED_LOOK = {"heatmap": ("trend", "heatmap"), "treemap": ("ranked", "treemap"), "waterfall": ("change", "waterfall")}
+MAX_MORE = 4
+
+
+def _looks(raw, widgets: list[dict]) -> dict:
+    """The chosen chart types, limited to tiles that exist and types they have."""
+    types = {w["id"]: w["type"] for w in widgets}
+    return {k: v for k, v in (raw if isinstance(raw, dict) else {}).items() if isinstance(v, str) and v in LOOKS.get(types.get(k), ())}
+
+
+def _ranked(q: CostQuery, base: dict, identity: str, dimension: str) -> dict:
+    title, filters = f"Cost by {dimension_label(dimension).lower()}", base["filters"]
+    if dimension in ("model", "caller"):
+        title = f"{dimension_label(dimension)}s by cost"
+        calls = [s for s in filters.get("service", []) if "Bedrock" in s and "AgentCore" not in s]
+        if calls:  # only model calls have a model, so other AI services would fill the chart with one large bar
+            title, filters = f"Bedrock model calls by {dimension}", {**filters, "service": calls}
+    return {"id": identity, "type": "ranked", "title": title, "query": {**base, "granularity": "total", "group_by": dimension, "filters": filters}}
+
+
+def _widgets(q: CostQuery, dims: list[str], asked: str | None, today: date | None = None, more: list[str] = ()) -> list[dict]:
+    """Four tiles, one for the month end in the current month, and up to four more splits. Each split is one billing query;
+    totals, the ranked list, the month end and the table reuse the trend result."""
     base = {**q.to_dict(), "kind": "explore", "compare_start": None, "compare_end": None, "chart": "auto"}
     start, end = _baseline(q.start, q.end)
     first = dimension_label(q.group_by).lower()
@@ -256,16 +279,18 @@ def _widgets(q: CostQuery, dims: list[str], asked: str | None) -> list[dict]:
         {"id": "trend", "type": "trend", "title": ("Daily" if q.granularity == "daily" else "Monthly") + f" cost by {first}", "query": base},
         {"id": "ranked", "type": "ranked", "title": f"Cost by {first}", "from": "trend"},
     ]
-    second = dims[1] if len(dims) > 1 else _next_dimension([q.group_by], q.filters)
-    widgets.append({"id": "second", "type": "ranked", "title": f"Cost by {dimension_label(second).lower()}",
-                    "query": {**base, "granularity": "total", "group_by": second}})
+    second = dims[1] if len(dims) > 1 else _next_dimension([q.group_by, *more], q.filters)
+    if today and q.granularity == "daily" and q.start == _month_start(today) and q.start < q.end <= today + timedelta(days=1):
+        widgets.append({"id": "pace", "type": "pace", "title": "This month so far, and at this pace", "from": "trend"})
+    widgets.append(_ranked(q, base, "second", second))
+    widgets += [_ranked(q, base, f"more{n}", d) for n, d in enumerate(more, 1)]
     if asked == "change":
-        order = ["change", "trend", "ranked", "second"]
+        order = ["change", "trend", "ranked", "second", "pace"]
     elif asked == "trend":
-        order = ["trend", "ranked", "change", "second"]
+        order = ["trend", "pace", "ranked", "change", "second"]
     else:
-        order = ["ranked", "trend", "second", "change"]
-    widgets.sort(key=lambda w: order.index(w["id"]))
+        order = ["ranked", "trend", "pace", "change", "second"]
+    widgets.sort(key=lambda w: order.index(w["id"]) if w["id"] in order else len(order))  # added splits keep their order at the end
     for widget in widgets:
         if "query" in widget:
             widget["query"] = CostQuery.from_dict(widget["query"]).to_dict()
@@ -342,7 +367,8 @@ def _nothing(status: str, message: str, **extra) -> dict:
     return {"status": status, "message": message, "widgets": [], "understood": [], "notes": [], "suggestions": [], **extra}
 
 
-def from_query(raw: dict, label: str = "", asked: str | None = None, subject: str = "", second: str | None = None) -> dict:
+def from_query(raw: dict, label: str = "", asked: str | None = None, subject: str = "", second: str | None = None,
+               today: date | None = None, more=(), looks=None) -> dict:
     """Rebuild the dashboard for an adjusted query (split, period, filter or cost type)."""
     asked = asked if asked in ("change", "trend") else None
     q = CostQuery.from_dict({**raw, "kind": "explore", "compare_start": None, "compare_end": None, "chart": "auto"})
@@ -350,9 +376,12 @@ def from_query(raw: dict, label: str = "", asked: str | None = None, subject: st
         q.group_by = "service"
     q.granularity = "daily" if (q.end - q.start).days <= 62 else "monthly"
     q.validate()
+    second = second if second and is_dimension(second) and second != q.group_by else None
+    used = {q.group_by, second, *(d for d, v in q.filters.items() if len(v) == 1)}
+    more = [d for d in dict.fromkeys(more if isinstance(more, (list, tuple)) else ()) if isinstance(d, str) and is_dimension(d) and d not in used][:MAX_MORE]
+    widgets = _widgets(q, [q.group_by, second] if second else [q.group_by], asked, today, more)
     return {"status": "ok", "title": label[:120] or "AWS cost", "message": "", "query": q.to_dict(), "understood": [], "notes": [], "suggestions": [],
-            "asked": asked, "subject": subject[:80] if q.filters else "", "bill": _bill(q), "second": second if second and second != q.group_by else None,
-            "widgets": _widgets(q, [q.group_by, second] if second and second != q.group_by else [q.group_by], asked)}
+            "asked": asked, "subject": subject[:80] if q.filters else "", "bill": _bill(q), "second": second, "more": more, "looks": _looks(looks, widgets), "widgets": widgets}
 
 
 def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | None = None, seen: Seen | None = None,
@@ -364,7 +393,7 @@ def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | No
         return _nothing("clarify", "Ask a question about your AWS cost, in up to 500 characters.")
 
     if _has(r"\bcost categor(?:y|ies)\b", text) and not _has(r"cost cent", text):
-        return _nothing("unavailable", "CostLens cannot split cost by AWS Cost Categories yet, so I did not show another split in its place.",
+        return _nothing("unavailable", "CostLens does not read AWS Cost Categories, so I did not show another split in its place. A virtual tag groups cost the same way: make one under Virtual tags, then ask for it by name.",
                         suggestions=_ideas(days, today, "Show cost by service for last month", "Show cost by account for last month"))
     for pattern, what, fix in _UNAVAILABLE:
         if _has(pattern, text):
@@ -449,7 +478,8 @@ def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | No
     if _has(r"\baverage\b", text):
         notes.append("CostLens cannot calculate an average per item yet. This shows the cost of each item.")
     chart = re.search(r"\b(heat ?map|tree ?map|waterfall|sankey|pie|donut|scatter|gauge)\b", text)
-    if chart:
+    look = _ASKED_LOOK.get(chart.group(1).replace(" ", "")) if chart else None
+    if chart and not look:
         notes.append(f"CostLens does not draw a {chart.group(1)} chart yet. The same numbers are shown as bars and columns.")
     window = _time(text, today, understood)
     metric = "amortized" if "amortized" in text or "effective cost" in text else "unblended"
@@ -524,12 +554,14 @@ def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | No
         notes.append("Each split has its own chart.")
     asked = ("change" if _has(r"\b(why|went up|went down|grew|rose|jumped|increase\w*|decrease\w*|delta|chang\w*|compar\w*|differ\w*)\b", text) else
              "trend" if monthly or _has(r"\b(daily|trend\w*|day over day|mom|over the past|historical)\b", text) else None)
+    if look and look[0] != "ranked":
+        asked = look[0]
     # Credits hide what was used, so spend views leave them out. Views about charge types, credits or the invoice keep them.
     credits = "include" if net or charge or "line_item_type" in dims or "line_item_type" in filters else "exclude"
     try:
         q = CostQuery(start=start, end=end, metric=metric, credits=credits, group_by=dims[0], filters=filters, top_n=max(1, min(20, top_n)),
                       granularity="monthly" if monthly or (end - start).days > 62 else "daily").validate()
-        widgets = _widgets(q, dims, asked)
+        widgets = _widgets(q, dims, asked, today)
     except QueryError as exc:
         return _nothing("clarify", f"I could not build that dashboard: {exc}.", suggestions=_ideas(days, today, "Show cost by service for last month"))
     understood += [f"by {dimension_label(d).lower()}" for d in dims[:2]]
@@ -543,4 +575,4 @@ def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | No
     if asked == "change" and not untagged:
         name = f"What changed in {'your AWS' if not title else title} cost"
     return {"status": "ok", "title": name, "message": "", "query": q.to_dict(), "understood": list(dict.fromkeys(understood)), "notes": notes,
-            "suggestions": [], "asked": asked, "subject": subject, "second": dims[1] if len(dims) > 1 else None, "bill": _bill(q), "widgets": widgets}
+            "suggestions": [], "asked": asked, "subject": subject, "second": dims[1] if len(dims) > 1 else None, "more": [], "looks": _looks({look[0]: look[1]} if look else {}, widgets), "bill": _bill(q), "widgets": widgets}

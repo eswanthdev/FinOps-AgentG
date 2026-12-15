@@ -1,6 +1,6 @@
 """Saved dashboards: the whole view, its owner, and a period that moves with the calendar.
 
-Only validated queries are stored. The four tiles are rebuilt from the query each time, so a saved view always shows current
+Only validated queries are stored. The tiles are rebuilt from the query each time, so a saved view always shows current
 billing data. A private dashboard is visible to its owner only; a shared one to everybody who can sign in.
 """
 from __future__ import annotations
@@ -10,6 +10,7 @@ from datetime import date, timedelta
 
 from .agent import dashboard_plan
 from .agent.interpreter import _add_months, _month_start
+from .query import kpis
 from .query.model import CostQuery, is_dimension
 from .store import utc_now
 
@@ -85,10 +86,10 @@ def save(conn, user: str, data: dict, today: date) -> dict:
     if conn.execute("SELECT count(*) FROM dashboards WHERE owner=?", (user,)).fetchone()[0] >= MAX_PER_USER:
         raise ValueError(f"You have {MAX_PER_USER} saved dashboards. Remove one first.")
     second = data.get("second") if isinstance(data.get("second"), str) and is_dimension(data.get("second")) else None
-    plan = dashboard_plan.from_query(data.get("query") or {}, title, data.get("asked"), str(data.get("subject") or ""), second)
+    plan = dashboard_plan.from_query(data.get("query") or {}, title, data.get("asked"), str(data.get("subject") or ""), second, today, data.get("more"), data.get("looks"))
     query = CostQuery.from_dict(plan["query"])
     period = detect(query.start, query.end, today)
-    spec = {"query": plan["query"], "asked": plan["asked"], "subject": plan["subject"], "second": second, "period": period, "follow": period != "fixed"}
+    spec = {"query": plan["query"], "asked": plan["asked"], "subject": plan["subject"], "second": second, "more": plan["more"], "looks": plan["looks"], "period": period, "follow": period != "fixed"}
     now = utc_now()
     cur = conn.execute("INSERT INTO dashboards(owner, title, spec_json, shared, created_at, updated_at) VALUES (?,?,?,?,?,?)",
                        (user, title, json.dumps(spec), 0, now, now))
@@ -100,7 +101,8 @@ def open_(conn, user: str, identity: int, today: date) -> dict:
     row = _row(conn, user, identity)
     spec, view = json.loads(row["spec_json"]), _view(row, user, today)
     query = {**spec["query"], "start": view["start"], "end": view["end"]}
-    return {**dashboard_plan.from_query(query, row["title"], spec["asked"], spec["subject"], spec["second"]), "saved": view}
+    plan = dashboard_plan.from_query(query, row["title"], spec["asked"], spec["subject"], spec["second"], today, spec.get("more"), spec.get("looks"))
+    return {**plan, "target": kpis.month_target(conn, plan), "saved": view}
 
 
 def change(conn, user: str, identity: int, data: dict, today: date, admin: bool = False) -> dict:

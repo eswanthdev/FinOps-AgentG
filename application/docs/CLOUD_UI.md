@@ -36,6 +36,19 @@ becomes quoted literals, and there is no SQL or regular expression to write.
 - Changing one needs the operator role or higher. One that a saved dashboard uses cannot be removed.
 - The AI explanation does not know virtual tags yet, so those dashboards show figures without it.
 
+## Ready-made dashboards and chart types
+
+- `costlens/agent/boards.py` defines one dashboard per role plus one for AI. The server plans them for today's data with `POST /api/dashboard/plan`
+  `{"board": "<id>"}`. They are normal dashboards: change them and save them. A board uses a virtual tag for teams, applications and environments
+  before an AWS tag, and says which one is missing.
+- A board can hold up to four added splits ("Add a split"). Each one is one billing query; the other tiles share the trend result.
+- Each tile can change its chart type without a new query: bars, treemap or table; columns or heatmap; bars or waterfall. Heatmap rows are shaded
+  against their own highest day. A treemap cannot draw amounts below zero, so it lists them under the chart.
+- In the current month, one tile shows the running total and repeats the average billed day to the month end. It draws the target of the KPI
+  "Month at this pace", only when the dashboard covers the whole bill, unblended and before credits, which is what that KPI measures.
+- The splits "AI model" and "AI caller" read the Bedrock resource ID and the caller identity of the export. Third-party models can be billed
+  under their own AWS Marketplace product code; the AI board filters on AWS service codes and does not include those.
+
 ## Saved dashboards
 
 *Save* keeps the whole dashboard (`costlens/dashboards.py`). Periods such as "this month" and "last 30 days" move with the calendar, and

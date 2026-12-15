@@ -241,3 +241,12 @@ def report(facts: dict, targets: dict[str, str | None], today: date) -> dict:
     cost, billed = sum(r["cost"] for r in days), sum(r["billed"] for r in days)
     return {"status": "ok", "month": current, "start": days[0]["day"], "data_through": days[-1]["day"], "billed_days": len(days), "kpis": cards,
             "tag": tag_name(facts["tag_key"].removeprefix("vtag:")) if facts["tag_key"] else None, "bill": {"cost": display(cost), "credits": display(billed - cost), "billed": display(billed)}}
+
+
+def month_target(conn, plan: dict) -> str | None:
+    """The KPI target for a month, in USD, when a dashboard shows exactly what that KPI measures: the whole bill, unblended, before credits."""
+    q = plan.get("query") or {}
+    if q.get("filters") or q.get("credits") != "exclude" or q.get("metric") != "unblended":
+        return None
+    row = conn.execute("SELECT target FROM kpi_targets WHERE kpi='month_pace'").fetchone()
+    return row["target"] if row else None

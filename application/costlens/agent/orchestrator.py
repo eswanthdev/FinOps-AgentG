@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any, Callable
 
-from ..query import engine
+from ..query import engine, kpis
 from ..query.model import CostQuery, QueryError
 from ..store import utc_now
 from .interpreter import DeterministicInterpreter, Interpretation, Vocabulary
@@ -165,14 +165,17 @@ class Orchestrator:
     def plan_dashboard(self, data: dict, user_id: str = "local") -> dict:
         """Plan a live dashboard for a question, or for an adjusted query. Runs no billing query and no model."""
         from . import dashboard_plan
+        from . import boards
+        from .. import cloud_app
+        live = cloud_app.enabled()
+        today = date.today() if live else engine.reference_date(self.conn)
         if data.get("query") is not None:
-            plan = dashboard_plan.from_query(data["query"], str(data.get("title") or ""), data.get("asked"), str(data.get("subject") or ""))
+            plan = dashboard_plan.from_query(data["query"], str(data.get("title") or ""), data.get("asked"), str(data.get("subject") or ""), data.get("second"),
+                                             today, data.get("more"), data.get("looks"))
+        elif data.get("board") is not None:
+            plan = boards.board(data["board"], cloud_app.vocabulary() if live else self.vocabulary(), today)
         else:
-            from .. import cloud_app
-            if cloud_app.enabled():
-                vocabulary, today, days = cloud_app.vocabulary(), date.today(), cloud_app.cached_days()
-            else:
-                vocabulary, today, days = self.vocabulary(), engine.reference_date(self.conn), engine.data_days(self.conn)
+            vocabulary, days = (cloud_app.vocabulary(), cloud_app.cached_days()) if live else (self.vocabulary(), engine.data_days(self.conn))
             previous = None
             if isinstance(data.get("previous"), dict):
                 try:
@@ -188,6 +191,7 @@ class Orchestrator:
                 session.add_message(self.conn, conversation, "user", question)
                 session.add_message(self.conn, conversation, "assistant", plan["message"] or f"Built a live dashboard: {plan['title']}.")
                 plan["conversation_id"] = conversation
+        plan["target"] = kpis.month_target(self.conn, plan)
         self.audit.record("dashboard.planned", {"status": plan["status"], "widgets": len(plan["widgets"])})
         return plan
 

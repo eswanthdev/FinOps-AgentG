@@ -11,6 +11,9 @@ from datetime import date
 
 # The instance type is the part after "Usage:" in usage types such as EUC1-BoxUsage:m6i.large or InstanceUsage:db.r6g.large.
 NOT_INSTANCE = "(not an instance)"
+NO_MODEL, NO_CALLER = "Not a model call", "Not recorded"
+GEO = ("us-gov", "us", "eu", "apac", "jp", "au", "ca", "sa", "global")  # Bedrock puts the routing area before the model name
+_NAME = "substr(resource_id, instr(resource_id, '/') + 1)"
 DIMENSIONS = {
     "service": "service",
     "account": "account_id",
@@ -19,6 +22,9 @@ DIMENSIONS = {
     "line_item_type": "line_item_type",
     "resource": "resource_id",
     "operation": "operation",
+    "model": ("CASE WHEN resource_id LIKE 'arn:aws%:bedrock:%' AND (instr(resource_id, 'model/') > 0 OR instr(resource_id, 'inference-profile/') > 0) THEN CASE "
+              + " ".join(f"WHEN {_NAME} LIKE '{g}.%' THEN substr({_NAME}, {len(g) + 2})" for g in GEO) + f" ELSE {_NAME} END ELSE '{NO_MODEL}' END"),
+    "caller": f"'{NO_CALLER}'",  # the local database does not keep who called
     "instance_type": ("CASE WHEN usage_type GLOB '*Usage:*.*' OR usage_type GLOB '*UsageIOOptimized:*.*' OR usage_type GLOB '*ESInstance:*.*' "
                       f"OR usage_type GLOB '*Node:*.*' THEN substr(usage_type, instr(usage_type, ':') + 1) ELSE '{NOT_INSTANCE}' END"),
 }
@@ -31,6 +37,8 @@ DIMENSION_LABELS = {
     "resource": "Resource",
     "operation": "Operation",
     "instance_type": "Instance type",
+    "model": "AI model",
+    "caller": "AI caller",
 }
 METRICS = ("unblended", "amortized")
 CREDITS = ("include", "exclude")  # exclude: cost before AWS credits are deducted

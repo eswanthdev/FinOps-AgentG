@@ -26,6 +26,7 @@ from urllib.parse import quote, urlparse, parse_qs
 from . import anomalies, budgets, dashboards, hosting, login, notify, cloud_app, aws_anomalies, aws_budgets, recommendation_reviews
 from .agent import govern, optimize, session, verify
 from .agent.orchestrator import ACTIVE_WORKERS, Orchestrator, PLANNED_WORKERS, model_mode
+from .agent import boards
 from .query import engine, kpis, virtual_tags
 from .query.athena import display
 from .query.model import CostQuery, QueryError
@@ -414,7 +415,7 @@ def make_handler(db_path: str, source_label: str):
                     context = workflow_access.CURRENT.get()
                     return self._json(200, {**kpis.report(facts, targets, today), "can_edit": context is None or "write" in workflow_access.ROLES[context.role]})
                 if path == "/api/dashboards":
-                    return self._json(200, {"dashboards": dashboards.listing(conn, self._user(), reference_day(conn))})
+                    return self._json(200, {"dashboards": dashboards.listing(conn, self._user(), reference_day(conn)), "boards": boards.listing()})
                 opened = re.match(r"^/api/dashboards/(\d+)$", path)
                 if opened:
                     return self._json(200, dashboards.open_(conn, self._user(), int(opened.group(1)), reference_day(conn)))

@@ -11,6 +11,7 @@ def test_missing_data_is_explained_without_a_chart(page):  # noqa: F811
 
 def test_roles_change_the_suggested_questions(page):  # noqa: F811
     page.get_by_role("button", name="Engineering", exact=True).click()
-    assert page.locator("#starterSuggestions button").first.inner_text().startswith("EC2 cost")
+    assert page.locator("#starterSuggestions button").first.inner_text().endswith("Open the Engineering dashboard")
+    assert page.locator("#starterSuggestions button").nth(1).inner_text().startswith("EC2 cost")
     assert page.get_by_role("button", name="Engineering", exact=True).get_attribute("aria-pressed") == "true"
     assert not page.errors

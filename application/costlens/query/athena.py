@@ -13,12 +13,14 @@ from datetime import date
 from decimal import Decimal
 
 from ..money import nanos_to_cents_str, pct_change
-from .model import NOT_INSTANCE, CostQuery, QueryError
+from .model import GEO, NO_CALLER, NO_MODEL, NOT_INSTANCE, CostQuery, QueryError
 
 _IDENTIFIER = re.compile(r"^[a-z][a-z0-9_]{0,127}$")
 _DIMENSIONS = {"service": "line_item_product_code", "account": "line_item_usage_account_id",
                "region": "product_region_code", "usage_type": "line_item_usage_type",
                "line_item_type": "line_item_line_item_type", "resource": "line_item_resource_id", "operation": "line_item_operation",
+               "model": (f"CASE WHEN regexp_like(line_item_resource_id, '^arn:aws[a-z-]*:bedrock:.*(inference-profile|model)/') "
+                         f"THEN regexp_replace(regexp_extract(line_item_resource_id, '[^/]+$'), '^({'|'.join(GEO)})\\.', '') ELSE '{NO_MODEL}' END"),
                "instance_type": ("CASE WHEN regexp_like(line_item_usage_type, '(Usage|UsageIOOptimized|ESInstance|Node):[a-z0-9-]+\\.') "
                                  f"THEN split_part(line_item_usage_type, ':', 2) ELSE '{NOT_INSTANCE}' END")}
 CO_TYPES = ("ec2", "ebs", "rds", "lambda", "ecs", "idle", "autoscaling", "license")
@@ -312,6 +314,12 @@ class AthenaBackend:
                       "source": ",".join(sources), "location": ",".join(self.scope.locations[item] for item in sources)}
 
     def _dimension(self, name):
+        if name == "caller":
+            who = "line_item_iam_principal"  # in the export since December 2026
+            if who not in self._describe("cur")[0]:
+                return f"'{NO_CALLER}'"
+            return (f"CASE WHEN coalesce({who}, '') = '' THEN '{NO_CALLER}' WHEN {who} LIKE '%:root' THEN 'root user' "
+                    f"WHEN {who} LIKE '%:assumed-role/%' THEN split_part({who}, '/', 2) ELSE regexp_extract({who}, '[^/:]+$') END")
         if name in _DIMENSIONS:
             return _DIMENSIONS[name]
         if name and name.startswith("vtag:") and name[5:] in self.virtual:

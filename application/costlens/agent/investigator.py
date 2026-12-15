@@ -309,7 +309,7 @@ TOOL_SPECS = [
          "kind": {"type": "string", "enum": ["explore", "variance"]}, "start": _TEXT, "end": _TEXT,
          "metric": {"type": "string", "enum": ["unblended", "amortized"]},
          "granularity": {"type": "string", "enum": ["daily", "monthly", "total"]},
-         "group_by": {"type": "string", "description": "service, account, region, usage_type, line_item_type, resource, operation, instance_type, tag:<key>, or empty"},
+         "group_by": {"type": "string", "description": "service, account, region, usage_type, line_item_type, resource, operation, instance_type, model (Bedrock model), caller (who called Bedrock), tag:<key>, or empty"},
          "filters": {"type": "array", "items": _schema({"dimension": _TEXT, "values": {"type": "array", "items": _TEXT}})},
          "top_n": {"type": "integer"}, "compare_start": _TEXT, "compare_end": _TEXT,
          "credits": {"type": "string", "enum": ["exclude", "include"]}})},

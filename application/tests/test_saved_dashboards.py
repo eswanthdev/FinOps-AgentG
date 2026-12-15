@@ -77,7 +77,7 @@ def test_a_missing_environment_or_cost_category_is_stated_not_replaced():
     bare = Vocabulary(VOCAB.services, VOCAB.accounts, VOCAB.regions, VOCAB.usage_types, {})
     assert plan("prod cost this month", bare, DAY)["status"] == "not_in_bill"
     assert plan("cost by cost category this month", VOCAB, DAY)["status"] == "unavailable"
-    assert any("heatmap" in n for n in plan("heatmap of cost by region this month", VOCAB, DAY)["notes"])
+    assert any("sankey" in n for n in plan("sankey of cost by region this month", VOCAB, DAY)["notes"])
 
 
 def test_the_model_can_name_a_tag_without_knowing_its_prefix():

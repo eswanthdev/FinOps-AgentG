@@ -231,6 +231,156 @@
     container.appendChild(svg);
   }
 
+  // A clickable area that also works from the keyboard.
+  function opener(svg, box, label, on, open) {
+    const hit = s("rect", Object.assign({ fill: "transparent" }, box, open ? { class: "hit", tabindex: 0, role: "button", "aria-label": label } : {}), svg);
+    hit.addEventListener("pointermove", on);
+    hit.addEventListener("pointerdown", on);
+    hit.addEventListener("pointerleave", hideTip);
+    if (open) {
+      hit.addEventListener("click", () => { hideTip(); open(); });
+      hit.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); hideTip(); open(); } });
+    }
+  }
+
+  // One row per group, one cell per day. Each row is shaded against its own highest day, so a small service shows its pattern too.
+  function heatmap(container, result, opts) {
+    const rows = result.series.filter(x => x.values_cents.some(v => v > 0)), n = result.buckets.length;
+    const W = Math.max(320, container.clientWidth || 640), left = Math.min(150, W * 0.28), rowH = 26, H = rows.length * rowH + 26, cw = (W - left - 6) / n;
+    const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, role: "group", "aria-label": (result.title || "Cost") + ", heatmap" });
+    const step = Math.max(1, Math.ceil(n / Math.max(2, Math.floor((W - left) / 64))));
+    result.buckets.forEach((b, i) => { if (i % step === 0) s("text", { x: left + cw * i + cw / 2, y: H - 6, "text-anchor": "middle" }, svg).textContent = bucketLabel(b); });
+    rows.forEach((r, j) => {
+      const high = Math.max(...r.values_cents), y = j * rowH;
+      s("text", { x: left - 8, y: y + rowH / 2 + 4, "text-anchor": "end" }, svg).textContent = truncate(r.name, Math.floor(left / 7));
+      r.values_cents.forEach((v, i) => {
+        const b = result.buckets[i], box = { x: left + cw * i + 1, y: y + 1, width: Math.max(1, cw - 2), height: rowH - 2, rx: 3 };
+        s("rect", Object.assign({ fill: "var(--surface-2)" }, box), svg);
+        if (v > 0) s("rect", Object.assign({ fill: "var(--c1)", "fill-opacity": (0.12 + 0.88 * v / high).toFixed(3), class: "heat" }, box), svg);
+        const on = e => showTip(e, bucketLabel(b, true), [{ name: r.name, value: v, color: "var(--c1)" }]);
+        const hit = s("rect", Object.assign({ fill: "transparent", class: opts.onBucket ? "hit" : "" }, box), svg);
+        hit.addEventListener("pointermove", on);
+        hit.addEventListener("pointerdown", on);
+        hit.addEventListener("pointerleave", hideTip);
+        if (opts.onBucket) hit.addEventListener("click", () => { hideTip(); opts.onBucket(b); });
+      });
+    });
+    container.appendChild(svg);
+    const key = document.createElement("p");
+    key.className = "heat-key";
+    key.append("Low", Object.assign(document.createElement("i"), {}), "High. Each row is shaded against its own highest day.");
+    container.appendChild(key);
+  }
+
+  // Squarified rectangles: areas are exact, and shapes stay close to square so labels fit.
+  function squares(items, box) {
+    const out = [], total = items.reduce((a, x) => a + x.value, 0), scale = box.w * box.h / total;
+    let rest = items.map(x => Object.assign({ area: x.value * scale }, x)), { x, y, w, h } = box;
+    const worst = (row, side) => { const sum = row.reduce((a, r) => a + r.area, 0); return Math.max(...row.map(r => Math.max(side * side * r.area / (sum * sum), sum * sum / (side * side * r.area)))); };
+    while (rest.length) {
+      const side = Math.min(w, h), row = [rest[0]];
+      while (row.length < rest.length && worst(row.concat(rest[row.length]), side) <= worst(row, side)) row.push(rest[row.length]);
+      const depth = row.reduce((a, r) => a + r.area, 0) / side;
+      let at = 0;
+      row.forEach(r => {
+        const long = r.area / depth;
+        out.push(w >= h ? { item: r, x, y: y + at, w: depth, h: long } : { item: r, x: x + at, y, w: long, h: depth });
+        at += long;
+      });
+      if (w >= h) { x += depth; w -= depth; } else { y += depth; h -= depth; }
+      rest = rest.slice(row.length);
+    }
+    return out;
+  }
+  function treemap(container, result, opts) {
+    const all = result.series.map(x => ({ key: x.key, name: x.name, share: x.share_pct, value: Math.round(Number(x.total) * 100) }));
+    const items = all.filter(x => x.value > 0).sort((a, b) => b.value - a.value), below = all.filter(x => x.value < 0);
+    const W = Math.max(320, container.clientWidth || 640), H = 260;
+    const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, role: "group", "aria-label": (result.title || "Cost") + ", treemap" });
+    if (items.length) squares(items, { x: 0, y: 0, w: W, h: H }).forEach(({ item, x, y, w, h }) => {
+      const rest = item.key === "Other", color = rest ? "var(--c-other)" : "var(--accent)", box = { x: x + 1, y: y + 1, width: Math.max(0.5, w - 2), height: Math.max(0.5, h - 2), rx: 3 };
+      s("rect", Object.assign({ fill: color }, box), svg);
+      if (w > 64 && h > 40) {
+        const fits = Math.floor((w - 14) / 7), short = money(item.value, true), full = short + (item.share ? ` · ${Math.round(Number(item.share))}%` : "");
+        s("text", { x: x + 9, y: y + 20, class: "tree-name" + (rest ? " rest" : "") }, svg).textContent = truncate(item.name, fits);
+        s("text", { x: x + 9, y: y + 36, class: "tree-value" + (rest ? " rest" : "") }, svg).textContent = full.length <= fits ? full : short;
+      }
+      const on = e => showTip(e, item.name, [{ name: "Cost", value: item.value, color }]);
+      opener(svg, box, `Open ${item.name}, ${money(item.value)}`, on, opts.onSelect && opts.canSelect(item.key) ? () => opts.onSelect(item.key, item.name) : null);
+    });
+    container.appendChild(svg);
+    if (below.length) {
+      const note = document.createElement("p");
+      note.className = "heat-key";
+      note.textContent = `Not drawn, because the amount is below zero: ${below.map(x => `${x.name} ${money(x.value)}`).join(", ")}.`;
+      container.appendChild(note);
+    }
+  }
+
+  // From the total before, through each change, to the total now.
+  function waterfall(container, result, opts) {
+    const cents = usd => Math.round(Number(usd) * 100), start = cents(result.baseline.total), end = cents(result.current.total);
+    let at = start;
+    const steps = foldRows(result.rows).map(r => { const from = at; at += r.delta_cents; return { key: r.key, name: r.name, from, to: at, delta: r.delta_cents }; });
+    const bars = [{ name: "Before", from: 0, to: start, whole: true }, ...steps, { name: "Now", from: 0, to: end, whole: true }];
+    const W = Math.max(320, container.clientWidth || 640), labelW = Math.min(230, Math.max(110, W * 0.32)), rowH = 28, H = bars.length * rowH + 30, m = { l: labelW, r: 76, t: 8, b: 22 };
+    const nt = niceTicks(Math.min(0, ...bars.map(b => Math.min(b.from, b.to))), Math.max(0, ...bars.map(b => Math.max(b.from, b.to))), 4);
+    const sx = v => m.l + (W - m.l - m.r) * ((v - nt.lo) / (nt.hi - nt.lo || 1));
+    const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, role: "group", "aria-label": "Change by " + result.group_label + ", waterfall" });
+    const g = s("g", { class: "grid" }, svg);
+    nt.ticks.forEach(v => {
+      s("line", { x1: sx(v), x2: sx(v), y1: m.t, y2: H - m.b, class: v === 0 ? "zero" : "" }, g);
+      s("text", { x: sx(v), y: H - 6, "text-anchor": "middle" }, svg).textContent = money(v, true);
+    });
+    bars.forEach((b, i) => {
+      const y = m.t + i * rowH, x0 = sx(Math.min(b.from, b.to)), x1 = sx(Math.max(b.from, b.to));
+      const color = b.whole ? "var(--c-other)" : b.delta > 0 ? "var(--up)" : "var(--down)", value = b.whole ? b.to : b.delta;
+      s("text", { x: m.l - 10, y: y + rowH / 2 + 4, "text-anchor": "end" }, svg).textContent = truncate(b.name, Math.floor(labelW / 7));
+      s("rect", { x: x0, y: y + 5, width: Math.max(1.5, x1 - x0), height: rowH - 10, rx: 2, fill: color }, svg);
+      if (i < bars.length - 1) s("line", { x1: sx(b.to), x2: sx(b.to), y1: y + rowH - 5, y2: y + rowH + 5, class: "join" }, svg);
+      s("text", { x: x1 + 6, y: y + rowH / 2 + 4 }, svg).textContent = (!b.whole && value > 0 ? "+" : "") + money(value, true);
+      const on = e => showTip(e, b.name, [{ name: b.whole ? "Total" : "Change", value, color }]);
+      opener(svg, { x: 0, y, width: W, height: rowH }, `Open ${b.name}, change ${money(value)}`, on, !b.whole && opts.onSelect && opts.canSelect(b.key) ? () => opts.onSelect(b.key, b.name) : null);
+    });
+    container.appendChild(svg);
+  }
+
+  // The month as a running total: billed days, then the average day repeated to the end of the month.
+  function pace(container, month) {
+    container.textContent = "";
+    const W = Math.max(320, container.clientWidth || 640), H = 260, m = { l: 56, r: 14, t: 20, b: 26 };
+    const sums = []; month.values.reduce((a, v) => { sums.push(a + v); return a + v; }, 0);
+    const now = sums[sums.length - 1], nt = niceTicks(Math.min(0, ...sums), Math.max(now, month.end, month.target || 0), 4);
+    const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `Running total ${money(now)}, about ${money(month.end)} at the end of the month` + (month.target ? `, target ${money(month.target)}` : "") });
+    const sx = d => m.l + (W - m.l - m.r) * (d - 1) / (month.days - 1), sy = v => m.t + (H - m.t - m.b) * (1 - (v - nt.lo) / (nt.hi - nt.lo || 1));
+    axes(svg, W, H, m, sy, nt.ticks);
+    for (let d = 1; d <= month.days; d += W < 480 ? 7 : 5) s("text", { x: sx(d), y: H - 8, "text-anchor": sx(d) > W - 34 ? "end" : "middle" }, svg).textContent = `${d} ${month.name}`;
+    const days = month.at, last = days[days.length - 1];
+    const line = days.map((d, i) => `${sx(d)},${sy(sums[i])}`);
+    s("polygon", { points: [`${sx(days[0])},${sy(0)}`, ...line, `${sx(last)},${sy(0)}`].join(" "), fill: "var(--c1)", "fill-opacity": 0.14 }, svg);
+    s("polyline", { points: line.join(" "), fill: "none", stroke: "var(--c1)", "stroke-width": 2.5, "stroke-linejoin": "round" }, svg);
+    s("line", { x1: sx(last), y1: sy(now), x2: sx(month.days), y2: sy(month.end), class: "ahead" }, svg);
+    s("circle", { cx: sx(last), cy: sy(now), r: 4, fill: "var(--c1)" }, svg);
+    s("text", { x: W - m.r, y: Math.max(12, sy(month.end) - 8), "text-anchor": "end", class: "mark-label" }, svg).textContent = "≈ " + money(month.end, true);
+    if (month.target) {
+      const y = sy(month.target);
+      s("line", { x1: m.l, x2: W - m.r, y1: y, y2: y, class: "target" }, svg);
+      s("text", { x: m.l + 4, y: y - 5, class: "usual-label" }, svg).textContent = "Target " + money(month.target, true);
+    }
+    const on = e => {
+      const box = svg.getBoundingClientRect(), d = Math.max(1, Math.min(month.days, Math.round(1 + (month.days - 1) * ((e.clientX - box.left) * W / box.width - m.l) / (W - m.l - m.r))));
+      const i = days.indexOf(d);
+      if (i >= 0) showTip(e, `${d} ${month.name}`, [{ name: "That day", value: month.values[i], color: "var(--c1)" }], sums[i]);
+      else if (d > last) showTip(e, `${d} ${month.name}, at this pace`, [{ name: "Running total", value: Math.round(now + (month.end - now) * (d - last) / (month.days - last)), color: "var(--c-other)" }]);
+      else hideTip();
+    };
+    const hit = s("rect", { x: m.l, y: m.t, width: W - m.l - m.r, height: H - m.t - m.b, fill: "transparent" }, svg);
+    hit.addEventListener("pointermove", on);
+    hit.addEventListener("pointerdown", on);
+    hit.addEventListener("pointerleave", hideTip);
+    container.appendChild(svg);
+  }
+
   function legend(container, series, colors) {
     if (!series || series.length < 2) return;
     const lg = document.createElement("div");
@@ -271,6 +421,9 @@
     const plot = document.createElement("div");
     plot.className = "chart-wrap";
     container.appendChild(plot);
+    if (type === "waterfall" && result.kind === "variance") { waterfall(plot, result, options || {}); return; }
+    if (type === "treemap") { treemap(plot, result, options || {}); return; }
+    if (type === "heatmap") { heatmap(plot, result, options || {}); return; }
     if (result.kind === "variance") {
       horizontal(plot, foldRows(result.rows).map(r => ({ key: r.key, name: r.name, value: r.delta_cents })),
                  { ...options, diverging: true, valueLabel: "Change", label: "Change by " + result.group_label });
@@ -286,5 +439,5 @@
     if (type !== "bar") legend(container, out.series, out.colors);
   }
 
-  window.CostCharts = { render, fold, money, bucketLabel, colorFor, hideTip };
+  window.CostCharts = { render, pace, squares, fold, money, bucketLabel, colorFor, hideTip };
 })();

@@ -222,7 +222,7 @@
                                      optimize: "Optimize", commitments: "Commitments", govern: "Govern", anomalies: "Anomalies", budgets: "Budgets & forecasting" }[v];
     $("app").classList.remove("nav-open");
     C.hideTip();
-    if (v === "dashboards") { if (id) openDashboard(id); else renderDashboards(); } else setLink(null);
+    if (v === "dashboards") { if (id === "board") setLink(null); else if (id) openDashboard(id); else renderDashboards(); } else setLink(null);
     if (v === "kpis") window.CostLensKpis.render();
     if (v === "virtual") window.CostLensVirtual.render();
     if (v === "data") renderDataPage();
@@ -275,6 +275,7 @@
     } })));
     const chosen = ROLE_QUESTIONS.find(([name]) => name === role);
     if (chosen) {
+      box.appendChild(h("button", { class: "suggestion", type: "button", onclick: () => openBoard(BOARD_FOR[chosen[0]]) }, h("small", { text: "Ready-made" }), `Open the ${chosen[0]} dashboard`));
       fitPeriod(chosen[1]).forEach(q => box.appendChild(h("button", { class: "suggestion", type: "button", onclick: () => ask(q) }, q)));
       return;
     }
@@ -517,7 +518,7 @@
     return h("div", { class: "ctl" }, h("label", { for: id, text: label }), sel);
   }
   function groupOptions(includeNone) {
-    const o = [["service", "Service"], ["account", "Account"], ["region", "Region"], ["usage_type", "Usage type"], ["line_item_type", "Charge type"], ["instance_type", "Instance type"], ["operation", "Operation"], ["resource", "Resource"]];
+    const o = [["service", "Service"], ["account", "Account"], ["region", "Region"], ["usage_type", "Usage type"], ["line_item_type", "Charge type"], ["instance_type", "Instance type"], ["model", "AI model"], ["caller", "AI caller"], ["operation", "Operation"], ["resource", "Resource"]];
     const tags = (state.dims && state.dims.tags) ? Object.keys(state.dims.tags) : [];
     tags.forEach(t => o.push(["tag:" + t, "Tag: " + t.replace(/^user[:_]/, "")]));
     Object.keys((state.dims && state.dims.virtual) || {}).forEach(t => o.push(["vtag:" + t, "Virtual tag: " + t.replace(/_/g, " ")]));
@@ -720,15 +721,31 @@
     navigator.clipboard.writeText(linkTo(d.id)).then(() => toast(d.shared ? "Link copied. People who can sign in can open it." : "Link copied. Only you can open it until you share it."),
       () => toast("The browser did not allow copying."));
   }
+  // Ready-made dashboards are planned by the server for today's data and can be changed and saved like any other.
+  const BOARD_FOR = { Executives: "executive", Finance: "finance", "Product owners": "product", FinOps: "finops", Engineering: "engineering" };
+  async function openBoard(id) {
+    showView("dashboards", "board");
+    const grid = $("pinGrid"), back = h("button", { class: "btn-ghost", type: "button", text: "← All dashboards", onclick: renderDashboards });
+    grid.replaceChildren(h("div", { class: "thinking" }, h("span", { class: "dots" }, h("span"), h("span"), h("span")), "Opening the dashboard…"));
+    try {
+      const plan = await api("/api/dashboard/plan", { method: "POST", body: { board: id } }), holder = h("div");
+      grid.replaceChildren(h("div", { class: "saved-bar" }, back, h("span", { class: "muted", text: "Ready-made. Change it, then save it as your own." })), holder);
+      if (plan.status === "ok") window.CostLensDashboard.render(holder, plan, {});
+      else holder.append(h("div", { class: "notice neutral", text: plan.message }));
+    } catch (e) { grid.replaceChildren(h("div", { class: "saved-bar" }, back), h("div", { class: "notice error", text: e.message })); }
+  }
   async function renderDashboards() {
     const grid = $("pinGrid");
     setLink(null);
     grid.textContent = "";
     grid.appendChild(h("div", { class: "empty-pins" }, h("div", { class: "thinking", style: "justify-content:center" }, h("span", { class: "dots" }, h("span"), h("span"), h("span")), "Loading saved dashboards…")));
-    let list;
-    try { list = (await api("/api/dashboards")).dashboards; }
+    let list, boards;
+    try { ({ dashboards: list, boards } = await api("/api/dashboards")); }
     catch (e) { grid.textContent = ""; grid.appendChild(h("div", { class: "notice error", text: e.message })); return; }
     grid.textContent = "";
+    grid.append(h("section", { class: "boards", "aria-label": "Ready-made dashboards" }, h("h3", { text: "Ready-made dashboards" }),
+      h("div", { class: "board-grid" }, boards.map(b => h("button", { class: "board", type: "button", "data-board": b.id, onclick: () => openBoard(b.id) },
+        h("small", { text: b.for }), h("b", { text: b.title }), h("span", { text: b.text }))))), h("h3", { class: "boards-own", text: "Saved dashboards" }));
     const change = async (d, body, done) => {
       try { await api("/api/dashboards/" + d.id, { method: "POST", body }); toast(done); renderDashboards(); } catch (e) { toast(e.message); }
     };

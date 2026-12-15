@@ -319,3 +319,23 @@
 #vtPreview h3 { font-size: 15px; }
 .vt-ok { color: var(--accent); font-size: 13px; }
 :is(.vt-editor, .kc-goal, .saved-rename) :is(input, select) { font: inherit; font-size: 13.5px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); }
+
+/* Chart types, ready-made dashboards */
+.dash-tools { display: flex; align-items: center; gap: 4px; }
+.look { font: inherit; font-size: 12.5px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--ink-2); }
+.dash-tile:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.chart-wrap svg :is(text.tree-name, text.tree-value) { fill: var(--accent-ink); }
+.chart-wrap svg text.tree-name { font-weight: 600; }
+.chart-wrap svg text.rest { fill: #0f2430; }
+.chart-wrap svg .join { stroke: var(--ink-3); stroke-width: 1; }
+.chart-wrap svg .ahead { stroke: var(--ink-2); stroke-width: 2; stroke-dasharray: 5 5; }
+.chart-wrap svg .target { stroke: var(--up); stroke-width: 1.5; stroke-dasharray: 2 3; }
+.heat-key { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin: 6px 4px 0; font-size: 12.5px; color: var(--ink-2); }
+.heat-key i { width: 70px; height: 9px; border-radius: 3px; background: linear-gradient(90deg, color-mix(in srgb, var(--c1) 12%, var(--surface-2)), var(--c1)); }
+.boards h3, .boards-own { font-size: 15px; margin: 0 0 10px; }
+.boards { margin-bottom: 24px; }
+.board-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+.board { display: flex; flex-direction: column; gap: 4px; text-align: left; font: inherit; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); cursor: pointer; }
+.board:hover, .board:focus-visible { border-color: var(--accent); }
+.board small { color: var(--ink-3); font-size: 12px; }
+.board span { color: var(--ink-2); font-size: 13px; }

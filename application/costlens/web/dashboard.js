@@ -32,7 +32,7 @@
     return r;
   }
   const filterLabel = (dim, v) => dim === "account" ? accountName(v) : shortName(dim, v, v);
-  const dimName = dim => ({ usage_type: "usage type", line_item_type: "charge type", instance_type: "instance type" }[dim] || dim.replace(/^v?tag:(user[:_])?/, "").replace(/_/g, " "));
+  const dimName = dim => ({ usage_type: "usage type", line_item_type: "charge type", instance_type: "instance type", model: "AI model", caller: "AI caller" }[dim] || dim.replace(/^v?tag:(user[:_])?/, "").replace(/_/g, " "));
 
   // ------------------------------------------------------------ periods
   const day = (iso, year) => `${+iso.slice(8)} ${MONTHS[+iso.slice(5, 7) - 1].slice(0, 3)}${year ? " " + iso.slice(0, 4) : ""}`;
@@ -166,13 +166,15 @@
     const stale = () => holder._dash !== token;
     const q = plan.query, results = {};
     const past = opts.past || [];
+    const looks = clone(plan.looks || {}), more = plan.more || [];  // chart type per tile, and the splits added to the board
+    const view = () => ({ title: plan.title, query: q, asked: plan.asked, subject: plan.subject, second: plan.second, more, looks });
 
-    async function adjust(patch, title, asked, subject) {
+    async function adjust(patch, title, asked, subject, board) {
       const next = Object.assign(clone(q), patch);
       const card = holder.firstChild;
       if (card) card.classList.add("loading");
       try {
-        const replanned = await U().api("/api/dashboard/plan", { method: "POST", body: { query: next, title: title || plan.title, asked: asked === undefined ? plan.asked : asked, subject: subject || plan.subject || "" } });
+        const replanned = await U().api("/api/dashboard/plan", { method: "POST", body: { query: next, more, looks, ...board, title: title || plan.title, asked: asked === undefined ? plan.asked : asked, subject: subject || plan.subject || "" } });
         if (stale()) return;
         render(holder, replanned, Object.assign({}, opts, { past: past.concat([plan]) }));
         holder.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -213,7 +215,7 @@
           tool("Copy", "Copy the written summary", ready(copy)),
           tool("CSV", "Download these numbers", ready(r => U().downloadCsv(Object.assign({}, r, { title: plan.title })))),
           tool("PDF", "Print this dashboard or save it as a PDF", ready(print)),
-          plan.saved ? null : tool("Save", "Keep this whole dashboard in Saved dashboards", () => U().saveDashboard({ title: plan.title, query: q, asked: plan.asked, subject: plan.subject, second: plan.second })),
+          tool(plan.saved ? "Save a copy" : "Save", "Keep this whole dashboard in Saved dashboards", () => U().saveDashboard(view())),
           tool("Details", "Open this query with its calculation and sources", () => U().openQuery(q, plan.title)))),
       chips.length ? el("div", { class: "filters-row" }, "Only:", chips) : null,
       plan.notes && plan.notes.length ? el("div", { class: "notice neutral" }, el("ul", {}, plan.notes.map(n => el("li", { text: n })))) : null,
@@ -249,8 +251,10 @@
         pick("Period", match ? match[0] : "asked", (match ? [] : [["asked", period(q.start, q.end)]]).concat(periods.map(p => [p[0], p[1]])),
           v => { const p = periods.find(x => x[0] === v); if (p) adjust({ start: p[2], end: p[3] }, plan.title.replace(/ on \d.*$/, "")); }),
         pick("Cost", q.metric, [["unblended", "Unblended"], ["amortized", "Amortized"]], v => adjust({ metric: v })),
-        pick("AWS credits", q.credits || "include", [["exclude", "Not deducted"], ["include", "Deducted"]], v => adjust({ credits: v })));
+        pick("AWS credits", q.credits || "include", [["exclude", "Not deducted"], ["include", "Deducted"]], v => adjust({ credits: v })),
+        more.length < 4 ? pick("More", "", [["", "Add a split…"]].concat(U().groupOptions(false).filter(([d]) => !plan.widgets.some(w => w.query && w.query.group_by === d))), v => { if (v) resplit(more.concat([v])); }) : null);
     }
+    const resplit = list => adjust({}, undefined, undefined, undefined, { second: plan.second || (plan.widgets.find(w => w.id === "second") || { query: {} }).query.group_by, more: list });
     function drawKpis() {
       const t = results.trend, c = results.change;
       const wait = label => el("div", { class: "kpi" }, el("div", { class: "kpi-label", text: label }), el("div", { class: "skeleton-line" }));
@@ -282,6 +286,7 @@
 
     function draw(id, r) {
       const { w, tile, content } = tiles[id];
+      if (w.type === "pace") return drawPace(tile, content, r);
       tile.dataset.state = r.status === "ok" ? "ready" : "empty";
       content.textContent = "";
       if (r.status !== "ok") { content.appendChild(el("p", { class: "muted", text: r.reason || "No billing data for this view." })); return; }
@@ -291,26 +296,35 @@
       const choose = { canSelect: select, onSelect: (key, name) => drill(dim, key, name, w.type === "change" ? "change" : null) };
       const trend = w.type === "trend" && r.buckets.length > 1, daily = trend && r.query.granularity === "daily";
       const s = daily ? spike(r) : null;
-      const paint = () => trend
+      const look = () => looks[id] || "";
+      const heat = () => trend && look() === "heatmap";
+      const paint = () => heat() ? C().render(chart, r, "heatmap", { onBucket: daily ? openDay : undefined }) : trend
         ? C().render(chart, C().fold(r, 5), undefined, { onBucket: daily ? openDay : undefined, mark: s && s.day, usual: daily && r.buckets.length >= 7 ? middle(r.bucket_totals_cents) : 0 })
-        : C().render(chart, r, w.type === "change" ? undefined : "hbar", Object.assign({ mono: true, shares: w.type !== "change" }, choose));
+        : look() === "table" ? chart.replaceChildren(table(r)) : C().render(chart, r, w.type === "change" ? (look() === "waterfall" ? "waterfall" : undefined) : look() === "treemap" ? "treemap" : "hbar", Object.assign({ mono: true, shares: w.type !== "change" }, choose));
       content.appendChild(chart);
       if (daily) content.appendChild(el("p", { class: "dash-hint", text: "Select a day to open it." }));
-      if (w.type === "ranked") {
-        let asTable = false;
-        const toggle = el("button", { class: "btn-ghost", type: "button", "aria-pressed": "false", text: "Table", onclick: () => {
-          asTable = !asTable;
-          toggle.setAttribute("aria-pressed", String(asTable));
-          toggle.textContent = asTable ? "Chart" : "Table";
-          content.textContent = "";
-          content.appendChild(asTable ? table(r) : chart);
-          if (!asTable) paint();
-        } });
-        tile.querySelector(".dash-tools").replaceChildren(toggle);
-      }
-      if (w.type === "change" && plan.asked !== "change" && mover(r)) {
-        tile.querySelector(".dash-tools").replaceChildren(tool("Find the cause", "Trace this change to a usage type, account and day", () => cause(r)));
-      }
+      const types = w.type === "ranked" ? [["", "Bars"], ["treemap", "Treemap"], ["table", "Table"]] : w.type === "change" ? [["", "Bars"], ["waterfall", "Waterfall"]] : trend ? [["", "Columns"], ["heatmap", "Heatmap"]] : [];
+      const choice = types.length ? el("select", { class: "look", "aria-label": `Chart type for ${w.title}`, onchange: e => { if (e.target.value) looks[id] = e.target.value; else delete looks[id]; paint(); } }, types.map(([v, t]) => el("option", { value: v, text: t }))) : null;
+      if (choice) choice.value = look();
+      tile.querySelector(".dash-tools").replaceChildren(...[
+        w.type === "change" && plan.asked !== "change" && mover(r) ? tool("Find the cause", "Trace this change to a usage type, account and day", () => cause(r)) : null, choice,
+        id.startsWith("more") ? el("button", { class: "btn-ghost", type: "button", text: "×", "aria-label": `Remove ${w.title}`, onclick: () => resplit(more.filter(d => d !== w.query.group_by)) }) : null].filter(Boolean));
+      requestAnimationFrame(paint);
+      U().observeResize(chart, paint);
+    }
+
+    function drawPace(tile, content, r) {
+      const p = r.status === "ok" ? pace(r) : null;
+      tile.dataset.state = p ? "ready" : "empty";
+      content.textContent = "";
+      if (!p) { content.appendChild(el("p", { class: "muted", text: "This needs at least three billed days." })); return; }
+      const chart = el("div", { class: "chart-wrap" }), at = [], values = [];
+      r.buckets.forEach((b, i) => { if (b < r.effective_end) { at.push(+b.slice(8)); values.push(r.bucket_totals_cents[i]); } });
+      const target = plan.target ? cents(plan.target) : 0, over = p.value - target;
+      const paint = () => C().pace(chart, { at, values, days: p.days, end: p.value, target, name: MONTHS[+q.start.slice(5, 7) - 1].slice(0, 3) });
+      content.append(chart, el("p", { class: "dash-hint", text: `The dashed line repeats the average billed day to the end of the month. ` + (target
+        ? over > 0 ? `That is ${C().money(over)} above the target of ${C().money(target)}.` : `That is ${C().money(-over)} under the target of ${C().money(target)}.`
+        : plan.target === undefined || Object.keys(q.filters).length || q.credits !== "exclude" || q.metric !== "unblended" ? "" : "Set a target for “Month at this pace” on the KPI dashboard to see it here.") }));
       requestAnimationFrame(paint);
       U().observeResize(chart, paint);
     }
