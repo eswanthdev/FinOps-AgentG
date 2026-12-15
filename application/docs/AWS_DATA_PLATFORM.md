@@ -24,7 +24,7 @@ Cost Optimization Hub ─────┘
 
 `costlens/query/athena.py` provides typed, scoped Athena queries for registered tables: CUR 2.0, Cost Optimization
 Hub, Compute Optimizer (eight export types) and S3 Storage Lens. Optimize and Govern reports are built live from these
-tables. The registration and deployment steps are in [AWS live deployment](LIVE_DEPLOYMENT.md). FOCUS is not
+tables. The registration and deployment steps are in [AgentCore deployment](../../infrastructure/agentcore/README.md). FOCUS is not
 registered yet. Local ingestion supports the formats described in [Local AWS CUR](LOCAL_AWS_CUR.md).
 
 ## Required onboarding inputs

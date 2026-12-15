@@ -1,9 +1,9 @@
 """Create and fill the CostLens optimization rules table: DynamoDB, one item per rule, keyed by service.
 
-    python deploy/aws/rules_table.py --config var/finops-lake.json plan     # print the table and its rules, change nothing
-    python deploy/aws/rules_table.py --config var/finops-lake.json create   # create the table (on-demand, PITR, deletion protection)
-    python deploy/aws/rules_table.py --config var/finops-lake.json fill     # add missing rules and refresh the code-owned fields
-    python deploy/aws/rules_table.py --config var/finops-lake.json check    # table settings, rules per service, invalid edits
+    python infrastructure/agentcore/rules_table.py --config var/finops-lake.json plan     # print the table and its rules, change nothing
+    python infrastructure/agentcore/rules_table.py --config var/finops-lake.json create   # create the table (on-demand, PITR, deletion protection)
+    python infrastructure/agentcore/rules_table.py --config var/finops-lake.json fill     # add missing rules and refresh the code-owned fields
+    python infrastructure/agentcore/rules_table.py --config var/finops-lake.json check    # table settings, rules per service, invalid edits
 
 The seed is costlens/query/optimization_catalogue.json. A refill never overwrites the PDF text, "enabled" or
 "parameters" in the table, so edits made there are kept. The table name is "rules_table" in the config
@@ -19,7 +19,7 @@ from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "application"))
 TAGS = {"Project": "CostLens", "Component": "FinOpsAgent"}
 
 

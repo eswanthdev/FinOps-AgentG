@@ -115,16 +115,6 @@ def test_model_errors_name_the_cause_without_the_raw_message():
     assert model_error(TimeoutError()) == "TimeoutError"
 
 
-def test_demo_stack_runs_ergo_and_allows_only_that_model():
-    from pathlib import Path
-    stack = (Path(__file__).parents[1] / "deploy/aws/costlens-demo.yaml").read_text(encoding="utf-8")
-    assert "nova" not in stack.lower() and "haiku" not in stack.lower()
-    assert "COSTLENS_BEDROCK_MODEL=global.amazon.ergo-1.0" in stack and "COSTLENS_MODEL_PROVIDER=bedrock-converse" in stack
-    for arn in ("inference-profile/global.amazon.ergo-1.0", "arn:aws:bedrock:*::foundation-model/amazon.ergo-1.0",
-                "arn:aws:bedrock:::foundation-model/amazon.ergo-1.0"):
-        assert arn in stack
-
-
 def test_ergo_requests_leave_out_fields_it_rejects():
     from costlens.agent.investigator import ConverseModelClient
     sent = {}

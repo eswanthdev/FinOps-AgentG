@@ -15,7 +15,7 @@ configured with the actual AWS accounts, bucket prefixes, Glue tables, workgroup
 | Guide | Covers |
 |---|---|
 | [FinOps workflow](FINOPS_WORKFLOW.md) | Workflow boundaries, authorization, refresh jobs, and operational limits |
-| [AWS live deployment](LIVE_DEPLOYMENT.md) | Deployed architecture, scripts, permissions and limits |
+| [What is deployed](../../infrastructure/README.md) | Live stacks, order, releases |
 | [AWS onboarding](AWS_ONBOARDING.md) | Source registration and validation requirements |
 | [Local AWS CUR adapter](LOCAL_AWS_CUR.md) | Local CUR CSV ingestion |
 | [AWS platform design](AWS_DATA_PLATFORM.md) | Source contracts and data-lake architecture |
@@ -27,4 +27,5 @@ configured with the actual AWS accounts, bucket prefixes, Glue tables, workgroup
 | [Module agents](MODULE_AGENTS.md) | Coordinator and specialist contracts |
 | [Security](SECURITY.md) | Security controls and remaining requirements |
 | [Roadmap](ROADMAP.md) | Implemented capabilities and outstanding integration work |
-| [AWS operations runbook](../deploy/aws/RUNBOOK.md) | Application hosting operations |
+| [AWS operations runbook](../../infrastructure/us-east-1/RUNBOOK.md) | Operating the live site |
+| [AgentCore deployment](../../infrastructure/agentcore/README.md) | Optional: agents as separate AgentCore runtimes |

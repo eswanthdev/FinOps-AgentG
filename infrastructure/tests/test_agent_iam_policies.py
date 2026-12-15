@@ -1,6 +1,6 @@
 import json
 
-from deploy.aws.deploy_agent import Deployment, trust_policy
+from deploy_agent import Deployment, trust_policy
 
 
 ACCOUNT = "123456789012"

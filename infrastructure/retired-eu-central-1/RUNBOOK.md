@@ -1,39 +1,10 @@
-# Hosting CostLens on AWS
+# Retired: eu-central-1 server deployment
 
-## US East (us-east-1): real billing data, three templates
-
-This is the current setup. The sections after this one describe the older `eu-central-1` deployment with AgentCore agents.
-
-Turn on Compute Optimizer and Cost Optimization Hub for the account, and create the service-linked role for
-`bcm-data-exports.amazonaws.com`. Then deploy in this order:
-
-| Stack | Template | Creates |
-|---|---|---|
-| `costlens-lake` | `costlens-lake.yaml` | One bucket per source, CUR 2.0 and Cost Optimization Hub exports, Storage Lens, Glue, Athena, daily refresh job |
-| `costlens-build` | `costlens-build.yaml` | Image repository and image build |
-| `costlens` | `costlens-app.yaml` | API Gateway, Lambda, login, state bucket, hourly job, alerts |
-
-- **Build an image:** start the `costlens-image` CodeBuild project with `COMMIT` set to a full commit ID. The tag is its first 7 characters.
-- **Release or roll back:** change `ImageTag` on the `costlens` stack. It applies at once.
-- **DNS:** point the hostname at the `DnsTarget` output with a CNAME record. The API has no other address.
-- **How a request runs:** API Gateway (REST, streaming) starts the `Web` function, which is the same container image as a server
-  deployment with the Lambda Web Adapter in front. The application does the Cognito sign-in itself (`costlens/login.py`).
-- **State:** conversations, saved dashboards, reports and actions are one SQLite file in the state bucket (`costlens/shared_store.py`).
-  S3 conditional writes protect it from two functions saving at once. To restore, copy an older version of `state/costlens.sqlite`
-  over the current one. Old versions are kept for 30 days.
-- **Hourly job:** finds new accounts, tables and tags (`config/scope.json`), runs workflow jobs and removes expired conversations.
-- **Users:** create them in the user pool and add each to one group: `administrator`, `approver`, `operator` or `viewer`. A user
-  without a group can sign in but sees nothing. A session lasts 8 hours; removing a user takes effect when it ends.
-- **Capacity:** one function environment serves one request. A new AWS account allows only 10 at a time, so raise the Lambda quota
-  "Concurrent executions" (L-B99A9384). Until then the browser waits and tries again.
-- AWS changes from the app are off (`COSTLENS_AWS_WRITES` is not set, and the role is read-only for billing).
-- Compute Optimizer exports cover one region. Add a lake stack per region to cover more.
-
-## Older setup: eu-central-1
+Deleted from AWS on 15 December 2026. Kept only for reference. Do not deploy these files.
 
 This stack hosts the application UI behind an HTTPS load balancer and Cognito. It does not configure customer
 source exports, S3/Glue/Athena access, Storage Lens telemetry, or cloud recommendation publishers. Follow
-[AWS onboarding](../../docs/AWS_ONBOARDING.md) and [Cloud UI](../../docs/CLOUD_UI.md) before enabling live data.
+[AWS onboarding](../../application/docs/AWS_ONBOARDING.md) and [Cloud UI](../../application/docs/CLOUD_UI.md) before enabling live data.
 The deployment has not been validated against your AWS account; review the template and permissions before use.
 
 Every step below creates or changes paid AWS resources. Each one needs explicit approval first. Do not put credentials
@@ -52,7 +23,7 @@ Request an ACM certificate for the domain in `eu-central-1`, add the DNS validat
 ## 2. Image repository
 
 ```bash
-aws cloudformation deploy --region eu-central-1 --stack-name costlens-ecr --template-file deploy/aws/costlens-ecr.yaml
+aws cloudformation deploy --region eu-central-1 --stack-name costlens-ecr --template-file infrastructure/retired-eu-central-1/costlens-ecr.yaml
 ```
 
 ## 3. Build and push the image
@@ -69,7 +40,7 @@ docker push <repository-uri>:<tag>
 ## 4. Main stack
 
 ```bash
-aws cloudformation deploy --region eu-central-1 --stack-name costlens-demo --template-file deploy/aws/costlens-demo.yaml --capabilities CAPABILITY_IAM --parameter-overrides DomainName=<domain> CertificateArn=<arn> ImageUri=<repository-uri>:<tag> RepositoryArn=<arn> CognitoDomainPrefix=<prefix> BudgetEmail=<email>
+aws cloudformation deploy --region eu-central-1 --stack-name costlens-demo --template-file infrastructure/retired-eu-central-1/costlens-demo.yaml --capabilities CAPABILITY_IAM --parameter-overrides DomainName=<domain> CertificateArn=<arn> ImageUri=<repository-uri>:<tag> RepositoryArn=<arn> CognitoDomainPrefix=<prefix> BudgetEmail=<email>
 ```
 
 The investigator uses Amazon Ergo 1.0 through the `global.amazon.ergo-1.0` inference profile and the Converse API. Model calls

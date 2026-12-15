@@ -60,7 +60,7 @@ def _run_server(db: Path, host: str, port: int, label: str) -> None:
 def _listen(db: Path, host: str, port: int, label: str) -> None:
     if not hosting.bind_allowed(host):
         print("Refusing to bind to a non-local address: the app has no login of its own. It needs "
-              "COSTLENS_BEHIND_AUTH_PROXY=true and COSTLENS_ALLOWED_HOSTS. See deploy/aws/RUNBOOK.md.", file=sys.stderr)
+              "COSTLENS_BEHIND_AUTH_PROXY=true and COSTLENS_ALLOWED_HOSTS. See infrastructure/us-east-1/RUNBOOK.md.", file=sys.stderr)
         sys.exit(2)
     httpd = serve(str(db), host, port, label)
     print(f"CostLens running at http://{host}:{port}  (Ctrl+C to stop)")

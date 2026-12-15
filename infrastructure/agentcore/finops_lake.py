@@ -1,9 +1,9 @@
 """Register the FinOps data lake sources in Glue and write the CostLens Athena scope.
 
-    python deploy/aws/finops_lake.py --config var/finops-lake.json plan
-    python deploy/aws/finops_lake.py --config var/finops-lake.json apply        # database + tables (metadata only)
-    python deploy/aws/finops_lake.py --config var/finops-lake.json partitions   # register new daily partitions
-    python deploy/aws/finops_lake.py --config var/finops-lake.json scope        # write the app's Athena scope file
+    python infrastructure/agentcore/finops_lake.py --config var/finops-lake.json plan
+    python infrastructure/agentcore/finops_lake.py --config var/finops-lake.json apply        # database + tables (metadata only)
+    python infrastructure/agentcore/finops_lake.py --config var/finops-lake.json partitions   # register new daily partitions
+    python infrastructure/agentcore/finops_lake.py --config var/finops-lake.json scope        # write the app's Athena scope file
 
 Source data is never copied, moved or modified. Compute Optimizer CSV columns are taken from the latest
 export header, so re-run `apply` if the export field selection changes.

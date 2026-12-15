@@ -1,10 +1,14 @@
-# AWS live deployment
+# AgentCore deployment (optional)
+
+**Not what runs CostLens today.** The live site is in [`../us-east-1`](../us-east-1/RUNBOOK.md), where the agents run inside the
+website's function. Use this setup to run the agents as separate AgentCore runtimes on an existing data lake. Run every command
+from the top folder of the repository. Paths that start with `costlens/` are in `application/`.
 
 ```text
  Laptop                                  AWS eu-central-1
  ──────────────────────────────          ───────────────────────────────────────────────────────────────
  CostLens UI 127.0.0.1:8765  ──IAM──►  AgentCore Runtime  costlens_finops-*
- (deploy/aws/run_local_ui.ps1)           Investigation Agent: coordinator → Visualize / Optimize / Operate
+ (infrastructure/agentcore/run_local_ui.ps1)           Investigation Agent: coordinator → Visualize / Optimize / Operate
                                          Model gateway: Haiku 4.5 / Sonnet 4.6 / Opus 5.5 per task (EU profiles, Converse)
                                                 │ SigV4 MCP
                                                 ▼
@@ -28,26 +32,26 @@
 | Compute Optimizer | `finops_lake.co_<type>` | CSV snapshots; the latest export per account and region is used | New exports are read automatically |
 | S3 Storage Lens | `finops_lake.storage_lens` | CSV, daily `dt=` partitions | Register new partitions |
 
-Partitions are registered by `deploy/aws/finops_lake.py` (no crawler, no projection), so table locations stay pinned.
+Partitions are registered by `infrastructure/agentcore/finops_lake.py` (no crawler, no projection), so table locations stay pinned.
 Run `partitions` after new daily deliveries; until then the agent reports the last registered snapshot date.
 
 ## Scripts
 
-All deployment settings are in `var/finops-lake.json` (see [the example](../deploy/aws/finops-lake.example.json)).
+All deployment settings are in `var/finops-lake.json` (see [the example](finops-lake.example.json)).
 
 | Command | Changes in AWS |
 |---|---|
-| `python deploy/aws/finops_lake.py --config var/finops-lake.json plan` | none |
+| `python infrastructure/agentcore/finops_lake.py --config var/finops-lake.json plan` | none |
 | `... finops_lake.py ... apply` | Glue database/tables (metadata only) |
 | `... finops_lake.py ... partitions` | Glue partitions for new daily deliveries |
 | `... finops_lake.py ... scope` | none; one small account-discovery query, writes `var/athena-scope.json` |
-| `python deploy/aws/deploy_agent.py --config var/finops-lake.json plan` | none; prints every IAM statement |
+| `python infrastructure/agentcore/deploy_agent.py --config var/finops-lake.json plan` | none; prints every IAM statement |
 | `... deploy_agent.py ... roles` | three least-privilege IAM roles |
 | `... deploy_agent.py ... tools` | Lambda, Gateway and target |
 | `... deploy_agent.py ... runtime` | runtime code artifact and AgentCore Runtime |
 | `... deploy_agent.py ... update` | code-only update of Lambda, Gateway tool schemas and runtime |
 | `... deploy_agent.py ... check` | none; health and data status through the runtime |
-| `python deploy/aws/rules_table.py --config var/finops-lake.json plan` | none; prints the rules table and its rules |
+| `python infrastructure/agentcore/rules_table.py --config var/finops-lake.json plan` | none; prints the rules table and its rules |
 | `... rules_table.py ... create` | DynamoDB table `rules_table` (on-demand, point-in-time recovery, deletion protection) |
 | `... rules_table.py ... fill` | adds missing rules and refreshes CostLens-owned fields; never overwrites edits |
 | `... rules_table.py ... check` | none; table settings, rules per service, missing or disabled rules, invalid edits |
@@ -62,11 +66,11 @@ The runtime artifact needs a vendored `boto3` for Linux:
   use. Enter prefixes without a leading or trailing slash; retain any required wildcard in the Compute Optimizer
   prefix. Keep each bucket and prefix scoped to the intended data, review the resulting permissions, and do not
   commit the populated copies.
-- The deploying user needs the permissions in [finops-agent-user-policy.json](../deploy/aws/iam/finops-agent-user-policy.json):
+- The deploying user needs the permissions in [finops-agent-user-policy.json](iam/finops-agent-user-policy.json):
   only the three CostLens roles, the tools Lambda and its log group, AgentCore gateway/runtime, runtime artifacts,
   the `finops_lake` Glue metadata, scope discovery in workgroup `costlens` and the rules table. It has no Bedrock model,
   Cost Explorer or Budgets access, and S3 listing is limited to the source and results prefixes.
-- Day-to-day users need only [finops-agent-operator-policy.json](../deploy/aws/iam/finops-agent-operator-policy.json):
+- Day-to-day users need only [finops-agent-operator-policy.json](iam/finops-agent-operator-policy.json):
   `bedrock-agentcore:InvokeAgentRuntime` on the CostLens runtime, read-only Anomalies and forecasts (`ce:GetAnomalies`,
   `ce:GetAnomalyMonitors`, `ce:GetAnomalySubscriptions`, `ce:GetCostForecast`, `ce:GetUsageForecast`),
   `budgets:ViewBudget` and reading the agent log groups. Running the agent locally against Bedrock instead of
@@ -116,7 +120,7 @@ The runtime artifact needs a vendored `boto3` for Linux:
   `automatic_remediation: false`. The rules supersede the older overlapping RDS checks (`rds-aurora-io-optimized`,
   `rds-nightly-shutdown`, `rds-single-az-dev`, `rds-storage-autoscaling-gp3` and six not-evaluated PDF rules); the Cost
   Explorer check `rds-reservation-coverage` stays. New rules reach a deployed table only after
-  `deploy/aws/rules_table.py ... fill`.
+  `infrastructure/agentcore/rules_table.py ... fill`.
 - **Recommendation investigation:** every Optimize recommendation (service tab) has *Investigate with agent*. The runtime
   operation `investigate_recommendation` (`costlens/agent/cloud_runtime.py`) runs the number-checked investigator on the
   `investigation` model tier with its own contract: `recommendation_detail` (the recommendation and its rule definition),
@@ -134,7 +138,7 @@ The runtime artifact needs a vendored `boto3` for Linux:
   40–60 s per ELB investigation with a warm report cache). Reviewers record an outcome per recommendation (Confirmed
   waste, Keep (justified), Needs owner) with a note; investigations and outcomes are kept in the application database
   (`rec_investigations`, `rec_outcomes`; `costlens/recommendation_reviews.py`) and shown as badges. Nothing changes in
-  AWS. The three new tools are registered on the Gateway by `deploy/aws/deploy_agent.py ... update`.
+  AWS. The three new tools are registered on the Gateway by `infrastructure/agentcore/deploy_agent.py ... update`.
 - **Visualize:** queries prune `billing_period` partitions and fold long-tail groups into `Other` inside Athena.
   Amortized cost passes discount line items (for example `SppDiscount`, `BundledDiscount`) through at billed amounts.
 - **Optimize** (`costlens/query/optimize_lake.py`, `commitments.py`, `pricing.py`) combines two sources:

@@ -7,7 +7,7 @@ The cloud boundary is in `costlens/cloud_app.py`. It accepts a configured runtim
 only, forwards bounded requests, and does not fall back to local data when cloud calls fail.
 
 Cloud status, dashboards, Optimize and Govern query the registered data-lake tables through the deployed agent. Start
-the UI with `deploy/aws/run_local_ui.ps1`; see [AWS live deployment](LIVE_DEPLOYMENT.md).
+the UI with `infrastructure/agentcore/run_local_ui.ps1`; see [AgentCore deployment](../../infrastructure/agentcore/README.md).
 
 ## Optimize navigation
 
@@ -92,7 +92,7 @@ python -m costlens serve --db <database-file> --port 8765
 
 `Dockerfile.cloud` runs the application as a non-root user. Keep the existing authentication proxy as the only
 public path; configure `COSTLENS_BEHIND_AUTH_PROXY=true` and `COSTLENS_ALLOWED_HOSTS` only when that proxy is
-actually enforced. Use the [AWS runbook](../deploy/aws/RUNBOOK.md) for the application host.
+actually enforced. Use the [AWS runbook](../../infrastructure/us-east-1/RUNBOOK.md) for the application host.
 
 Do not treat a healthy UI or runtime as proof that all source tables are current or complete. Verify source freshness,
 Athena scope, and evidence returned for each requested question.

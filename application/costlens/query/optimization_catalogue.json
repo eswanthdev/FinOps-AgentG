@@ -1,6 +1,6 @@
 {
   "source": "AWS_cost_Optimization.pdf (customer optimization catalogue) and official AWS documentation (source_url per rule)",
-  "note": "Seed for the DynamoDB rules table (deploy/aws/rules_table.py fill) and fallback when the table cannot be read.",
+  "note": "Seed for the DynamoDB rules table (infrastructure/agentcore/rules_table.py fill) and fallback when the table cannot be read.",
   "excluded": {"ec2-savings-plan-split": "Shown on the Commitments page only; not stored as a rule."},
   "rules": [
   {"id": "backup-athena-aws-backup-query", "service": "backup", "pdf_section": "AWS Backup", "action": "Investigate Athena query AWS-BACKUP", "criteria": "Get more details on the Athena query named AWS-BACKUP [Daily spend was 292 used need to check]", "quality": "vague", "pdf_thresholds": {"observed_daily_spend": 292}, "data_sources": ["Athena"], "notes": "Investigation item; currency not stated."},

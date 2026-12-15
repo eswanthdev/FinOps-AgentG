@@ -1,13 +1,13 @@
 """Deploy the CostLens Investigation Agent: Lambda tools -> AgentCore Gateway (MCP, AWS_IAM) -> AgentCore Runtime.
 
-    python deploy/aws/deploy_agent.py --config var/finops-lake.json plan      # print roles/policies, change nothing
-    python deploy/aws/deploy_agent.py --config var/finops-lake.json roles     # 3 least-privilege IAM roles
-    python deploy/aws/deploy_agent.py --config var/finops-lake.json tools     # Lambda + Gateway + target
-    python deploy/aws/deploy_agent.py --config var/finops-lake.json runtime   # AgentCore runtime (code artifact)
-    python deploy/aws/deploy_agent.py --config var/finops-lake.json update    # code-only update of Lambda and runtime
-    python deploy/aws/deploy_agent.py --config var/finops-lake.json check     # health/status through the runtime
+    python infrastructure/agentcore/deploy_agent.py --config var/finops-lake.json plan      # print roles/policies, change nothing
+    python infrastructure/agentcore/deploy_agent.py --config var/finops-lake.json roles     # 3 least-privilege IAM roles
+    python infrastructure/agentcore/deploy_agent.py --config var/finops-lake.json tools     # Lambda + Gateway + target
+    python infrastructure/agentcore/deploy_agent.py --config var/finops-lake.json runtime   # AgentCore runtime (code artifact)
+    python infrastructure/agentcore/deploy_agent.py --config var/finops-lake.json update    # code-only update of Lambda and runtime
+    python infrastructure/agentcore/deploy_agent.py --config var/finops-lake.json check     # health/status through the runtime
 
-Requires var/athena-scope.json (deploy/aws/finops_lake.py scope) and, for the runtime, a vendored
+Requires var/athena-scope.json (infrastructure/agentcore/finops_lake.py scope) and, for the runtime, a vendored
 boto3 in var/runtime-sdk (pip install --target var/runtime-sdk boto3). State: var/agent-deployment.json.
 Every resource is tagged Project=CostLens, Component=FinOpsAgent; existing resources without that tag are refused.
 """
@@ -22,7 +22,8 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT))
+APPLICATION = ROOT / "application"
+sys.path.insert(0, str(APPLICATION))
 STATE = ROOT / "var/agent-deployment.json"
 TAGS = {"Project": "CostLens", "Component": "FinOpsAgent"}
 NAME = "costlens-finops"
@@ -164,9 +165,9 @@ class Deployment:
     def package(self, path, extra=None, sdk=None):
         path.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
-            for file in sorted((ROOT / "costlens").rglob("*")):
+            for file in sorted((APPLICATION / "costlens").rglob("*")):
                 if file.suffix in (".py", ".json") and file.is_file() and "__pycache__" not in file.parts and "web" not in file.parts:
-                    archive.write(file, file.relative_to(ROOT).as_posix())
+                    archive.write(file, file.relative_to(APPLICATION).as_posix())
             for name, text in (extra or {}).items():
                 archive.writestr(name, text)
             if sdk:

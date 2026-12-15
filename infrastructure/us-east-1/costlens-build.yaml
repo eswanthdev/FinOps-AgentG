@@ -60,6 +60,7 @@ Resources:
               commands:
                 - echo "$COMMIT" | grep -Eq '^[0-9a-f]{40}$'
                 - git clone --quiet "$REPO_URL" src && cd src && git checkout --quiet "$COMMIT"
+                - if [ -d application ]; then cd application; fi  # commits before the folder split keep the code at the top
                 - sed -i 's#^FROM python:#FROM public.ecr.aws/docker/library/python:#' Dockerfile.cloud
                 - cp .dockerignore Dockerfile.cloud.dockerignore
                 - TAG="$(echo "$COMMIT" | cut -c1-7)"

@@ -620,7 +620,7 @@ class RulesTable:
             return Rules.bundled(f"Rules table {self.name} is empty; the rules bundled with the code are used.")
         return Rules(items, {"type": "dynamodb", "table": self.name, "items": len(items), "read_at": _now()})
 
-    # ------------------------------------------------------------------ fill (deploy/aws/rules_table.py)
+    # ------------------------------------------------------------------ fill (infrastructure/agentcore/rules_table.py)
     def fill(self, rules=None, now=None):
         """Insert missing rules and refresh the code-owned fields. Table-owned fields and edits are never overwritten."""
         from boto3.dynamodb.types import TypeDeserializer, TypeSerializer

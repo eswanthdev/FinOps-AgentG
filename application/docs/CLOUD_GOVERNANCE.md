@@ -4,7 +4,7 @@ Local governance evaluates configured typed policies against ingested billing an
 their evidence and limitations. Guardrail drafts are review material; they are not applied to AWS by the agent.
 
 Cloud governance evaluates the policies configured under `governance` in `var/finops-lake.json` directly in Athena
-over the last 30 days of CUR (see [AWS live deployment](LIVE_DEPLOYMENT.md)). The cloud report produces no SCP or
+over the last 30 days of CUR (see [AgentCore deployment](../../infrastructure/agentcore/README.md)). The cloud report produces no SCP or
 guardrail drafts and makes no Organizations calls. Budget coverage reads AWS Budgets read-only; if it cannot be read,
 the result is unknown. Do not publish a report from unverified or out-of-scope observations.
 

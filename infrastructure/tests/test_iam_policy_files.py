@@ -2,7 +2,7 @@ import json
 import re
 from pathlib import Path
 
-IAM = Path(__file__).resolve().parents[1] / "deploy" / "aws" / "iam"
+IAM = Path(__file__).resolve().parents[1] / "agentcore" / "iam"
 WRITE_PREFIXES = ("Create", "Update", "Put", "Delete", "Modify", "Provide", "Tag", "Pass", "Start", "Stop", "Batch")
 
 
