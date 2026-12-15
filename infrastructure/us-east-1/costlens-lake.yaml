@@ -172,10 +172,15 @@ Resources:
             savings_plan_amortized_upfront_commitment_for_billing_period, savings_plan_recurring_commitment_for_billing_period,
             savings_plan_net_savings_plan_effective_cost, savings_plan_start_time, savings_plan_end_time,
             savings_plan_instance_type_family, savings_plan_offering_type, savings_plan_payment_option, savings_plan_purchase_term,
-            savings_plan_region, discount_bundled_discount, discount_total_discount, discount, resource_tags, cost_category
+            savings_plan_region, discount_bundled_discount, discount_total_discount, discount, resource_tags, cost_category,
+            line_item_iam_principal, cost_analytics_billed_cost, cost_analytics_billed_rate, cost_analytics_effective_cost,
+            cost_analytics_effective_rate, cost_analytics_contracted_cost, cost_analytics_contracted_rate, cost_analytics_list_cost,
+            cost_analytics_list_rate, cost_analytics_public_on_demand_cost, cost_analytics_public_on_demand_rate,
+            cost_analytics_public_equivalent_billed_cost, cost_analytics_public_equivalent_billed_rate,
+            cost_analytics_public_equivalent_effective_cost, cost_analytics_public_equivalent_effective_rate
             FROM COST_AND_USAGE_REPORT
           TableConfigurations:
-            COST_AND_USAGE_REPORT: {TIME_GRANULARITY: HOURLY, INCLUDE_RESOURCES: "TRUE", INCLUDE_MANUAL_DISCOUNT_COMPATIBILITY: "FALSE", INCLUDE_SPLIT_COST_ALLOCATION_DATA: "FALSE"}
+            COST_AND_USAGE_REPORT: {TIME_GRANULARITY: HOURLY, INCLUDE_RESOURCES: "TRUE", INCLUDE_MANUAL_DISCOUNT_COMPATIBILITY: "FALSE", INCLUDE_SPLIT_COST_ALLOCATION_DATA: "FALSE", INCLUDE_STANDARDIZED_COST_AND_RATE: "TRUE", INCLUDE_IAM_PRINCIPAL_DATA: "TRUE"}
         DestinationConfigurations:
           S3Destination:
             S3Bucket: !Ref CurBucket
@@ -287,6 +292,7 @@ Resources:
                           "Parameters": {"separatorChar": ",", "quoteChar": '"', "escapeChar": "\\"}})}
           CUR = {"TIME_GRANULARITY": "HOURLY", "INCLUDE_RESOURCES": "TRUE", "INCLUDE_MANUAL_DISCOUNT_COMPATIBILITY": "FALSE",
                  "INCLUDE_SPLIT_COST_ALLOCATION_DATA": "FALSE"}
+          CUR_ADDED = {"INCLUDE_STANDARDIZED_COST_AND_RATE": "TRUE", "INCLUDE_IAM_PRINCIPAL_DATA": "TRUE"}
           LENS = ("version_number configuration_id report_date aws_account_number aws_region storage_class record_type "
                   "record_value bucket_name metric_name metric_value").split()
           EXPORTS = {"ec2": "ec2_instance", "ebs": "ebs_volume", "rds": "rds_database", "lambda": "lambda_function",
@@ -300,6 +306,10 @@ Resources:
 
           def schema(table, props):
               return [(c["Name"], kind(c)) for c in bcm.get_table(TableName=table, TableProperties=props)["Schema"]]
+
+          def cur_schema():  # added columns go last: Athena matches older partitions to the table by position
+              first = schema("COST_AND_USAGE_REPORT", CUR)
+              return first + [c for c in schema("COST_AND_USAGE_REPORT", {**CUR, **CUR_ADDED}) if c not in first]
 
           def table(name, location, columns, part, fmt, source):
               i, o, serde = FMT[fmt]
@@ -351,7 +361,7 @@ Resources:
               return {"files": len(files), "job": job}
 
           def handler(event, context):
-              cur = lambda: partitions("cur", table("cur", f"s3://{E['CUR']}/cur/costlens-cur/data/", schema("COST_AND_USAGE_REPORT", CUR),
+              cur = lambda: partitions("cur", table("cur", f"s3://{E['CUR']}/cur/costlens-cur/data/", cur_schema(),
                                                     "billing_period", "parquet", None), "billing_period")
               coh = lambda: partitions("coh", table("coh", f"s3://{E['COH']}/coh/costlens-coh/data/",
                                                     schema("COST_OPTIMIZATION_RECOMMENDATIONS", {}), "date", "parquet",

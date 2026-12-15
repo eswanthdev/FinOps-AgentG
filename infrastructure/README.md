@@ -4,13 +4,14 @@ What exists in AWS for CostLens. The program itself is in [`../application`](../
 
 ## Live: `us-east-1/`
 
-Three CloudFormation stacks, deployed in this order. Nothing else in this folder is deployed.
+Four CloudFormation stacks. The first three are CostLens, deployed in this order. Nothing else in this folder is deployed.
 
 | # | Stack | File | Creates | Deploy it again when |
 |---|---|---|---|---|
 | 1 | `costlens-lake` | [`us-east-1/costlens-lake.yaml`](us-east-1/costlens-lake.yaml) | The data: 5 buckets, CUR 2.0 and Cost Optimization Hub exports, Storage Lens, tables, Athena workgroup, daily refresh | A data source or table changes |
 | 2 | `costlens-build` | [`us-east-1/costlens-build.yaml`](us-east-1/costlens-build.yaml) | The image repository and the image build | The way images are built changes |
 | 3 | `costlens` | [`us-east-1/costlens-app.yaml`](us-east-1/costlens-app.yaml) | The site: API Gateway, 2 functions, sign-in, state bucket, hourly job, alerts, budget | Settings, permissions or the released image change |
+| 4 | `costlens-testbed` | [`us-east-1/costlens-testbed.yaml`](us-east-1/costlens-testbed.yaml) | Development only: small real workloads so the bill has teams, tags and waste to show. About 21 USD a month | The test workloads change. Delete it to stop the cost |
 
 The agents (Coordinator, Visualize, Optimize and Operate) have no resources of their own here. They run inside the site's function.
 
