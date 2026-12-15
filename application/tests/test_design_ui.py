@@ -28,3 +28,14 @@ def test_every_module_has_an_icon_and_the_current_one_is_marked(page):  # noqa: 
     page.wait_for_timeout(100)
     assert page.locator('.nav-item[aria-current="page"]').all_inner_texts()[0].startswith("Saved dashboards")
 
+
+
+def test_an_answer_shows_no_agent_panel_and_bold_figures_stay_text(page):
+    page.evaluate("""() => { const host = document.createElement('div'); host.id = 'answer'; document.querySelector('#thread').appendChild(host);
+        window.CostLensInvestigate.render(host, {message: 'Save **$10.00** <img src=x>', tokens: 5, input_tokens: 5, evidence_queries: [], status: 'ok',
+            trace: [{event: 'handoff', agent: 'optimize', status: 'ok'}, {tool: 'list_opportunities', agent: 'optimize', status: 'ok', input: ''}],
+            coordinator: {planned: ['optimize'], available: ['visualize', 'optimize', 'operate']}, agents: [{agent: 'optimize', status: 'ok'}]}); }""")
+    text = page.locator("#answer").inner_text()
+    assert "Routed to" not in text and "Coordinator" not in text and "skipped" not in text
+    assert page.locator("#answer .inv-answer strong").inner_text() == "$10.00" and "<img src=x>" in text and "**" not in text
+    assert page.locator("#answer img").count() == 0
