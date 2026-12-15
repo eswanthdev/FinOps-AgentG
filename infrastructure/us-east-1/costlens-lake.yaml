@@ -172,7 +172,7 @@ Resources:
             savings_plan_amortized_upfront_commitment_for_billing_period, savings_plan_recurring_commitment_for_billing_period,
             savings_plan_net_savings_plan_effective_cost, savings_plan_start_time, savings_plan_end_time,
             savings_plan_instance_type_family, savings_plan_offering_type, savings_plan_payment_option, savings_plan_purchase_term,
-            savings_plan_region, discount_bundled_discount, discount_total_discount, discount, resource_tags, cost_category,
+            savings_plan_region, discount_bundled_discount, discount_total_discount, discount, resource_tags, tags, cost_category,
             line_item_iam_principal, cost_analytics_billed_cost, cost_analytics_billed_rate, cost_analytics_effective_cost,
             cost_analytics_effective_rate, cost_analytics_contracted_cost, cost_analytics_contracted_rate, cost_analytics_list_cost,
             cost_analytics_list_rate, cost_analytics_public_on_demand_cost, cost_analytics_public_on_demand_rate,
