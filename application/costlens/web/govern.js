@@ -309,17 +309,16 @@
       panels.resources.appendChild(el("div", { class: "notice neutral", text: inv.limitation +
         (inv.truncated ? " Inventory coverage is incomplete; results may be missing." : "") }));
     }
-    const volumeEvidenceNote = (s.window?.notes || []).find(note => note.startsWith("EBS billing evidence could not be read"));
-    if (volumeEvidenceNote) panels.resources.appendChild(el("div", { class: "notice", text: volumeEvidenceNote }));
+    for (const volumeEvidenceNote of (s.window?.notes || []).filter(note => note.includes("could not be read"))) panels.resources.appendChild(el("div", { class: "notice", text: volumeEvidenceNote }));
     panels.resources.appendChild(resourcesView(rows));
-    panels.policies.append(savedHeading, authored.list, el("h3", { text: "Built-in policies" }), ...s.policies.map(policyRow));
+    panels.policies.append(savedHeading, authored.list, el("h3", { text: "Built-in policies" }), ...(s.policies.length ? s.policies.map(policyRow) : [el("p", { class: "gov-empty", text: "None are set up yet. Use New guardrail to write one." })]));
     panels.violations.appendChild(el("p", { class: "muted",
       text: s.totals.open_count + " open policy violations · " + s.totals.excepted_count + " excepted · " + s.totals.spend_display + " affected spend" }));
     panels.violations.append(...s.violations.map(v => violationCard(v, {})));
     panels.guardrails.append(...s.guardrails.map(g => el("details", { class: "gov-draft", open: local.draft === g.id,
       ontoggle: e => { if (e.target.open) local.draft = g.id; } },
       el("summary", {}, el("span", { text: g.title }), pill("gr_" + g.status, g.status_label)), guardrailCard(g, {}))));
-    if (!s.violations.length) panels.violations.appendChild(el("p", { class: "gov-empty", text: "No policy violations in this snapshot." }));
+    if (!s.violations.length) panels.violations.appendChild(el("p", { class: "gov-empty", text: s.policies.length ? "No policy violations in this snapshot." : "Nothing was checked: no policies are set up yet." }));
     if (!s.guardrails.length) panels.guardrails.appendChild(el("p", { class: "gov-empty", text: "No guardrail drafts available." }));
     panels.catalogue.appendChild(el("p", { class: "muted", text: "Loading catalogue rules…" }));
     catalogueRules(panels.catalogue);

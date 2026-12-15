@@ -56,7 +56,10 @@
   }
   async function addFindings() {
     const page=document.getElementById("actionsPage");page.replaceChildren(heading("Choose opportunities","Actions retain links to the original finding and evidence.",button("Back",renderActions)));
-    const data=await get("findings");
+    const wait=h("p",{class:"thinking",text:"Collecting recommendations. The first time takes up to half a minute…"});page.append(wait);
+    let data;
+    try{data=await get("findings");}catch(e){wait.replaceWith(h("div",{class:"notice error",text:e.message}));return;}
+    wait.remove();
     if(!data.findings.length){page.append(h("div",{class:"wf-empty"},h("h3",{text:"No opportunities yet"}),
       h("p",{text:"They appear here when Cost Optimization Hub, Compute Optimizer or a CostLens rule finds a possible saving."}),button("Data health",()=>open("sources"))));return;}
     const search=input("Search opportunities"), service=select("Service",["All",...new Set(data.findings.map(f=>f.service))]);

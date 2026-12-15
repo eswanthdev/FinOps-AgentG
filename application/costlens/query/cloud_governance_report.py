@@ -221,10 +221,7 @@ class CloudGovernance(GovernancePipeline):
         return found
 
     def run(self):
-        config = self.config
-        if not config or not config["policies"]:
-            return {"state": "no_data", "reason": "No governance policies are configured for this workspace.",
-                    "violations": [], "guardrails": [], "policies": [], "totals": _totals([], [])}
+        config = self.config or {"policies": []}  # service checks, volumes and workspace guardrails do not need a policy
         policies = [dict(p) for p in config["policies"]]
         window = self.window()
         if window is None:
@@ -269,13 +266,19 @@ class CloudGovernance(GovernancePipeline):
         except Exception as exc:  # noqa: BLE001 - unavailable billing evidence must remain unknown
             volumes = None
             self.notes.append(f"EBS billing evidence could not be read ({type(exc).__name__}); volume guardrails are awaiting evidence.")
+        try:
+            checks = self.service_checks()
+        except Exception as exc:  # noqa: BLE001 - one unreadable source must not hide the rest of the report
+            checks = []
+            self.notes.append(f"EC2 and S3 checks could not be read ({type(exc).__name__}); their result is unknown.")
         return {"state": "ok", "violations": violations, "guardrails": guardrails, "policies": policies, "totals": totals,
                 "workers": self.trace, "organization_loaded": org is not None, "workflow_read_only": True,
                 "window": {"start": window["start"].isoformat(), "end": last, "notes": window["notes"] + self.notes},
                 "reference_date": ref.isoformat(), "source_snapshot_as_of": last,
                 "registered_accounts": list(self.backend.scope.accounts), "accounts": names,
-                "service_checks": self.service_checks(), "volume_checks": volumes,
-                "policy_origin": "Policies configured for this workspace and evaluated in Athena over the last 30 days of CUR.",
+                "service_checks": checks, "volume_checks": volumes,
+                "policy_origin": "Policies configured for this workspace and evaluated in Athena over the last 30 days of CUR." if policies
+                else "No governance policies are set up yet, so no policy was checked.",
                 "method": {"Evidence": "Amortized cost over the last 30 days of CUR, queried live in Athena.",
                            "Resources": f"Each violation counts every affected resource; the {TOP_RESOURCES} largest per account are listed.",
                            "Spend total": "The listed resources count once, even if they break several policies. Budget coverage is left out.",

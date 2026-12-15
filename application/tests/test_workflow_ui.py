@@ -19,6 +19,13 @@ def test_choosing_opportunities_without_any_says_where_they_come_from(page):
     assert not page.errors
 
 
+def test_choosing_opportunities_shows_why_it_failed(page):
+    page.route("**/api/workflow/findings", lambda route: route.fulfill(status=503, content_type="application/json", body='{"error":"Evidence is unavailable"}'))
+    page.locator("#actionsNav").click()
+    page.get_by_role("button", name="Browse opportunities", exact=True).click()
+    page.locator("#actionsPage .notice.error", has_text="Evidence is unavailable").wait_for()
+
+
 def test_actions_create_assign_review_and_mobile(page, tmp_path):
     add_recommendation(str(tmp_path / "ui.sqlite"))
     page.locator("#actionsNav").click()

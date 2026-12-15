@@ -113,5 +113,19 @@ def test_budget_coverage_uses_linked_account_filters():
     assert missing["policies"][0]["result"] == "violations"
 
 
-def test_unconfigured_governance_is_no_data():
-    assert governance(None)["state"] == "no_data"
+def test_governance_without_policies_still_reports_other_checks_and_claims_nothing():
+    from costlens.agent.cloud_governance import reply
+    for config in (None, {"policies": [], "organization": False}):
+        report = governance(config)
+        assert report["state"] == "ok" and report["policies"] == [] and report["violations"] == []
+        assert "no policy was checked" in report["policy_origin"]
+        message = reply({"status": "ok", "summary": report}, "Show policy violations")["message"]
+        assert "nothing was checked" in message and "No policy violations" not in message
+
+
+def test_unreadable_service_checks_do_not_hide_the_report():
+    pipeline = CloudGovernance(GovernanceBackend(), None)
+    pipeline.service_checks = lambda: 1 / 0
+    report = pipeline.run()
+    assert report["state"] == "ok" and report["service_checks"] == []
+    assert any("EC2 and S3 checks could not be read" in note for note in report["window"]["notes"])

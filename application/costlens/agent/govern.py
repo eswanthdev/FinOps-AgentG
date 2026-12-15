@@ -496,7 +496,9 @@ def answer_from_summary(s: dict, understood: list[str], filters: dict, text: str
     else:
         open_items = [v for v in violations if v["status"] == "open"]
         reply["violations"] = violations[:5]
-        if not violations:
+        if not s["policies"]:
+            reply["message"] = "No governance policies are set up yet, so nothing was checked against a policy. This does not mean resources are compliant."
+        elif not violations:
             reply["message"] = f"No policy violations{scope} in the last 30 days of billing data. CUR cannot see resources with no billed usage."
         elif no_owner:
             spend = _totals(open_items, [])
