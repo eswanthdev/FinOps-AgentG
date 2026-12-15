@@ -44,6 +44,9 @@ def _print_outcomes(outcomes) -> None:
 
 
 def _run_server(db: Path, host: str, port: int, label: str) -> None:
+    from . import shared_store
+    if shared_store.enabled():  # the scheduled jobs purge; a web environment starts as fast as possible
+        return _listen(db, host, port, label)
     conn = connect(db)
     removed = purge_audit(conn, int(os.environ.get("COSTLENS_AUDIT_RETENTION_DAYS", "90")))
     from .agent import session
@@ -51,6 +54,10 @@ def _run_server(db: Path, host: str, port: int, label: str) -> None:
     conn.close()
     if removed:
         print(f"Purged {removed} audit events past the retention window.")
+    _listen(db, host, port, label)
+
+
+def _listen(db: Path, host: str, port: int, label: str) -> None:
     if not hosting.bind_allowed(host):
         print("Refusing to bind to a non-local address: the app has no login of its own. It needs "
               "COSTLENS_BEHIND_AUTH_PROXY=true and COSTLENS_ALLOWED_HOSTS. See deploy/aws/RUNBOOK.md.", file=sys.stderr)
@@ -90,6 +97,10 @@ def main(argv: list[str] | None = None) -> int:
     sv.add_argument("--db", required=True)
     sv.add_argument("--host", default="127.0.0.1")
     sv.add_argument("--port", type=int, default=8765)
+
+    jb = sub.add_parser("jobs", help="scheduled work for the serverless deployment, started by the Lambda Web Adapter")
+    jb.add_argument("--db", required=True)
+    jb.add_argument("--port", type=int, default=8765)
 
     preview = sub.add_parser("plan-review", help="review Terraform JSON without executing Terraform")
     preview.add_argument("--file", required=True)
@@ -162,6 +173,10 @@ def main(argv: list[str] | None = None) -> int:
         conn = connect(a.db)
         print(json.dumps(data_status(conn), indent=2, default=str))
         conn.close()
+        return 0
+    if a.cmd == "jobs":
+        from .jobs import serve as jobs
+        jobs(a.db, a.port)
         return 0
     if a.cmd == "serve":
         _run_server(Path(a.db), a.host, a.port, "local folder")

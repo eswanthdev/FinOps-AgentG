@@ -57,8 +57,24 @@ def test_questions_owned_by_other_modules_are_routed(question, view):
     assert ask(question)["view"] == view
 
 
-def test_a_split_the_engine_lacks_is_disclosed():
-    assert any("instance family" in n for n in ask("EC2 daily cost by instance family")["notes"])
+def test_instance_type_is_a_split():
+    assert ask("EC2 cost by instance type last month")["query"]["group_by"] == "instance_type"
+    assert ask("Cost by operation last month")["query"]["group_by"] == "operation"
+
+
+def test_spend_is_shown_before_credits_unless_the_question_is_about_them():
+    assert ask("cost by service last month")["query"]["credits"] == "exclude"
+    for question in ("total AWS invoice last month", "cost split by charge type last month", "cost by service this month after credits"):
+        assert ask(question)["query"]["credits"] == "include", question
+    received = ask("Credits received in the last 3 months")
+    assert received["status"] == "ok" and received["query"]["filters"]["line_item_type"] == ["Credit"] and received["query"]["credits"] == "include"
+
+
+def test_the_plan_carries_the_bill_check_and_what_was_asked():
+    plan = ask("why did cost increase last month?")
+    assert plan["asked"] == "change"
+    assert plan["bill"]["credits"] == "include" and plan["bill"]["group_by"] == "line_item_type" and plan["bill"]["start"] == plan["query"]["start"]
+    assert ask("total AWS invoice last month")["bill"] is None
 
 
 def test_unknown_environment_is_not_answered_with_total_cost():

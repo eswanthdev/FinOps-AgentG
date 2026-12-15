@@ -17,7 +17,7 @@ def context():
 def run(db, config_path, once=False):
     from ..agent.telemetry import configure_aws_export
     configure_aws_export()
-    config = json.loads(Path(config_path).read_text(encoding="utf-8"))
+    config = json.loads(config_path if str(config_path).startswith("{") else Path(config_path).read_text(encoding="utf-8"))
     if set(config)-{"sources", "publication", "evidence_imports", "collectors", "reconciliations", "backup_directory"}:
         raise ValueError("Unknown worker configuration fields.")
     registrations = [SourceRegistration(**{**s, "accounts": tuple(s["accounts"])}) for s in config.get("sources", [])]

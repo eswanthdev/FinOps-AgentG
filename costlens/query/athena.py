@@ -13,12 +13,14 @@ from datetime import date
 from decimal import Decimal
 
 from ..money import nanos_to_cents_str, pct_change
-from .model import CostQuery, QueryError
+from .model import NOT_INSTANCE, CostQuery, QueryError
 
 _IDENTIFIER = re.compile(r"^[a-z][a-z0-9_]{0,127}$")
 _DIMENSIONS = {"service": "line_item_product_code", "account": "line_item_usage_account_id",
                "region": "product_region_code", "usage_type": "line_item_usage_type",
-               "line_item_type": "line_item_line_item_type", "resource": "line_item_resource_id"}
+               "line_item_type": "line_item_line_item_type", "resource": "line_item_resource_id", "operation": "line_item_operation",
+               "instance_type": ("CASE WHEN regexp_like(line_item_usage_type, '(Usage|UsageIOOptimized|ESInstance|Node):[a-z0-9-]+\\.') "
+                                 f"THEN split_part(line_item_usage_type, ':', 2) ELSE '{NOT_INSTANCE}' END")}
 CO_TYPES = ("ec2", "ebs", "rds", "lambda", "ecs", "idle", "autoscaling", "license")
 # Normalized view of each native Compute Optimizer CSV export (Glue lowercases column names):
 # resource ARN, finding, current, recommended, monthly savings value, currency, refresh timestamp.
@@ -316,6 +318,8 @@ class AthenaBackend:
         clauses += [f"CAST(line_item_usage_start_date AS VARCHAR) >= ?", f"CAST(line_item_usage_start_date AS VARCHAR) < ?",
                     "line_item_usage_account_id IN (" + ",".join("?" for _ in self.scope.accounts) + ")"]
         parameters += [_literal(q.start.isoformat()), _literal(q.end.isoformat()), *map(_literal, self.scope.accounts)]
+        if q.credits == "exclude":
+            clauses.append("line_item_line_item_type <> 'Credit'")
         for dimension, values in q.filters.items():
             if dimension == "account" and not set(values) <= set(self.scope.accounts):
                 raise PermissionError("requested account is outside this workspace")
@@ -387,7 +391,7 @@ class AthenaBackend:
                                for (bucket, key), nanos in sorted(collapsed.items())], "evidence": [evidence],
                       "evidence_query": q.to_dict(),
                       "warnings": ["Billing finality is unknown. Missing days are not assumed to be zero."]}
-            result["summary"] = f"{q.metric.capitalize()} cost for {q.start} to {q.end} (exclusive): {display(total)}."
+            result["summary"] = f"{q.metric_label} for {q.start} to {q.end} (exclusive): {display(total)}."
             if q.kind == "variance":
                 previous = CostQuery.from_dict({**q.to_dict(), "kind": "explore", "start": q.compare_start.isoformat(),
                                                "end": q.compare_end.isoformat()})

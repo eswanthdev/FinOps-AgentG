@@ -22,11 +22,31 @@
     kids.flat(Infinity).forEach(c => { if (c !== null && c !== undefined && c !== false) n.appendChild(typeof c === "string" ? document.createTextNode(c) : c); });
     return n;
   }
+  // At most four requests at a time. When the host in front of CostLens is briefly full it answers without an "error" field,
+  // before CostLens has seen the request, so waiting and sending it again is safe.
+  const lane = { active: 0, waiting: [] };
+  async function request(path, o) {
+    if (lane.active >= 4) await new Promise(go => lane.waiting.push(go)); else lane.active++;
+    try {
+      for (let attempt = 0; ; attempt++) {
+        const res = await fetch(path, o);
+        if (res.status === 401) { // the session ended: the page itself leads to the sign-in page
+          const last = +(sessionStorage.getItem("costlens-signin") || 0);
+          if (Date.now() - last > 30000) { sessionStorage.setItem("costlens-signin", String(Date.now())); location.reload(); }
+        }
+        if (attempt < 4 && (res.status === 429 || res.status === 503)) {
+          const busy = await res.clone().json().then(d => !d || !d.error, () => true);
+          if (busy) { await new Promise(go => setTimeout(go, 400 * 2 ** attempt + Math.random() * 300)); continue; }
+        }
+        return res;
+      }
+    } finally { const next = lane.waiting.shift(); if (next) next(); else lane.active--; }
+  }
   async function api(path, opts) {
     const o = Object.assign({ headers: {} }, opts || {});
     if (o.body !== undefined) { o.headers["Content-Type"] = "application/json"; o.body = JSON.stringify(o.body); }
     let res;
-    try { res = await fetch(path, o); } catch (e) { throw new Error("Cannot reach the CostLens server. Is it still running?"); }
+    try { res = await request(path, o); } catch (e) { throw new Error("Cannot reach the CostLens server. Is it still running?"); }
     let data = null;
     try { data = await res.json(); } catch (e) { /* non-JSON */ }
     if (!res.ok) throw new Error((data && data.error) || `Request failed (${res.status})`);
@@ -180,7 +200,7 @@
       : "Numbers are computed by code from CUR line items. No AI model is used in this mode.";
   }
   async function loadStatus() {
-    try { state.status = await api("/api/status"); }
+    try { state.status = await api("/api/status"); $("signOut").hidden = !state.status.sign_out; }
     catch (e) { state.status = null; $("dataCard").textContent = ""; $("dataCard").appendChild(h("div", { class: "notice error", text: e.message })); return; }
     renderDataCard();
   }
@@ -225,11 +245,11 @@
   ];
   const STARTERS = [
     ["Breakdown", "Show cost by service for last month"],
-    ["Investigate", "Why did costs increase in October compared to September?"],
+    ["Investigate", "Why did cost increase last month?"],
     ["Trend", "Daily EC2 cost by account for the last 30 days"],
     ["Optimize", "How can I reduce EC2 cost?"],
     ["Anomalies", "Any cost anomalies in the last 90 days?"],
-    ["Budget", "Set up a monthly budget of $5,000 for account 123456789012 and alert ops@example.com at 80% and 100%"],
+    ["Compare", "Which services went up compared to last month?"],
   ];
   function renderStarters() {
     const box = $("starterSuggestions"), tabs = $("roleTabs");
@@ -270,7 +290,7 @@
   function scrollToBottom() { const th = $("thread"); th.scrollTop = th.scrollHeight; }
 
   async function askStream(payload, onStep) {
-    const res = await fetch("/api/ask/stream", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    const res = await request("/api/ask/stream", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
     if (!res.ok || !res.body) { let d = null; try { d = await res.json(); } catch (e) { /* non-JSON */ } throw new Error((d && d.error) || `Request failed (${res.status})`); }
     const reader = res.body.getReader(), decoder = new TextDecoder();
     let buffer = "";
@@ -302,7 +322,8 @@
     scrollToBottom();
   }
 
-  async function ask(question) {
+  // view: an exact query to open instead of reading the question, used by the first screen.
+  async function ask(question, view) {
     question = (question || "").trim();
     if (!question) return;
     cancelVoice();
@@ -320,7 +341,7 @@
       const payload = { question, previous: state.previous, conversation_id: state.conversationId };
       const live = state.status && state.status.model.mode === "model";
       // Plan first: the dashboard builds from billing data and does not wait for, or depend on, the model.
-      const plan = await api("/api/dashboard/plan", { method: "POST", body: payload }).catch(() => null);
+      const plan = await api("/api/dashboard/plan", { method: "POST", body: view ? { query: view.query, title: question.replace(/^Why did (.*) change\?$/, "What changed in $1"), asked: view.asked } : payload }).catch(() => null);
       if (plan && plan.conversation_id) state.conversationId = plan.conversation_id;
       const elsewhere = plan && plan.status === "module" && plan.view === "commitments" && !live; // fixed rules cannot read commitments
       if (plan && (elsewhere || plan.status === "unavailable" || plan.status === "not_in_bill")) {
@@ -484,7 +505,7 @@
     return h("div", { class: "ctl" }, h("label", { for: id, text: label }), sel);
   }
   function groupOptions(includeNone) {
-    const o = [["service", "Service"], ["account", "Account"], ["region", "Region"], ["usage_type", "Usage type"], ["line_item_type", "Charge type"], ["resource", "Resource"]];
+    const o = [["service", "Service"], ["account", "Account"], ["region", "Region"], ["usage_type", "Usage type"], ["line_item_type", "Charge type"], ["instance_type", "Instance type"], ["operation", "Operation"], ["resource", "Resource"]];
     const tags = (state.dims && state.dims.tags) ? Object.keys(state.dims.tags) : [];
     tags.forEach(t => o.push(["tag:" + t, "Tag: " + t.replace(/^user:/, "")]));
     if (includeNone) o.unshift(["none", "No grouping"]);
@@ -837,6 +858,7 @@
     await loadStatus();
     window.CostLensWorkflow.setup();
     renderStarters();
+    window.CostLensDashboard.glance($("glance"), ask);
     try { state.dims = await api("/api/dimensions"); } catch (e) { state.dims = null; }
     refreshPinCount();
     if (!(state.status && state.status.backend === "cloud")) window.CostLensFeatures.refreshCounts();
@@ -863,6 +885,6 @@
 
   document.addEventListener("DOMContentLoaded", boot);
   window.CostLens = { ask, showView };
-  window.CostLensUI = { presets, groupOptions, observeResize, h, api, toast, kpi, statusPill, fmtDate, fmtTs, addDays, mountCard, showView, ask, openQuery, openConversation,
+  window.CostLensUI = { presets, groupOptions, downloadCsv, pin, observeResize, h, api, toast, kpi, statusPill, fmtDate, fmtTs, addDays, mountCard, showView, ask, openQuery, openConversation,
                         state, icon, loadStatus };
 })();

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
-from ..money import nanos_to_cents_str, pct_change, share_pct
+from ..money import nanos_to_cents_str, pct_change, shares
 from .athena import _literal, display
 from .model import CostQuery, QueryError, dimension_label
 
@@ -42,7 +42,7 @@ def dashboard(backend, raw):
     cov = coverage_from_days(q, days, evidence)
     if not rows or not days:
         return {"status": "insufficient_data", "query": q.to_dict(), "reason": "No observed billing data in this scope and range.", "coverage": cov}
-    metric = "Amortized cost" if q.metric == "amortized" else "Unblended cost"
+    metric = q.metric_label
     group = dimension_label(q.group_by) if q.group_by else None
     title = metric + (" by " + group.lower() if group else "")
     total = sum(row["nanos"] for row in rows)
@@ -102,7 +102,9 @@ def dashboard(backend, raw):
         values = [cells.get((bucket,key),0) for bucket in buckets]
         value = sum(values)
         series.append({"key":key,"name":label(key),"values_cents":[cents(v) for v in values],"total":nanos_to_cents_str(value),
-                       "total_display":display(value),"share_pct":share_pct(value,total),"other_count":len(totals)-q.top_n if key=="Other" else None})
+                       "total_display":display(value),"share_pct":None,"other_count":len(totals)-q.top_n if key=="Other" else None})
+    for entry, share in zip(series, shares([sum(cells.get((bucket, entry["key"]), 0) for bucket in buckets) for entry in series], total)):
+        entry["share_pct"] = share
     chart = q.chart if q.chart != "auto" else ("hbar" if q.granularity=="total" and q.group_by else "table" if q.granularity=="total" else "stacked" if q.group_by else "line")
     result.update(kind="explore",chart=chart,buckets=buckets,series=series,
                   bucket_totals_cents=[cents(sum(cells.get((bucket,key),0) for key in keep+(["Other"] if extra else []))) for bucket in buckets],

@@ -1,0 +1,65 @@
+"""Scheduled work for the serverless deployment. Runs in its own Lambda function; it has no public address.
+
+EventBridge Scheduler starts the function and the Lambda Web Adapter posts the event to /events on this local server.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+log = logging.getLogger("costlens.jobs")
+
+
+def run(db: str) -> dict:
+    from . import lake
+    from .agent import session
+    from .store import connect, purge_audit
+    from .workflow.cli import run as workflow
+    done, failed = {}, {}
+
+    def scope():
+        found = lake.refresh()
+        return {"sources": len(found["tables"]), "accounts": len(found["accounts"]), "tags": len(found["tag_keys"])}
+
+    def purge():
+        conn = connect(db)
+        try:
+            return purge_audit(conn, int(os.environ.get("COSTLENS_AUDIT_RETENTION_DAYS", "90"))) + session.purge(
+                conn, int(os.environ.get("COSTLENS_CHAT_RETENTION_DAYS", session.DEFAULT_RETENTION_DAYS)))
+        finally:
+            conn.close()
+    for name, step in (("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("purge", purge)):
+        try:
+            done[name] = step()
+        except Exception as exc:  # noqa: BLE001 - one broken step must not stop the others
+            log.error("job %s failed: %s", name, type(exc).__name__)
+            failed[name] = type(exc).__name__
+    print(json.dumps({"event": "jobs", "done": done, "failed": failed}, default=str), flush=True)
+    return {"done": done, "failed": failed}
+
+
+def serve(db: str, port: int) -> None:
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def reply(self, status, value):
+            body = json.dumps(value, default=str).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            self.reply(200 if self.path == "/healthz" else 404, {"status": "ok"})
+
+        def do_POST(self):
+            self.rfile.read(min(65536, int(self.headers.get("Content-Length") or 0)))
+            if self.path != "/events":
+                return self.reply(404, {})
+            result = run(db)
+            self.reply(500 if result["failed"] else 200, result)
+    HTTPServer(("127.0.0.1", port), Handler).serve_forever()

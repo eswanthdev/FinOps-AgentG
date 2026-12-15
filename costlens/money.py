@@ -59,6 +59,12 @@ def pct_change(current_nanos: int, base_nanos: int) -> str | None:
     return str(pct.quantize(Decimal("0.1"), rounding=ROUND_HALF_EVEN))
 
 
+def shares(parts: list[int], total_nanos: int) -> list[str | None]:
+    """Share of the total per part. None for all when credits or refunds make a part larger than the total."""
+    usable = all(abs(p) <= abs(total_nanos) for p in parts)
+    return [share_pct(p, total_nanos) if usable else None for p in parts]
+
+
 def share_pct(part_nanos: int, total_nanos: int) -> str | None:
     if total_nanos == 0:
         return None

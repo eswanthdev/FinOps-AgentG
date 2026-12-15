@@ -39,3 +39,9 @@ def test_pct_and_share_edges():
     assert pct_change(-50, -100) == "50.0"  # credits: relative to absolute base
     assert share_pct(1, 3) == "33.3"
     assert share_pct(5, 0) is None
+
+
+def test_shares_are_withheld_when_credits_make_a_part_larger_than_the_total():
+    from costlens.money import shares
+    assert shares([75, 25], 100) == ["75.0", "25.0"]
+    assert shares([107, -7], 100) == [None, None]

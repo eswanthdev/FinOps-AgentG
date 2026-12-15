@@ -9,6 +9,8 @@ import re
 from dataclasses import asdict, dataclass, field
 from datetime import date
 
+# The instance type is the part after "Usage:" in usage types such as EUC1-BoxUsage:m6i.large or InstanceUsage:db.r6g.large.
+NOT_INSTANCE = "(not an instance)"
 DIMENSIONS = {
     "service": "service",
     "account": "account_id",
@@ -16,6 +18,9 @@ DIMENSIONS = {
     "usage_type": "usage_type",
     "line_item_type": "line_item_type",
     "resource": "resource_id",
+    "operation": "operation",
+    "instance_type": ("CASE WHEN usage_type GLOB '*Usage:*.*' OR usage_type GLOB '*UsageIOOptimized:*.*' OR usage_type GLOB '*ESInstance:*.*' "
+                      f"OR usage_type GLOB '*Node:*.*' THEN substr(usage_type, instr(usage_type, ':') + 1) ELSE '{NOT_INSTANCE}' END"),
 }
 DIMENSION_LABELS = {
     "service": "Service",
@@ -24,8 +29,11 @@ DIMENSION_LABELS = {
     "usage_type": "Usage type",
     "line_item_type": "Charge type",
     "resource": "Resource",
+    "operation": "Operation",
+    "instance_type": "Instance type",
 }
 METRICS = ("unblended", "amortized")
+CREDITS = ("include", "exclude")  # exclude: cost before AWS credits are deducted
 GRANULARITIES = ("daily", "monthly", "total")
 KINDS = ("explore", "variance")
 CHARTS = ("auto", "stacked", "line", "bar", "hbar", "table")
@@ -62,12 +70,15 @@ class CostQuery:
     chart: str = "auto"
     compare_start: date | None = None  # variance baseline window
     compare_end: date | None = None
+    credits: str = "include"
 
     def validate(self) -> "CostQuery":
         if self.kind not in KINDS:
             raise QueryError(f"kind must be one of {KINDS}")
         if self.metric not in METRICS:
             raise QueryError(f"metric must be one of {METRICS}")
+        if self.credits not in CREDITS:
+            raise QueryError(f"credits must be one of {CREDITS}")
         if self.granularity not in GRANULARITIES:
             raise QueryError(f"granularity must be one of {GRANULARITIES}")
         if self.chart not in CHARTS:
@@ -100,6 +111,10 @@ class CostQuery:
                 raise QueryError(f"comparison range is limited to {MAX_RANGE_DAYS} days")
         return self
 
+    @property
+    def metric_label(self) -> str:
+        return ("Amortized cost" if self.metric == "amortized" else "Unblended cost") + (" before credits" if self.credits == "exclude" else "")
+
     def to_dict(self) -> dict:
         d = asdict(self)
         for k in ("start", "end", "compare_start", "compare_end"):
@@ -111,7 +126,7 @@ class CostQuery:
         if not isinstance(data, dict):
             raise QueryError("query must be an object")
         allowed = {"start", "end", "kind", "metric", "granularity", "group_by", "filters", "top_n",
-                   "chart", "compare_start", "compare_end"}
+                   "chart", "compare_start", "compare_end", "credits"}
         unknown = set(data) - allowed
         if unknown:
             raise QueryError(f"unknown query fields: {', '.join(sorted(unknown))}")
@@ -144,4 +159,5 @@ class CostQuery:
             chart=str(data.get("chart", "auto")),
             compare_start=_date("compare_start", required=False),
             compare_end=_date("compare_end", required=False),
+            credits=str(data.get("credits") or "include"),
         ).validate()

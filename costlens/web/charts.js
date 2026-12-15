@@ -27,7 +27,7 @@
     if (compact) {
       if (a >= 1e6) return sign + "$" + (a / 1e6).toFixed(a >= 1e7 ? 0 : 1) + "M";
       if (a >= 1e3) return sign + "$" + (a / 1e3).toFixed(a >= 1e4 ? 0 : 1) + "k";
-      return sign + "$" + a.toFixed(a >= 100 ? 0 : a >= 10 ? 1 : 2);
+      return sign + "$" + (a === 0 ? "0" : a.toFixed(a >= 10 ? 0 : 2));
     }
     return sign + "$" + a.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   }
@@ -102,7 +102,8 @@
     });
   }
 
-  function vertical(container, result, type) {
+  function vertical(container, result, type, options) {
+    options = options || {};
     const W = Math.max(320, container.clientWidth || 640), H = 260;
     const m = { l: 56, r: 12, t: 12, b: 26 };
     const buckets = result.buckets;
@@ -152,6 +153,20 @@
         });
       });
     }
+    if (options.usual > 0) {
+      // The usual day: the middle of all daily totals.
+      const y = sy(options.usual);
+      s("line", { x1: m.l, x2: W - m.r, y1: y, y2: y, class: "usual" }, svg);
+      const t = s("text", { x: m.l + 4, y: y - 5, class: "usual-label" }, svg);
+      t.textContent = "Usual day " + money(options.usual, true);
+    }
+    const mark = options.mark ? buckets.indexOf(options.mark) : -1;
+    if (mark >= 0) {
+      const x = m.l + bw * mark + bw / 2, y = sy(result.bucket_totals_cents[mark]);
+      const right = x > W - 120;
+      const t = s("text", { x: right ? x - bw / 2 - 3 : x + bw / 2 + 3, y: Math.max(m.t + 9, y + 8), "text-anchor": right ? "end" : "start", class: "mark-label" }, svg);
+      t.textContent = bucketLabel(options.mark) + " · " + money(result.bucket_totals_cents[mark], true);
+    }
     const hover = s("g", {}, svg);
     buckets.forEach((b, i) => {
       const r = s("rect", { x: m.l + bw * i, y: m.t, width: bw, height: H - m.t - m.b, fill: "transparent" }, hover);
@@ -163,6 +178,10 @@
       r.addEventListener("pointermove", on);
       r.addEventListener("pointerdown", on);
       r.addEventListener("pointerleave", hideTip);
+      if (options.onBucket) {
+        r.setAttribute("class", "hit");
+        r.addEventListener("click", () => { hideTip(); options.onBucket(b); });
+      }
     });
     container.appendChild(svg);
     return { colors, series };
@@ -173,7 +192,7 @@
     const W = Math.max(320, container.clientWidth || 640);
     const labelW = Math.min(230, Math.max(110, W * 0.32));
     const rowH = 28, H = rows.length * rowH + 30;
-    const m = { l: labelW, r: 70, t: 8, b: 22 };
+    const m = { l: labelW, r: opts.shares ? 104 : 70, t: 8, b: 22 };
     let lo = 0, hi = 0;
     rows.forEach(r => { lo = Math.min(lo, r.value); hi = Math.max(hi, r.value); });
     const nt = niceTicks(lo, hi, 4);
@@ -193,7 +212,7 @@
       const color = opts.diverging ? (r.value >= 0 ? "var(--up)" : "var(--down)") : r.color;
       const bar = s("rect", { x: x0, y: y + 5, width: Math.max(1, x1 - x0), height: rowH - 10, rx: 3, fill: color }, svg);
       const v = s("text", { x: r.value >= 0 ? x1 + 6 : x0 - 6, y: y + rowH / 2 + 4, "text-anchor": r.value >= 0 ? "start" : "end" }, svg);
-      v.textContent = (opts.diverging && r.value > 0 ? "+" : "") + money(r.value, true);
+      v.textContent = (opts.diverging && r.value > 0 ? "+" : "") + money(r.value, true) + (opts.shares && r.share ? ` · ${Math.round(Number(r.share))}%` : "");
       const on = e => showTip(e, r.name, [{ name: opts.valueLabel || "Cost", value: r.value, color }]);
       bar.addEventListener("pointermove", on);
       bar.addEventListener("pointerdown", on);
@@ -227,6 +246,24 @@
     container.appendChild(lg);
   }
 
+  // Keep the largest series and add the rest to Other, so a stacked chart stays readable. Totals do not change.
+  function fold(result, keep) {
+    const named = result.series.filter(x => x.key !== "Other");
+    if (named.length <= keep + 1) return result;
+    const rest = result.series.filter(x => x.key === "Other").concat(named.slice(keep));
+    const sum = i => rest.reduce((a, x) => a + x.values_cents[i], 0);
+    const other = { key: "Other", name: "Other", values_cents: result.buckets.map((_, i) => sum(i)) };
+    return Object.assign({}, result, { series: named.slice(0, keep).concat([other]) });
+  }
+  // Changes too small to see become one row. The sum of the rows does not change.
+  function foldRows(rows) {
+    const named = rows.filter(r => r.key !== "Other"), big = Math.max(...named.map(r => Math.abs(r.delta_cents)), 0);
+    const shown = named.filter((r, i) => i < 3 ? r.delta_cents !== 0 : Math.abs(r.delta_cents) >= big * 0.02);
+    const rest = rows.filter(r => !shown.includes(r)), total = rest.reduce((a, r) => a + r.delta_cents, 0);
+    const count = rest.reduce((a, r) => a + (r.other_count || 1), 0);
+    return rest.length && total !== 0 ? shown.concat([{ key: "Other", name: `Other (${count} more)`, delta_cents: total }]) : shown;
+  }
+
   function render(container, result, chartType, options) {
     container.textContent = "";
     hideTip();
@@ -235,19 +272,19 @@
     plot.className = "chart-wrap";
     container.appendChild(plot);
     if (result.kind === "variance") {
-      horizontal(plot, result.rows.map(r => ({ key: r.key, name: r.name, value: r.delta_cents })),
+      horizontal(plot, foldRows(result.rows).map(r => ({ key: r.key, name: r.name, value: r.delta_cents })),
                  { ...options, diverging: true, valueLabel: "Change", label: "Change by " + result.group_label });
       return;
     }
     if (type === "table") { container.removeChild(plot); return; }
     if (type === "hbar" || result.buckets.length === 1) {
       horizontal(plot, result.series.map((se, i) => ({ key: se.key, name: se.name, value: Math.round(Number(se.total) * 100),
-                                                     color: colorFor(i, se.key) })), { ...options, label: result.title });
+                                                     share: se.share_pct, color: colorFor(options && options.mono ? 0 : i, se.key) })), { ...options, label: result.title });
       return;
     }
-    const out = vertical(plot, result, type === "stacked" || type === "bar" || type === "line" ? type : "stacked");
+    const out = vertical(plot, result, type === "stacked" || type === "bar" || type === "line" ? type : "stacked", options);
     if (type !== "bar") legend(container, out.series, out.colors);
   }
 
-  window.CostCharts = { render, money, bucketLabel, colorFor, hideTip };
+  window.CostCharts = { render, fold, money, bucketLabel, colorFor, hideTip };
 })();

@@ -303,6 +303,9 @@ def utc_now() -> str:
 
 
 def connect(db_path: str | Path) -> sqlite3.Connection:
+    from . import shared_store
+    if shared_store.enabled() and str(db_path) != ":memory:":
+        return shared_store.connect(db_path)
     conn = sqlite3.connect(str(db_path), timeout=10, isolation_level=None)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")

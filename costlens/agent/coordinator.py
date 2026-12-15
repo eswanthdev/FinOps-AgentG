@@ -144,7 +144,8 @@ def explicit_bill_query(question):
         return None
     return {"kind": "explore", "start": window[0], "end": window[1],
             "metric": "amortized" if re.search(r"\bamorti[sz]ed\b", question, re.I) else "unblended",
-            "granularity": "total", "group_by": "service", "filters": [], "top_n": 8, "compare_start": "", "compare_end": ""}
+            "granularity": "total", "group_by": "service", "filters": [], "top_n": 8, "compare_start": "", "compare_end": "",
+            "credits": "exclude"}
 
 
 def assigned_question(question, agent):

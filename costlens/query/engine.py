@@ -8,7 +8,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 
 from ..ingest.cur2 import period_bounds
-from ..money import nanos_to_cents_str, pct_change, share_pct
+from ..money import nanos_to_cents_str, pct_change, shares
 from ..store import get_meta
 from .model import CostQuery, dimension_label
 
@@ -58,6 +58,8 @@ def _dim_expr(dim: str) -> tuple[str, list]:
 def _where(q: CostQuery, start: date, end: date) -> tuple[str, list]:
     clauses = ["usage_date >= ?", "usage_date < ?"]
     params: list = [start.isoformat(), end.isoformat()]
+    if q.credits == "exclude":
+        clauses.append("line_item_type <> 'Credit'")
     for dim, values in sorted(q.filters.items()):
         expr, p = _dim_expr(dim)
         concrete = [v for v in values if v != UNTAGGED]
@@ -176,7 +178,7 @@ def _window_total(conn, q: CostQuery, start: date, end: date) -> int:
 def run_explore(conn, q: CostQuery) -> dict:
     q.validate()
     cov = coverage(conn, q.start, q.end)
-    metric_name = "Unblended cost" if q.metric == "unblended" else "Amortized cost"
+    metric_name = q.metric_label
     if not cov["has_data"]:
         return _insufficient("No billing data has been ingested for this date range.", cov, q)
     days = _effective_days(cov, q.start, q.end)
@@ -237,9 +239,11 @@ def run_explore(conn, q: CostQuery) -> dict:
             "values_cents": [_cents(v) for v in vals],
             "total": nanos_to_cents_str(total),
             "total_display": _fmt_usd(total),
-            "share_pct": share_pct(total, grand),
+            "share_pct": None,
             "other_count": len(totals) - q.top_n if g == OTHER else None,
         })
+    for entry, share in zip(series, shares([sum(cells.get((b, g), 0) for b in buckets) for g in series_keys], grand)):
+        entry["share_pct"] = share
     bucket_totals = [sum(cells.get((b, g), 0) for g in series_keys) for b in buckets]
     assert sum(bucket_totals) == grand, "bucketed totals must equal grand total"
 
@@ -288,7 +292,7 @@ def run_explore(conn, q: CostQuery) -> dict:
         direction = "up" if grand >= prev_total else "down"
         summary += f", {direction} {comparison['change_pct'].lstrip('-')}% vs the previous {length} days"
     summary += "."
-    if top and top["key"] != OTHER and len(series) > 1:
+    if top and top["key"] != OTHER and len(series) > 1 and top["share_pct"] is not None:
         summary += f" The largest {dimension_label(q.group_by).lower()} is {top['name']} at {top['total_display']} ({top['share_pct']}%)."
 
     sql_template = (f"SELECT {bexpr} AS bucket, {gexpr} AS grp, SUM({col}) FROM line_items "
@@ -332,7 +336,7 @@ def run_explore(conn, q: CostQuery) -> dict:
 
 
 def _title(q: CostQuery, names: dict[str, str]) -> str:
-    metric = "Amortized cost" if q.metric == "amortized" else "Cost"
+    metric = ("Amortized cost" if q.metric == "amortized" else "Cost") + (" before credits" if q.credits == "exclude" else "")
     parts = [metric]
     if q.kind == "variance":
         parts = [f"{metric} change"]
@@ -446,7 +450,7 @@ def run_variance(conn, q: CostQuery) -> dict:
     per_day_base = base_total // nb
     per_day_cur = cur_total // nc
     delta = cur_total - base_total
-    metric_name = "Unblended cost" if q.metric == "unblended" else "Amortized cost"
+    metric_name = q.metric_label
     summary = (f"{metric_name} went from {_fmt_usd(base_total)} ({_range_label(b_start, b_end)}, {nb} days) to "
                f"{_fmt_usd(cur_total)} ({_range_label(c_start, c_end)}, {nc} days): "
                f"{'+' if delta >= 0 else ''}{_fmt_usd(delta)}")

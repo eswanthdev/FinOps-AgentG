@@ -4,7 +4,9 @@ COSTLENS_ALLOWED_HOSTS       comma-separated hostnames the app answers to, besid
 COSTLENS_BEHIND_AUTH_PROXY   "true" only when a login proxy is the sole way in
 COSTLENS_LOG_LEVEL           DEBUG, INFO, WARNING (default) or ERROR
 
-The app has no login of its own. Binding to a non-local address is refused unless both
+COSTLENS_LOGIN               "cognito" when the app does the login itself (see login.py); no proxy is trusted then
+
+Without COSTLENS_LOGIN the app has no login of its own. Binding to a non-local address is refused unless both
 of the first two settings are present, and the network must really enforce the claim.
 """
 from __future__ import annotations
@@ -25,6 +27,11 @@ def allowed_hosts() -> frozenset[str]:
     return frozenset(h for h in names if _HOSTNAME_RE.match(h))
 
 
+def needs_login() -> bool:
+    from . import login
+    return behind_auth_proxy() or login.enabled()
+
+
 def behind_auth_proxy() -> bool:
     return os.environ.get("COSTLENS_BEHIND_AUTH_PROXY", "").strip().lower() == "true"
 
@@ -39,6 +46,10 @@ def current_user(headers) -> str | None:
     The load balancer sets this header on every request and replaces any value a client sends, and the
     network only admits the load balancer. The token signature is not verified here. None means no login.
     """
+    from . import login
+    if login.enabled():
+        claims = login.claims(headers)
+        return claims["sub"] if claims else None
     if not behind_auth_proxy():
         return "local"
     identity = (headers.get("x-amzn-oidc-identity") or "").strip()

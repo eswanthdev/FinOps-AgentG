@@ -55,7 +55,13 @@ A question first goes to `/api/dashboard/plan` (`costlens/agent/dashboard_plan.p
 validated `CostQuery` widgets, and the browser runs them through `/api/query` and draws each one as it arrives. No model is used, so
 the dashboard still builds when Bedrock throttles or fails. The model's written explanation, when one is configured, follows below it.
 
-- A dashboard runs up to five Athena queries. Filter values are cached for 30 minutes per server process.
+- A dashboard runs up to six Athena queries. Filter values are cached for 30 minutes per server process.
+- Spend is shown before AWS credits, because credits hide what was used. A line under the numbers adds up to the billed amount.
+  Questions about credits, charge types or the invoice include credits. The "AWS credits" control switches between the two.
+- For an unfinished month, the comparison uses the same days of the month before.
+- "Why" questions also show where the change comes from: service, usage type, account and the day it started. Billing data shows
+  where and when cost moved, not who changed something.
+- An identical query is answered from memory for 10 minutes.
 - Selecting a bar opens it: service, usage type, account, then resource. Split, period and cost type re-plan the dashboard.
 - If the data is not connected, the topic is not in the bill, or the engine lacks the split, the answer says so. It never shows
   a different view as if it were the answer.

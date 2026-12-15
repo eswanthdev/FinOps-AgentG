@@ -10,15 +10,18 @@ Binds to 127.0.0.1 by default. Defences for a local tool:
 """
 from __future__ import annotations
 
+import gzip
+import hashlib
 import json
 import logging
 import re
 import traceback
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
-from . import anomalies, budgets, hosting, notify, cloud_app, aws_anomalies, aws_budgets, recommendation_reviews
+from . import anomalies, budgets, hosting, login, notify, cloud_app, aws_anomalies, aws_budgets, recommendation_reviews
 from .agent import govern, optimize, session, verify
 from .agent.orchestrator import ACTIVE_WORKERS, Orchestrator, PLANNED_WORKERS, model_mode
 from .query import engine
@@ -41,6 +44,23 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' 
 log = logging.getLogger("costlens.server")
 
 
+@lru_cache(maxsize=1)
+def bundle() -> tuple[bytes, dict]:
+    """The page with one script and one style address that browsers may keep forever: a change to a file changes the address.
+
+    Used where the app does its own login. There every file is a separate function call, so one file loads faster than sixteen.
+    """
+    page, files = (WEB_DIR / "index.html").read_text(encoding="utf-8"), {}
+    for kind, tag, new in (("js", r'<script src="/static/([\w.-]+)" defer></script>\n', '<script src="/static/{}" defer></script>\n'),
+                           ("css", r'<link rel="stylesheet" href="/static/([\w.-]+)">\n', '<link rel="stylesheet" href="/static/{}">\n')):
+        names = re.findall(tag, page)
+        body = ("\n;\n" if kind == "js" else "\n").join((WEB_DIR / n).read_text(encoding="utf-8") for n in names).encode()
+        name = f"app-{hashlib.sha256(body).hexdigest()[:16]}.{kind}"
+        files[name] = (STATIC[names[0]], body)
+        page = re.sub(tag, lambda m: new.format(name) if m[1] == names[0] else "", page)
+    return page.encode(), files
+
+
 class ApiError(Exception):
     def __init__(self, status: int, message: str):
         super().__init__(message)
@@ -59,23 +79,67 @@ def make_handler(db_path: str, source_label: str):
             log.info("%s %s", self.command, self.path.split("?")[0])
 
         # ---------------------------------------------------------- plumbing
-        def _headers(self, status: int, ctype: str, length: int | None, cache: bool = False):
+        def _headers(self, status: int, ctype: str, length: int | None, cache: bool = False, packed: bool = False, forever: bool = False):
             self.send_response(status)
             self.send_header("Content-Type", ctype)
             if length is not None:  # None streams until the connection closes
                 self.send_header("Content-Length", str(length))
+            if packed:
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
             self.send_header("Content-Security-Policy", CSP)
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("X-Frame-Options", "DENY")
-            self.send_header("Cache-Control", "no-cache" if cache else "no-store")
+            self.send_header("Cache-Control", "private, max-age=31536000, immutable" if forever else "no-cache" if cache else "no-store")
             if extra_hosts:  # only ever reached over HTTPS through the login proxy
                 self.send_header("Strict-Transport-Security", "max-age=31536000")
             self.end_headers()
 
+        def _save(self) -> None:
+            """Store changes before the answer is sent. Without a disk of its own, the host may stop right after the answer."""
+            flush = getattr(getattr(self, "conn", None), "flush", None)
+            if flush:
+                flush()
+
+        def _login(self) -> bool:
+            """Handle a sign-in address, or send a visitor without a session to the sign-in page. True when answered."""
+            if not login.enabled():
+                return False
+            try:
+                self._check_host()
+            except ApiError as exc:
+                self._json(exc.status, {"error": exc.message})
+                return True
+            path = urlparse(self.path).path
+            answer = login.route(self.path, self.headers)
+            if answer is None and path in ("/", "/index.html") and login.claims(self.headers) is None:
+                answer = login.route("/oauth2/login", self.headers)
+            if answer is None:
+                return False
+            status, address, cookie, text = answer
+            body = (text or "").encode()
+            self.send_response(status)
+            for name, value in (("Location", address), ("Set-Cookie", cookie)):
+                if value:
+                    self.send_header(name, value)
+            for name, value in (("Content-Type", "text/plain; charset=utf-8"), ("Content-Length", str(len(body))), ("Cache-Control", "no-store"),
+                                ("Referrer-Policy", "no-referrer"), ("X-Content-Type-Options", "nosniff"), ("Strict-Transport-Security", "max-age=31536000")):
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(body)
+            return True
+
         def _json(self, status: int, payload) -> None:
-            body = json.dumps(payload, default=str).encode()
-            self._headers(status, "application/json; charset=utf-8", len(body))
+            if status < 400:
+                self._save()
+            self._send(status, "application/json; charset=utf-8", json.dumps(payload, default=str).encode())
+
+        def _send(self, status: int, ctype: str, body: bytes, **options) -> None:
+            packed = login.enabled() and len(body) > 1400 and "gzip" in self.headers.get("Accept-Encoding", "")
+            if packed:  # nothing in front of the app compresses answers there
+                body = gzip.compress(body, 5)
+            self._headers(status, ctype, len(body), packed=packed, **options)
             self.wfile.write(body)
 
         def _check_host(self):
@@ -123,6 +187,7 @@ def make_handler(db_path: str, source_label: str):
             try:
                 response = orch.ask(data["question"], data.get("previous") if isinstance(data.get("previous"), dict) else None,
                                     user_id=user, conversation_id=str(data.get("conversation_id") or "") or None, on_event=send)
+                self._save()
                 send({"type": "done", "response": response})
             except (BrokenPipeError, ConnectionResetError):
                 log.info("client left during a stream")
@@ -135,9 +200,12 @@ def make_handler(db_path: str, source_label: str):
         def _dispatch(self, fn):
             conn = None
             access_token = None
+            self.conn = None
             try:
                 self._check_host()
                 path = urlparse(self.path).path
+                if login.enabled() and login.claims(self.headers) is None:
+                    raise ApiError(401, "Your session ended. Sign in again.")
                 if workflow_enabled() and path.startswith("/api/"):
                     context = workflow_access.resolve(self.headers)
                     access_token = workflow_access.CURRENT.set(context)
@@ -159,7 +227,7 @@ def make_handler(db_path: str, source_label: str):
                         raise PermissionError("Use the scoped workspace views for this account-limited role.")
                 if cloud_app.enabled() and urlparse(self.path).path.startswith("/api/"):
                     self._user()
-                conn = connect(db_path)
+                conn = self.conn = connect(db_path)
                 if path.startswith("/api/workflow/"):
                     if not workflow_enabled():
                         raise ApiError(404, "Workflow features are not enabled.")
@@ -202,21 +270,23 @@ def make_handler(db_path: str, source_label: str):
                 except Exception:  # noqa: BLE001
                     return self._json(503, {"status": "unavailable"})
                 return self._json(200, {"status": "ok"})
+            if self._login():
+                return None
             if path == "/" or path == "/index.html":
                 try:
                     self._check_host()
                 except ApiError as exc:
                     return self._json(exc.status, {"error": exc.message})
-                body = (WEB_DIR / "index.html").read_bytes()
-                self._headers(200, "text/html; charset=utf-8", len(body), cache=True)
-                return self.wfile.write(body)
+                body = bundle()[0] if login.enabled() else (WEB_DIR / "index.html").read_bytes()
+                return self._send(200, "text/html; charset=utf-8", body, cache=True)
             if path.startswith("/static/"):
                 name = path[len("/static/"):]
+                if login.enabled() and name in bundle()[1]:
+                    kind, body = bundle()[1][name]
+                    return self._send(200, kind + "; charset=utf-8", body, forever=True)
                 if name not in STATIC:
                     return self._json(404, {"error": "Not found"})
-                body = (WEB_DIR / name).read_bytes()
-                self._headers(200, STATIC[name] + "; charset=utf-8", len(body), cache=True)
-                return self.wfile.write(body)
+                return self._send(200, STATIC[name] + "; charset=utf-8", (WEB_DIR / name).read_bytes(), cache=True)
 
             def route(conn):
                 def optimization_service():
@@ -231,6 +301,7 @@ def make_handler(db_path: str, source_label: str):
                     s["active_modules"] = ACTIVE_WORKERS
                     s["email"] = notify.describe()
                     s["workflow_enabled"] = workflow_enabled()
+                    s["sign_out"] = login.enabled()
                     s["aws_writes"] = cloud_app.aws_writes_enabled()
                     s["workflow_stages"] = workflow_stages() if workflow_enabled() else []
                     return self._json(200, s)

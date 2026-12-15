@@ -94,9 +94,11 @@ def local_backend():
     today = date.today().isoformat()
     with _BACKEND_LOCK:
         cached = _BACKEND.get("value")
-        if cached is not None and _BACKEND.get("day") == today:
+        from . import lake
+        raw = lake.raw() if lake.enabled() else None
+        if cached is not None and _BACKEND.get("day") == today and _BACKEND.get("raw") == raw:
             return cached
-        raw = os.environ.get("COSTLENS_ATHENA_SCOPE")
+        raw = raw or os.environ.get("COSTLENS_ATHENA_SCOPE")
         if not raw and os.environ.get("COSTLENS_ATHENA_SCOPE_FILE"):
             with open(os.environ["COSTLENS_ATHENA_SCOPE_FILE"], encoding="utf-8") as handle:
                 raw = handle.read()
@@ -111,9 +113,9 @@ def local_backend():
         session = boto3.Session(profile_name=os.environ.get("COSTLENS_AWS_PROFILE") or None, region_name=scope.region)
         sdk = Config(connect_timeout=5, read_timeout=30, retries={"max_attempts": 3})
         backend = AthenaBackend(scope, session.client("athena", config=sdk), session.client("glue", config=sdk))
-        if cached is not None:
+        if cached is not None and not lake.enabled():
             backend._tables = cached._tables
-        _BACKEND.update(value=backend, day=today)
+        _BACKEND.update(value=backend, day=today, raw=raw if lake.enabled() else None)
         return backend
 
 
@@ -177,9 +179,34 @@ class Client:
             raise CloudUnavailable("Cloud backend is unavailable. No local data was substituted.") from exc
 
 
+_QUERIES = {}
+_QUERIES_LOCK = threading.Lock()
+QUERY_CACHE_SECONDS, QUERY_CACHE_ENTRIES = 600, 200
+
+
 def query(raw):
+    """One dashboard query. Billing data changes about once a day, so an identical query by a user with the same access is
+    answered from memory for ten minutes. Only complete answers are kept."""
     from .query.model import CostQuery
+    from .workflow.access import CURRENT
     validated = CostQuery.from_dict(raw)
+    context = CURRENT.get()
+    access = {k: v for k, v in context.to_dict().items() if k != "user_id"} if context else None
+    key = json.dumps([validated.to_dict(), access, time.strftime("%Y-%m-%d", time.gmtime())], sort_keys=True)
+    with _QUERIES_LOCK:
+        hit = _QUERIES.get(key)
+        if hit and hit[0] > time.monotonic():
+            return json.loads(hit[1])
+    result = _query(validated)
+    if result.get("status") == "ok":
+        with _QUERIES_LOCK:
+            if len(_QUERIES) >= QUERY_CACHE_ENTRIES:
+                _QUERIES.clear()
+            _QUERIES[key] = (time.monotonic() + QUERY_CACHE_SECONDS, json.dumps(result, default=str))
+    return result
+
+
+def _query(validated):
     result = Client().invoke("query",query=validated.to_dict())
     if result.get("status") not in ("ok","insufficient_data"):
         raise CloudUnavailable(result.get("reason","Cloud query was rejected"))

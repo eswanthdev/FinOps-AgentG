@@ -251,6 +251,8 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
         backend = workflow_tools.narrow_backend(backend, context)
     if name not in NAMES or not isinstance(arguments, dict):
         raise PermissionError("tool is outside the fixed allow-list")
+    if name == "query_costs":
+        arguments.setdefault("credits", "exclude")  # the same default as the dashboards
     spec = next(spec for spec in SPECS if spec["name"] == name)["input_schema"]
     if set(arguments) - set(spec["properties"]) or not set(spec["required"]) <= set(arguments):
         raise ValueError("tool fields do not match its schema")

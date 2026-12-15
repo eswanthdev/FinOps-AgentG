@@ -164,7 +164,11 @@ def _invoke(payload: dict, *, tools=None, client=None):
                     return {**base, "status": "failed", "note": "No verified bill is available for the requested window"}
                 from ..query.model import CostQuery
                 evidence_query = result.get("evidence_query") or CostQuery.from_dict({**query, "filters": {}}).to_dict()
-                answer = (f"{query['metric'].capitalize()} AWS cost for {query['start']} to {query['end']} (exclusive): {result['total_display']}.")
+                billed = ScopedTools(tools, contract, assigned).call("query_costs", **{**query, "credits": "include"})
+                net = billed.get("total_display") if billed.get("status") == "ok" else None
+                window = f"{query['metric'].capitalize()} AWS cost for {query['start']} to {query['end']} (exclusive): "
+                answer = window + (f"{result['total_display']}." if not net or net == result["total_display"] else
+                                   f"{result['total_display']} before AWS credits, {net} after credits.")
                 return {**base, "status": "ok", "answer": answer,
                         "evidence_queries": [{"title": "Verified bill", "query": evidence_query}]}
             def attempt(model_client):
@@ -183,7 +187,9 @@ def _invoke(payload: dict, *, tools=None, client=None):
                               "Never sum alternatives or source claims. Only claim realized savings or compliance when a connected tool supplies a verified assessment. "
                              "Dates use an inclusive start and EXCLUSIVE end. A full month ends on the first day of the next month. "
                              "For total bills call query_costs with granularity total and group_by service, then copy total_display. "
-                             "top_n must be between 1 and 30; use 8 for total bills. For explore set compare_start and compare_end to empty strings. "
+                             "Use credits=exclude, the cost before AWS credits, unless the user asks for the invoice or the amount to pay. "
+                             "Say before credits when you use it. If the cost after credits is near zero, report the cost before credits too. "
+                             "top_n must be between 1 and 20; use 8 for total bills. For explore set compare_start and compare_end to empty strings. "
                              "Never change requested start/end dates while repairing other invalid tool fields. "
                              "Required evidence may already be loaded in the conversation. Use it to answer; do not repeat successful calls unnecessarily. "
                              "For list_opportunities and list_recommendations the account value for the configured workspace is the empty string, never '*' or 'configured_workspace'. "

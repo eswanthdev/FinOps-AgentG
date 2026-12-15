@@ -85,12 +85,21 @@ def verified_user(headers, key_loader=public_key, now=None):
 
 
 def resolve(headers):
+    from .. import login
     from ..hosting import behind_auth_proxy
-    if not behind_auth_proxy():
-        return AccessContext("local", role="administrator", unrestricted=True)
-    subject = verified_user(headers)
     policy = json.loads(os.environ.get("COSTLENS_ACCESS_POLICY", "{}"))
-    entry = policy.get(subject)
+    if login.enabled():  # an explicit policy entry wins; otherwise the user's Cognito group is the role, for all accounts
+        claims = login.claims(headers)
+        if claims is None:
+            raise PermissionError("Your session ended. Sign in again.")
+        subject, groups = claims["sub"], claims.get("cognito:groups") or []
+        role = next((r for r in reversed(ROLES) if r in groups), None)
+        entry = policy.get(subject) or (role and {"role": role, "all_accounts": True})
+    elif not behind_auth_proxy():
+        return AccessContext("local", role="administrator", unrestricted=True)
+    else:
+        subject = verified_user(headers)
+        entry = policy.get(subject)
     if not isinstance(entry, dict) or entry.get("role") not in ROLES:
         raise PermissionError("No CostLens access has been assigned to this user.")
     accounts = entry.get("accounts", [])

@@ -303,14 +303,16 @@ def _schema(properties: dict, *required: str) -> dict:
 _TEXT = {"type": "string"}
 TOOL_SPECS = [
     {"name": "query_costs", "description": "Cost data from CUR. kind=explore shows cost in a date range. kind=variance explains the "
-     "change between the main range and the compare range. Use an empty string for unused text fields.",
+     "change between the main range and the compare range. Use an empty string for unused text fields. credits=exclude is cost before AWS "
+     "credits and is right for spend, ranking and change questions. Use credits=include only for the invoice or the amount to pay.",
      "input_schema": _schema({
          "kind": {"type": "string", "enum": ["explore", "variance"]}, "start": _TEXT, "end": _TEXT,
          "metric": {"type": "string", "enum": ["unblended", "amortized"]},
          "granularity": {"type": "string", "enum": ["daily", "monthly", "total"]},
-         "group_by": {"type": "string", "description": "service, account, region, usage_type, line_item_type, resource, tag:<key>, or empty"},
+         "group_by": {"type": "string", "description": "service, account, region, usage_type, line_item_type, resource, operation, instance_type, tag:<key>, or empty"},
          "filters": {"type": "array", "items": _schema({"dimension": _TEXT, "values": {"type": "array", "items": _TEXT}})},
-         "top_n": {"type": "integer"}, "compare_start": _TEXT, "compare_end": _TEXT})},
+         "top_n": {"type": "integer"}, "compare_start": _TEXT, "compare_end": _TEXT,
+         "credits": {"type": "string", "enum": ["exclude", "include"]}})},
     {"name": "data_coverage", "description": "Which billing periods are final, not final or missing in a date range (YYYY-MM-DD, end exclusive).",
      "input_schema": _schema({"start": _TEXT, "end": _TEXT})},
     {"name": "list_anomalies", "description": "Detected cost anomalies with drivers and likely owner.", "input_schema": _schema({})},
@@ -349,7 +351,8 @@ class InvestigationTools(_Worker):
         q = CostQuery.from_dict({
             "kind": raw.get("kind", "explore"), "start": raw.get("start"), "end": raw.get("end"), "metric": raw.get("metric", "unblended"),
             "granularity": raw.get("granularity", "total"), "group_by": raw.get("group_by") or None, "filters": filters,
-            "top_n": raw.get("top_n") or 8, "compare_start": raw.get("compare_start") or None, "compare_end": raw.get("compare_end") or None})
+            "top_n": raw.get("top_n") or 8, "compare_start": raw.get("compare_start") or None, "compare_end": raw.get("compare_end") or None,
+            "credits": raw.get("credits") or "exclude"})
         result = engine.run(self.conn, q)
         return {**compact(result), "evidence_query": q.to_dict()}
 

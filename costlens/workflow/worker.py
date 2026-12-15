@@ -52,7 +52,8 @@ def run_once(conn, handlers):
     if not job:
         return False
     stop = threading.Event()
-    database = conn.execute("PRAGMA database_list").fetchone()[2]
+    # A shared database is published as a whole, so a second connection cannot renew the lease. Its jobs end within the lease.
+    database = None if getattr(conn, "state", None) else conn.execute("PRAGMA database_list").fetchone()[2]
     def heartbeat():
         while not stop.wait(30):
             try:

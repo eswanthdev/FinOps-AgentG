@@ -52,7 +52,7 @@ _MODULES = [
 ]
 # Questions that name a saving but are really a charge lookup are handled before the modules.
 _CHARGES = [
-    (r"\btax(?:es)?\b", "Tax", ("Tax",)), (r"\bcredits? (?:utili[sz]ed|reci?e?v|applied|used|savings)|aws credits|total credits|map credits", "Credits", ("Credit",)),
+    (r"\btax(?:es)?\b", "Tax", ("Tax",)), (r"\bcredits? (?:(?:we|i|were|was|have|did) )*(?:utili[sz]ed|rec[ei]{0,2}v|got|applied|used?|savings)|(?:aws|total|map|my|our|all|any) credits", "Credits", ("Credit",)),
     (r"\brefunds?\b", "Refunds", ("Refund",)), (r"\bedp\b", "EDP discount", ("EdpDiscount",)),
     (r"bundled discount", "Bundled discount", ("BundledDiscount",)),
     (r"total discounts|discounts, adjustments", "Discounts, credits and refunds", ("EdpDiscount", "PrivateRateDiscount", "BundledDiscount", "Discount", "Credit", "Refund")),
@@ -124,6 +124,7 @@ _DIMS = [
     ("usage_type", r"usage ?types?(?: groups?)?|volume ?types?|usage family|type"),
     ("account", r"accounts?(?: names?)?"), ("region", r"regions?|geographical area"),
     ("service", r"services?(?: categor(?:y|ies))?|products? categor(?:y|ies)"),
+    ("instance_type", r"instance (?:famil(?:y|ies)|types?|sizes?|class(?:es)?)"), ("operation", r"(?:api )?operations?"),
 ]
 _TAGS = [(r"environments?|envs?", ("env", "environment", "stage"), "environment"), (r"teams?|owners?|business owners?", ("team", "owner"), "team or owner"),
          (r"products?", ("product", "app", "application"), "product"), (r"projects?", ("project",), "project"),
@@ -131,8 +132,7 @@ _TAGS = [(r"environments?|envs?", ("env", "environment", "stage"), "environment"
          (r"business units?|\bbus?\b|opcos?", ("bu", "business_unit", "businessunit", "department"), "business unit"),
          (r"cost cent(?:er|re)s?(?: category)?", ("cost_center", "costcenter", "cost-center"), "cost center")]
 # Splits a customer may ask for that a CostQuery cannot do yet.
-_NO_SPLIT = [(r"(?:per|by|put|get|top \d+) ?operations?|operations? costs?|per operation", "operation"), (r"instance (?:famil|type)", "instance family"),
-             (r"storage (?:class|tier)", "storage class"), (r"\bengines?\b", "database engine"), (r"single-? ?az", "Single-AZ or Multi-AZ"),
+_NO_SPLIT = [(r"storage (?:class|tier)", "storage class"), (r"\bengines?\b", "database engine"), (r"single-? ?az", "Single-AZ or Multi-AZ"),
              (r"exceeded \$?\d+", "a daily threshold"),
              (r"running mode|per bundle|operating system", "WorkSpaces attribute"), (r"tenancy", "tenancy"), (r"cost allocated fairly|allocated fairly", "shared cost")]
 _PER = r"\b(?:by|per|across|each|and|based on|which|most popular|/)\s*(?:the |all |aws )?(?:top \d+ )?(?:{0})\b|\b(?:{0})[ -](?:wise|level|breakdown|split)\b|\btop[ -]?\d* ?(?:spending |untagged |aws )?(?:[a-z0-9]+ )?(?:{0})\b|" \
@@ -219,11 +219,15 @@ def _time(text: str, today: date, understood: list[str]) -> tuple[date, date] | 
 
 
 def _baseline(start: date, end: date) -> tuple[date, date]:
-    """The period just before: whole months against whole months, otherwise the same number of days."""
+    """The period just before: whole months against whole months, a part month against the same days of the month before,
+    otherwise the same number of days."""
     if start.day == 1 and end.day == 1:
         months = (end.year - start.year) * 12 + end.month - start.month
         return _add_months(start, -months), start
     length = end - start
+    if start.day == 1 and (start.year, start.month) == (end.year, end.month):
+        before = _add_months(start, -1)
+        return before, min(before + length, start)
     return start - length, start
 
 
@@ -264,19 +268,28 @@ def _widgets(q: CostQuery, dims: list[str], asked: str | None) -> list[dict]:
     return widgets
 
 
+def _bill(q: CostQuery) -> dict | None:
+    """The same cost split into usage, credits, tax and fees, so a view before credits still adds up to the bill."""
+    if q.credits != "exclude" or "line_item_type" in q.filters:
+        return None
+    return CostQuery.from_dict({**q.to_dict(), "kind": "explore", "compare_start": None, "compare_end": None, "chart": "auto", "credits": "include",
+                                "granularity": "total", "group_by": "line_item_type", "top_n": 20}).to_dict()
+
+
 def _nothing(status: str, message: str, **extra) -> dict:
     return {"status": status, "message": message, "widgets": [], "understood": [], "notes": [], "suggestions": [], **extra}
 
 
-def from_query(raw: dict, label: str = "") -> dict:
+def from_query(raw: dict, label: str = "", asked: str | None = None) -> dict:
     """Rebuild the dashboard for an adjusted query (split, period, filter or cost type)."""
+    asked = asked if asked in ("change", "trend") else None
     q = CostQuery.from_dict({**raw, "kind": "explore", "compare_start": None, "compare_end": None, "chart": "auto"})
     if q.group_by is None:
         q.group_by = "service"
     q.granularity = "daily" if (q.end - q.start).days <= 62 else "monthly"
     q.validate()
     return {"status": "ok", "title": label[:120] or "AWS cost", "message": "", "query": q.to_dict(), "understood": [], "notes": [], "suggestions": [],
-            "widgets": _widgets(q, [q.group_by], None)}
+            "asked": asked, "bill": _bill(q), "widgets": _widgets(q, [q.group_by], asked)}
 
 
 def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | None = None) -> dict:
@@ -358,6 +371,8 @@ def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | No
         notes.append("CostLens cannot calculate an average per item yet. This shows the cost of each item.")
     window = _time(text, today, understood)
     metric = "amortized" if "amortized" in text or "effective cost" in text else "unblended"
+    net = _has(r"\b(?:after|net of|including|incl\.?|minus|less) (?:all |aws )?credits\b|\binvoiced?\b|\bnet (?:cost|spend|bill|amount)|"
+               r"(?:do|did|have|need|will) (?:we|i) (?:have to |need to |actually )?pay|amount (?:due|payable|to pay)|credits apply", text)
 
     cost_words = _has(r"\b(costs?|spend\w*|spent|bill\w*|invoice\w*|charges?|expens\w*|money|usage|usd|amount|trends?)\b|\$", text)
     refine = previous is not None and not topic and not charge and (bool(REFINE_START.match(text)) or (window is None and len(text.split()) <= 6))
@@ -367,6 +382,7 @@ def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | No
             filters = {}
         window = window or (previous.start, previous.end)
         metric = metric if metric == "amortized" or "unblended" in text else previous.metric
+        net = net or (previous.credits == "include" and not _has(r"before credits|without credits|excluding credits", text))
         dims = dims or [previous.group_by or "service"]
         understood.insert(0, "follow-up to the previous dashboard")
     elif not (topic or charge or dims or untagged or cost_words or filters):
@@ -403,8 +419,10 @@ def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | No
         notes.append("Each split has its own chart.")
     asked = ("change" if _has(r"\b(why|went up|increase\w*|decrease\w*|delta|chang\w*|compar\w*|differ\w*)\b", text) else
              "trend" if monthly or _has(r"\b(daily|trend\w*|day over day|mom|over the past|historical)\b", text) else None)
+    # Credits hide what was used, so spend views leave them out. Views about charge types, credits or the invoice keep them.
+    credits = "include" if net or charge or "line_item_type" in dims or "line_item_type" in filters else "exclude"
     try:
-        q = CostQuery(start=start, end=end, metric=metric, group_by=dims[0], filters=filters, top_n=max(1, min(20, top_n)),
+        q = CostQuery(start=start, end=end, metric=metric, credits=credits, group_by=dims[0], filters=filters, top_n=max(1, min(20, top_n)),
                       granularity="monthly" if monthly or (end - start).days > 62 else "daily").validate()
         widgets = _widgets(q, dims, asked)
     except QueryError as exc:
@@ -412,6 +430,10 @@ def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | No
     understood += [f"by {dimension_label(d).lower()}" for d in dims[:2]]
     if metric == "amortized":
         understood.append("amortized cost")
+    if net:
+        understood.append("after credits")
     name = (f"{title} cost" if topic else title or "AWS cost") + (f" by {dimension_label(dims[0]).lower()}" if not title.startswith("Cost by") else "")
+    if asked == "change" and not untagged:
+        name = f"What changed in {'your AWS' if not (topic or title) else title} cost"
     return {"status": "ok", "title": name, "message": "", "query": q.to_dict(), "understood": list(dict.fromkeys(understood)), "notes": notes,
-            "suggestions": [], "widgets": widgets}
+            "suggestions": [], "asked": asked, "bill": _bill(q), "widgets": widgets}

@@ -165,7 +165,7 @@ class Orchestrator:
         """Plan a live dashboard for a question, or for an adjusted query. Runs no billing query and no model."""
         from . import dashboard_plan
         if data.get("query") is not None:
-            plan = dashboard_plan.from_query(data["query"], str(data.get("title") or ""))
+            plan = dashboard_plan.from_query(data["query"], str(data.get("title") or ""), data.get("asked"))
         else:
             from .. import cloud_app
             if cloud_app.enabled():

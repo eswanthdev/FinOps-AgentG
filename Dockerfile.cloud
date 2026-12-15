@@ -5,6 +5,8 @@ RUN pip install --no-cache-dir "boto3==1.43.124" "PyJWT[crypto]>=2.10,<3" "pyarr
 ARG ENABLE_OBSERVABILITY=false
 RUN if [ "$ENABLE_OBSERVABILITY" = "true" ]; then pip install --no-cache-dir "aws-opentelemetry-distro==0.21.0"; fi
 RUN useradd --uid 10001 --create-home costlens && mkdir /data && chown costlens:costlens /data
+# Lets the same image run as a Lambda function. Nothing starts it anywhere else.
+COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:1.0.1 /lambda-adapter /opt/extensions/lambda-adapter
 WORKDIR /app
 COPY costlens ./costlens
 USER costlens

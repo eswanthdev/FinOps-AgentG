@@ -276,3 +276,22 @@ def test_rejected_tool_result_is_marked_for_model_repair(fresh_conn):
             return ModelTurn("end_turn",[{"type":"text","text":"The query input was rejected."}])
     result=investigate(fresh_conn,Client(),"x",tool_backend=Tools(),reference_date=date(2026,11,3))
     assert result["trace"][0]["status"] == "rejected"
+
+
+def test_credits_are_left_out_only_when_asked(backend):
+    sql = {}
+    for choice in ("include", "exclude"):
+        backend.query({**QUERY, "group_by": "instance_type", "credits": choice})
+        sql[choice] = backend.athena.requests[-1]["QueryString"]
+    assert "<> 'Credit'" in sql["exclude"] and "<> 'Credit'" not in sql["include"]
+    assert "split_part(line_item_usage_type" in sql["include"]
+
+
+def test_a_repeated_dashboard_query_is_answered_from_memory(monkeypatch):
+    from costlens import cloud_app
+    calls = []
+    monkeypatch.setattr(cloud_app, "_QUERIES", {})
+    monkeypatch.setattr(cloud_app, "_query", lambda q: calls.append(q) or {"status": "ok" if len(calls) > 1 else "insufficient_data"})
+    raw = {"start": "2026-06-01", "end": "2026-06-30", "group_by": "service"}
+    assert [cloud_app.query(raw)["status"] for _ in range(3)] == ["insufficient_data", "ok", "ok"]
+    assert len(calls) == 2  # an incomplete answer is asked again, a complete one is not
