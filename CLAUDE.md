@@ -52,9 +52,19 @@ Paths are inside `application/`.
 - The investigator must remain read-only; money in answers must be present in tool evidence.
 - Match surrounding style and add focused tests for behavior changes.
 
+## Way of working (development phase)
+
+Agreed with the owner on 15 December 2026, until the product goes to production. Speed matters more than avoiding every mistake.
+
+- Work on one long-lived branch. Push to it, release from it, test on the live site, and fix forward or roll back.
+- Open a pull request to `main` only when the owner is confident in the branch. Do not raise or update one for every change.
+- No approval needed: pushing to the working branch, building images, releasing to the live site, and routine updates of the three
+  `infrastructure/us-east-1/` stacks. Run the tests first and report what was released.
+- Ask first: deleting data or AWS resources, noticeable new AWS cost, changes to sign-in, permissions or access, and merging to `main`.
+- To roll back, set `ImageTag` on the `costlens` stack to the previous tag.
+
 ## Safety
 
-- Do not create or change AWS resources, export configuration, or paid services without explicit approval.
+- Outside the list above, do not create or change AWS resources, export configuration, or paid services without explicit approval.
 - Never request credentials in chat or commit them. Read AWS and SMTP credentials from approved local configuration.
-- Do not deploy, push, open a PR, or change branches without approval.
 - Preserve unrelated work and report what is implemented, tested, and still unconfigured.
