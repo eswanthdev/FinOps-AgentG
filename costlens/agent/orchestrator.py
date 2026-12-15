@@ -165,13 +165,13 @@ class Orchestrator:
         """Plan a live dashboard for a question, or for an adjusted query. Runs no billing query and no model."""
         from . import dashboard_plan
         if data.get("query") is not None:
-            plan = dashboard_plan.from_query(data["query"], str(data.get("title") or ""), data.get("asked"))
+            plan = dashboard_plan.from_query(data["query"], str(data.get("title") or ""), data.get("asked"), str(data.get("subject") or ""))
         else:
             from .. import cloud_app
             if cloud_app.enabled():
-                vocabulary, today = cloud_app.vocabulary(), date.today()
+                vocabulary, today, days = cloud_app.vocabulary(), date.today(), cloud_app.cached_days()
             else:
-                vocabulary, today = self.vocabulary(), engine.reference_date(self.conn)
+                vocabulary, today, days = self.vocabulary(), engine.reference_date(self.conn), engine.data_days(self.conn)
             previous = None
             if isinstance(data.get("previous"), dict):
                 try:
@@ -179,8 +179,8 @@ class Orchestrator:
                 except QueryError:
                     previous = None
             question = str(data.get("question") or "")[:2000]
-            plan = dashboard_plan.plan(question, vocabulary, today, previous)
-            answered = plan["status"] in ("unavailable", "not_in_bill") or plan["status"] == "ok" and model_mode()["mode"] != "model"
+            plan = dashboard_plan.plan(question, vocabulary, today, previous, dashboard_plan.Seen.from_dict(data.get("seen")), days)
+            answered = plan["status"] in ("unavailable", "not_in_bill", "no_data") or plan["status"] == "ok" and model_mode()["mode"] != "model"
             if answered and question.strip():  # otherwise ask() keeps the question with the written answer
                 from . import session
                 conversation = session.ensure_conversation(self.conn, user_id, str(data.get("conversation_id") or "") or None, question)

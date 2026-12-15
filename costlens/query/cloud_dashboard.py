@@ -36,7 +36,11 @@ def coverage_from_days(q, days, evidence):
 def dashboard(backend, raw):
     q = CostQuery.from_dict(raw)
     names = account_names(backend)
-    label = lambda key: names.get(key, key) if q.group_by == "account" else key
+    blank = None if not q.group_by or q.group_by.startswith("tag:") else f"(no {dimension_label(q.group_by).lower()})"
+
+    def label(key):
+        """Cost without a value for a split, such as a global service without a Region, is not missing a tag."""
+        return names.get(key, key) if q.group_by == "account" else blank if blank and key == "(untagged)" else key
     rows, evidence = backend._aggregate(q)
     days = sorted({day for row in rows for day in row["days"]})
     cov = coverage_from_days(q, days, evidence)
@@ -174,6 +178,6 @@ def status(backend):
     if "storage-lens" not in backend.scope.tables:
         sources.append({"key":"storage_lens","name":"S3 Storage Lens","purpose":"Storage usage evidence","state":"not_connected","detail":"Storage Lens export is not registered"})
     return {"backend":"cloud","data_mode":"cloud",
-            "reference_date":ref.isoformat(),"data_through":cov["data_through"],"lag_days":(ref-date.fromisoformat(cov["data_through"])).days if days else None,
+            "reference_date":ref.isoformat(),"data_from":days[0] if days else None,"data_through":cov["data_through"],"lag_days":(ref-date.fromisoformat(cov["data_through"])).days if days else None,
             "freshness":"snapshot","accounts":[{"id":key,"name":value} for key,value in names.items()],"coverage":cov,"sources":sources,
             "deliveries":deliveries,"delivery_issues":[],"permissions":{"aws_access":"scoped_read","detail":"Charts and the agent query S3 only through the scoped Athena workgroup and registered Glue tables. The app cannot write source buckets."}}

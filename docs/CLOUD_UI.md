@@ -62,6 +62,10 @@ the dashboard still builds when Bedrock throttles or fails. The model's written 
 - "Why" questions also show where the change comes from: service, usage type, account and the day it started. Billing data shows
   where and when cost moved, not who changed something.
 - An identical query is answered from memory for 10 minutes.
+- A follow-up starts from the dashboard on screen. "The biggest one", "the second one" or "the one that grew the most" mean a group
+  in it, and "what about load balancers?" keeps its period and split. The browser sends back group names only, never amounts.
+  Questions about the conversation itself get a written answer without a dashboard.
+- A question about a month before the first bill says when the data starts and offers this month, without asking a model.
 - Selecting a bar opens it: service, usage type, account, then resource. Split, period and cost type re-plan the dashboard.
 - If the data is not connected, the topic is not in the bill, or the engine lacks the split, the answer says so. It never shows
   a different view as if it were the answer.

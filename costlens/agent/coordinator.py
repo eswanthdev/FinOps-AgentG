@@ -5,6 +5,7 @@ is deterministic and never grants an agent additional customer permissions.
 """
 from __future__ import annotations
 
+import logging
 import re
 import os
 import time
@@ -13,6 +14,8 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from uuid import uuid4
 from .telemetry import span, traced
+
+log = logging.getLogger("costlens.coordinator")
 
 
 @dataclass(frozen=True)
@@ -207,8 +210,9 @@ def coordinate(question: str, execute, *, clock=time.monotonic, timeout_seconds=
                 result = execute(active_contracts()[name])
                 active.set(status=result.get("status", "failed"),
                            input_tokens=result.get("input_tokens", 0), output_tokens=result.get("output_tokens", 0))
-        except Exception:
-            # Do not leak SDK errors, credentials, prompts or customer data.
+        except Exception as exc:
+            # Do not leak SDK errors, credentials, prompts or customer data. The type alone tells an operator where to look.
+            log.warning("specialist %s failed: %s", name, type(exc).__name__)
             result = {"status": "failed", "note": "Specialist unavailable"}
         status = result.get("status", "failed")
         steps = [step for step in result.get("trace", []) if step.get("tool")]

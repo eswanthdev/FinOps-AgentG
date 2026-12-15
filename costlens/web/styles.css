@@ -592,57 +592,6 @@ details.calc summary::-webkit-details-marker { display: none; }
   .opt-nav-commitments { width: 100%; }
   #optimizePage .opt-totals .kpi { padding: 12px; }
 }
-/* ---------------- colour accents (palette variables only, so light and dark themes both follow) */
-.sidebar { background: linear-gradient(180deg, color-mix(in srgb, var(--c2) 9%, var(--bg-side)) 0%, var(--bg-side) 45%, color-mix(in srgb, var(--c4) 7%, var(--bg-side)) 100%); }
-.brand-mark { color: var(--c2); }
-.brand-name { background: linear-gradient(90deg, var(--c2), var(--c1) 60%, var(--c4)); -webkit-background-clip: text; background-clip: text; color: transparent; }
-.brand-tag { border-color: color-mix(in srgb, var(--c4) 40%, transparent); color: var(--c4); background: color-mix(in srgb, var(--c4) 10%, transparent); }
-.btn-new svg { color: var(--c1); }
-.nav-item { --nav-c: var(--accent); position: relative; }
-.nav-item[data-view="chat"] { --nav-c: var(--c1); }
-.nav-item[data-view="optimize"] { --nav-c: var(--c2); }
-.nav-item[data-view="commitments"] { --nav-c: var(--c7); }
-.nav-item[data-view="govern"] { --nav-c: var(--c4); }
-.nav-item[data-view="actions"] { --nav-c: var(--c7); }
-.nav-item[data-view="anomalies"] { --nav-c: var(--c8); }
-.nav-item[data-view="budgets"] { --nav-c: var(--c3); }
-.nav-item .dot-live { background: var(--nav-c); box-shadow: 0 0 0 3px color-mix(in srgb, var(--nav-c) 18%, transparent); }
-.nav-item:hover { background: color-mix(in srgb, var(--nav-c) 10%, transparent); }
-.nav-item.active { background: color-mix(in srgb, var(--nav-c) 13%, var(--surface)); color: color-mix(in srgb, var(--nav-c) 55%, var(--ink)); }
-.nav-item.active::before { content: ""; position: absolute; left: 0; top: 7px; bottom: 7px; width: 3px; border-radius: 3px; background: var(--nav-c); }
-.nav-item .count { color: var(--nav-c); font-weight: 600; }
-.topbar { border-bottom: 1px solid transparent; border-image: linear-gradient(90deg, var(--c2), var(--c1), var(--c4), var(--c5)) 1; border-image-width: 0 0 2px 0; }
-.mode-pill { border-color: color-mix(in srgb, var(--c1) 35%, var(--line)); background: color-mix(in srgb, var(--c1) 8%, var(--surface)); color: color-mix(in srgb, var(--c1) 60%, var(--ink)); }
-.greeting, .page-head h2 { background: linear-gradient(90deg, var(--ink) 0%, color-mix(in srgb, var(--c2) 70%, var(--ink)) 55%, color-mix(in srgb, var(--c1) 75%, var(--ink)) 100%); -webkit-background-clip: text; background-clip: text; color: transparent; }
-.page-head h2 { display: inline-block; }
-.page-head h2::after { content: ""; display: block; width: 56px; height: 3px; margin-top: 6px; border-radius: 3px; background: linear-gradient(90deg, var(--c2), var(--c1), var(--c4)); }
-.card { background: linear-gradient(90deg, var(--c2), var(--c1) 50%, var(--c4)) top / 100% 3px no-repeat, var(--surface); }
-.kpi { --k: var(--c1); background: color-mix(in srgb, var(--k) 6%, var(--surface)); box-shadow: inset 3px 0 0 var(--k); }
-.kpi:nth-child(5n+2) { --k: var(--c2); }
-.kpi:nth-child(5n+3) { --k: var(--c3); }
-.kpi:nth-child(5n+4) { --k: var(--c4); }
-.kpi:nth-child(5n+5) { --k: var(--c5); }
-.kpi-label { color: color-mix(in srgb, var(--k) 65%, var(--ink-2)); font-weight: 550; }
-.suggestion { --s: var(--c1); border-left: 3px solid var(--s); background: color-mix(in srgb, var(--s) 5%, var(--surface)); }
-.suggestion:nth-child(6n+2) { --s: var(--c2); }
-.suggestion:nth-child(6n+3) { --s: var(--c3); }
-.suggestion:nth-child(6n+4) { --s: var(--c4); }
-.suggestion:nth-child(6n+5) { --s: var(--c8); }
-.suggestion:nth-child(6n+6) { --s: var(--c5); }
-.suggestion small { color: var(--s); font-weight: 650; text-transform: uppercase; letter-spacing: .05em; font-size: 11px; }
-.suggestion:hover { border-color: var(--s); background: color-mix(in srgb, var(--s) 10%, var(--surface)); }
-.tbl th { background: color-mix(in srgb, var(--c1) 7%, var(--surface-2)); color: color-mix(in srgb, var(--c1) 45%, var(--ink-3)); }
-.tabs button.on { background: linear-gradient(90deg, color-mix(in srgb, var(--c2) 18%, var(--surface)), color-mix(in srgb, var(--c1) 16%, var(--surface))); }
-.btn.primary, .send:not(:disabled) { background: linear-gradient(135deg, var(--c2), var(--c1)); border-color: transparent; }
-.thinking .dots span:nth-child(1) { background: var(--c2); }
-.thinking .dots span:nth-child(2) { background: var(--c1); }
-.thinking .dots span:nth-child(3) { background: var(--c4); }
-.avatar { background: linear-gradient(135deg, color-mix(in srgb, var(--c2) 22%, var(--surface)), color-mix(in srgb, var(--c1) 22%, var(--surface))); }
-.opt-nav { background: linear-gradient(90deg, color-mix(in srgb, var(--c2) 7%, var(--surface)), var(--surface) 60%, color-mix(in srgb, var(--c4) 7%, var(--surface))); }
-.opt-nav-service label { color: var(--c2); }
-.opt-nav-commitments { border-color: color-mix(in srgb, var(--c4) 35%, var(--line)); background: color-mix(in srgb, var(--c4) 7%, var(--surface)); }
-.opt-nav-commitments:hover, .opt-nav-commitments.on { border-color: var(--c4); background: color-mix(in srgb, var(--c4) 14%, var(--surface)); }
-.opt-nav-commitments-title, .opt-nav-commitments.on .opt-nav-commitments-title { color: color-mix(in srgb, var(--c4) 70%, var(--ink)); }
 /* ---------------- Commitments module */
 .cm-subnav { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 14px; padding: 4px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow); }
 .cm-subnav-item { border: 0; background: transparent; border-radius: 9px; padding: 7px 14px; font-size: 13.5px; color: var(--ink-2); }

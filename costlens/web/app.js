@@ -2,7 +2,7 @@
 (function () {
   "use strict";
   const C = window.CostCharts;
-  const state = { previous: null, status: null, dims: null, history: [], view: "chat" };
+  const state = { previous: null, seen: null, status: null, dims: null, history: [], view: "chat" };
   const $ = id => document.getElementById(id);
   let cancelVoice = () => {};
 
@@ -254,6 +254,12 @@
     ["Anomalies", "Any cost anomalies in the last 90 days?"],
     ["Compare", "Which services went up compared to last month?"],
   ];
+  // A new account has no earlier months yet: ask about this month, and leave out questions that need a month to compare with.
+  function fitPeriod(questions) {
+    const s = state.status, ref = s && s.reference_date;
+    if (!ref || !s.data_from || s.data_from < monthStart(ref)) return questions;
+    return [...new Set(questions.filter(q => !/^why did|compared|went up/i.test(q)).map(q => q.replace(/(in )?(the )?last (month|\d+ months)|month over month/i, "this month")))];
+  }
   function renderStarters() {
     const box = $("starterSuggestions"), tabs = $("roleTabs");
     let role = state.role;
@@ -267,16 +273,17 @@
     } })));
     const chosen = ROLE_QUESTIONS.find(([name]) => name === role);
     if (chosen) {
-      chosen[1].forEach(q => box.appendChild(h("button", { class: "suggestion", type: "button", onclick: () => ask(q) }, q)));
+      fitPeriod(chosen[1]).forEach(q => box.appendChild(h("button", { class: "suggestion", type: "button", onclick: () => ask(q) }, q)));
       return;
     }
-    const starters = state.status && state.status.backend === "cloud" ? STARTERS.slice(0,4).concat([["Commitments","Show Savings Plans recommendations without adding them to rightsizing savings"],["Storage","Show available storage metrics"]]) : STARTERS;
+    const starters = (state.status && state.status.backend === "cloud" ? STARTERS.slice(0,4).concat([["Commitments","Show Savings Plans recommendations without adding them to rightsizing savings"],["Storage","Show available storage metrics"]]) : STARTERS)
+      .flatMap(([k, q]) => fitPeriod([q]).map(x => [k, x]));
     starters.forEach(([k, q]) => box.appendChild(h("button", { class: "suggestion", type: "button", onclick: () => ask(q) },
       h("small", { text: k }), q)));
   }
   function newConversation() {
     cancelVoice();
-    state.previous = null; state.history = []; state.conversationId = null;
+    state.previous = null; state.seen = null; state.history = []; state.conversationId = null;
     const th = $("thread");
     [...th.children].forEach(c => { if (c.id !== "emptyState") c.remove(); });
     $("emptyState").hidden = false;
@@ -341,13 +348,13 @@
     renderHistory();
     scrollToBottom();
     try {
-      const payload = { question, previous: state.previous, conversation_id: state.conversationId };
+      const payload = { question, previous: state.previous, seen: state.seen, conversation_id: state.conversationId };
       const live = state.status && state.status.model.mode === "model";
       // Plan first: the dashboard builds from billing data and does not wait for, or depend on, the model.
       const plan = await api("/api/dashboard/plan", { method: "POST", body: view ? { query: view.query, title: question.replace(/^Why did (.*) change\?$/, "What changed in $1"), asked: view.asked } : payload }).catch(() => null);
       if (plan && plan.conversation_id) state.conversationId = plan.conversation_id;
       const elsewhere = plan && plan.status === "module" && plan.view === "commitments" && !live; // fixed rules cannot read commitments
-      if (plan && (elsewhere || plan.status === "unavailable" || plan.status === "not_in_bill")) {
+      if (plan && (elsewhere || plan.status === "unavailable" || plan.status === "not_in_bill" || plan.status === "no_data")) {
         body.textContent = "";
         window.CostLensDashboard.explain(body, plan, ask);
         if (elsewhere) body.appendChild(h("div", { class: "followups" }, h("button", { class: "btn", type: "button", text: "Open " + plan.label, onclick: () => showView(plan.view) })));
@@ -359,9 +366,14 @@
         asst.classList.add("msg-wide");
         const holder = h("div"), note = h("div", { class: "dash-answer" });
         body.append(holder, note);
-        window.CostLensDashboard.render(holder, plan, { onQuery: q => { state.previous = q; } });
+        window.CostLensDashboard.render(holder, plan, { onQuery: (q, seen) => {
+          if (seen.items && state.previous !== q) return; // an older dashboard finished after a newer question
+          state.previous = q; state.seen = seen;
+        } });
         userMsg.scrollIntoView({ behavior: "smooth", block: "start" });
         if (!live) return;
+        payload.previous = plan.query; // the written answer explains the dashboard above it
+        delete payload.seen;
         const thinking = h("div", { class: "thinking" }, h("span", { class: "dots" }, h("span"), h("span"), h("span")), "Writing the explanation…");
         note.appendChild(thinking);
         try {

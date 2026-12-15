@@ -167,12 +167,12 @@
     const q = plan.query, results = {};
     const past = opts.past || [];
 
-    async function adjust(patch, title, asked) {
+    async function adjust(patch, title, asked, subject) {
       const next = Object.assign(clone(q), patch);
       const card = holder.firstChild;
       if (card) card.classList.add("loading");
       try {
-        const replanned = await U().api("/api/dashboard/plan", { method: "POST", body: { query: next, title: title || plan.title, asked: asked === undefined ? plan.asked : asked } });
+        const replanned = await U().api("/api/dashboard/plan", { method: "POST", body: { query: next, title: title || plan.title, asked: asked === undefined ? plan.asked : asked, subject: subject || plan.subject || "" } });
         if (stale()) return;
         render(holder, replanned, Object.assign({}, opts, { past: past.concat([plan]) }));
         holder.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -182,7 +182,7 @@
       const filters = clone(q.filters || {});
       filters[dim] = [key];
       const group = DRILL.find(d => d !== dim && !(filters[d] && filters[d].length === 1)) || "region";
-      adjust({ filters, group_by: group, top_n: 8 }, name, asked || null);
+      adjust({ filters, group_by: group, top_n: 8 }, name, asked || null, name);
     }
     const openDay = b => adjust({ start: b, end: U().addDays(b, 1) }, `${plan.title.replace(/ on \d.*$/, "")} on ${day(b, true)}`, null);
 
@@ -221,7 +221,7 @@
       el("div", { class: "dash-foot" }, progress, " Every number comes from your AWS billing data. No AI model is used to build this dashboard."));
     holder.textContent = "";
     holder.appendChild(card);
-    if (opts.onQuery) opts.onQuery(q);
+    if (opts.onQuery) opts.onQuery(q, { subject: plan.subject || "" });
 
     function copy() {
       const a = answer(plan, results), b = bill(results.bill);
@@ -340,7 +340,7 @@
           const x = r.status === "ok" ? mover(r) : null;
           if (!x || (deeper[i] === "account" && r.rows.length < 2)) return;
           list.appendChild(step(dimName(deeper[i]), x.name, signed(x), of(x.delta_cents, m.delta_cents, m.name + "’s change") || `${x.base_display} → ${x.current_display}`, () => {
-            adjust({ filters: Object.assign(clone(filters), { [deeper[i]]: [x.key] }), group_by: "resource", top_n: 8 }, `${m.name}: ${x.name}`, "change");
+            adjust({ filters: Object.assign(clone(filters), { [deeper[i]]: [x.key] }), group_by: "resource", top_n: 8 }, `${m.name}: ${x.name}`, "change", m.name);
           }));
         });
         const t = results.trend, series = t && t.status === "ok" && t.query.granularity === "daily" && t.query.group_by === dim ? t.series.find(s => s.key === m.key) : null;
@@ -389,6 +389,10 @@
         points.textContent = "";
         a.points.slice(0, 4).forEach(p => points.appendChild(el("li", { text: p })));
       } else if (done === all.length) lead.textContent = "No billing data matched this question.";
+      // Names of what is on screen, so a follow-up such as "what is inside the biggest one?" can be understood.
+      const shown = results.trend && results.trend.status === "ok" ? results.trend.series : [], most = results.change && results.change.status === "ok" ? mover(results.change) : null;
+      const brief = x => ({ key: x.key, name: x.name });
+      if (opts.onQuery && shown.length) opts.onQuery(q, { dimension: q.group_by, items: shown.filter(x => typeof x.key === "string" && x.key !== "Other").slice(0, 20).map(brief), mover: most ? brief(most) : null, subject: plan.subject || "" });
       if (done === all.length) {
         suggest();
         if (plan.asked === "change" && results.change && results.change.status === "ok" && root.hidden) cause(results.change);

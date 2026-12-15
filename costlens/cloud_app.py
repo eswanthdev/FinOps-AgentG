@@ -159,6 +159,8 @@ class Client:
                 from .agent.cloud_runtime import invoke
                 result = json.loads(json.dumps(invoke({"operation": operation, **arguments}, tools=LocalTools(local_backend())), default=str))
                 if not _accepted(operation, result):
+                    if operation == "ask":  # the reason is for the operator; the user gets the message
+                        _log.warning("answer failed: %s", json.dumps([{k: a.get(k) for k in ("agent", "status", "note", "tools", "turns", "seconds")} for a in result.get("agents") or []], default=str)[:1500])
                     raise CloudUnavailable(result.get("message","Athena runtime did not return a verified result"))
                 return result if operation in WHOLE_RESULT else result["result"]
             correlation = trace_headers()
@@ -230,6 +232,24 @@ def cached_dimensions():
         if _DIMENSIONS.get("until", 0) < time.monotonic():
             _DIMENSIONS.update(value=dimensions(), until=time.monotonic() + DIMENSIONS_SECONDS)
         return _DIMENSIONS["value"]
+
+
+_DAYS = {}
+
+
+def cached_days():
+    """First and last day with billing data, re-read every half hour. None when unknown, which only removes a hint."""
+    from datetime import date
+    with _DIMENSIONS_LOCK:
+        if _DAYS.get("until", 0) < time.monotonic():
+            try:
+                found = status()
+                value = (date.fromisoformat(found["data_from"]), date.fromisoformat(found["data_through"])) if found.get("data_from") else None
+            except (CloudUnavailable, ValueError, KeyError, TypeError) as exc:
+                _log.warning("billing days are unknown: %s", type(exc).__name__)
+                return None
+            _DAYS.update(value=value, until=time.monotonic() + DIMENSIONS_SECONDS)
+        return _DAYS["value"]
 
 
 def vocabulary():

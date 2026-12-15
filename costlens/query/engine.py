@@ -95,6 +95,12 @@ def label_for(dim: str | None, value: str | None, names: dict[str, str]) -> str:
 
 # ----------------------------------------------------------------- coverage
 
+def data_days(conn) -> tuple[date, date] | None:
+    """First and last day with billed usage."""
+    row = conn.execute("SELECT MIN(usage_date) AS first, MAX(usage_date) AS last FROM line_items").fetchone()
+    return (date.fromisoformat(row["first"][:10]), date.fromisoformat(row["last"][:10])) if row and row["first"] else None
+
+
 def coverage(conn, start: date, end: date) -> dict:
     ref = reference_date(conn)
     expected_start = get_meta(conn, "expected_start_period")

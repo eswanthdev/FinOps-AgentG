@@ -52,6 +52,7 @@ def data_status(conn, source_label: str | None = None) -> dict:
     return {
         "data_mode": mode,
         "reference_date": ref.isoformat(),
+        "data_from": (engine.data_days(conn) or (None,))[0],
         "data_through": data_through,
         "lag_days": lag_days,
         "freshness": ("unknown" if lag_days is None else "fresh" if lag_days <= 2 else "stale"),

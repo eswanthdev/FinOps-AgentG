@@ -3,7 +3,7 @@ from datetime import date
 import pytest
 
 from costlens.agent import session
-from costlens.agent.dashboard_plan import from_query, plan
+from costlens.agent.dashboard_plan import Seen, from_query, plan
 from costlens.agent.interpreter import Vocabulary
 from costlens.agent.investigator import build_messages, model_error, to_converse_messages
 from costlens.query.model import CostQuery, QueryError
@@ -186,3 +186,73 @@ def test_cloud_planning_reuses_cached_filter_values(monkeypatch, fresh_conn):
     for _ in range(3):
         assert orchestrator.plan_dashboard({"question": "EC2 cost by account last month"})["query"]["filters"] == {"service": ["AmazonEC2"]}
     assert len(calls) == 1
+
+
+# ---------------------------------------------------------------- follow-ups
+LIVE = Vocabulary(["AmazonBedrockAgentCore", "AWSELB", "AmazonEC2", "AmazonVPC"], {"111111111111": "payer"}, ["eu-central-1", "us-east-1"],
+                  ["EUC1-LoadBalancerUsage", "EUC1-LCUUsage", "EUC1-Runtime-Memory", "EUC1-BoxUsage:t3.small"], {})
+DAYS = (date(2026, 12, 1), date(2026, 12, 14))
+
+
+def talk(*questions):
+    """Ask in order, the way the browser does: each answer's query and what it showed go along with the next question."""
+    previous, seen, answers = None, None, []
+    for question in questions:
+        result = plan(question, LIVE, date(2026, 12, 15), previous, Seen.from_dict(seen), DAYS)
+        if result["status"] == "ok":
+            previous = CostQuery.from_dict(result["query"])
+            items = {"service": [("AmazonBedrockAgentCore", "Bedrock AgentCore"), ("AWSELB", "Load balancing"), ("AmazonEC2", "EC2")],
+                     "region": [("eu-central-1", "eu-central-1")]}.get(previous.group_by, [])
+            seen = {"dimension": previous.group_by, "items": [{"key": k, "name": n} for k, n in items],
+                    "mover": {"key": "AmazonEC2", "name": "EC2"} if previous.group_by == "service" else None, "subject": result["subject"]}
+        answers.append(result)
+    return answers
+
+
+def test_the_biggest_one_is_the_first_group_of_the_last_dashboard():
+    first, inside, region, week = talk("Show cost by service this month", "What is inside the biggest one?", "split it by region", "and only the last 7 days?")
+    assert inside["query"]["filters"] == {"service": ["AmazonBedrockAgentCore"]} and inside["query"]["group_by"] == "usage_type"
+    assert inside["title"] == "Bedrock AgentCore cost by usage type"
+    for later in (region, week):
+        assert later["query"]["filters"] == {"service": ["AmazonBedrockAgentCore"]} and later["query"]["group_by"] == "region"
+        assert later["title"] == "Bedrock AgentCore cost by region"
+    assert (region["query"]["start"], week["query"]["start"]) == ("2026-12-01", "2026-12-08")
+
+
+@pytest.mark.parametrize("question, key", [("show me the second one", "AWSELB"), ("what is the third biggest service made of?", "AmazonEC2"),
+                                           ("why is the top service so high?", "AmazonBedrockAgentCore"), ("what is inside the one that grew the most?", "AmazonEC2")])
+def test_other_ways_to_point_at_a_group(question, key):
+    assert talk("cost by service this month", question)[1]["query"]["filters"] == {"service": [key]}
+
+
+def test_which_one_grew_most_compares_all_of_them():
+    result = talk("cost by service this month", "which one grew the most?")[1]
+    assert result["asked"] == "change" and result["query"]["filters"] == {} and result["query"]["group_by"] == "service"
+
+
+def test_what_about_another_service_keeps_the_period_and_the_split():
+    last = talk("Show cost by service this month", "split the biggest one by region", "what about load balancers?")[2]
+    assert last["query"]["group_by"] == "region" and last["query"]["start"] == "2026-12-01" and last["title"] == "Load balancers cost by region"
+    assert "AmazonBedrockAgentCore" not in str(last["query"]["filters"])
+    back = talk("load balancer cost this month", "now show all services")[1]
+    assert back["query"]["filters"] == {} and back["title"].startswith("AWS cost")
+
+
+@pytest.mark.parametrize("question", ["which service did I ask about first?", "Hi", "thanks", "are you sure?", "explain this", "what did you say?", "check again"])
+def test_talk_about_the_conversation_builds_no_dashboard(question):
+    assert talk("Show cost by service this month", question)[1]["status"] == "clarify"
+
+
+def test_pointing_at_something_unknown_does_not_show_everything():
+    assert talk("cost by region this month", "what is the second one?")[1]["status"] == "clarify"
+    assert Seen.from_dict({"items": [{"key": 5}, {"key": "x" * 600}, "y", {"key": "Other"}], "subject": 4}) == Seen()
+
+
+def test_a_month_before_the_first_bill_is_explained():
+    result = talk("Show cost by service for last month")[0]
+    assert result["status"] == "no_data" and result["widgets"] == []
+    assert "1 December 2026" in result["message"] and "November 2026" in result["message"] and "not mean the cost was zero" in result["message"]
+    assert result["suggestions"][0] == "Show cost by service this month"
+    partly = talk("cost by service for the last 30 days")[0]
+    assert partly["status"] == "ok" and any("starts on 1 December 2026" in n for n in partly["notes"])
+    assert all("last month" not in s for s in talk("give me the UAT env cost")[0]["suggestions"])

@@ -7,6 +7,7 @@ the query engine does not have, the plan says so instead of showing a different 
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from datetime import date, timedelta
 
 from ..query.model import MAX_FILTER_VALUES, CostQuery, QueryError, dimension_label
@@ -276,11 +277,66 @@ def _bill(q: CostQuery) -> dict | None:
                                 "granularity": "total", "group_by": "line_item_type", "top_n": 20}).to_dict()
 
 
+@dataclass(frozen=True)
+class Seen:
+    """What the last dashboard showed, as sent back by the browser. It names groups; it never supplies amounts."""
+    dimension: str = ""
+    items: tuple[tuple[str, str], ...] = ()  # (key, name), largest cost first
+    mover: tuple[str, str] | None = None     # the group whose cost changed most
+    subject: str = ""                        # "Load balancers" when the dashboard covered only those
+
+    @classmethod
+    def from_dict(cls, raw) -> "Seen":
+        if not isinstance(raw, dict):
+            return cls()
+        def pair(item):
+            key, name = (item.get("key"), item.get("name")) if isinstance(item, dict) else (None, None)
+            return (key, (name if isinstance(name, str) and name else key)[:120]) if isinstance(key, str) and 0 < len(key) <= 512 and key != "Other" else None
+        items = raw.get("items") if isinstance(raw.get("items"), list) else []
+        subject = raw.get("subject")
+        return cls(str(raw.get("dimension") or "")[:140], tuple(p for p in map(pair, items[:20]) if p), pair(raw.get("mover")),
+                   subject.strip()[:80] if isinstance(subject, str) else "")
+
+
+_NOUN = r"(?:one|service|account|region|usage type|resource|bucket|driver|item|spender|cost|contributor)s?"
+_BIGGEST = r"(?:biggest|largest|highest|top|most expensive|costliest|main|number one|no\.? ?1)"
+_POINTS = [  # words that point at a group in the last dashboard, and its position
+    (rf"\b(?:second|2nd)(?: {_BIGGEST})? {_NOUN}\b", 1), (rf"\b(?:third|3rd)(?: {_BIGGEST})? {_NOUN}\b", 2),
+    (rf"\b(?:the|that|this|our|your) (?:{_BIGGEST}|first) {_NOUN}\b", 0), (rf"^(?:the )?{_BIGGEST}(?: one)?\??$", 0)]
+_POINTS_MOVER = r"\bthe (?:one|service|account|region) (?:that |which )?(?:rose|grew|increased|changed|went up|jumped|moved) (?:the )?most\b|\bbiggest (?:increase|change|jump|mover)\b"
+# About the conversation or the last answer, not a request for another view.
+_TALK = (r"\b(?:did|have|had) (?:i|we)\b.*\b(?:ask\w*|said|say|talk\w*|discuss\w*|start\w*|look\w*)\b|\bi (?:just |first )?(?:asked|said|meant)\b|"
+         r"\b(?:did you (?:say|mean)|you (?:just |have )?(?:said|told|mean|meant|showed|answered))\b|\b(?:my|your) (?:first|last|previous|earlier) (?:question|answer|message)\b|"
+         r"^(?:(?:hi|hello|hey|thanks?|thank you|ok|okay|yes|no|great|good|there|costlens|morning|evening|job|so much|a lot) ?)+[.!]*$|"
+         r"\b(?:explain|summari[sz]e) (?:this|that|it|these|the (?:chart|dashboard|answer))(?: again| to me| please)*[?.!]*$|"
+         r"\bare you sure\b|\b(?:check|look) (?:it )?(?:again|properly)[?.!]*$")
+
+
+def _pointed(text: str, seen: Seen) -> tuple[bool, tuple[str, str] | None]:
+    """(the question points at a group in the last dashboard, that group when it is known)."""
+    if re.search(_POINTS_MOVER, text):
+        return True, seen.mover
+    for pattern, place in _POINTS:
+        if re.search(pattern, text):
+            return True, seen.items[place] if place < len(seen.items) else None
+    return False, None
+
+
+def _ideas(days: tuple[date, date] | None, today: date, *questions: str) -> list[str]:
+    """Suggested questions for a period that has data."""
+    ready = days is None or days[0] < _month_start(today)
+    return [q if ready else q.replace("last month", "this month") for q in questions]
+
+
+def _long(day: date) -> str:
+    return f"{day.day} {day.strftime('%B %Y')}"
+
+
 def _nothing(status: str, message: str, **extra) -> dict:
     return {"status": status, "message": message, "widgets": [], "understood": [], "notes": [], "suggestions": [], **extra}
 
 
-def from_query(raw: dict, label: str = "", asked: str | None = None) -> dict:
+def from_query(raw: dict, label: str = "", asked: str | None = None, subject: str = "") -> dict:
     """Rebuild the dashboard for an adjusted query (split, period, filter or cost type)."""
     asked = asked if asked in ("change", "trend") else None
     q = CostQuery.from_dict({**raw, "kind": "explore", "compare_start": None, "compare_end": None, "chart": "auto"})
@@ -289,10 +345,13 @@ def from_query(raw: dict, label: str = "", asked: str | None = None) -> dict:
     q.granularity = "daily" if (q.end - q.start).days <= 62 else "monthly"
     q.validate()
     return {"status": "ok", "title": label[:120] or "AWS cost", "message": "", "query": q.to_dict(), "understood": [], "notes": [], "suggestions": [],
-            "asked": asked, "bill": _bill(q), "widgets": _widgets(q, [q.group_by], asked)}
+            "asked": asked, "subject": subject[:80] if q.filters else "", "bill": _bill(q), "widgets": _widgets(q, [q.group_by], asked)}
 
 
-def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | None = None) -> dict:
+def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | None = None, seen: Seen | None = None,
+         days: tuple[date, date] | None = None) -> dict:
+    """`seen` is what the last dashboard showed. `days` is the first and last day with billing data, when known."""
+    seen = seen or Seen()
     text = _clean(question or "")
     if not text or len(text) > MAX_QUESTION:
         return _nothing("clarify", "Ask a question about your AWS cost, in up to 500 characters.")
@@ -300,7 +359,13 @@ def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | No
     for pattern, what, fix in _UNAVAILABLE:
         if _has(pattern, text):
             return _nothing("unavailable", f"{what}: this data is not available in CostLens yet, so I did not build a dashboard from other numbers. {fix}",
-                            suggestions=["Show cost by service for last month", "Show cost by account for last month"])
+                            suggestions=_ideas(days, today, "Show cost by service for last month", "Show cost by account for last month"))
+
+    if _has(_TALK, text):
+        return _nothing("clarify", "This is about the conversation, not a new view of your cost.")
+    points, group = _pointed(text, seen) if previous is not None else (False, None)
+    if points and group is None:
+        return _nothing("clarify", "I could not tell which one you mean. Name the service, account or region.")
 
     filters: dict[str, list[str]] = {}
     notes: list[str] = []
@@ -340,7 +405,7 @@ def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | No
             title, found = topic[0], topic[2]
             if not found:
                 return _nothing("not_in_bill", f"I found no {title} charges among the main services and usage types in your recent bills, so there is nothing to chart.",
-                                suggestions=["Show cost by service for last month", "Show cost by usage type for last month"])
+                                suggestions=_ideas(days, today, "Show cost by service for last month", "Show cost by usage type for last month"))
             filters.update(topic[1])
             understood.append(title)
 
@@ -355,7 +420,7 @@ def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | No
     environment = re.search(r"\b(uat|qa|test|staging|prod(?:uction)?|dev(?:elopment)?|sandbox) env", text)
     if environment and not any(d == "account" or d.startswith("tag:") for d in filters):
         return _nothing("not_in_bill", f"I found no environment tag or account named {environment.group(1)} in your recent bills.",
-                        suggestions=["Show cost by account for last month"])
+                        suggestions=_ideas(days, today, "Show cost by account for last month"))
     if not dims and topic and (_has(r"\btop[ -]?\d+\b", text) or _has(_PLURAL_RESOURCE, re.sub(r"in a table|table format|grouped table", "", text))):
         dims = ["resource"]
     if _has(r"purchase option|pricing model|lease type", text):
@@ -375,19 +440,31 @@ def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | No
                r"(?:do|did|have|need|will) (?:we|i) (?:have to |need to |actually )?pay|amount (?:due|payable|to pay)|credits apply", text)
 
     cost_words = _has(r"\b(costs?|spend\w*|spent|bill\w*|invoice\w*|charges?|expens\w*|money|usage|usd|amount|trends?)\b|\$", text)
-    refine = previous is not None and not topic and not charge and (bool(REFINE_START.match(text)) or (window is None and len(text.split()) <= 6))
+    subject = title if topic or charge else ""
+    swap = previous is not None and bool(topic) and bool(REFINE_START.match(text))  # "what about load balancers?" keeps period and split
+    refine = swap or points or previous is not None and not topic and not charge and (
+        bool(REFINE_START.match(text)) or (window is None and len(text.split()) <= 6))
     if refine:
-        filters = {**{k: list(v) for k, v in previous.filters.items()}, **filters}
-        if _has(r"all services|clear filters|remove (the )?filters?", text):
+        kept = {k: list(v) for k, v in previous.filters.items() if not (swap and k in ("service", "usage_type", "resource", "line_item_type", "instance_type", "operation"))}
+        filters = {**kept, **filters}
+        if _has(r"all services|clear filters|remove (the )?filters?|everything|(?:whole|entire|total) bill", text):
             filters = {}
+        elif not swap:
+            subject = seen.subject if filters else ""
+        if group:
+            filters[seen.dimension], subject = [group[0]], group[1]
+            understood.append(group[1])
+            dims = dims or [_next_dimension([seen.dimension], filters)]
         window = window or (previous.start, previous.end)
         metric = metric if metric == "amortized" or "unblended" in text else previous.metric
         net = net or (previous.credits == "include" and not _has(r"before credits|without credits|excluding credits", text))
+        if swap and not dims and previous.group_by in ("service", "usage_type"):
+            dims = ["usage_type" if "service" in filters else "account"]
         dims = dims or [previous.group_by or "service"]
         understood.insert(0, "follow-up to the previous dashboard")
     elif not (topic or charge or dims or untagged or cost_words or filters):
         return _nothing("clarify", "I could not match that to an AWS cost question. Name a service, an account, a split or a period.",
-                        suggestions=["Show cost by service for last month", "EC2 cost by account for the last 30 days"])
+                        suggestions=_ideas(days, today, "Show cost by service for last month", "EC2 cost by account for the last 30 days"))
 
     if window is None:
         window = (today - timedelta(days=30), today)
@@ -397,6 +474,15 @@ def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | No
     if start >= end:  # for example "this month" on the first day of a month
         start, end = _add_months(_month_start(today), -1), _month_start(today)
         notes.append("This month has no billed days yet, so this covers last month.")
+    if days and end <= days[0]:
+        period = start.strftime("%B %Y") if start.day == 1 and _add_months(start, 1) == end else f"{_long(start)} to {_long(end - timedelta(days=1))}"
+        again = re.sub(r"\b(?:for |in )?(?:the )?(?:last|previous|past) (?:month|\d+ (?:days|months))\b", "this month", (question or "").strip(), flags=re.I)
+        tries = [again] if "this month" in again and len(again) <= 120 else []
+        return _nothing("no_data", f"CostLens has your AWS bill from {_long(days[0])} to {_long(days[1])}. There is no data for {period} yet, "
+                        "so there is nothing to show for it. This does not mean the cost was zero.",
+                        suggestions=list(dict.fromkeys(tries + ["Show cost by service this month", "Daily cost by service this month"]))[:3])
+    if days and start < days[0]:
+        notes.append(f"Your bill data starts on {_long(days[0])}, so earlier days are not included.")
     monthly = _has(r"\bmom\b|month over month|month[- ]wise|monthly|\d months\b|by month|per month", text) and (end - start).days > 45
     if _has(r"\bmom\b|month over month|monthly wise|month by month", text) and not monthly:
         start, end = _add_months(_month_start(today), -3), _month_start(today)
@@ -417,7 +503,7 @@ def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | No
         notes.append(f"Charts show at most 20 items, so this is the top 20 of the {top_n} you asked for. The rest are in Other.")
     if len(dims) > 1:
         notes.append("Each split has its own chart.")
-    asked = ("change" if _has(r"\b(why|went up|increase\w*|decrease\w*|delta|chang\w*|compar\w*|differ\w*)\b", text) else
+    asked = ("change" if _has(r"\b(why|went up|went down|grew|rose|jumped|increase\w*|decrease\w*|delta|chang\w*|compar\w*|differ\w*)\b", text) else
              "trend" if monthly or _has(r"\b(daily|trend\w*|day over day|mom|over the past|historical)\b", text) else None)
     # Credits hide what was used, so spend views leave them out. Views about charge types, credits or the invoice keep them.
     credits = "include" if net or charge or "line_item_type" in dims or "line_item_type" in filters else "exclude"
@@ -426,14 +512,16 @@ def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | No
                       granularity="monthly" if monthly or (end - start).days > 62 else "daily").validate()
         widgets = _widgets(q, dims, asked)
     except QueryError as exc:
-        return _nothing("clarify", f"I could not build that dashboard: {exc}.", suggestions=["Show cost by service for last month"])
+        return _nothing("clarify", f"I could not build that dashboard: {exc}.", suggestions=_ideas(days, today, "Show cost by service for last month"))
     understood += [f"by {dimension_label(d).lower()}" for d in dims[:2]]
     if metric == "amortized":
         understood.append("amortized cost")
     if net:
         understood.append("after credits")
-    name = (f"{title} cost" if topic else title or "AWS cost") + (f" by {dimension_label(dims[0]).lower()}" if not title.startswith("Cost by") else "")
+    if refine and subject:
+        title = subject
+    name = (f"{title} cost" if topic or refine and subject and not title.lower().endswith(("cost", "credits", "discounts", "refunds", "tax")) else title or "AWS cost") + (f" by {dimension_label(dims[0]).lower()}" if not title.startswith("Cost by") else "")
     if asked == "change" and not untagged:
-        name = f"What changed in {'your AWS' if not (topic or title) else title} cost"
+        name = f"What changed in {'your AWS' if not title else title} cost"
     return {"status": "ok", "title": name, "message": "", "query": q.to_dict(), "understood": list(dict.fromkeys(understood)), "notes": notes,
-            "suggestions": [], "asked": asked, "bill": _bill(q), "widgets": widgets}
+            "suggestions": [], "asked": asked, "subject": subject, "bill": _bill(q), "widgets": widgets}
