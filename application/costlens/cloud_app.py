@@ -357,14 +357,17 @@ def list_prices(wanted):
     return result["prices"]
 
 
-def kpi_facts():
+def kpi_facts(group=""):
     from .query import kpis, virtual_tags
+    from .query.model import QueryError
     known = virtual_tags.CURRENT.get()
-    made = kpis.owner_tag(known)
-    result = Client().invoke("kpis", **({"virtual": {made: known[made]}} if made else {}))
+    if group.startswith("vtag:") and group[5:] not in known:
+        raise QueryError("This virtual tag no longer exists.")
+    used = {name: known[name] for name in {kpis.owner_tag(known), group[5:] if group.startswith("vtag:") else None} - {None}}
+    result = Client().invoke("kpis", group=group, **({"virtual": used} if used else {}))
     if result.get("status") != "ok":
         raise CloudUnavailable("The KPI figures could not be read from the bill")
-    return result["facts"]
+    return result["facts"], result["tracker"]
 
 
 def ai_cost_facts(days):

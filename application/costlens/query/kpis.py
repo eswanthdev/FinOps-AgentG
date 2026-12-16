@@ -1,4 +1,4 @@
-"""KPI dashboard: a few exact daily sums from the bill, and KPIs with a formula, a target and a trend.
+"""CostLens's own KPIs: a few exact daily sums from the bill, with a formula, a target and a trend. The AWS list is in kpi_tracker.py.
 
 Each sum is declared once as a filter on billing fields and rendered for Athena or for the local database. Money stays in integer
 nano-USD. Ratios of on-demand prices are never added to savings estimates. A KPI without evidence says so; it never shows zero.
@@ -17,10 +17,6 @@ from .model import CostQuery, tag_name
 MONTHS = 4
 USED = ("Usage", "DiscountedUsage", "SavingsPlanCoveredUsage")
 AI = r"^(AmazonBedrock|AWSBedrock|AmazonSageMaker|AmazonQ$|AmazonQ(Developer|Business)|(Amazon|AWS)?Kiro)"  # not AmazonQuickSight
-INSTANCE = r"(BoxUsage|SpotUsage|DedicatedUsage)"
-ELIGIBLE = r"(BoxUsage|DedicatedUsage|InstanceUsage|Multi-AZUsage|NodeUsage|ESInstance|Fargate|Lambda-GB-Second)"
-GRAVITON = r"^(a1|[a-z]+[0-9]+[a-z]*g[a-z]*)\."
-OLD = r"^(t1|t2|m1|m2|m3|m4|c1|c3|c4|cc2|cr1|r3|r4|i2|d2|hs1|g2|g3|g3s|p2|p3)\."
 TEAM = ("team", "owner", "project", "department", "business_unit", "cost_center", "cost_centre", "costcenter", "app", "application", "component")
 
 # name: (amount, conditions). Amounts: cost = billed line amount, eff = effective cost, od = public on-demand price.
@@ -32,16 +28,6 @@ MEASURES = {
     "tagged": ("cost", {"type": USED, "tag": True}),
     "rate_paid": ("eff", {"type": (*USED, "SavingsPlanRecurringFee", "RIFee"), "priced": True}),
     "rate_list": ("od", {"type": USED}),
-    "covered": ("od", {"type": ("DiscountedUsage", "SavingsPlanCoveredUsage")}),
-    "uncovered": ("od", {"type": ("Usage",), "usage": ELIGIBLE}),
-    "ec2": ("od", {"type": USED, "product": "^AmazonEC2$", "usage": INSTANCE}),
-    "spot": ("od", {"type": USED, "product": "^AmazonEC2$", "usage": "SpotUsage"}),
-    "graviton": ("od", {"type": USED, "product": "^AmazonEC2$", "usage": INSTANCE, "instance": GRAVITON}),
-    "old": ("od", {"type": USED, "product": "^AmazonEC2$", "usage": INSTANCE, "instance": OLD}),
-    "gp2": ("cost", {"type": USED, "usage": r"EBS:VolumeUsage\.gp2$"}),
-    "gp3": ("cost", {"type": USED, "usage": r"EBS:VolumeUsage\.gp3$"}),
-    "s3": ("cost", {"type": USED, "product": "^AmazonS3$", "usage": "TimedStorage"}),
-    "s3_standard": ("cost", {"type": USED, "product": "^AmazonS3$", "usage": "TimedStorage-ByteHrs$"}),
     "idle_ip": ("cost", {"type": USED, "usage": "PublicIPv4:IdleAddress$"}),
 }
 
@@ -129,22 +115,14 @@ SPECS = [
     ("tagged", "Cost with an owner", "Allocation and waste", "pct", "min", "80", "Cost of usage with an owner, from a virtual tag such as Team or an AWS tag, ÷ cost of all usage. Tax, fees and credits are left out.", "No AWS tag such as team is active in the bill yet. Make a virtual tag called Team to fill this now."),
     ("idle_ip", "Unused public IP addresses", "Allocation and waste", "usd", "max", "0", "Charges this month for public IPv4 addresses attached to nothing.", "No billed days yet."),
     ("savings_rate", "Saved against on-demand prices", "Rates", "pct", "min", None, "1 − effective cost ÷ the same usage at public on-demand prices. Unused commitments count as cost.", "No usage with a public price."),
-    ("coverage", "Commitment coverage", "Rates", "pct", "min", "70", "Usage covered by Savings Plans or reservations ÷ all usage they could cover, both at on-demand prices. Spot is left out.", "No usage that Savings Plans or reservations could cover."),
-    ("spot", "Spot share of EC2", "Rates", "pct", "min", "10", "Spot usage ÷ all EC2 instance usage, both at on-demand prices.", "No EC2 instances in the bill."),
-    ("graviton", "Graviton share of EC2", "Modernise", "pct", "min", "20", "Graviton instance usage ÷ all EC2 instance usage, both at on-demand prices.", "No EC2 instances in the bill."),
-    ("old", "Previous-generation EC2", "Modernise", "pct", "max", "10", "Usage of older families (such as t2, m4, c4, r4) ÷ all EC2 instance usage, both at on-demand prices.", "No EC2 instances in the bill."),
-    ("gp3", "gp3 share of gp volumes", "Modernise", "pct", "min", "50", "Cost of gp3 storage ÷ cost of gp2 and gp3 storage.", "No gp2 or gp3 volumes in the bill."),
-    ("s3_standard", "S3 storage in Standard", "Modernise", "pct", "max", "65", "Cost of S3 Standard storage ÷ cost of all S3 storage.", "No S3 storage in the bill."),
 ]
 IDS = {s[0]: s for s in SPECS}
-RATIOS = {"tagged": ("tagged", "used"), "spot": ("spot", "ec2"), "graviton": ("graviton", "ec2"), "old": ("old", "ec2"), "s3_standard": ("s3_standard", "s3")}
+RATIOS = {"tagged": ("tagged", "used")}
 # What opens behind a KPI: grouping and filters of a normal dashboard.
 BEHIND = {
     "month_cost": ("service", {}), "month_pace": ("service", {}), "month_change": ("service", {}),
     "ai_cost": ("usage_type", {"service": ["AmazonBedrock", "AmazonBedrockAgentCore", "AmazonSageMaker", "AmazonQ"]}),
-    "savings_rate": ("line_item_type", {}), "coverage": ("line_item_type", {"service": ["AmazonEC2"]}),
-    "spot": ("instance_type", {"service": ["AmazonEC2"]}), "graviton": ("instance_type", {"service": ["AmazonEC2"]}), "old": ("instance_type", {"service": ["AmazonEC2"]}),
-    "gp3": ("usage_type", {"service": ["AmazonEC2"]}), "s3_standard": ("usage_type", {"service": ["AmazonS3"]}), "idle_ip": ("usage_type", {"service": ["AmazonVPC"]}),
+    "savings_rate": ("line_item_type", {}), "idle_ip": ("usage_type", {"service": ["AmazonVPC"]}),
 }
 
 
@@ -178,10 +156,6 @@ def _value(kpi: str, days: list[dict], last: int, before: list[dict], year: int,
     if kpi == "savings_rate":
         paid = ratio(total("rate_paid"), total("rate_list"))
         return None if paid is None else 100 - paid
-    if kpi == "coverage":
-        return ratio(total("covered"), total("covered") + total("uncovered"))
-    if kpi == "gp3":
-        return ratio(total("gp3"), total("gp2") + total("gp3"))
     return ratio(*(total(m) for m in RATIOS[kpi]))
 
 
@@ -193,6 +167,12 @@ def _show(unit: str, value) -> str:
 
 def parse_target(kpi: str, raw) -> str | None:
     """A target as typed by a person: dollars or percent. None removes the target."""
+    from . import kpi_tracker
+    if kpi in kpi_tracker.IDS:
+        text = str(raw).strip().rstrip("%").strip() if isinstance(raw, (str, int)) and not isinstance(raw, bool) else ""
+        if not re.fullmatch(r"\d{1,3}", text) or int(text) > 100:
+            raise ValueError("Give the goal as a whole number from 0 to 100.")
+        return str(int(text))
     if kpi not in IDS or IDS[kpi][4] is None:
         raise ValueError("This KPI has no target.")
     if raw is None or isinstance(raw, str) and not raw.strip():

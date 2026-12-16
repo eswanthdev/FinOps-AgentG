@@ -1,4 +1,5 @@
-/* KPI dashboard: each card shows its value, target, trend and formula. All text is inserted with textContent. */
+/* KPI dashboard: the AWS KPI list as a tracker against goals, the page that sets the goals, and cards for CostLens's own KPIs.
+   All text is inserted with textContent. */
 (function () {
   "use strict";
   const U = () => window.CostLensUI;
@@ -46,23 +47,118 @@
       k.display ? el("button", { class: "followup", type: "button", text: k.id === "ai_cost" ? "Open AI costs" : "See what is behind it", onclick: k.id === "ai_cost" ? () => U().showView("aicost") : behind }) : null);
   }
 
-  async function render() {
-    const page = document.getElementById("kpiPage");
-    page.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "KPI dashboard" }), el("p", { class: "muted", text: "Is AWS spending on track? Every figure comes from your bill and shows its formula." })),
-      el("p", { class: "thinking", text: "Reading your bill…" }));
-    let r;
-    try { r = await U().api("/api/kpis"); }
-    catch (e) { page.lastChild.replaceWith(el("div", { class: "notice error", text: e.message })); return; }
-    if (r.status !== "ok") { page.lastChild.replaceWith(el("div", { class: "notice neutral", text: r.reason })); return; }
-    const count = s => r.kpis.filter(k => k.status === s).length;
-    page.lastChild.replaceWith(el("div", { class: "kc-summary" },
-      el("strong", { text: `${count("met")} on target` }), el("strong", { class: count("missed") ? "bad" : "", text: `${count("missed")} off target` }),
-      el("span", { text: `${r.kpis.filter(k => k.status === "no_target" && k.better).length} without a target · ${count("no_data")} without enough data` }),
-      el("span", { class: "muted", text: `${U().fmtDate(r.start)} – ${U().fmtDate(r.data_through)}. Before credits ${r.bill.cost}, credits ${r.bill.credits}, billed ${r.bill.billed}.${r.kpis.some(k => k.trend.length > 1) ? "" : " Trends start when a second month is billed."}` })));
-    for (const group of [...new Set(r.kpis.map(k => k.group))]) {
-      page.append(el("h3", { class: "kc-group", text: group }), el("div", { class: "kc-grid" }, r.kpis.filter(k => k.group === group).map(k => card(k, r))));
-    }
+  // ---------------------------------------------------------------- the AWS KPI list: tracker and goals
+  let tab = "tracker", data = null;
+  const goalText = s => s.goal === null ? "–" : (s.better === "min" ? "≥ " : "≤ ") + s.goal + "%";
+  const sayGoal = s => s.goal === null ? "no goal" : `${s.better === "min" ? "at least" : "at most"} ${s.goal}%`;
+
+  const headRow = (t, first, goal) => el("thead", null, el("tr", null, el("th", { scope: "col", text: first }), goal ? el("th", { scope: "col", text: "Goal" }) : null,
+    t.months.map(m => el("th", { scope: "col" }, monthName(m.month), m.partial ? el("small", { text: " so far" }) : null)), el("th", { scope: "col", text: "Total" })));
+
+  function behind(s, r) {
+    const last = r.tracker.months[r.tracker.months.length - 1].month;
+    return window.CostLens.ask(s.name + ": what is behind it", { query: { start: last + "-01", end: U().addDays(r.data_through, 1), metric: "amortized", granularity: "daily",
+      group_by: s.behind.group_by, filters: s.behind.filters, top_n: 8, credits: "exclude" } });
   }
+
+  function trackerTable(g, r) {
+    const t = r.tracker, body = el("tbody", null, el("tr", { class: "kt-spend" }, el("th", { scope: "row", text: "Spend" }), el("td"), g.spend.map(x => el("td", { text: x }))));
+    for (const group of [...new Set(t.specs.map(s => s.group))]) {
+      body.append(el("tr", { class: "kt-group" }, el("th", { colspan: t.months.length + 3, scope: "colgroup", text: group === "Commitments" ? "Commitments: share still at on-demand prices" : group })));
+      for (const s of t.specs.filter(x => x.group === group)) {
+        const cells = g.kpis.find(k => k.id === s.id).cells;
+        const more = el("tr", { class: "kt-more", hidden: "" }, el("td", { colspan: t.months.length + 3 }, el("p", { text: s.formula }), el("p", { text: "Saving rate: " + s.saving }), s.missing ? el("p", { text: s.missing }) : null,
+          el("div", null, r.group ? null : el("button", { class: "followup", type: "button", text: "See what is behind it", onclick: () => behind(s, r) }), el("button", { class: "followup", type: "button", text: "Change the goal", onclick: () => open("goals", s.id) }))));
+        more.hidden = true;
+        const name = el("button", { class: "kt-name", type: "button", "aria-expanded": "false", text: s.name, onclick: () => { more.hidden = !more.hidden; name.setAttribute("aria-expanded", String(!more.hidden)); } });
+        body.append(el("tr", { "data-kpi": s.id }, el("th", { scope: "row" }, name), el("td", { class: "kt-goal", text: goalText(s) }),
+          cells.map(c => el("td", { class: c.met ? "met" : c.met === false ? "missed" : "none", title: c.met ? "Goal met" : c.met === false ? "Goal not met" : s.missing || "Not used", text: c.value ? (c.met ? "✓ " : "") + c.value : "–" }))), more);
+      }
+    }
+    return el("div", { class: "kt-scroll", tabindex: "0", role: "region", "aria-label": "KPI tracker" + (g.name === "All" ? "" : " for " + g.name) }, el("table", { class: "kt" }, headRow(t, "KPI", true), body));
+  }
+
+  function savingsTable(g, r) {
+    const t = r.tracker, rows = t.specs.map(s => [s, g.kpis.find(k => k.id === s.id).cells]).filter(([, cells]) => cells.some(c => c.saving && c.saving !== "$0.00"));
+    if (!rows.length) return el("p", { class: "muted", text: "Nothing to add: every goal that applies is met." });
+    return el("div", { class: "kt-scroll", tabindex: "0", role: "region", "aria-label": "Extra savings if the goals are met" }, el("table", { class: "kt kt-save" }, headRow(t, "KPI", false), el("tbody", null,
+      rows.map(([s, cells]) => el("tr", null, el("th", { scope: "row", text: s.name }), cells.map(c => el("td", { class: c.saving && c.saving !== "$0.00" ? "" : "none", text: c.saving || "–" })))),
+      el("tr", { class: "kt-spend" }, el("th", { scope: "row", text: "Total, nothing counted twice" }), g.savings.map(x => el("td", { text: x }))))));
+  }
+
+  function groupPicker(r) {
+    const options = [["", "Whole bill"], ["account", "Account"], ...U().groupOptions(false).filter(([v]) => v.startsWith("tag:") || v.startsWith("vtag:"))];
+    const pick = el("select", { "aria-label": "Group by", onchange: () => load(pick.value) }, options.map(([v, text]) => el("option", { value: v, text })));
+    pick.value = r.group || "";
+    return el("label", { class: "kt-pick" }, "Group by ", pick);
+  }
+
+  function tracker(r) {
+    const t = r.tracker, out = [];
+    if (t.status !== "ok") out.push(el("div", { class: "notice neutral", text: t.reason }));
+    else {
+      const s = t.summary;
+      out.push(el("div", { class: "kc-summary" }, s ? [el("strong", { text: `${s.met} goal${s.met === 1 ? "" : "s"} met` }), el("strong", { class: s.missed ? "bad" : "", text: `${s.missed} not met` }),
+        el("span", { class: "muted", text: `in ${monthName(s.month)}, the last full month. ${s.unused} do not apply.` })] : el("span", { class: "muted", text: `${t.groups.length} groups with the most spending, largest first.` }), groupPicker(r)));
+      const save = g => [el("h3", { class: "kc-group", text: "Extra savings if the goals are met" }), savingsTable(g, r)];
+      if (!r.group) out.push(trackerTable(t.groups[0], r), ...save(t.groups[0]));
+      else t.groups.forEach((g, i) => { const d = el("details", { class: "kt-one" }, el("summary", null, el("b", { text: g.name }), el("span", { class: "muted", text: `${g.spend[g.spend.length - 1]} in ${t.months.length} months · ${g.savings[g.savings.length - 1]} less if the goals were met` })), trackerTable(g, r), ...save(g)); d.open = i === 0; out.push(d); });
+      out.push(el("p", { class: "kt-note muted", text: "Green means the goal is met. Select a KPI for its formula. Spend is before credits. KPIs, default goals and saving rates come from the AWS Cloud Intelligence KPI Dashboard. AWS counts only the gap to the goal, so the savings are careful estimates. Several KPIs look at the same cost, so the total takes the largest one of each." }));
+    }
+    if (!r.group && r.kpis.length) out.push(el("h3", { class: "kc-group", text: "More KPIs for this month" }), el("div", { class: "kc-grid" }, r.kpis.map(k => card(k, r))));
+    return out;
+  }
+
+  function goals(r) {
+    const t = r.tracker, full = t.summary ? t.months.length - 2 : -1;
+    const row = s => {
+      const now = full >= 0 && t.groups[0] ? t.groups[0].kpis.find(k => k.id === s.id).cells[full] : null;
+      const shared = { min: "0", max: "100", step: "1", value: s.goal === null ? s.default : s.goal };
+      const slide = el("input", { type: "range", ...shared, "aria-label": `${s.name} goal` }), box = el("input", { type: "number", inputmode: "numeric", ...shared, "aria-label": `${s.name} goal in percent` });
+      const state = el("small", { class: "kg-state", role: "status" });
+      const say = () => { state.textContent = (!now ? "" : now.value ? `${monthName(t.months[full].month)}: ${now.value}. ` : s.missing ? s.missing + " " : `Not used in ${monthName(t.months[full].month)}. `) + (s.goal === s.default ? "AWS default." : `AWS default: ${s.default}%.`); };
+      const save = async value => {
+        try { const kept = await U().api("/api/kpis/" + s.id, { method: "POST", body: { target: value } }); s.goal = kept.target; slide.value = box.value = kept.target; data.stale = true; say(); U().toast(`${s.name}: ${sayGoal(s)}. Saved for everybody`); }
+        catch (x) { slide.value = box.value = s.goal === null ? s.default : s.goal; U().toast(x.message); }
+      };
+      slide.oninput = () => { box.value = slide.value; };
+      slide.onchange = () => save(slide.value);
+      box.onchange = () => save(box.value);
+      slide.disabled = box.disabled = !r.can_edit;
+      say();
+      return el("div", { class: "kg-row", "data-goal": s.id }, el("div", { class: "kg-name" }, el("b", { text: s.name }), el("small", { text: s.better === "min" ? "At least" : "At most" })), slide, el("span", { class: "kg-box" }, box, "%"), state, el("small", { class: "kg-how", text: `${s.formula} Saving rate: ${s.saving}` }));
+    };
+    const reset = el("button", { class: "btn-ghost", type: "button", text: "Back to AWS defaults", onclick: async () => {
+      if (reset.dataset.sure !== "1") { reset.dataset.sure = "1"; reset.textContent = "Reset all goals for everybody?"; return; }
+      try { await U().api("/api/kpis", { method: "POST", body: { reset: true } }); U().toast("All goals are back to the AWS defaults"); await load(r.group); } catch (x) { U().toast(x.message); }
+    } });
+    return [el("div", { class: "kc-summary" }, el("span", { text: r.can_edit ? "Move a slider or type a number. Goals are saved at once, for everybody." : "Only an operator or an administrator can change goals." }), r.can_edit ? reset : null),
+      ...[["Optimization", "Optimization KPIs"], ["Commitments", "Commitments: how much may stay at on-demand prices"]].map(([g, title]) => el("section", { class: "card kg" }, el("h3", { text: title }), t.specs.filter(s => s.group === g).map(row)))];
+  }
+
+  function draw(focus) {
+    const page = document.getElementById("kpiPage"), r = data;
+    const tabs = el("div", { class: "kt-tabs", role: "tablist", "aria-label": "KPI dashboard" }, [["tracker", "KPI tracker"], ["goals", "Set KPI goals"]].map(([id, text]) =>
+      el("button", { class: "kt-tab" + (tab === id ? " active" : ""), type: "button", role: "tab", "aria-selected": String(tab === id), text, onclick: () => open(id) })));
+    page.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "KPI dashboard" }), el("p", { class: "muted", text: tab === "goals" ? "Set the goals that the KPI tracker checks." : "Are you using AWS in a cost-efficient way? Four months against your goals." })), tabs, ...(tab === "goals" ? goals(r) : tracker(r)));
+    const at = focus && page.querySelector(`[data-goal="${focus}"]`);
+    if (at) { at.scrollIntoView({ block: "center" }); at.querySelector("input").focus({ preventScroll: true }); }
+  }
+
+  async function open(id, focus) {
+    tab = id;
+    if (data && data.stale) return load(data.group);
+    draw(focus);
+  }
+
+  async function load(group) {
+    const page = document.getElementById("kpiPage");
+    page.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "KPI dashboard" })), el("p", { class: "thinking", text: "Reading four months of your bill…" }));
+    try { data = await U().api("/api/kpis" + (group ? "?group=" + encodeURIComponent(group) : "")); }
+    catch (e) { page.lastChild.replaceWith(el("div", { class: "notice error", text: e.message })); return; }
+    draw();
+  }
+  const render = () => load(data ? data.group : "");
 
   window.CostLensKpis = { render };
 })();

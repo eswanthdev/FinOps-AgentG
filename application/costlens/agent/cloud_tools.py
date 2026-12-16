@@ -45,7 +45,7 @@ SPECS += [
     {"name":"dashboard_audit","description":"Who changed what: changes in every account of the organisation from the CloudTrail organisation trail.","input_schema":{"type":"object","additionalProperties":False,"properties":{"filters":{"type":"object"}},"required":["filters"]}},
     {"name":"dashboard_dimensions","description":"Scoped dimension values for application filters.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
     {"name":"dashboard_status","description":"Live source coverage for the application.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
-    {"name":"dashboard_kpis","description":"Daily billing sums behind the KPI dashboard.","input_schema":{"type":"object","additionalProperties":False,"properties":{"virtual":{"type":"object","description":"The virtual tag that names an owner"}},"required":[]}},
+    {"name":"dashboard_kpis","description":"Billing sums behind the KPI dashboard: the AWS KPI list by month, and daily sums.","input_schema":{"type":"object","additionalProperties":False,"properties":{"group":{"type":"string","description":"Empty, or the dimension to show the KPIs for"},"virtual":{"type":"object","description":"The virtual tag that names an owner"}},"required":[]}},
     {"name":"dashboard_aicost","description":"Sums behind the AI costs page: each AI charge per day, agent runtimes on days without a model call, prompt cache use, callers and owners.","input_schema":{"type":"object","additionalProperties":False,"properties":{"days":{"type":"integer","description":"30, 60 or 90"},"virtual":{"type":"object","description":"Virtual tags that name an owner or an app"}},"required":["days"]}},
     {"name":"dashboard_commitments","description":"Commitments console (read-only, payer level): Savings Plans and Reservations overview, inventory, recommendations, utilization and coverage from AWS Cost Explorer, cached and capped.","input_schema":{"type":"object","additionalProperties":False,"properties":{
         "page":{"type":"string","description":"sp_overview | sp_inventory | sp_recs | sp_util | sp_cov | ri_overview | ri_inventory | ri_util | ri_cov | ri_recs"},
@@ -309,10 +309,16 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
     if name.startswith("dashboard_"):
         from ..query import cloud_dashboard
         if name == "dashboard_kpis":
-            from ..query import kpis
-            made = backend.with_virtual(arguments.get("virtual") or {})
-            return _cached(backend, name + json.dumps(made.virtual, sort_keys=True),
-                           lambda: {"status": "ok", "facts": kpis.athena_facts(made, date.fromisoformat(backend.scope.reference_date))})
+            from concurrent.futures import ThreadPoolExecutor
+            from ..query import kpi_tracker, kpis
+            made, today, group = backend.with_virtual(arguments.get("virtual") or {}), date.fromisoformat(backend.scope.reference_date), arguments.get("group") or ""
+            if not isinstance(group, str) or group and group != "account" and not group.startswith(("tag:", "vtag:")):
+                raise ValueError("unknown group")
+            tags = json.dumps(made.virtual, sort_keys=True)
+            with ThreadPoolExecutor(1) as side:  # both read the same bill, side by side
+                own = side.submit(_cached, backend, name + tags, lambda: {"status": "ok", "facts": kpis.athena_facts(made, today)})
+                tracker = _cached(backend, name + "tracker" + json.dumps(group) + tags, lambda: {"status": "ok", "facts": kpi_tracker.athena_facts(made, group, today)})
+                return {"status": "ok", "facts": own.result()["facts"], "tracker": tracker["facts"]}
         if name == "dashboard_aicost":
             from ..query import aicost
             made = backend.with_virtual(arguments.get("virtual") or {})

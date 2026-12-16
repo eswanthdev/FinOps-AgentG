@@ -27,7 +27,7 @@ from . import anomalies, budgets, dashboards, hosting, login, notify, cloud_app,
 from .agent import govern, optimize, session, verify
 from .agent.orchestrator import ACTIVE_WORKERS, Orchestrator, PLANNED_WORKERS, model_mode
 from .agent import boards
-from .query import aicost, answers, engine, kpis, virtual_tags
+from .query import aicost, answers, engine, kpi_tracker, kpis, virtual_tags
 from .query.athena import display
 from .query.model import CostQuery, QueryError
 from .status import data_status
@@ -410,10 +410,15 @@ def make_handler(db_path: str, source_label: str):
                 if path == "/api/kpis":
                     self._user()
                     today = reference_day(conn)
-                    facts = cloud_app.kpi_facts() if cloud_app.enabled() else kpis.local_facts(conn, today)
+                    group = parse_qs(urlparse(self.path).query).get("group", [""])[0]
+                    if group and group != "account" and not re.fullmatch(r"v?tag:[A-Za-z0-9_:/.-]{1,128}", group):
+                        raise ApiError(400, "Choose a group from the list.")
+                    live = cloud_app.enabled()
+                    facts, tracked = cloud_app.kpi_facts(group) if live else (kpis.local_facts(conn, today), {"rows": []})
+                    names = ({a["value"]: a["label"] for a in cloud_app.cached_dimensions().get("account", [])} if live else engine.account_names(conn)) if group == "account" else {}
                     targets = {r["kpi"]: r["target"] for r in conn.execute("SELECT kpi, target FROM kpi_targets")}
                     context = workflow_access.CURRENT.get()
-                    return self._json(200, {**kpis.report(facts, targets, today), "can_edit": context is None or "write" in workflow_access.ROLES[context.role]})
+                    return self._json(200, {**kpis.report(facts, targets, today), "tracker": kpi_tracker.report(tracked, targets, today, names), "group": group, "can_edit": context is None or "write" in workflow_access.ROLES[context.role]})
                 if path == "/api/ai-costs":
                     user = self._user()
                     try:
@@ -608,6 +613,12 @@ def make_handler(db_path: str, source_label: str):
                     saved = virtual_tags.save(conn, user, data.get("name"), data.get("definition"), utc_now(), data.get("replace") is True)
                     orch.audit.record("virtual_tag.saved", {**saved, "user": user})
                     return self._json(201, saved)
+                if path == "/api/kpis":
+                    if data != {"reset": True}:
+                        raise ApiError(400, "Send reset.")
+                    conn.execute(f"DELETE FROM kpi_targets WHERE kpi IN ({','.join('?' * len(kpi_tracker.GOALS))})", list(kpi_tracker.GOALS))
+                    orch.audit.record("kpi.goals_reset", {"user": user})
+                    return self._json(200, {"goals": kpi_tracker.GOALS})
                 goal = re.match(r"^/api/kpis/([a-z0-9_]{1,40})$", path)
                 if goal:
                     if set(data) != {"target"}:

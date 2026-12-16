@@ -16,11 +16,27 @@ the UI on your own machine, use `infrastructure/agentcore/run_local_ui.ps1`; see
 
 ## Visualize
 
-Visualize is one menu entry with the tabs Ask, What-if, KPI dashboard and Virtual tags (`#visualizeTabs`, `VISUALIZE` in `app.js`).
+Visualize is one menu entry with the tabs Ask, What-if, AI costs, KPI dashboard and Virtual tags (`#visualizeTabs`, `VISUALIZE` in `app.js`).
 
 ## KPI dashboard
 
-`costlens/query/kpis.py` reads one row of exact sums per day for up to four months in a single Athena query, and turns them into 13 KPIs.
+The tab has two pages, after the AWS Cloud Intelligence "KPI Dashboard" (MIT-0): **KPI tracker** and **Set KPI goals**.
+`costlens/query/kpi_tracker.py` holds its 19 KPIs with the published line tests, default goals and saving rates. `kpi_instances.json` is its list of
+instance families; update it when AWS adds families. One Athena query gives a row of exact sums for each month, or for each of the 12 largest groups
+(`/api/kpis?group=account`, `tag:…` or `vtag:…`). Goals are whole percentages in `kpi_targets`; `POST /api/kpis` with `{"reset": true}` brings the AWS defaults back.
+
+Differences from the AWS dashboard, on purpose:
+
+- Spend is before credits, like the rest of CostLens.
+- Snapshots older than a year need 12 months of bills. Until then the KPI shows no value and says why, not 0%.
+- The total of the savings counts only the largest saving for the same cost (for example Spot, Graviton and commitments all look at EC2).
+- The total column of the savings is the sum of the months.
+
+A saving is the possible saving × the distance to the goal, as AWS calculates it. The tracker needs the bill in Athena; the local database shows only the cards below.
+
+### More KPIs for this month
+
+`costlens/query/kpis.py` reads one row of exact sums per day for up to four months in a single Athena query, and turns them into 7 KPIs.
 Every card shows its formula, target and trend. Days that are still being billed are left out. A KPI without evidence says
 "Not enough data" and why. Targets are shared by the workspace (`kpi_targets`); changing one needs the operator role or higher.
 Ratios use public on-demand prices. They are never added to savings from Cost Optimization Hub or Compute Optimizer.

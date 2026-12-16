@@ -14,6 +14,7 @@ from decimal import ROUND_HALF_EVEN, Decimal
 from .athena import _literal, display
 from .kpis import AI, owner_tag, team_key
 from .model import NO_CALLER, CostQuery, dimension_label, tag_name
+from .money_text import money
 from .whatif import USED, service_name
 
 PERIODS = (30, 60, 90)
@@ -157,11 +158,6 @@ def local_facts(conn, days: int, today: date) -> dict:
 
 
 # ------------------------------------------------------------------ the figures
-def money(n: int) -> str:
-    """Small amounts are common here, and $0.00 would hide them."""
-    return ("-" if n < 0 else "") + "<$0.01" if 0 < abs(n) <= 5_000_000 else display(n)
-
-
 def percent(part: int | Decimal, whole: int | Decimal) -> str | None:
     if whole <= 0:
         return None

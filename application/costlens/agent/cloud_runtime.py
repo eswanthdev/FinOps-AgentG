@@ -54,7 +54,7 @@ def _invoke(payload: dict, *, tools=None, client=None):
         raise ValueError("invocation must be an object")
     operation = payload.get("operation","ask")
     allowed = {"ask":{"question","previous","operation","history","notes"},"health":{"operation"},
-               "query":{"operation","query","virtual"},"virtual":{"operation","definition"},"whatif":{"operation","filters","words","topic","virtual"},"prices":{"operation","wanted"},"checks":{"operation","items","action","off","zone","lines","trails"},"names":{"operation","places"},"whatif_ask":{"operation","question","context","history"},"audit_ask":{"operation","question","context","history"},"audit":{"operation","filters"},"aicost":{"operation","days","virtual"},"dimensions":{"operation"},"status":{"operation"},"kpis":{"operation","virtual"},"optimization":{"operation","view"},"governance":{"operation"},"opportunities":{"operation","account"}}
+               "query":{"operation","query","virtual"},"virtual":{"operation","definition"},"whatif":{"operation","filters","words","topic","virtual"},"prices":{"operation","wanted"},"checks":{"operation","items","action","off","zone","lines","trails"},"names":{"operation","places"},"whatif_ask":{"operation","question","context","history"},"audit_ask":{"operation","question","context","history"},"audit":{"operation","filters"},"aicost":{"operation","days","virtual"},"dimensions":{"operation"},"status":{"operation"},"kpis":{"operation","virtual","group"},"optimization":{"operation","view"},"governance":{"operation"},"opportunities":{"operation","account"}}
     allowed["compile_policy"] = {"operation", "instruction"}
     allowed["workflow"] = {"operation", "tool", "arguments"}
     allowed["investigate_recommendation"] = {"operation", "recommendation_id"}
@@ -112,11 +112,11 @@ def _invoke(payload: dict, *, tools=None, client=None):
     if operation in ("whatif_ask", "audit_ask"):
         answer = answer_what_if if operation == "whatif_ask" else answer_activity
         return answer(payload.get("question"), payload.get("context"), payload.get("history") or [], tools, client)
-    if operation in ("whatif", "prices", "checks", "names", "audit", "aicost"):
+    if operation in ("whatif", "prices", "checks", "names", "audit", "aicost", "kpis"):
         return {"status": "ok", "result": tools.call("dashboard_" + operation, **{k: payload.get(k) for k in allowed[operation] - {"operation"} if k in payload})}
-    if operation in ("query","dimensions","status","kpis","virtual","opportunities","optimization","governance"):
-        name = {"query":"dashboard_query","dimensions":"dashboard_dimensions","status":"dashboard_status","kpis":"dashboard_kpis","virtual":"dashboard_virtual","optimization":"dashboard_optimization","governance":"dashboard_governance","opportunities":"list_opportunities"}[operation]
-        arguments = ({"query":payload.get("query"), **({"virtual":payload["virtual"]} if payload.get("virtual") else {})} if operation=="query" else {"definition":payload.get("definition")} if operation=="virtual" else {"virtual":payload["virtual"]} if operation=="kpis" and payload.get("virtual") else {"account":payload.get("account","")} if operation=="opportunities"
+    if operation in ("query","dimensions","status","virtual","opportunities","optimization","governance"):
+        name = {"query":"dashboard_query","dimensions":"dashboard_dimensions","status":"dashboard_status","virtual":"dashboard_virtual","optimization":"dashboard_optimization","governance":"dashboard_governance","opportunities":"list_opportunities"}[operation]
+        arguments = ({"query":payload.get("query"), **({"virtual":payload["virtual"]} if payload.get("virtual") else {})} if operation=="query" else {"definition":payload.get("definition")} if operation=="virtual" else {"account":payload.get("account","")} if operation=="opportunities"
                      else {"view":payload["view"]} if operation=="optimization" and payload.get("view") else {})
         backend = ScopedTools(tools, CONTRACTS["operate"]) if operation == "governance" else tools
         return {"status":"ok","result":backend.call(name,**arguments)}
