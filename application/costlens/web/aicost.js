@@ -58,7 +58,7 @@
       a.unpriced ? `${many(a.unpriced, "answer is", "answers are")} left out, because the bill does not show the price of the model yet.` : null].filter(Boolean);
     return section("answers", title, a.lead,
       el("div", { class: "ai-facts" }, fact("Typical answer", a.typical), fact("Dearest answer", a.dearest), a.thousand ? fact("1,000 answers", a.thousand, "at this average") : null,
-        a.check ? fact("Explained by the bill", a.check.share, a.check.over ? `Recorded ${a.check.explained}, billed ${a.check.billed}` : `${a.check.explained} of ${a.check.billed} on ${plural(a.check.days, "full day")}`) : null),
+        a.check ? fact("Bill explained by these answers", a.check.share, a.check.over ? `Recorded ${a.check.explained}, billed ${a.check.billed}` : `${a.check.explained} of ${a.check.billed} on ${plural(a.check.days, "full day")}`) : null),
       el("div", { class: "ai-rows" }, el("h4", { text: "What you pay for in an answer" }), a.parts.map(x => el("div", { class: "ai-row" }, el("div", { class: "ai-name" }, el("b", { text: x.name })), bar(x.level, "tokens"), el("b", { class: "ai-num", text: x.cost }), el("span", { class: "ai-num muted", text: x.share })))),
       el("div", { class: "tbl-wrap" }, el("table", { class: "tbl ai-table" }, el("thead", {}, el("tr", {}, el("th", { text: "Kind of question" }), ["Answers", "Each", "Total", "Tokens each", "Seconds"].map(t => el("th", { class: "num", text: t })))),
         el("tbody", {}, a.kinds.map(k => el("tr", {}, el("td", {}, el("b", { text: k.name })), [String(k.answers), k.each, k.total, k.tokens, k.seconds].map(t => el("td", { class: "num", text: t }))))))),
