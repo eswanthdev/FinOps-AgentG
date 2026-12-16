@@ -144,7 +144,7 @@ def test_a_fraction_of_a_cent_meets_a_zero_target():
 
 @needs_browser
 def test_make_a_virtual_tag_and_use_it(page):
-    page.locator('.nav-item[data-view="virtual"]').click()
+    page.locator('[data-tab="virtual"]').click()
     page.get_by_role("button", name="New virtual tag").click()
     page.get_by_label("Virtual tag name").fill("Squad")
     page.get_by_label("Rule 1 group").fill("Servers")
@@ -165,7 +165,7 @@ def test_make_a_virtual_tag_and_use_it(page):
     with page.expect_response("**/api/dashboard/plan") as planned:
         card.get_by_role("button", name="Show cost").click()
     assert planned.value.json()["query"]["group_by"] == "vtag:squad"
-    page.locator('.nav-item[data-view="virtual"]').click()
+    page.locator('[data-tab="virtual"]').click()
     card.get_by_role("button", name="Remove Squad").click()
     page.get_by_text("No virtual tags yet.").wait_for()
     assert not page.errors

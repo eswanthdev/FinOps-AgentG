@@ -340,3 +340,14 @@
 .board:hover, .board:focus-visible { border-color: var(--accent); }
 .board small { color: var(--ink-3); font-size: 12px; }
 .board span { color: var(--ink-2); font-size: 13px; }
+
+/* Tabs inside a section */
+.section-tabs { display: flex; align-items: center; gap: 4px; padding: 0 32px; border-bottom: 1px solid var(--line); background: var(--surface); overflow-x: auto; flex: none; }
+.section-tabs[hidden] { display: none; }
+.section-tab { font: inherit; font-size: 14px; font-weight: 600; color: var(--ink-2); background: none; border: 0; border-bottom: 2px solid transparent; padding: 13px 12px 11px; cursor: pointer; white-space: nowrap; }
+.section-tab:hover { color: var(--ink); }
+.section-tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+.section-tabs .wf-toolbar { margin: 0 0 0 auto; padding: 6px 0; flex-wrap: nowrap; }
+.section-tabs .wf-toolbar .btn { white-space: nowrap; }
+@media (max-width: 600px) { .section-tabs { padding: 0 10px; } }
+@media print { .section-tabs { display: none; } }

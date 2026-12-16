@@ -14,6 +14,10 @@ only, forwards bounded requests, and does not fall back to local data when cloud
 Cloud status, dashboards, Optimize and Govern query the registered data-lake tables through the agent. To run
 the UI on your own machine, use `infrastructure/agentcore/run_local_ui.ps1`; see [AgentCore deployment](../../infrastructure/agentcore/README.md).
 
+## Visualize
+
+Visualize is one menu entry with the tabs Ask, KPI dashboard and Virtual tags (`#visualizeTabs`, `VISUALIZE` in `app.js`).
+
 ## KPI dashboard
 
 `costlens/query/kpis.py` reads one row of exact sums per day for up to four months in a single Athena query, and turns them into 13 KPIs.

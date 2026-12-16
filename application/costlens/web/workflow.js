@@ -180,7 +180,7 @@
     window.CostLensOptimize.render=async()=>{await oldOptimize();document.getElementById("optimizePage").prepend(links([["Resource investigations","resources"],["Commitments","commitments"]]));};
     window.CostLensGovern.render=async()=>{await oldGovern();document.getElementById("governPage").prepend(links([["Continuous policies","policies"],["Change previews","previews"]]));};
     window.CostLensAgent.renderRuns=async()=>{await oldRuns();document.getElementById("runsPage").prepend(links([["Agent efficiency","efficiency"]]));};
-    document.getElementById("view-chat").prepend(links([["Teams & applications","economics"],["Resource investigations","resources"]]));
+    document.getElementById("visualizeTabs").append(links([["Teams & applications","economics"],["Resource investigations","resources"]]));
   }
   window.CostLensWorkflow={setup,renderActions,open};
 })();

@@ -322,6 +322,5 @@ table.tbl { font-size: 12px; }
 .thread > .msg-wide { max-width: 1180px; }
 a.btn { text-decoration: none; display: inline-flex; align-items: center; color: var(--ink-2); }
 #signOut { min-height: 32px; padding: 5px 12px; }
-.view-chat > .wf-toolbar { margin: 0; padding: 10px 32px; border-bottom: 1px solid var(--line); background: var(--surface); }
-@media (max-width: 600px) { .view-chat > .wf-toolbar { padding: 8px 14px; } .dash-lead { font-size: 14.5px; } }
+@media (max-width: 600px) { .dash-lead { font-size: 14.5px; } }
 @media (max-width: 900px) { .app:not(.nav-open) .sidebar { box-shadow: none; } }

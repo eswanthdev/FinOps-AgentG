@@ -212,11 +212,18 @@
   }
 
   // ------------------------------------------------------------ views
+  const VISUALIZE = ["chat", "kpis", "virtual"];  // the tabs of the Visualize section
   function showView(v, id) {
     if (v !== "chat") cancelVoice();
     state.view = v;
     ["chat", "kpis", "virtual", "dashboards", "data", "optimize", "commitments", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workflow"].forEach(x => { $("view-" + x).hidden = x !== v; });
-    document.querySelectorAll(".nav-item[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === v));
+    document.querySelectorAll(".nav-item[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === (VISUALIZE.includes(v) ? "chat" : v)));
+    $("visualizeTabs").hidden = !VISUALIZE.includes(v);
+    $("visualizeTabs").querySelectorAll("[data-tab]").forEach(b => {
+      b.classList.toggle("active", b.dataset.tab === v);
+      if (b.dataset.tab === v) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+    });
+    $("topbarKicker").textContent = v !== "chat" && VISUALIZE.includes(v) ? "Visualize" : "Workspace";
     $("topbarTitle").textContent = { chat: "Visualize", kpis: "KPI dashboard", virtual: "Virtual tags", dashboards: "Saved dashboards", data: "Data & coverage",
                                      conversations: "Conversations", reports: "Reports", memory: "Memory", runs: "Agent runs", actions:"Actions",workflow:"Workspace tools",
                                      optimize: "Optimize", commitments: "Commitments", govern: "Govern", anomalies: "Anomalies", budgets: "Budgets & forecasting" }[v];
@@ -916,6 +923,7 @@
     $("composer").addEventListener("submit", e => { e.preventDefault(); cancelVoice(); const q = ta.value; ta.value = ""; resize(); ask(q); });
     wireVoice(ta);
     document.querySelectorAll(".nav-item[data-view]").forEach(b => b.addEventListener("click", () => showView(b.dataset.view)));
+    document.querySelectorAll("#visualizeTabs [data-tab]").forEach(b => b.addEventListener("click", () => showView(b.dataset.tab)));
     $("newChat").addEventListener("click", newConversation);
     $("menuBtn").addEventListener("click", () => $("app").classList.toggle("nav-open"));
     $("scrim").addEventListener("click", () => $("app").classList.remove("nav-open"));

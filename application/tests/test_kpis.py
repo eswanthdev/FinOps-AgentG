@@ -82,7 +82,8 @@ def test_the_athena_query_is_scoped_and_holds_no_user_text():
 def test_targets_are_set_on_the_page(page):
     page.route("**/api/kpis", lambda route: route.fulfill(status=200, content_type="application/json", body=__import__("json").dumps(
         {**cards(DECEMBER, TARGETS)[0], "can_edit": True})))
-    page.locator('.nav-item[data-view="kpis"]').click()
+    page.locator('[data-tab="kpis"]').click()
+    assert page.locator(".nav-item.active").inner_text() == "Visualize" and page.locator(".section-tab.active").inner_text() == "KPI dashboard"
     tagged = page.locator('[data-kpi="tagged"]')
     tagged.get_by_text("Off target", exact=True).wait_for()
     tagged.get_by_role("button", name="Change the target for Cost with an owner").click()
@@ -92,6 +93,8 @@ def test_targets_are_set_on_the_page(page):
     assert saved.value.json() == {"kpi": "tagged", "target": "20"}
     page.set_viewport_size({"width": 390, "height": 844})
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1") and not page.errors
+    page.evaluate("window.CostLensUI.showView('optimize')")
+    assert page.locator("#visualizeTabs").is_hidden()
 
 
 TARGETS = {}

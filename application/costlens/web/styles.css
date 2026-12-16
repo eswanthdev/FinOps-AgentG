@@ -688,4 +688,3 @@ button.cause-step:hover { border-color: var(--ink-3); }
   body.print-dash .dash-actions, body.print-dash .controls, body.print-dash .dash-next, body.print-dash .dash-hint, body.print-dash .dash-tools { display: none; }
   body.print-dash .dash-tile, body.print-dash .kpis, body.print-dash .dash-root { break-inside: avoid; }
 }
-.view-chat > .wf-toolbar { padding: 0 20px; }
