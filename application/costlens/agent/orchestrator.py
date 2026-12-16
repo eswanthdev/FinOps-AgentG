@@ -341,9 +341,9 @@ class Orchestrator:
         period = "in the records" if wanted["any_time"] else f"since {since.day} {since:%B %Y}"
         if not changes:
             lead = f"I found no matching change {period}."
-        elif wanted["named"] and filters["kind"] in ("created", "deleted", "deployed", "stopped"):
-            ok = [c for c in changes if not c["failed"]] or changes
-            lead = records.sentence(min(ok, key=lambda c: c["time"]) if filters["kind"] == "created" else ok[0]) + "."
+        elif (wanted["named"] or filters.get("thing") and len(changes) <= 3) and filters["kind"] in ("created", "deleted", "deployed", "stopped"):
+            ok = [c for c in changes if not c["failed"] and (filters["kind"] != "created" or not c["did"].startswith("tagged"))] or changes
+            lead = records.answer(min(ok, key=lambda c: c["time"]) if filters["kind"] == "created" else ok[0], filters.get("names", []), filters["kind"]) + "."
         else:
             lead = f"{len(changes)} change{'s' if len(changes) != 1 else ''} {period}" + (f", by {', '.join(people[:4])}{f' and {len(people) - 4} more' if len(people) > 4 else ''}." if people else ", all by AWS services or programs.")
         root = any(c["who"] == "the root user" for c in changes)

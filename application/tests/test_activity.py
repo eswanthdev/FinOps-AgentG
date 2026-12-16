@@ -33,6 +33,8 @@ def test_a_server_is_traced_to_its_deployment():
     assert len(changes) == 1 and changes[0]["parts"] == ["started a new server checkout-api (i-0ee)"]
     assert a.sentence(changes[0]) == "The root user created the stack costlens-testbed on 15 December at 17:24 UTC, through an AI assistant connected to AWS"
 
+    assert a.answer(changes[0], ["i-0ee"], "created") == "checkout-api was created on 15 December at 17:24 UTC, when the root user created the stack costlens-testbed, through an AI assistant connected to AWS"
+
 
 def test_people_and_programs():
     who = lambda **more: a.event(row("CreateVolume", **more))
@@ -41,6 +43,8 @@ def test_people_and_programs():
     assert who(who_type="IAMUser", who_arn="arn:aws:iam::1:user/Finops-agent", useragent="aws-cli/2")["who"] == "user Finops-agent"
     assert who(who_type="AssumedRole", issuer="deploy", who_arn="x", useragent="Terraform/1.9")["how"] == "Terraform"
     assert who(who_type=None, who_arn=None, invoked="glue.amazonaws.com")["person"] is False
+    assert who(who_type="Unknown", who_arn=None, invoked="cloudtrail.amazonaws.com")["who"] == "AWS (cloudtrail)"
+    assert a.event(row("StartBuild", asked={"registryId": "1" * 12, "projectName": "site"}))["what"] == ["site"]
     assert a.words({"name": "CreateNatGateway"}) == "created nat gateway" and a.event(row("CreateFunction20150331"))["name"] == "CreateFunction"
 
 

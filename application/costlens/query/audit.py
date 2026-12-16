@@ -25,7 +25,7 @@ THINGS = {"server": r"Instance", "disk": r"Volume", "snapshot": r"Snapshot", "lo
 # Routine work of programs: not changes a person would ask about.
 NOISE = ("StartQueryExecution", "StopQueryExecution", "CreateLogStream", "UpdateInstanceInformation", "CallReadWriteTool", "InitiateLayerUpload", "CompleteLayerUpload", "UploadLayerPart", "CreateLineageNode",
          "Token_POST", "CognitoAuthentication", "PutLogEvents", "AssumeRole", "AssumeRoleWithWebIdentity", "Federate", "CredentialChallenge", "CredentialVerification", "UserAuthentication", "Authenticate", "GetSigninToken",
-         "BatchCreatePartition", "CreateNetworkInterface", "DeleteNetworkInterface", "StartQuery", "CheckMfa", "UpdateInstanceCustomHealthStatus", "GenerateDataKey", "Decrypt")
+         "BatchCreatePartition", "CreateNetworkInterface", "DeleteNetworkInterface", "StartQuery", "CheckMfa", "UpdateInstanceCustomHealthStatus", "GenerateDataKey", "Decrypt", "CreateGrant", "RetireGrant", "RevokeGrant")
 STACKS = ("CreateStack", "UpdateStack", "DeleteStack", "ExecuteChangeSet")
 WORD = re.compile(r"[a-z0-9][a-z0-9_.:@/-]{1,199}")
 
@@ -172,7 +172,8 @@ def _who(r) -> tuple[str, bool]:
         return f"role {issuer or arn}", False
     if kind == "IdentityCenterUser":
         return r.get("who_name") or "a person signed in through the access portal", True
-    return r.get("who_name") or "an unknown login", False
+    service = re.match(r"([a-z0-9-]+)\.amazonaws\.com$", r.get("invoked") or "")
+    return r.get("who_name") or (f"AWS ({service[1]})" if service else "an unknown login"), False
 
 
 def _how(r) -> str:
@@ -190,7 +191,7 @@ def event(r: dict) -> dict:
     _walk(_load(r.get("asked")), found)
     _walk(_load(r.get("answered")), found)
     rank = {k.lower(): n for n, k in enumerate(_FIRST)}
-    ids = list(dict.fromkeys(short(v) for _, v in sorted(found, key=lambda p: rank.get(p[0].lower(), 99))))
+    ids = [i for i in dict.fromkeys(short(v) for _, v in sorted(found, key=lambda p: rank.get(p[0].lower(), 99))) if not re.fullmatch(r"\d{12}|HIDDEN_DUE_TO\w*", i)]
     who, person = _who(r)
     service = (r.get("eventsource") or "").split(".")[0]
     name = re.sub(r"\d{8}(v\d+)?$", "", r["eventname"])  # CreateFunction20150331 -> CreateFunction
@@ -249,6 +250,16 @@ def group(found: dict, titles: dict | None = None, names: dict | None = None) ->
 def when(text: str) -> str:
     t = _time(text)
     return f"{t.day} {t:%B} at {t:%H:%M} UTC"
+
+
+def answer(x: dict, names: list[str], kind: str) -> str:
+    """The same, starting with the thing that was asked about when it was one part of a deployment."""
+    part = next((p for p in reversed(x["parts"]) if any(n in p.lower() for n in names)), None)
+    if not part or kind not in ("created", "deleted"):
+        return sentence(x)
+    label = next((m[1] for m in [re.search(r"(\S+) \([\w:/.-]+\)$", part)] if m), part.split(" ")[-1])
+    how = f", through {x['how']}" if x["how"] not in ("the AWS API", "CloudFormation") else ""
+    return f"{label} was {kind} on {when(x['time'])}, when {x['who']} {x['did']} {x['what']}{how}"
 
 
 def sentence(x: dict) -> str:
