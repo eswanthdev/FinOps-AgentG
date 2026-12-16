@@ -407,6 +407,9 @@ def make_handler(db_path: str, source_label: str):
                     context = workflow_access.CURRENT.get()
                     return self._json(200, {"tags": virtual_tags.listing(conn), "fields": virtual_tags.FIELDS, "operators": virtual_tags.OPERATORS,
                                             "can_edit": context is None or "write" in workflow_access.ROLES[context.role]})
+                if path == "/api/whatif/sections":
+                    self._user()
+                    return self._json(200, orch.what_if_sections())
                 if path == "/api/kpis":
                     self._user()
                     today = reference_day(conn)

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 
+from ..query import sections
 from ..query.whatif import REGIONS, WORD
 from .dashboard_plan import Seen, _clean, _has, _pointed, _topic
 from .interpreter import DeterministicInterpreter, Vocabulary
@@ -153,6 +154,18 @@ def read(question: str, vocab: Vocabulary, previous=None, seen: Seen | None = No
     skip = _PLAIN | set(re.findall(r"[a-z0-9]+", used)) | set(re.findall(r"[a-z0-9-]+", " ".join(places).lower())) | {found.get("to", "")} | set(re.findall(r"[a-z]+", _PLACES.get(found.get("to", ""), "")))
     words = [w.strip(".,:/-_") for w in re.findall(r"[a-z0-9][a-z0-9_.:/-]{2,127}", text)]
     words = [w for w in dict.fromkeys(words) if WORD.fullmatch(w) and w not in skip and w.rstrip("s") not in skip and not re.fullmatch(r"[\d.:]+(?:am|pm)?", w) and len(w) > 3][:8]
+    inside = last.get("section") if last else ""
+    if inside in sections.SECTIONS:  # a section is open on the What-if page: the question is about it, unless it names something else
+        kind_here = sections.named(inside, [code for code in vocab.services if sections.place(code, "", "") == (inside, code)], text)
+        wide = _has(_WIDE + r"|\ball\b", text)
+        own = label.lower() in ("", sections.SECTIONS[inside].lower(), {"network": "networking", "ai": "ai and machine learning"}.get(inside, ""))
+        if not [w for w in words if re.search(r"[-_/.:]|\d", w)] and (own or kind_here):
+            reset = {"off": None, "to": None, "percent": None}
+            if last.get("items") and not wide and not kind_here and not places:
+                return {**last, **reset, **found}
+            here = {"section": inside, "kind": kind_here or last.get("kind") or "", "find": "" if kind_here else last.get("find") or ""}
+            name = sections.subject(**{"section": inside, "kind": here["kind"], "find": here["find"]}) + (f" in {', '.join(places)}" if places else "")
+            return {**found, **here, "filters": filters, "topic": "", "label": name[:80] if found["action"] != "none" else "", "words": [], "items": None if found["action"] != "none" else []}
     if not label and not places:
         points, group = _pointed(text, seen or Seen()) if previous is not None else (False, None)
         if points and group:

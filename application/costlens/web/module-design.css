@@ -429,6 +429,24 @@
 .whatif-ask { display: flex; gap: 8px; margin: 0 0 12px; }
 .whatif-ask input { flex: 1; min-width: 0; font: inherit; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); }
 #whatifPage .followups { margin-bottom: 18px; }
+.whatif-path { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; margin-bottom: 12px; }
+.whatif-path h3 { margin: 0; font-size: 19px; }
+.whatif-all { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 6px 0 12px; }
+.whatif-all h3 { margin: 0; font-size: 16px; }
+.whatif-sections { display: grid; grid-template-columns: repeat(auto-fill, minmax(235px, 1fr)); gap: 14px; }
+.whatif-section { display: flex; flex-direction: column; gap: 2px; text-align: left; font: inherit; padding: 16px 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); cursor: pointer; }
+.whatif-section:hover, .whatif-section:focus-visible { border-color: var(--accent); }
+.whatif-section b { font-size: 15px; font-weight: 600; }
+.whatif-section strong { font-size: 24px; font-weight: 650; letter-spacing: -.5px; margin-top: 6px; font-variant-numeric: tabular-nums; }
+.whatif-section span { font-size: 13px; color: var(--ink-2); }
+.whatif-section small { font-size: 12.5px; color: var(--ink-3); margin-top: 10px; line-height: 1.5; }
+.whatif-narrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 16px; }
+.whatif-chip { display: inline-flex; align-items: baseline; gap: 7px; font: inherit; font-size: 13px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--ink); cursor: pointer; }
+.whatif-chip small { color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.whatif-chip.active { border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+.whatif-find { display: flex; gap: 6px; margin-left: auto; }
+.whatif-find input { font: inherit; font-size: 13px; width: 190px; min-width: 0; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); }
+@media (max-width: 600px) { .whatif-find { margin-left: 0; width: 100%; } .whatif-find input { flex: 1; } }
 @media (max-width: 600px) { .whatif-checks dl > div { grid-template-columns: 1fr; gap: 0; } .whatif-bar { grid-template-columns: 40px minmax(0, 1fr) 84px; } }
 .whatif-safe, .whatif-talk { padding: 16px 22px; border-bottom: 1px solid var(--line-2); }
 .whatif-safe[hidden], .whatif-talk[hidden] { display: none; }

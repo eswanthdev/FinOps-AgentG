@@ -1,10 +1,12 @@
 """What-if: exact arithmetic on what is still running, honest answers for the rest, and questions in plain words."""
-from datetime import date, datetime
+import re
+from datetime import date, datetime, timedelta
 
 import pytest
 
 from costlens.agent.interpreter import Vocabulary
 from costlens.agent.whatif import read
+from costlens.query import sections
 from costlens.query import whatif as w
 from costlens.query.model import QueryError
 from tests.test_scoped_athena import backend
@@ -139,7 +141,10 @@ def test_ask_change_and_choose(page):
     card.locator(".controls select").first.select_option("delete")
     card.get_by_text("You would save about $803.00 a month").wait_for()
     assert "off" not in sent[-1] and "Already stopped: 1" in card.inner_text()
+    rows = [{"place": "storage/Disks", "items": 1, "now": 73 * USD}]
+    page.route("**/api/whatif/sections", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps(sections.overview(rows, "2026-12-15 23"))))
     page.locator('[data-tab="whatif"]').click()
+    page.locator('[data-section="storage"]').click()
     page.locator("#whatifPage").get_by_text("Choose one or more items below").wait_for()
     page.locator("#whatifPage").get_by_label("Include vol-1").check()
     page.locator("#whatifPage").get_by_text("You would save about $73.00 a month").wait_for()
@@ -147,3 +152,136 @@ def test_ask_change_and_choose(page):
     page.locator("#whatifPage").get_by_text("You cannot delete it now").wait_for()
     assert page.locator("#whatifPage .whatif-chain li").all_inner_texts()[1].startswith("Server")
     assert page.locator('#whatifPage tr[data-item="1|AmazonEC2|vol-1"] .status-pill').inner_text() == "In use or blocked"
+
+
+# ------------------------------------------------------------------ sections
+PLACES = [("AmazonEC2", "BoxUsage:t3.nano", "i-0ab", "compute", "Servers"), ("AmazonEC2", "USE1-AWS-Out-Bytes", "arn:aws:ec2:us-east-1:1:instance/i-0ab", "compute", "Servers"), ("AmazonEC2", "EBSOptimized:m5.large", "i-0ab", "compute", "Servers"),
+          ("AmazonEC2", "EBS:VolumeUsage.gp3", "vol-1", "storage", "Disks"), ("AmazonEC2", "EUC1-EBS:SnapshotUsage", "arn:aws:ec2:eu-central-1:1:snapshot/snap-1", "storage", "Disk snapshots"),
+          ("AmazonEC2", "NatGateway-Bytes", "arn:aws:ec2:us-east-1:1:natgateway/nat-1", "network", "NAT gateways"), ("AmazonEC2", "DataTransfer-Out-Bytes", "arn:aws:ec2:us-east-1:1:natgateway/nat-1", "network", "NAT gateways"),
+          ("AmazonEC2", "DataTransfer-Regional-Bytes", "", "network", "Data transfer"), ("AWSELB", "LCUUsage", "arn:aws:elasticloadbalancing:us-east-1:1:loadbalancer/app/x/1", "network", "Load balancers"),
+          ("AmazonVPC", "PublicIPv4:IdleAddress", "arn:aws:ec2:us-east-1:1:elastic-ip/eipalloc-1", "network", "Public IP addresses"), ("AmazonApiGateway", "ApiGatewayRequest", "", "network", "AmazonApiGateway"),
+          ("AmazonS3", "DataTransfer-Out-Bytes", "bucket-vol-1", "storage", "S3 buckets"), ("AmazonECR", "TimedStorage-ByteHrs", "", "storage", "Container images"), ("AmazonECS", "Fargate-vCPU-Hours", "", "compute", "Containers"),
+          ("AmazonBedrock", "x-input-tokens", "", "ai", "AI models"), ("AmazonBedrockAgentCore", "Runtime:Memory", "", "ai", "AI agents"), ("AmazonQ", "x", "", "ai", "AmazonQ"), ("AmazonQuickSight", "x", "", "analytics", "AmazonQuickSight"),
+          ("AmazonCloudWatch", "CW:Requests", "", "monitoring", "AmazonCloudWatch"), ("awskms", "us-east-1-KMS-Keys", "", "security", "Encryption keys"), ("AmazonRDS", "RDS:GP3-Storage", "arn:aws:rds:us-east-1:1:db:shop", "databases", "Databases"),
+          ("AmazonRDS", "RDS:ChargedBackupUsage", "arn:aws:rds:us-east-1:1:snapshot:old", "databases", "Database snapshots"), ("AWSCostExplorer", "APIRequest", "", "other", "AWSCostExplorer"), ("AmazonSNS", "Requests", "", "other", "AmazonSNS")]
+
+
+@pytest.mark.parametrize("service, usage, resource, section, group", PLACES)
+def test_every_line_has_one_place(service, usage, resource, section, group):
+    assert sections.place(service, usage, resource) == (section, group)
+
+
+def hours(usage, service, resource, cost, first, last, region="us-east-1", name=None):
+    """One billing line for each hour."""
+    at, out = datetime.fromisoformat(first), []
+    while at <= datetime.fromisoformat(last):
+        out.append({"code": service, "usage": usage, "resource": resource, "cost": cost, "at": at.isoformat(" "), "region": region, "name": name})
+        at += timedelta(hours=1)
+    return out
+
+
+def duck(lines):
+    """A backend that runs the Athena queries on a small table."""
+    from tests.test_kpi_tracker import COLUMNS, backend as small, line as bill_line
+    duckdb, sqlglot = pytest.importorskip("duckdb"), pytest.importorskip("sqlglot")
+    columns, kinds = {**COLUMNS, "product_region_code": "string"}, {"string": "VARCHAR", "double": "DOUBLE", "timestamp": "TIMESTAMP", "map<string,string>": "MAP(VARCHAR, VARCHAR)"}
+    db = duckdb.connect()
+    db.execute("CREATE TABLE cur (" + ", ".join(f"{c} {kinds[k]}" for c, k in columns.items()) + ", billing_period VARCHAR)")
+    for x in lines:
+        row = {**bill_line(x["code"], x["usage"], x["cost"], resource=x["resource"]), "line_item_usage_start_date": x["at"], "product_region_code": x["region"], "resource_tags": {"user_name": x["name"]} if x["name"] else {}}
+        values = [v2 for c in columns for v2 in ((list(row[c]), list(row[c].values())) if isinstance(row[c], dict) else (row[c],))]
+        db.execute("INSERT INTO cur SELECT " + ", ".join("map(?, ?)" if k.startswith("map") else "?" for k in columns.values()) + ", ?", [*values, x["at"][:7]])
+
+    def execute(source, sql, params):
+        literals = iter(params)
+        sql = re.sub(r"'(?:[^']|'')*'|\?", lambda m: next(literals) if m[0] == "?" else m[0], sql)  # a ? in quotes is not a parameter
+        sql = re.sub(r"date_parse\((.+?), '%Y-%m-%d %H'\)", r"strptime(\1, '%Y-%m-%d %H')", sql)
+        found = db.execute(sqlglot.transpile(sql, read="athena", write="duckdb")[0])
+        names = [d[0] for d in found.description]
+        return [{n: None if v is None else str(v).lower() if isinstance(v, bool) else str(v) for n, v in zip(names, r)} for r in found.fetchall()], {}
+    made = small(execute)
+    made._tables = {"cur": (columns, ["billing_period"])}
+    made.scope.tag_keys = ("user_name",)
+    return made
+
+
+DAY = date(2026, 12, 16)
+BILL = [*hours("BoxUsage:t3.nano", "AmazonEC2", "i-0aa", .01, "2026-12-10T00:00", "2026-12-15T23:00", name="shop-web"), *hours("USE1-AWS-Out-Bytes", "AmazonEC2", "i-0aa", .001, "2026-12-15T20:00", "2026-12-15T23:00"),
+        *hours("BoxUsage:t3.nano", "AmazonEC2", "i-0bb", .02, "2026-12-01T00:00", "2026-12-10T00:00"), *hours("EBS:VolumeUsage.gp3", "AmazonEC2", "vol-0aa", .001, "2026-12-10T00:00", "2026-12-15T23:00"),
+        *hours("Requests-Tier1", "AmazonS3", "bucket", .05, "2026-12-14T05:00", "2026-12-14T05:00"), *hours("CW:Requests", "AmazonCloudWatch", "", .003, "2026-12-15T05:00", "2026-12-15T05:00")]
+
+
+def test_the_sections_add_up_to_their_items():
+    b = duck(BILL)
+    facts = w.athena_sections(b, DAY)
+    made = sections.overview(facts["rows"], facts["latest"])
+    found = {s["id"]: s for s in made["sections"]}
+    assert facts["latest"] == "2026-12-15 23" and [k for k, s in found.items() if s["items"]] == ["compute", "storage", "monitoring"]
+    assert found["compute"]["items"] == 1 and found["compute"]["kinds"][0]["name"] == "Servers"  # i-0bb has stopped, and the traffic belongs to its server
+    for section in ("compute", "storage", "monitoring"):
+        r = w.assess(w.athena_facts(b, {}, [], "", DAY, section), w.validate({"action": "stop", "section": section}), NOW)
+        assert (r["totals"]["now"], r["count"]) == (found[section]["now"], found[section]["items"]), section
+    disks = w.athena_facts(b, {}, [], "", DAY, "storage", "Disks")
+    assert {x["resource"] for x in disks["lines"]} == {"vol-0aa"}
+    assert {x["resource"] for x in w.athena_facts(b, {}, [], "", DAY, "compute", "", "shop")["lines"]} == {"i-0aa"} and not w.athena_facts(b, {}, [], "", DAY, "storage", "", "shop")["lines"]
+
+
+def test_a_section_is_checked():
+    for raw in ({"section": "moon"}, {"kind": "Servers"}, {"section": "compute", "kind": "x' OR 1"}, {"section": "compute", "find": "x' OR 1"}, {"section": 1}):
+        with pytest.raises(QueryError):
+            w.validate(raw)
+    empty = w.assess({"lines": [], "latest": "2026-12-15 23", "seen": 0}, w.validate({"section": "compute", "find": "Shop", "items": []}), NOW)
+    assert empty["lead"] == 'Nothing named "shop" in Compute in the last 30 days.'
+    with pytest.raises(ValueError):
+        w._narrow_section(None, "compute", "", "x' OR 1")
+
+
+def test_questions_inside_a_section():
+    last = w.validate({"action": "stop", "section": "compute", "items": []})
+    ask = lambda q, last=last: w.validate(read(q, VOCAB, last=last, always=True))
+    s = ask("what if I switch everything off at night?")
+    assert (s["section"], s["kind"], s["items"], s["label"], s["action"]) == ("compute", "", None, "everything in Compute", "hours")
+    s = ask("what if I move the servers to graviton")
+    assert (s["kind"], s["label"], s["to"], s["topic"]) == ("Servers", "all servers", "graviton", "")
+    s = ask("which ones look unused?")
+    assert s["section"] == "compute" and s["items"] == []  # no change: the agent answers from the section
+    ticked = w.validate({"action": "stop", "section": "compute", "items": ["1|AmazonEC2|i-1"]})
+    assert ask("what if I switch them off at weekends?", ticked)["items"] == ["1|AmazonEC2|i-1"] and ask("what if I stop all of them?", ticked)["items"] is None
+    assert ask("what if I delete the load balancers")["section"] == "" and ask("what if I stop shop-web-1")["words"] == ["shop-web-1"]  # it names something else
+    assert ask("what if I stop everything in us-east-1")["label"] == "everything in Compute in us-east-1"
+
+
+@needs_browser
+def test_sections_on_the_page(page):
+    import json
+    posted, planned = [], []
+    rows = [{"place": "compute/Servers", "items": 2, "now": 30 * USD}, {"place": "compute/Functions", "items": 4, "now": 1 * USD}, {"place": "storage/Disks", "items": 1, "now": 5 * USD}]
+    page.route("**/api/whatif/sections", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps(sections.overview(rows, "2026-12-15 23"))))
+
+    def answer(route):
+        posted.append(json.loads(route.request.post_data)["scenario"])
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(w.assess({"lines": [line(), line(resource="i-2")], "latest": "2026-12-15 23", "seen": 2}, w.validate(posted[-1]), NOW)))
+    page.route("**/api/whatif", answer)
+    page.on("request", lambda r: planned.append(json.loads(r.post_data)) if r.url.endswith("/api/dashboard/plan") else None)
+    page.locator('[data-tab="whatif"]').click()
+    page.locator(".whatif-section").first.wait_for()
+    assert page.locator(".whatif-section").count() == 2 and "Servers 2 · Functions 4" in page.locator('[data-section="compute"]').inner_text()
+    assert "Nothing running in: Network" in page.locator("#whatifPage").inner_text()
+    page.locator('[data-section="compute"]').click()
+    page.get_by_text("Compute: running now").wait_for()
+    page.locator(".whatif-chip", has_text="Servers").click()
+    page.get_by_text("Servers: running now").wait_for()
+    assert (posted[-1]["section"], posted[-1]["kind"], posted[-1]["items"]) == ("compute", "Servers", [])
+    page.get_by_label("Find in Compute").fill("shop")
+    page.keyboard.press("Enter")
+    page.wait_for_function("document.querySelector('.whatif-find input').value === 'shop'")
+    page.get_by_role("button", name="All 6").click()
+    page.get_by_text("Compute: running now").wait_for()
+    page.get_by_role("button", name="What if I switch everything off at night and on weekends?").click()
+    page.get_by_text("switch off everything in Compute").first.wait_for()
+    assert planned[-1]["whatif"]["section"] == "compute" and posted[-1]["items"] is None
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    page.get_by_role("button", name="← All sections").click()
+    page.locator(".whatif-section").first.wait_for()
+    assert not page.errors

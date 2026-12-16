@@ -222,8 +222,9 @@ class Orchestrator:
         live = cloud_app.enabled()
         scenario = whatif.validate(raw)
         today = date.today() if live else engine.reference_date(self.conn)
-        facts = (cloud_app.whatif_facts(scenario["filters"], scenario["words"], scenario["topic"]) if live else
-                 whatif.local_facts(self.conn, scenario["filters"], scenario["words"], scenario["topic"], today))
+        inside = [scenario[k] for k in ("section", "kind", "find")]
+        facts = (cloud_app.whatif_facts(scenario["filters"], scenario["words"], scenario["topic"], *inside) if live else
+                 whatif.local_facts(self.conn, scenario["filters"], scenario["words"], scenario["topic"], today, *inside))
         if live:
             places = sorted({(x["account"], x["region"]) for x in facts["lines"] if x["region"] in whatif.REGIONS})
             titles = cloud_app.resource_names([list(p) for p in places]) if places else {}
@@ -402,10 +403,19 @@ class Orchestrator:
             from . import session
             conversation = session.ensure_conversation(self.conn, user_id, str(data.get("conversation_id") or "") or None, question)
             session.add_message(self.conn, conversation, "user", question)
-            session.add_message(self.conn, conversation, "assistant", result["lead"])
+            if not (scenario["section"] and result["state"] == "choose"):  # a question about a section is answered by the agent
+                session.add_message(self.conn, conversation, "assistant", result["lead"])
             result["conversation_id"] = conversation
         self.audit.record("whatif", {"action": scenario["action"], "state": result["state"], "items": len(result["items"])})
         return result
+
+    def what_if_sections(self) -> dict:
+        """What is running now, by section: Compute, Storage, Network and so on."""
+        from .. import cloud_app
+        from ..query import sections, whatif
+        live = cloud_app.enabled()
+        facts = cloud_app.whatif_sections() if live else whatif.local_sections(self.conn, engine.reference_date(self.conn))
+        return sections.overview(facts["rows"], facts["latest"])
 
     def check_what_if(self, data: dict) -> dict:
         """Is it safe? Live, read-only checks in AWS of what the what-if would change."""
@@ -427,6 +437,7 @@ class Orchestrator:
         keep = ("id", "verdict", "headline", "facts", "steps", "unknown", "chain", "name", "saving")
         context = {"change": result["title"], "cost": result["lead"], "totals": result.get("totals"), "notes": result["notes"],
                    "items": [{k: i[k] for k in ("name", "resource", "kind", "service", "region", "account_id", "now", "after", "saving", "why")} for i in result["items"] if i["picked"]][:20],
+                   **self._section_context(scenario, result),
                    "live_checks": [{k: c[k] for k in keep if k in c} for c in checks["checks"]], "live_summary": checks["summary"],
                    "titles": self._titles(facts), "cost_warnings": [f"{c['name']}: {c['text']}" for c in result["checks"]]}
         wanted = str(data.get("conversation_id") or "") or None
@@ -438,6 +449,15 @@ class Orchestrator:
         session.add_message(self.conn, conversation, "assistant", answer["message"])
         return {"status": answer.get("status"), "message": answer["message"], "conversation_id": conversation,
                 "checked": [s["input"] for s in answer.get("trace", []) if s.get("tool") == "check_resource"]}
+
+    @staticmethod
+    def _section_context(scenario: dict, result: dict) -> dict:
+        """For a question about a whole section: its items, most expensive first, and how many are not listed."""
+        if not scenario["section"] or result["state"] != "choose":
+            return {}
+        listed = [{k: i[k] for k in ("name", "resource", "kind", "service", "region", "account_id", "now")} for i in result["items"]][:40]
+        return {"change": "None yet. The person is looking at a section of the bill and asks about it.", "section": result["section"]["name"], "group": scenario["kind"], "search": scenario["find"],
+                "items": listed, "items_not_listed": len(result["items"]) - len(listed) + result["more_items"]}
 
     def _special(self, question: str) -> dict | None:
         """Route budget, anomaly and forecast requests to their workers."""

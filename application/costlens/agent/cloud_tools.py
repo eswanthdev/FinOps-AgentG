@@ -38,7 +38,8 @@ SPECS += [
     {"name":"dashboard_query","description":"Render a validated dashboard query for the application.","input_schema":{
         "type":"object","additionalProperties":False,"properties":{"query":{"type":"object","description":"CostQuery JSON object, validated by the service"},"virtual":{"type":"object","description":"Virtual tag definitions used by the query"}},"required":["query"]}},
     {"name":"dashboard_virtual","description":"Cost matched by each rule of a virtual tag over the last 30 days.","input_schema":{"type":"object","additionalProperties":False,"properties":{"definition":{"type":"object","description":"Virtual tag definition"}},"required":["definition"]}},
-    {"name":"dashboard_whatif","description":"Cost, first and last hour and weekly pattern of each billed item over the last 30 days, for a what-if.","input_schema":{"type":"object","additionalProperties":False,"properties":{"filters":{"type":"object","description":"CostQuery filters"},"words":{"type":"array","items":{"type":"string"},"description":"Parts of resource names to list first"},"topic":{"type":"string","description":"A known kind of cost, or empty"},"virtual":{"type":"object","description":"Virtual tag definitions used by the filters"}},"required":["filters","words","topic"]}},
+    {"name":"dashboard_sections","description":"What is running now by section and group, with the monthly cost, for the What-if page.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
+    {"name":"dashboard_whatif","description":"Cost, first and last hour and weekly pattern of each billed item over the last 30 days, for a what-if.","input_schema":{"type":"object","additionalProperties":False,"properties":{"filters":{"type":"object","description":"CostQuery filters"},"words":{"type":"array","items":{"type":"string"},"description":"Parts of resource names to list first"},"topic":{"type":"string","description":"A known kind of cost, or empty"},"section":{"type":"string","description":"A section such as compute, or empty"},"kind":{"type":"string","description":"A group of the section, or empty"},"find":{"type":"string","description":"Part of a name or an ID, or empty"},"virtual":{"type":"object","description":"Virtual tag definitions used by the filters"}},"required":["filters","words","topic"]}},
     {"name":"dashboard_prices","description":"AWS public on-demand list prices for exact usage types.","input_schema":{"type":"object","additionalProperties":False,"properties":{"wanted":{"type":"array","items":{"type":"object"},"description":"service, usage_type, operation and region of each price"}},"required":["wanted"]}},
     {"name":"dashboard_checks","description":"Live read-only checks: what resources are attached to, what uses them and whether a change is safe.","input_schema":{"type":"object","additionalProperties":False,"properties":{"items":{"type":"array","items":{"type":"object"}},"action":{"type":"string"},"off":{"type":"object"},"zone":{"type":"integer"},"lines":{"type":"object"},"trails":{"type":"boolean"}},"required":["items","action"]}},
     {"name":"dashboard_names","description":"Name tags of resources in billed accounts and Regions.","input_schema":{"type":"object","additionalProperties":False,"properties":{"places":{"type":"array","items":{"type":"array"}}},"required":["places"]}},
@@ -345,10 +346,14 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             from ..query import virtual_tags
             today = date.fromisoformat(backend.scope.reference_date)
             return {"status": "ok", "preview": virtual_tags.athena_preview(backend, arguments["definition"], today - timedelta(days=30), today)}
+        if name == "dashboard_sections":
+            from ..query import whatif
+            return _cached(backend, name, lambda: {"status": "ok", "facts": whatif.athena_sections(backend, date.fromisoformat(backend.scope.reference_date))})
         if name == "dashboard_whatif":
             from ..query import whatif
             return _cached(backend, name + json.dumps(arguments, sort_keys=True),
-                           lambda: {"status": "ok", "facts": whatif.athena_facts(backend.with_virtual(arguments.get("virtual") or {}), arguments["filters"], arguments["words"], arguments["topic"], date.fromisoformat(backend.scope.reference_date))})
+                           lambda: {"status": "ok", "facts": whatif.athena_facts(backend.with_virtual(arguments.get("virtual") or {}), arguments["filters"], arguments["words"], arguments["topic"], date.fromisoformat(backend.scope.reference_date),
+                                                                                 arguments.get("section") or "", arguments.get("kind") or "", arguments.get("find") or "")})
         if name in ("dashboard_checks", "dashboard_names"):
             from ..query import dependencies
             clients = _read_clients()

@@ -8,9 +8,10 @@
   const CHANGES = [["stop", "Stop it"], ["delete", "Delete it"], ["hours", "Switch it off for some hours"], ["percent", "Use less or more"], ["type", "Switch its type or size"], ["region", "Move it to another Region"]];
   const VERDICT = { stop: ["In use or blocked", "st-failed"], care: ["Check first", "st-warn"], ok: ["Nothing uses it", "st-on_track"], gone: ["Already gone", "st-dismissed"], unknown: ["Not fully checked", "st-dismissed"] };
   const pill = v => el("span", { class: "status-pill " + VERDICT[v][1], text: VERDICT[v][0] });
+  const many = n => n.toLocaleString("en-US");
   const waiting = text => el("div", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), text);
   const zone = () => -new Date().getTimezoneOffset();
-  const clean = s => { const out = { filters: s.filters || {}, topic: s.topic || "", label: s.label || "", words: s.words || [], items: s.items === undefined ? null : s.items, action: s.action || "stop", zone: zone() };
+  const clean = s => { const out = { filters: s.filters || {}, topic: s.topic || "", section: s.section || "", kind: s.kind || "", find: s.find || "", label: s.label || "", words: s.words || [], items: s.items === undefined ? null : s.items, action: s.action || "stop", zone: zone() };
     ["off", "percent", "to"].forEach(k => { if (s[k] !== null && s[k] !== undefined) out[k] = s[k]; }); return out; };
 
   function pick(label, value, options, change) {
@@ -103,6 +104,7 @@
     async function inspect(r, card) {
       const turn = token.turn, old = () => holder._whatif !== token || token.turn !== turn;
       const safe = card.querySelector(".whatif-safe"), talk = card.querySelector(".whatif-talk");
+      if (r.state === "choose" && r.section && first) { safe.hidden = true; chat(r, talk, old); return; } // a question about the whole section
       if (r.state === "choose" || r.state === "no_data" || r.state === "ended") { safe.hidden = talk.hidden = true; return; }
       safe.append(el("h4", { text: "Is it safe?" }), waiting("Looking in AWS at what these are attached to and who uses them…"));
       let c;
@@ -178,27 +180,81 @@
     }
   }
 
-  // The What-if tab: ask in words, or choose from what is running now.
+  // The What-if tab: ask in words, or open a section (Compute, Storage, Network…) and ask about what is in it.
+  const ASK = {
+    "": ["What if I stop EC2 at night and on weekends?", "What if I delete the disks?", "Is anything using the public IP address?", "What if I stop CloudTrail?", "What if Bedrock usage doubles?"],
+    compute: ["What if I switch everything off at night and on weekends?", "What if I move the servers to Graviton?", "Which ones look unused?"],
+    storage: ["What if I delete the disk snapshots?", "What if I move the disks to gp3?", "Which disks are not attached to anything?"],
+    network: ["What if I delete the public IP addresses?", "Which ones does nothing use?"],
+    databases: ["What if I switch everything off at night?", "Which ones look unused?"],
+    ai: ["What if usage doubles?", "What if we use 30% less?", "Which one costs the most, and why?"],
+    other: ["What if I stop everything here?", "Which ones cost the most, and what are they for?"]
+  };
+
   function page() {
-    const root = document.getElementById("whatifPage"), holder = el("div"), note = el("div");
-    const field = el("input", { type: "text", maxlength: "300", placeholder: "What if I stop… switch off at night… move to…", "aria-label": "What if" });
-    let last = null;
+    const root = document.getElementById("whatifPage"), top = el("div"), note = el("div"), holder = el("div");
+    let last = null, map = null, here = null; // here: the open section {section, kind, find}
+    const show = scenario => scenario.section ? { section: scenario.section, kind: scenario.kind || "", find: scenario.find || "" } : null;
+
     const go = async text => {
       U().state.conversationId = null; // each question on this page is kept as its own conversation
-      field.value = text;
       note.replaceChildren();
       try {
         const plan = await U().api("/api/dashboard/plan", { method: "POST", body: { question: text, page: "whatif", whatif: last } });
-        if (plan.status === "activity") return window.CostLensActivity.render(holder, text);
-        if (plan.status === "whatif") return render(holder, plan.scenario, { question: text, onScenario: s => { last = s; } });
+        if (plan.status === "activity") { away(); return window.CostLensActivity.render(holder, text); }
+        if (plan.status === "whatif") { here = show(plan.scenario); if (!here) away(); else head(text); return render(holder, plan.scenario, { question: text, onScenario: keep }); }
         note.replaceChildren(el("div", { class: "notice neutral", text: "Say what you would change, for example: What if I stop EC2 at night?" }));
       } catch (e) { note.replaceChildren(el("div", { class: "notice error", text: e.message })); }
     };
-    root.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "What-if" }), el("p", { class: "muted", text: "See what a change would do to your bill before you make it. It shows the cost, what the resource is attached to, and whether something still uses it." })),
-      el("form", { class: "whatif-ask", onsubmit: e => { e.preventDefault(); if (field.value.trim()) go(field.value.trim()); } }, field, el("button", { class: "btn", type: "submit", text: "Show me" })),
-      el("div", { class: "followups" }, ["What if I stop EC2 at night and on weekends?", "What if I delete the disks?", "Is anything using the public IP address?", "What if I stop CloudTrail?", "What if Bedrock usage doubles?"].map(q => el("button", { class: "followup", type: "button", text: q, onclick: () => go(q) }))),
-      note, holder);
-    render(holder, { action: "stop", items: [], label: "" });
+    const keep = s => { last = s; };
+    const away = () => { here = { section: "", kind: "", find: "" }; head(""); }; // an answer about the whole bill, with a way back
+    const open = (section, kind, find) => {
+      here = { section, kind: kind || "", find: find || "" };
+      last = null;
+      note.replaceChildren();
+      head("");
+      render(holder, { action: "stop", items: [], ...here }, { onScenario: keep });
+    };
+
+    function head(text) {
+      const s = here && map && map.sections.find(x => x.id === here.section), name = s ? s.name : "";
+      const field = el("input", { type: "text", maxlength: "300", placeholder: s ? `Ask about ${name}, or say what you would change…` : "What if I stop… switch off at night… move to…", "aria-label": "What if" });
+      field.value = text || "";
+      const parts = [el("form", { class: "whatif-ask", onsubmit: e => { e.preventDefault(); if (field.value.trim()) go(field.value.trim()); } }, field, el("button", { class: "btn", type: "submit", text: s ? "Ask" : "Show me" })),
+        el("div", { class: "followups" }, (ASK[s ? s.id : ""] || ASK.other).map(q => el("button", { class: "followup", type: "button", text: q, onclick: () => { field.value = q; go(q); } })))];
+      if (here) parts.unshift(el("nav", { class: "whatif-path", "aria-label": "Sections" }, el("button", { class: "btn-ghost", type: "button", text: "← All sections", onclick: home }), s ? el("h3", { text: name }) : null,
+        s ? el("span", { class: "muted", text: `${many(s.items)} running · ${s.now} a month` }) : null));
+      if (s) {
+        const find = el("input", { type: "search", maxlength: "80", placeholder: "Find a name or an ID", "aria-label": `Find in ${name}`, value: here.find });
+        find.addEventListener("search", () => { if (!find.value && here.find) open(s.id, here.kind, ""); });
+        const chip = (id, label, count) => el("button", { class: "whatif-chip" + (here.kind === id ? " active" : ""), type: "button", "aria-pressed": String(here.kind === id), onclick: () => open(s.id, id, "") }, label, el("small", { text: many(count) }));
+        parts.push(el("div", { class: "whatif-narrow" }, s.kinds.length > 1 ? [chip("", "All", s.items), s.kinds.map(k => chip(k.id, k.name, k.items))] : null,
+          el("form", { class: "whatif-find", role: "search", onsubmit: e => { e.preventDefault(); open(s.id, here.kind, find.value.trim()); } }, find, el("button", { class: "btn-ghost", type: "submit", text: "Find" }))));
+      }
+      top.replaceChildren(...parts);
+    }
+
+    function home() {
+      here = last = null;
+      holder._whatif = null;
+      note.replaceChildren();
+      head("");
+      if (!map) return;
+      if (map.status !== "ok") { holder.replaceChildren(el("div", { class: "notice neutral", text: "There is no bill for the last 30 days yet." })); return; }
+      const used = map.sections.filter(s => s.items), empty = map.sections.filter(s => !s.items && s.id !== "other");
+      holder.replaceChildren(el("div", { class: "whatif-all" }, el("h3", { text: "What is running now" }), el("span", { class: "muted", text: `${many(map.items)} items · ${map.total} a month` })),
+        el("div", { class: "whatif-sections" }, used.map(s => el("button", { class: "whatif-section", type: "button", "data-section": s.id, onclick: () => open(s.id) },
+          el("b", { text: s.name }), el("strong", { text: s.now }), el("span", { text: `a month · ${many(s.items)} item${s.items === 1 ? "" : "s"}` }),
+          el("small", { text: s.kinds.slice(0, 4).map(k => `${k.name} ${many(k.items)}`).join(" · ") + (s.kinds.length > 4 ? ` · ${s.kinds.length - 4} more` : "") })))),
+        empty.length ? el("p", { class: "muted", text: `Nothing running in: ${empty.map(s => s.name).join(", ")}.` }) : null);
+    }
+
+    root.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "What-if" }), el("p", { class: "muted", text: "See what a change would do to your bill before you make it. It shows the cost, what the resource is attached to, and whether something still uses it." })), top, note, holder);
+    head("");
+    holder.replaceChildren(waiting("Reading what is still running from your bill…"));
+    const start = holder.firstChild;
+    U().api("/api/whatif/sections").then(r => { map = r; if (!here && holder.firstChild === start) home(); else if (here) head(""); },
+      e => { if (holder.firstChild === start) holder.replaceChildren(el("div", { class: "notice error" }, el("div", { text: e.message }), el("button", { class: "btn-ghost", type: "button", text: "Retry", onclick: page }))); });
   }
 
   window.CostLensWhatIf = { render, page };

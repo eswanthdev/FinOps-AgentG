@@ -47,6 +47,10 @@ Ratios use public on-demand prices. They are never added to savings from Cost Op
 A question such as "what if I stop EC2 at night?" opens a What-if card instead of a dashboard. It reads the last 30 days of the bill
 and works for anything that is charged: a service, an account, a Region, a tag value or part of a resource name.
 
+- The What-if tab opens with sections (Compute, Storage, Network, Databases, AI, Monitoring, Security, Analytics, Other), each with its monthly cost
+  and number of items. A section has groups such as Servers or Disks, and a search. Only the open section is read, so a large bill stays usable.
+  `query/sections.py` holds the one list of rules; it runs in Athena and in Python. A question inside a section is about that section, or about
+  the items that are ticked, unless it names something else. A question without a change is answered by the agent from the items of the section.
 - `agent/whatif.py` reads the question. If it cannot tell what is meant, the card lists what is running and the person chooses.
 - `query/whatif.py` does the arithmetic. Monthly cost is the cost since the item started (at most 30 days) per hour, times 730 hours.
   An item that ran all the time and has no charge for 12 hours counts as stopped; anything else after 3 days. Stopped items are no saving.
