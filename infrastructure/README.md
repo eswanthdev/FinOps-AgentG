@@ -19,8 +19,8 @@ The agents (Coordinator, Visualize, Optimize and Operate) have no resources of t
 
 [`all-accounts/costlens-read-role.yaml`](all-accounts/costlens-read-role.yaml) creates the role `CostLensReadOnly`. Administrators and the
 CostLens functions in the payer account are trusted to use it. It shows resources and settings; it cannot change anything or read stored data,
-secrets or logs. The payer account has it as the stack `costlens-read-role`. The other accounts get it from a StackSet, which needs trusted access
-between CloudFormation and Organizations. The CostLens functions also need `sts:AssumeRole` on their side, which is not granted yet.
+secrets or logs. The payer account has it as the stack `costlens-read-role`. production-1, production-2, staging-1 and staging-2 get it from the StackSet
+`costlens-read-role`, created on 16 December 2026 with trusted access between CloudFormation and Organizations. New accounts are not added on their own. The CostLens functions also need `sts:AssumeRole` on their side, which is not granted yet.
 
 ## Which change needs what
 
