@@ -17,7 +17,7 @@ CURRENT: ContextVar[dict] = ContextVar("costlens_virtual_tags", default={})  # k
 MAX_TAGS, MAX_RULES, MAX_CONDITIONS, MAX_VALUES, MAX_CHARS = 20, 50, 5, 20, 20_000
 DEFAULT = "Unallocated"
 FIELDS = {"account": "Account ID", "service": "Service code", "region": "Region", "usage_type": "Usage type", "operation": "Operation",
-          "line_item_type": "Charge type", "resource": "Resource ID"}
+          "line_item_type": "Charge type", "resource": "Resource ID", "caller": "AI caller"}
 OPERATORS = {"is": "is", "starts": "starts with", "ends": "ends with", "contains": "contains", "empty": "is empty"}
 
 

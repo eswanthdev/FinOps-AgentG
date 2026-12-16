@@ -367,6 +367,16 @@ def kpi_facts():
     return result["facts"]
 
 
+def ai_cost_facts(days):
+    from .query import aicost, kpis, virtual_tags
+    known = virtual_tags.CURRENT.get()
+    used = {name: known[name] for name in {kpis.owner_tag(known), next((a for a in aicost.APPS if a in known), None)} - {None}}
+    result = Client().invoke("aicost", days=days, **({"virtual": used} if used else {}))
+    if result.get("status") != "ok":
+        raise CloudUnavailable("AI costs could not be read from the bill")
+    return result["facts"]
+
+
 def opportunities():
     result = Client().invoke("opportunities",account="")
     if result.get("status")!="ok":

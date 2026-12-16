@@ -176,3 +176,13 @@ actually enforced. Use the [AWS runbook](../../infrastructure/us-east-1/RUNBOOK.
 
 Do not treat a healthy UI or runtime as proof that all source tables are current or complete. Verify source freshness,
 Athena scope, and evidence returned for each requested question.
+
+## AI costs
+
+The AI costs tab of Visualize reads the bill only (`query/aicost.py`, operation `aicost`, `GET /api/ai-costs?days=30|60|90`).
+
+- **AI charges:** Amazon Bedrock, Bedrock AgentCore, SageMaker, Amazon Q, Kiro, and models bought through AWS Marketplace. Usage before credits and tax.
+- **Paid while idle:** cost of agent runtimes on days when the account was billed for no model call. The newest billed day is never counted. It does not prove that an agent did no other work.
+- **Prompt cache:** cost of all prompt text compared with the same text at the uncached price in the same bill. Without that price the result is "not enough data".
+- **Around your AI apps:** other cost whose app tag appears in the name of an AI caller or agent. It is a match by name, shown apart and never added to the AI total.
+- **Owner:** a virtual tag such as Team, or else an AWS tag. Virtual tags can use the field AI caller.

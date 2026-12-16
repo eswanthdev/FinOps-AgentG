@@ -224,11 +224,11 @@
   }
 
   // ------------------------------------------------------------ views
-  const VISUALIZE = ["chat", "whatif", "kpis", "virtual"];  // the tabs of the Visualize section
+  const VISUALIZE = ["chat", "whatif", "aicost", "kpis", "virtual"];  // the tabs of the Visualize section
   function showView(v, id) {
     if (v !== "chat") cancelVoice();
     state.view = v;
-    ["chat", "whatif", "kpis", "virtual", "dashboards", "data", "optimize", "commitments", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workflow"].forEach(x => { $("view-" + x).hidden = x !== v; });
+    ["chat", "whatif", "aicost", "kpis", "virtual", "dashboards", "data", "optimize", "commitments", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workflow"].forEach(x => { $("view-" + x).hidden = x !== v; });
     document.querySelectorAll(".nav-item[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === (VISUALIZE.includes(v) ? "chat" : v)));
     $("visualizeTabs").hidden = !VISUALIZE.includes(v);
     $("visualizeTabs").querySelectorAll("[data-tab]").forEach(b => {
@@ -236,13 +236,14 @@
       if (b.dataset.tab === v) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
     });
     $("topbarKicker").textContent = v !== "chat" && VISUALIZE.includes(v) ? "Visualize" : "Workspace";
-    $("topbarTitle").textContent = { chat: "Visualize", whatif: "What-if", kpis: "KPI dashboard", virtual: "Virtual tags", dashboards: "Saved dashboards", data: "Data & coverage",
+    $("topbarTitle").textContent = { chat: "Visualize", whatif: "What-if", aicost: "AI costs", kpis: "KPI dashboard", virtual: "Virtual tags", dashboards: "Saved dashboards", data: "Data & coverage",
                                      conversations: "Conversations", reports: "Reports", memory: "Memory", runs: "Agent runs", actions:"Actions",workflow:"Workspace tools",
                                      optimize: "Optimize", commitments: "Commitments", govern: "Govern", anomalies: "Anomalies", budgets: "Budgets & forecasting" }[v];
     $("app").classList.remove("nav-open");
     C.hideTip();
     if (v === "dashboards") { if (id === "board") setLink(null); else if (id) openDashboard(id); else renderDashboards(); } else setLink(null);
     if (v === "whatif") window.CostLensWhatIf.page();
+    if (v === "aicost") window.CostLensAiCost.page();
     if (v === "kpis") window.CostLensKpis.render();
     if (v === "virtual") window.CostLensVirtual.render();
     if (v === "data") renderDataPage();
@@ -386,6 +387,13 @@
         return;
       }
       state.activity = null;
+      if (plan && plan.status === "aicost") {
+        state.whatif = null;
+        asst.classList.add("msg-wide");
+        await window.CostLensAiCost.render(body, { only: plan.section, days: plan.days });
+        userMsg.scrollIntoView({ behavior: "smooth", block: "start" });
+        return;
+      }
       if (plan && plan.status === "whatif") {
         asst.classList.add("msg-wide");
         await window.CostLensWhatIf.render(body, plan.scenario, { question, onScenario: s => { state.whatif = s; } });

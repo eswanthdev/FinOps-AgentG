@@ -1,0 +1,165 @@
+"""AI costs: the parts add up to the bill, idle days are days without a model call, and caching is compared with the bill's own price."""
+import json
+from datetime import date
+from types import SimpleNamespace
+
+import pytest
+
+from costlens.agent.aicost import read
+from costlens.query import aicost as a
+from costlens.query import kpis
+from costlens.query import virtual_tags as vt
+from costlens.query.athena import AthenaBackend
+from tests.test_ui import app_url, browser, page, pytestmark as needs_browser
+
+USD, DAY = 10**9, date(2026, 12, 16)
+ARN = "arn:aws:bedrock-agentcore:us-east-1:111111111111:runtime/support_bot-Ab12Cd34Ef"
+# day, service, usage type, resource, dollars, amount, tags
+LINES = [
+    ("2026-12-10", "AmazonBedrockAgentCore", "USE1-Runtime:Consumption-based:Memory", ARN, 6, 10, {}),
+    ("2026-12-10", "AmazonBedrockAgentCore", "USE1-Runtime:Consumption-based:vCPU", ARN, 1, 1, {}),
+    ("2026-12-11", "AmazonBedrockAgentCore", "USE1-Runtime:Consumption-based:Memory", ARN, 5, 10, {"team": "Care"}),
+    ("2026-12-11", "AmazonBedrock", "USE1-demo-1.0-mantle-input-tokens-standard", "", 1, 10, {}),
+    ("2026-12-11", "AmazonBedrock", "USE1-demo-1.0-mantle-cache-write-tokens-30m-standard", "", 2, 16, {}),
+    ("2026-12-11", "AmazonBedrock", "USE1-demo-1.0-mantle-cache-read-tokens-standard", "", 1, 100, {}),
+    ("2026-12-11", "AmazonBedrock", "USE1-demo-1.0-mantle-output-tokens-standard", "", 3, 5, {}),
+    ("2026-12-12", "AmazonBedrockAgentCore", "USE1-Runtime:Consumption-based:Memory", ARN, 4, 10, {}),
+    ("2026-12-12", "AmazonBedrockAgentCore", "USE1-Gateway:Consumption-based:API-Invocations", "arn:aws:bedrock-agentcore:us-east-1:111111111111:gateway/tools-x", 1, 10, {}),
+    ("2026-12-11", "AmazonEC2", "BoxUsage:t3.nano", "i-1", 7, 24, {"app": "support-bot"}),
+    ("2026-12-11", "AmazonEC2", "BoxUsage:t3.nano", "i-2", 9, 24, {"app": "reports"}),
+    ("2026-12-11", "AmazonQuickSight", "Users", "", 18, 1, {}),
+]
+
+
+@pytest.fixture
+def db(fresh_conn):
+    fresh_conn.execute("INSERT INTO deliveries (id, source_uri, export_name, billing_period, execution_id, export_timestamp, fingerprint, status, data_through, ingested_at) "
+                       "VALUES (1, 'test', 'test', '2026-12', 'e1', '2026-12-13T00:00:00Z', 'f', 'active', '2026-12-12', '2026-12-13T00:00:00Z')")
+    for n, (day, service, usage, resource, dollars, amount, tags) in enumerate(LINES):
+        fresh_conn.execute("""INSERT INTO line_items (delivery_id, billing_period, line_item_id, payer_account_id, account_id, line_item_type, usage_date, service, usage_type, operation,
+            resource_id, region, usage_amount, unblended_nanos, on_demand_nanos, amortized_nanos, resource_tags) VALUES (1,'2026-12',?,'1','111111111111','Usage',?,?,?,'',?,'us-east-1',?,?,0,?,?)""",
+                           (str(n), day, service, usage, resource, str(amount), dollars * USD, dollars * USD, json.dumps(tags)))
+    return fresh_conn
+
+
+def test_the_parts_add_up_and_idle_days_have_no_model_call(db):
+    facts = a.local_facts(db, 30, DAY)
+    r = a.report(facts, 30)
+    tiles = {t["id"]: t["value"] for t in r["tiles"]}
+    assert tiles == {"total": "$24.00", "tokens": "$7.00", "idle": "$7.00", "unowned": "$19.00"}  # 10 December; the newest day is not judged; Care owns $5
+    assert {x["id"]: x["cost"] for x in r["bill"]["rows"]} == {"tokens": "$7.00", "memory": "$15.00", "cpu": "$1.00", "tools": "$1.00"}
+    assert sum(d["n"] for d in facts["days"]) == 24 * USD and not any("QuickSight" in w["name"] for w in facts["who"])
+    agent = r["idle"]["agents"][0]
+    assert (agent["name"], agent["cost"], agent["idle"], agent["days"], agent["idle_days"]) == ("support_bot", "$16.00", "$7.00", 3, 1)
+    assert r["idle"]["days"] == 1 and r["idle"]["share"] == "44%" and "$7.00 was paid on 1 day when no model was called" in r["lead"]
+    assert len(r["idle"]["chart"]) == 3 and r["idle"]["chart"][0]["idle"] == {"cost": "$7.00", "level": 583}
+
+
+def test_resources_around_an_ai_app_are_kept_apart(db):
+    r = a.report(a.local_facts(db, 30, DAY), 30)
+    assert [(x["app"], x["cost"], x["callers"]) for x in r["bill"]["around"]] == [("support-bot", "$7.00", ["support_bot"])]  # the reports app calls no AI
+    assert r["tiles"][0]["value"] == "$24.00" and (r["bill"]["app_tag"], r["owners"]["tag"]) == ("app tag", "team tag")
+
+
+def test_caching_is_compared_with_the_price_in_the_bill(db):
+    row = a.report(a.local_facts(db, 30, DAY), 30)["cache"]["rows"][0]
+    assert (row["model"], row["state"], row["paid"], row["plain"], row["saved"], row["share"], row["reused"]) == ("demo-1.0", "saving", "$4.00", "$12.60", "$8.60", "68%", "79%")
+    use = lambda kind, n, q: {"usage": f"USE1-demo-{kind}-tokens", "unit": "", "model": "", "n": n, "q": str(q), "series": [["2026-12-11", n, str(q)]]}
+    lost = a.cache([use("input", 100, 100), use("cache-write", 125, 100)])[0]
+    assert lost["state"] == "losing" and lost["saved_nanos"] == -25 and lost["reused"] == "0%"
+    assert a.cache([use("cache-write", 125, 100)])[0]["state"] == "unknown"  # no normal price in the bill: nothing is guessed
+    assert a.cache([use("input", 100, 100)]) == []
+
+
+@pytest.mark.parametrize("usage,model,kind,tier", [
+    ("USE1-amazon.ergo-1.0-mantle-cache-write-tokens-30m-global-standard", "amazon.ergo-1.0", "cachewrite", "global-standard"),
+    ("EUC1-NovaLite-input-tokens", "NovaLite", "input", ""), ("USE1-Claude4Sonnet-cache-read-input-token-count", "Claude4Sonnet", "cacheread", ""),
+    ("MP:USE1_CacheReadInputTokenCount-Units", "", "cacheread", ""), ("MP:USE1_InputTokenCount-Units", "", "input", ""), ("APS3-Nova2.0Lite-output-tokens-cross-region-global", "Nova2.0Lite", "output", "cross-region-global")])
+def test_usage_types_are_read(usage, model, kind, tier):
+    t = a.token_line(usage)
+    assert (t["model"], t["kind"], t["group"][3]) == (model, kind, tier)
+
+
+def test_small_amounts_and_empty_bills(fresh_conn):
+    assert (a.money(3), a.money(-3), a.money(0), a.money(5_000_000)) == ("<$0.01", "-<$0.01", "$0.00", "<$0.01")
+    assert a.report(a.local_facts(fresh_conn, 30, DAY), 30)["status"] == "no_data"
+    for wrong in (31, 0, True, "30"):
+        with pytest.raises(ValueError):
+            a.check_days(wrong)
+
+
+def test_a_virtual_tag_can_name_the_owner_by_caller(db):
+    made = vt.validate({"default": "Nobody", "rules": [{"value": "Care", "when": [{"field": "resource", "op": "contains", "values": ["support_bot"]}]}, {"value": "Data", "when": [{"field": "caller", "op": "is", "values": ["x"]}]}]})
+    token = vt.CURRENT.set({"team": made})
+    try:
+        r = a.report(a.local_facts(db, 30, DAY), 30)
+    finally:
+        vt.CURRENT.reset(token)
+    assert r["owners"]["teams"] == [{"name": "Care", "cost": "$16.00", "share": "67%"}] and r["owners"]["unowned"] == "$8.00" and r["owners"]["tag"] == "virtual tag Team"
+
+
+def test_the_athena_query_is_scoped():
+    backend = object.__new__(AthenaBackend)
+    backend.scope = SimpleNamespace(accounts=("123456789012",), tag_keys=("user_team", "user_app"), tables={"cur": "db.cur"}, max_rows=500)
+    backend._tables = {"cur": ({"resource_tags": "map<string,string>", "line_item_iam_principal": "string", "savings_plan_savings_plan_effective_cost": "double"}, ["billing_period"])}
+    backend.virtual, sent = {}, []
+    backend._table = lambda source: '"db"."cur"'
+    rows = [{"part": "check", "n": "0"}, {"part": "day", "k1": "2026-12-10", "series": "memory|1|5,tokens|0|2"}, {"part": "agent", "k1": "bot-Ab12Cd34Ef", "k2": "1", "k3": "2026-12-10", "n": "5", "m": "5", "c": "1", "i": "1"},
+            {"part": "who", "k1": "role", "k2": "1", "k3": "tokens", "k4": "", "n": "2"}, {"part": "usage", "k1": "USE1-demo-input-tokens", "k2": "1K tokens", "k3": "", "n": "2", "m": "1.0", "series": "2026-12-10|2|1.0"}]
+    backend._execute = lambda source, sql, params: (sent.append((sql, params)), (rows if len(sent) == 1 else [{"app": "bot", "service": "AmazonEC2", "n": "9"}], {}))[1]
+    facts = a.athena_facts(backend, 90, DAY)
+    assert all("'123456789012'" in p and "'2026-09-17'" in p and s.count("?") - s.count("(?i)") - s.count(")?") == len(p) for s, p in sent)
+    assert sum(d["n"] for d in facts["days"]) == 7 and facts["agents"][0]["idle"] == 5 and facts["apps"][0]["n"] == 9 and facts["app_key"] == "tag:user_app"
+    assert a.report(facts, 90)["tiles"][2]["value"] == "<$0.01"
+    rows[0]["n"] = "1"
+    sent.clear()
+    with pytest.raises(ValueError, match="US dollars"):
+        a.athena_facts(backend, 30, DAY)
+
+
+@pytest.mark.parametrize("question,section,days", [
+    ("What does AI really cost us?", "bill", 30), ("Show me the AI costs", "bill", 30), ("ai cost", "bill", 30), ("What is our full AI bill for the last 90 days?", "bill", 90),
+    ("Which agents are running with nobody using them?", "idle", 30), ("What did we pay for idle agents in the last 3 months?", "idle", 90), ("Is prompt caching saving money?", "cache", 30),
+    ("Is the Bedrock cache paying off?", "cache", 30), ("Who owns the AI cost?", "owners", 30), ("How much AI spend has no owner?", "owners", 30)])
+def test_questions_only_this_page_can_answer(question, section, days):
+    assert read(question) == {"section": section, "days": days}
+
+
+@pytest.mark.parametrize("question", ["AI cost by model last month", "Why did AI cost change?", "What if Bedrock usage doubles?", "Who created the support agent?", "Which EC2 servers are idle?", "Show cost by service", "AI cost yesterday",
+                                      "What are the total costs?", "Bedrock cost per day", "What is our real cost?", "ElastiCache cost", "unused public IP addresses"])
+def test_other_questions_are_left_alone(question):
+    assert read(question) is None
+
+
+def test_quicksight_is_not_ai():
+    import re
+    assert all(re.search(kpis.AI, s) for s in ("AmazonBedrock", "AmazonBedrockAgentCore", "AmazonSageMaker", "AmazonQ", "AmazonQDeveloper", "Kiro")) and not re.search(kpis.AI, "AmazonQuickSight")
+
+
+@needs_browser
+def test_the_page_the_ask_tab_and_the_periods(page, db):
+    asked = []
+
+    def answer(route):
+        asked.append(route.request.url.split("days=")[1])
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(a.report(a.local_facts(db, 30, DAY), 30)))
+    page.route("**/api/ai-costs?*", answer)
+    page.locator('[data-tab="aicost"]').click()
+    root = page.locator("#aicostPage")
+    root.locator('[data-tile="idle"]').get_by_text("$7.00").wait_for()
+    assert [t.strip() for t in page.locator("#visualizeTabs .section-tab").all_inner_texts()] == ["Ask", "What-if", "AI costs", "KPI dashboard", "Virtual tags"]
+    assert page.locator("#topbarTitle").inner_text() == "AI costs" and root.locator(".ai-section").count() == 4 and root.locator(".ai-col").count() == 3
+    assert "Saving money" in root.locator('[data-section="cache"]').inner_text()
+    root.get_by_role("button", name="90 days").click()
+    root.locator(".ai-period.active").get_by_text("90 days").wait_for()
+    assert asked == ["30", "90"]
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    page.set_viewport_size({"width": 1300, "height": 900})
+    page.locator('[data-tab="chat"]').click()
+    page.locator("#question").fill("Which agents are idle?")
+    page.keyboard.press("Enter")
+    page.locator('.msg [data-section="idle"]').wait_for()
+    assert page.locator(".msg .ai-section").count() == 1 and not page.errors
+    page.locator(".msg").get_by_role("button", name="Open AI costs").click()
+    assert page.locator("#view-aicost").is_visible()

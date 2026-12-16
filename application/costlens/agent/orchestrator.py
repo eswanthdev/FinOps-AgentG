@@ -165,7 +165,7 @@ class Orchestrator:
     def plan_dashboard(self, data: dict, user_id: str = "local") -> dict:
         """Plan a live dashboard for a question, or for an adjusted query. Runs no billing query and no model."""
         from . import dashboard_plan
-        from . import boards, whatif
+        from . import aicost, boards, whatif
         from .. import cloud_app
         live = cloud_app.enabled()
         today = date.today() if live else engine.reference_date(self.conn)
@@ -190,6 +190,15 @@ class Orchestrator:
                 if known:
                     self.audit.record("dashboard.planned", {"status": "activity", "widgets": 0})
                     return {"status": "activity"}
+            wanted = aicost.read(question)
+            if wanted:
+                from . import session
+                names = {"idle": "what was paid while no model was called", "cache": "whether prompt caching pays", "owners": "who owns the AI cost", "bill": "the full AI bill"}
+                conversation = session.ensure_conversation(self.conn, user_id, str(data.get("conversation_id") or "") or None, question)
+                session.add_message(self.conn, conversation, "user", question)
+                session.add_message(self.conn, conversation, "assistant", f"Showed AI costs of the last {wanted['days']} days: {names[wanted['section']]}.")
+                self.audit.record("dashboard.planned", {"status": "aicost", "widgets": 0})
+                return {"status": "aicost", **wanted, "conversation_id": conversation}
             scenario = whatif.read(question, vocabulary, previous, seen, data.get("whatif") if isinstance(data.get("whatif"), dict) else None, data.get("page") == "whatif")
             if scenario:
                 self.audit.record("dashboard.planned", {"status": "whatif", "widgets": 0})

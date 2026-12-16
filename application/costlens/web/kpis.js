@@ -43,7 +43,7 @@
       k.reason ? el("p", { class: "kc-note", text: k.reason }) : null,
       goal, k.display ? trend(k) : null,
       el("details", { class: "kc-how" }, el("summary", { text: "How it is calculated" }), el("p", { text: k.formula }), el("p", { class: "muted", text: `Source: AWS billing data (CUR 2.0), ${U().fmtDate(r.start)} to ${U().fmtDate(r.data_through)}.` })),
-      k.display ? el("button", { class: "followup", type: "button", text: "See what is behind it", onclick: behind }) : null);
+      k.display ? el("button", { class: "followup", type: "button", text: k.id === "ai_cost" ? "Open AI costs" : "See what is behind it", onclick: k.id === "ai_cost" ? () => U().showView("aicost") : behind }) : null);
   }
 
   async function render() {

@@ -16,7 +16,7 @@ from .model import CostQuery, tag_name
 
 MONTHS = 4
 USED = ("Usage", "DiscountedUsage", "SavingsPlanCoveredUsage")
-AI = r"^(AmazonBedrock|AmazonSageMaker|AmazonQ|AWSBedrock)"
+AI = r"^(AmazonBedrock|AWSBedrock|AmazonSageMaker|AmazonQ$|AmazonQ(Developer|Business)|(Amazon|AWS)?Kiro)"  # not AmazonQuickSight
 INSTANCE = r"(BoxUsage|SpotUsage|DedicatedUsage)"
 ELIGIBLE = r"(BoxUsage|DedicatedUsage|InstanceUsage|Multi-AZUsage|NodeUsage|ESInstance|Fargate|Lambda-GB-Second)"
 GRAVITON = r"^(a1|[a-z]+[0-9]+[a-z]*g[a-z]*)\."
@@ -125,7 +125,7 @@ SPECS = [
     ("month_cost", "Cost so far", "Spend", "usd", None, None, "All charges this month before AWS credits are taken off.", "No billed days yet."),
     ("month_pace", "Month at this pace", "Spend", "usd", "max", None, "Average cost per full day × days in the month. Yesterday is left out, because AWS is still adding to it. Set your monthly budget as the target.", "Needs at least 3 full days."),
     ("month_change", "Change on last month", "Spend", "pct", "max", None, "(Cost so far − the same days last month) ÷ the same days last month. Finished months are compared as whole months.", "There is no bill for the same days last month yet."),
-    ("ai_cost", "AI spend", "Spend", "usd", "max", None, "Amazon Bedrock, Bedrock AgentCore, SageMaker and Amazon Q charges this month, before credits.", "No billed days yet."),
+    ("ai_cost", "AI spend", "Spend", "usd", "max", None, "Amazon Bedrock, Bedrock AgentCore, SageMaker, Amazon Q and Kiro charges this month, before credits.", "No billed days yet."),
     ("tagged", "Cost with an owner", "Allocation and waste", "pct", "min", "80", "Cost of usage with an owner, from a virtual tag such as Team or an AWS tag, ÷ cost of all usage. Tax, fees and credits are left out.", "No AWS tag such as team is active in the bill yet. Make a virtual tag called Team to fill this now."),
     ("idle_ip", "Unused public IP addresses", "Allocation and waste", "usd", "max", "0", "Charges this month for public IPv4 addresses attached to nothing.", "No billed days yet."),
     ("savings_rate", "Saved against on-demand prices", "Rates", "pct", "min", None, "1 − effective cost ÷ the same usage at public on-demand prices. Unused commitments count as cost.", "No usage with a public price."),

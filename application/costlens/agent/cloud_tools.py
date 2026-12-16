@@ -46,6 +46,7 @@ SPECS += [
     {"name":"dashboard_dimensions","description":"Scoped dimension values for application filters.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
     {"name":"dashboard_status","description":"Live source coverage for the application.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
     {"name":"dashboard_kpis","description":"Daily billing sums behind the KPI dashboard.","input_schema":{"type":"object","additionalProperties":False,"properties":{"virtual":{"type":"object","description":"The virtual tag that names an owner"}},"required":[]}},
+    {"name":"dashboard_aicost","description":"Sums behind the AI costs page: each AI charge per day, agent runtimes on days without a model call, prompt cache use, callers and owners.","input_schema":{"type":"object","additionalProperties":False,"properties":{"days":{"type":"integer","description":"30, 60 or 90"},"virtual":{"type":"object","description":"Virtual tags that name an owner or an app"}},"required":["days"]}},
     {"name":"dashboard_commitments","description":"Commitments console (read-only, payer level): Savings Plans and Reservations overview, inventory, recommendations, utilization and coverage from AWS Cost Explorer, cached and capped.","input_schema":{"type":"object","additionalProperties":False,"properties":{
         "page":{"type":"string","description":"sp_overview | sp_inventory | sp_recs | sp_util | sp_cov | ri_overview | ri_inventory | ri_util | ri_cov | ri_recs"},
         "params":{"type":"object","description":"Page selectors, each from a fixed list (period, granularity, group_by, plan_type, term, payment, lookback, scope, service, offering_class)"}},"required":["page"]}},
@@ -312,6 +313,12 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             made = backend.with_virtual(arguments.get("virtual") or {})
             return _cached(backend, name + json.dumps(made.virtual, sort_keys=True),
                            lambda: {"status": "ok", "facts": kpis.athena_facts(made, date.fromisoformat(backend.scope.reference_date))})
+        if name == "dashboard_aicost":
+            from ..query import aicost
+            made = backend.with_virtual(arguments.get("virtual") or {})
+            days = aicost.check_days(arguments["days"])
+            return _cached(backend, name + json.dumps([days, made.virtual], sort_keys=True),
+                           lambda: {"status": "ok", "facts": aicost.athena_facts(made, days, date.fromisoformat(backend.scope.reference_date))})
         if name == "dashboard_governance":
             return _cached(backend, name, lambda: _governance(backend))
         if name == "dashboard_optimization":
