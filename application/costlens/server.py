@@ -1,0 +1,680 @@
+"""Local HTTP server (Python standard library only).
+
+Binds to 127.0.0.1 by default. Defences for a local tool:
+  * Host header must be localhost/127.0.0.1/[::1], or a name in
+    COSTLENS_ALLOWED_HOSTS (blocks DNS-rebinding). See hosting.py.
+  * POST/DELETE require Content-Type: application/json and a same-origin Origin
+    when one is sent (blocks cross-site form posts).
+  * Request bodies are capped; errors never include stack traces.
+  * Strict Content-Security-Policy; the UI loads nothing from the internet.
+"""
+from __future__ import annotations
+
+import gzip
+import hashlib
+import json
+import logging
+import re
+import traceback
+from functools import lru_cache
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from datetime import date, timedelta
+from decimal import Decimal
+from urllib.parse import quote, urlparse, parse_qs
+
+from . import anomalies, budgets, dashboards, hosting, login, notify, cloud_app, aws_anomalies, aws_budgets, recommendation_reviews
+from .agent import govern, optimize, session, verify
+from .agent.orchestrator import ACTIVE_WORKERS, Orchestrator, PLANNED_WORKERS, model_mode
+from .agent import boards
+from .query import engine, kpis, virtual_tags
+from .query.athena import display
+from .query.model import CostQuery, QueryError
+from .status import data_status
+from .store import connect, utc_now
+from .agent import authored_rules, governance_inventory
+from .workflow import enabled as workflow_enabled, stages as workflow_stages
+from .workflow import api as workflow_api, access as workflow_access, storage as workflow_storage
+
+WEB_DIR = Path(__file__).parent / "web"
+STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "kpis.js": "text/javascript", "virtual.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
+          "optimize.js": "text/javascript", "commitments.js": "text/javascript", "govern.js": "text/javascript", "aws-anomalies.js": "text/javascript", "aws-budgets.js": "text/javascript", "budget-settings.js": "text/javascript",
+          "investigate.js": "text/javascript", "agent.js": "text/javascript", "workflow.js": "text/javascript",
+          "onboarding.js": "text/javascript", "onboarding.css": "text/css",
+          "shell.js": "text/javascript", "design.css": "text/css", "module-design.css": "text/css"}
+MAX_BODY = 64 * 1024
+_HOST_RE = re.compile(r"^(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$")
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+       "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+log = logging.getLogger("costlens.server")
+
+
+@lru_cache(maxsize=1)
+def bundle() -> tuple[bytes, dict]:
+    """The page with one script and one style address that browsers may keep forever: a change to a file changes the address.
+
+    Used where the app does its own login. There every file is a separate function call, so one file loads faster than sixteen.
+    """
+    page, files = (WEB_DIR / "index.html").read_text(encoding="utf-8"), {}
+    for kind, tag, new in (("js", r'<script src="/static/([\w.-]+)" defer></script>\n', '<script src="/static/{}" defer></script>\n'),
+                           ("css", r'<link rel="stylesheet" href="/static/([\w.-]+)">\n', '<link rel="stylesheet" href="/static/{}">\n')):
+        names = re.findall(tag, page)
+        body = ("\n;\n" if kind == "js" else "\n").join((WEB_DIR / n).read_text(encoding="utf-8") for n in names).encode()
+        name = f"app-{hashlib.sha256(body).hexdigest()[:16]}.{kind}"
+        files[name] = (STATIC[names[0]], body)
+        page = re.sub(tag, lambda m: new.format(name) if m[1] == names[0] else "", page)
+    return page.encode(), files
+
+
+def reference_day(conn) -> date:
+    return date.today() if cloud_app.enabled() else engine.reference_date(conn)
+
+
+def dashboard_admin() -> bool:
+    context = workflow_access.CURRENT.get()
+    return context is not None and context.role == "administrator"
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+def make_handler(db_path: str, source_label: str):
+    extra_hosts = hosting.allowed_hosts()
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "CostLens"
+        sys_version = ""
+
+        def log_message(self, fmt, *args):  # keep request logs free of bodies
+            log.info("%s %s", self.command, self.path.split("?")[0])
+
+        # ---------------------------------------------------------- plumbing
+        def _headers(self, status: int, ctype: str, length: int | None, cache: bool = False, packed: bool = False, forever: bool = False):
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            if length is not None:  # None streams until the connection closes
+                self.send_header("Content-Length", str(length))
+            if packed:
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
+            self.send_header("Content-Security-Policy", CSP)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Cache-Control", "private, max-age=31536000, immutable" if forever else "no-cache" if cache else "no-store")
+            if extra_hosts:  # only ever reached over HTTPS through the login proxy
+                self.send_header("Strict-Transport-Security", "max-age=31536000")
+            self.end_headers()
+
+        def _save(self) -> None:
+            """Store changes before the answer is sent. Without a disk of its own, the host may stop right after the answer."""
+            flush = getattr(getattr(self, "conn", None), "flush", None)
+            if flush:
+                flush()
+
+        def _login(self) -> bool:
+            """Handle a sign-in address, or send a visitor without a session to the sign-in page. True when answered."""
+            if not login.enabled():
+                return False
+            try:
+                self._check_host()
+            except ApiError as exc:
+                self._json(exc.status, {"error": exc.message})
+                return True
+            path = urlparse(self.path).path
+            answer = login.route(self.path, self.headers)
+            if answer is None and path in ("/", "/index.html") and login.claims(self.headers) is None:
+                wanted = re.fullmatch(r"/\?d=\d{1,12}", self.path)  # a link to a saved dashboard opens it after sign-in
+                answer = login.route("/oauth2/login" + (f"?next={quote(self.path, safe='')}" if wanted else ""), self.headers)
+            if answer is None:
+                return False
+            status, address, cookie, text = answer
+            body = (text or "").encode()
+            self.send_response(status)
+            for name, value in (("Location", address), ("Set-Cookie", cookie)):
+                if value:
+                    self.send_header(name, value)
+            for name, value in (("Content-Type", "text/plain; charset=utf-8"), ("Content-Length", str(len(body))), ("Cache-Control", "no-store"),
+                                ("Referrer-Policy", "no-referrer"), ("X-Content-Type-Options", "nosniff"), ("Strict-Transport-Security", "max-age=31536000")):
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(body)
+            return True
+
+        def _json(self, status: int, payload) -> None:
+            if status < 400:
+                self._save()
+            self._send(status, "application/json; charset=utf-8", json.dumps(payload, default=str).encode())
+
+        def _send(self, status: int, ctype: str, body: bytes, **options) -> None:
+            packed = login.enabled() and len(body) > 1400 and "gzip" in self.headers.get("Accept-Encoding", "")
+            if packed:  # nothing in front of the app compresses answers there
+                body = gzip.compress(body, 5)
+            self._headers(status, ctype, len(body), packed=packed, **options)
+            self.wfile.write(body)
+
+        def _check_host(self):
+            host = self.headers.get("Host", "")
+            if not _HOST_RE.match(host) and host.rsplit(":", 1)[0].lower() not in extra_hosts:
+                raise ApiError(421, "Requests must use an allowed host.")
+
+        def _body(self) -> dict:
+            if not self.headers.get("Content-Type", "").startswith("application/json"):
+                raise ApiError(415, "Content-Type must be application/json")
+            origin = self.headers.get("Origin")
+            if origin:
+                host = urlparse(origin).netloc
+                if host != self.headers.get("Host"):
+                    raise ApiError(403, "Cross-origin requests are not allowed.")
+            length = int(self.headers.get("Content-Length") or 0)
+            limit = 5 * 1024 * 1024 if urlparse(self.path).path in ("/api/workflow/change-previews", "/api/workflow/metrics") else MAX_BODY
+            if length < 0 or length > limit:
+                raise ApiError(413, "Request body too large.")
+            raw = self.rfile.read(length) if length else b"{}"
+            try:
+                data = json.loads(raw or b"{}")
+            except json.JSONDecodeError as exc:
+                raise ApiError(400, "Body is not valid JSON.") from exc
+            if not isinstance(data, dict):
+                raise ApiError(400, "Body must be a JSON object.")
+            return data
+
+        def _user(self) -> str:
+            context = workflow_access.CURRENT.get()
+            if context is not None:
+                return context.user_id
+            user = hosting.current_user(self.headers)
+            if user is None:
+                raise ApiError(401, "Sign in first.")
+            return user
+
+        def _stream_ask(self, orch, user: str, data: dict) -> None:
+            """Send progress as one JSON object per line, then the full response."""
+            self._headers(200, "application/x-ndjson; charset=utf-8", None)
+
+            def send(event: dict) -> None:
+                self.wfile.write(json.dumps(event, default=str).encode() + b"\n")
+                self.wfile.flush()
+            try:
+                response = orch.ask(data["question"], data.get("previous") if isinstance(data.get("previous"), dict) else None,
+                                    user_id=user, conversation_id=str(data.get("conversation_id") or "") or None, on_event=send)
+                self._save()
+                send({"type": "done", "response": response})
+            except (BrokenPipeError, ConnectionResetError):
+                log.info("client left during a stream")
+            except cloud_app.CloudUnavailable as exc:
+                send({"type":"error","error":str(exc)})
+            except Exception:  # noqa: BLE001 - headers are sent, so report inside the stream
+                log.error("unhandled stream error: %s", traceback.format_exc(limit=3))
+                send({"type": "error", "error": "Internal error. Check the server log."})
+
+        def _dispatch(self, fn):
+            conn = None
+            access_token = None
+            self.conn = None
+            try:
+                self._check_host()
+                path = urlparse(self.path).path
+                if login.enabled() and login.claims(self.headers) is None:
+                    raise ApiError(401, "Your session ended. Sign in again.")
+                if workflow_enabled() and path.startswith("/api/"):
+                    context = workflow_access.resolve(self.headers)
+                    access_token = workflow_access.CURRENT.set(context)
+                    if self.command in ("POST", "DELETE") and not path.startswith("/api/workflow/"):
+                        read_operations = {"/api/query", "/api/dashboard/plan", "/api/virtual-tags/preview", "/api/ask", "/api/ask/stream", "/api/budgets/forecast", "/api/recommendations/investigate"}
+                        personal = ("/api/conversations", "/api/reports", "/api/memories", "/api/agent/runs/")
+                        if path not in read_operations and not path.startswith(personal):
+                            context.require("admin" if path.startswith(("/api/budgets", "/api/anomalies", "/api/govern")) else "write")
+                    # Legacy modules are being migrated to scoped providers. Fail closed
+                    # for restricted users until a route enforces their exact scope.
+                    if (not context.unrestricted or context.teams) and path == "/api/status":
+                        return self._json(200, {"workflow_enabled": True, "workflow_stages": workflow_stages(), "backend": "cloud" if cloud_app.enabled() else "local",
+                            "state": "scoped", "source": "Authorized workspace", "model": model_mode(),
+                            "periods": [], "accounts": [{"account_id": a} for a in context.accounts], "sources": [],
+                            "coverage": {"periods": []}, "delivery_issues": [], "data_through": None,
+                            "reference_date": utc_now()[:10],
+                            "note": "Account and team permissions apply to workspace views."})
+                    if (not context.unrestricted or context.teams) and not path.startswith("/api/workflow/"):
+                        raise PermissionError("Use the scoped workspace views for this account-limited role.")
+                if cloud_app.enabled() and urlparse(self.path).path.startswith("/api/"):
+                    self._user()
+                conn = self.conn = connect(db_path)
+                virtual_tags.CURRENT.set(virtual_tags.load(conn))
+                if path.startswith("/api/workflow/"):
+                    if not workflow_enabled():
+                        raise ApiError(404, "Workflow features are not enabled.")
+                    result = workflow_api.dispatch(conn, workflow_access.CURRENT.get(), self.command, path,
+                                                   self._body() if self.command == "POST" else None, parse_qs(urlparse(self.path).query))
+                    return self._json(200, result)
+                fn(conn)
+            except workflow_storage.Conflict as exc:
+                self._json(409, {"error": str(exc)})
+            except PermissionError as exc:
+                self._json(403, {"error": str(exc)})
+            except ApiError as exc:
+                self._json(exc.status, {"error": exc.message})
+            except QueryError as exc:
+                self._json(400, {"error": str(exc)})
+            except (aws_anomalies.AnomalyError, aws_budgets.BudgetError) as exc:
+                self._json(400, {"error": str(exc)})
+            except cloud_app.CloudUnavailable as exc:
+                self._json(503,{"error":str(exc)})
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+            except Exception:  # noqa: BLE001
+                log.error("unhandled error: %s", traceback.format_exc(limit=3))
+                self._json(500, {"error": "Internal error. Check the server log."})
+            finally:
+                if access_token is not None:
+                    workflow_access.CURRENT.reset(access_token)
+                if conn is not None:
+                    conn.close()
+
+        # ---------------------------------------------------------- routes
+        def do_GET(self):
+            path = urlparse(self.path).path
+            if path == "/healthz":
+                # Load balancers call this by IP, so it skips the host check. It reveals no data.
+                try:
+                    conn = connect(db_path)
+                    conn.execute("SELECT 1").fetchone()
+                    conn.close()
+                except Exception:  # noqa: BLE001
+                    return self._json(503, {"status": "unavailable"})
+                return self._json(200, {"status": "ok"})
+            if self._login():
+                return None
+            if path == "/" or path == "/index.html":
+                try:
+                    self._check_host()
+                except ApiError as exc:
+                    return self._json(exc.status, {"error": exc.message})
+                body = bundle()[0] if login.enabled() else (WEB_DIR / "index.html").read_bytes()
+                return self._send(200, "text/html; charset=utf-8", body, cache=True)
+            if path.startswith("/static/"):
+                name = path[len("/static/"):]
+                if login.enabled() and name in bundle()[1]:
+                    kind, body = bundle()[1][name]
+                    return self._send(200, kind + "; charset=utf-8", body, forever=True)
+                if name not in STATIC:
+                    return self._json(404, {"error": "Not found"})
+                return self._send(200, STATIC[name] + "; charset=utf-8", (WEB_DIR / name).read_bytes(), cache=True)
+
+            def route(conn):
+                def optimization_service():
+                    values=parse_qs(urlparse(self.path).query).get("service",["all"])
+                    if len(values)!=1:
+                        raise QueryError("select one optimization service")
+                    return values[0]
+                if path == "/api/status":
+                    s = cloud_app.status() if cloud_app.enabled() else data_status(conn, source_label)
+                    s["model"] = model_mode()
+                    s["planned_modules"] = PLANNED_WORKERS
+                    s["active_modules"] = ACTIVE_WORKERS
+                    s["email"] = notify.describe()
+                    s["workflow_enabled"] = workflow_enabled()
+                    s["sign_out"] = login.enabled()
+                    s["aws_writes"] = cloud_app.aws_writes_enabled()
+                    s["workflow_stages"] = workflow_stages() if workflow_enabled() else []
+                    return self._json(200, s)
+                if cloud_app.enabled() and path == "/api/opportunities":
+                    self._user()
+                    return self._json(200,cloud_app.opportunities())
+                if cloud_app.enabled() and path=="/api/optimize":
+                    self._user()
+                    query = parse_qs(urlparse(self.path).query)
+                    views = query.get("view") or ["service:" + s for s in query.get("service", []) if s != "all"] or ["overview"]
+                    if len(views) != 1 or not re.fullmatch(r"overview|commitments|governance|service:[a-z0-9_]{1,40}", views[0]):
+                        raise ApiError(400, "Select one optimization view.")
+                    return self._json(200, cloud_app.optimization(views[0]))
+                if path == "/api/govern":
+                    self._user()
+                    report = cloud_app.governance() if cloud_app.enabled() else govern.summary(conn)
+                    governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
+                    report["authored_rules"] = authored_rules.results(conn, report)
+                    return self._json(200, report)
+                if path == "/api/recommendations/reviews":
+                    self._user()
+                    services = parse_qs(urlparse(self.path).query).get("service", [])
+                    if len(services) != 1:
+                        raise ApiError(400, "Select one service.")
+                    return self._json(200, {**recommendation_reviews.reviews(conn, services[0]), "investigation_available": cloud_app.enabled()})
+                if cloud_app.enabled() and path in ("/api/optimize","/api/govern"):
+                    raise ApiError(501,"This module is not connected to the cloud backend yet.")
+                if path == "/api/commitments":
+                    if not cloud_app.enabled():
+                        raise ApiError(501, "Commitments needs the cloud data lake (AWS Cost Explorer).")
+                    self._user()
+                    query = parse_qs(urlparse(self.path).query)
+                    if any(len(v) != 1 for v in query.values()):
+                        raise ApiError(400, "Give each selector once.")
+                    values = {k: v[0] for k, v in query.items()}
+                    page = values.pop("page", "sp_overview")
+                    return self._json(200, cloud_app.commitments(page, values))
+                if path == "/api/anomalies":
+                    if cloud_app.enabled():
+                        values = parse_qs(urlparse(self.path).query).get("days", ["30"])
+                        if len(values) != 1 or values[0] not in ("7", "30", "90"):
+                            raise ApiError(400, "Select 7, 30 or 90 days.")
+                        return self._json(200, {**aws_anomalies.backend().summary(int(values[0])), "read_only": not cloud_app.aws_writes_enabled()})
+                    return self._json(200, anomalies.summary(conn))
+                if path == "/api/optimize":
+                    from .optimization_view import for_service
+                    return self._json(200,for_service(optimize.summary(conn),optimization_service()))
+                user = self._user()
+                if path == "/api/conversations":
+                    return self._json(200, {"conversations": session.list_conversations(conn, user)})
+                m = re.match(r"^/api/conversations/([0-9a-f]{16})$", path)
+                if m:
+                    found = session.get_conversation(conn, user, m.group(1))
+                    if not found:
+                        raise ApiError(404, "Conversation not found")
+                    return self._json(200, found)
+                if path == "/api/memories":
+                    return self._json(200, {"memories": session.list_memories(conn, user)})
+                if path == "/api/reports":
+                    return self._json(200, {"reports": session.list_reports(conn, user)})
+                m = re.match(r"^/api/reports/(\d+)$", path)
+                if m:
+                    found = session.get_report(conn, user, int(m.group(1)))
+                    if not found:
+                        raise ApiError(404, "Report not found")
+                    return self._json(200, found)
+                if path == "/api/agent/runs":
+                    return self._json(200, session.runs_summary(conn))
+                if path == "/api/budgets":
+                    if cloud_app.enabled():
+                        return self._json(200, {**aws_budgets.backend().summary(), "read_only": not cloud_app.aws_writes_enabled()})
+                    return self._json(200, {"budgets": budgets.list_status(conn), "outbox": budgets.outbox(conn),
+                                            "email": notify.describe(), "forecast": budgets.org_forecast(conn)})
+                if cloud_app.enabled() and path == "/api/budgets/detail":
+                    names = parse_qs(urlparse(self.path).query).get("name", [])
+                    if len(names) != 1:
+                        raise ApiError(400, "Select one budget.")
+                    return self._json(200, aws_budgets.backend().detail(names[0]))
+                if path == "/api/dimensions":
+                    return self._json(200, {**(cloud_app.cached_dimensions() if cloud_app.enabled() else engine.dimension_values(conn)), "virtual": cloud_app.virtual_values()})
+                if path == "/api/pins":
+                    pins = [{"id": r["id"], "title": r["title"], "query": json.loads(r["query_json"]),
+                             "created_at": r["created_at"]}
+                            for r in conn.execute("SELECT * FROM pins ORDER BY id DESC")]
+                    return self._json(200, {"pins": pins})
+                if path == "/api/virtual-tags":
+                    context = workflow_access.CURRENT.get()
+                    return self._json(200, {"tags": virtual_tags.listing(conn), "fields": virtual_tags.FIELDS, "operators": virtual_tags.OPERATORS,
+                                            "can_edit": context is None or "write" in workflow_access.ROLES[context.role]})
+                if path == "/api/kpis":
+                    self._user()
+                    today = reference_day(conn)
+                    facts = cloud_app.kpi_facts() if cloud_app.enabled() else kpis.local_facts(conn, today)
+                    targets = {r["kpi"]: r["target"] for r in conn.execute("SELECT kpi, target FROM kpi_targets")}
+                    context = workflow_access.CURRENT.get()
+                    return self._json(200, {**kpis.report(facts, targets, today), "can_edit": context is None or "write" in workflow_access.ROLES[context.role]})
+                if path == "/api/dashboards":
+                    return self._json(200, {"dashboards": dashboards.listing(conn, self._user(), reference_day(conn)), "boards": boards.listing()})
+                opened = re.match(r"^/api/dashboards/(\d+)$", path)
+                if opened:
+                    return self._json(200, dashboards.open_(conn, self._user(), int(opened.group(1)), reference_day(conn)))
+                if path == "/api/audit":
+                    rows = [dict(r) for r in conn.execute(
+                        "SELECT ts, event_type, detail FROM audit_events ORDER BY id DESC LIMIT 100")]
+                    return self._json(200, {"events": rows})
+                raise ApiError(404, "Not found")
+            self._dispatch(route)
+
+        def do_POST(self):
+            path = urlparse(self.path).path
+
+            def route(conn):
+                data = self._body()
+                orch = Orchestrator(conn)
+                user = self._user()
+                if path == "/api/govern/rules":
+                    try:
+                        key = authored_rules.compile_rule(data.get("instruction"), cloud_app.compile_policy if cloud_app.enabled() else None)
+                    except ValueError as exc:
+                        raise ApiError(400, str(exc)) from exc
+                    report = cloud_app.governance() if cloud_app.enabled() else govern.summary(conn)
+                    authored_rules.save(conn, data["instruction"], key)
+                    governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
+                    return self._json(200, {"authored_rules": authored_rules.results(conn, report)})
+                if cloud_app.enabled() and path in ("/api/budgets/create", "/api/budgets/update", "/api/budgets/settings", "/api/budgets/subscribers", "/api/budgets/alerts", "/api/budgets/forecast"):
+                    if path != "/api/budgets/forecast" and not cloud_app.aws_writes_enabled():
+                        raise ApiError(403, "Read-only: CostLens does not create or change AWS Budgets.")
+                    backend = aws_budgets.backend()
+                    action = {"/api/budgets/create": backend.create, "/api/budgets/update": backend.update,
+                              "/api/budgets/settings": backend.settings, "/api/budgets/subscribers": backend.subscribers,
+                              "/api/budgets/alerts": backend.alert, "/api/budgets/forecast": backend.forecast}[path]
+                    result = action(data)
+                    orch.audit.record("aws.budgets.request", {"operation": path, "user": user})
+                    return self._json(200, result)
+                if cloud_app.enabled() and path in ("/api/anomalies/monitors", "/api/anomalies/subscriptions", "/api/anomalies/feedback"):
+                    if not cloud_app.aws_writes_enabled():
+                        raise ApiError(403, "Read-only: CostLens does not change AWS Cost Anomaly Detection.")
+                    backend = aws_anomalies.backend()
+                    action = {"/api/anomalies/monitors": backend.monitor,
+                              "/api/anomalies/subscriptions": backend.subscription,
+                              "/api/anomalies/feedback": backend.feedback}[path]
+                    result = action(data)
+                    orch.audit.record("aws.anomalies.settings", {"operation": path, "user": user})
+                    return self._json(200, result)
+                if path == "/api/recommendations/investigate":
+                    if not cloud_app.enabled():
+                        raise ApiError(501, "Recommendation investigation needs the cloud data lake backend.")
+                    result = cloud_app.investigate_recommendation(conn, data.get("recommendation_id"), user)
+                    orch.audit.record("recommendation.investigate", {"recommendation_id": result["recommendation_id"], "user": user, "status": result["status"]})
+                    return self._json(200, result)
+                if path == "/api/recommendations/outcome":
+                    rec_id = recommendation_reviews.valid_id(data.get("recommendation_id"))
+                    saved = recommendation_reviews.set_outcome(conn, user, rec_id, data.get("outcome"), data.get("note") or "",
+                                                               data.get("service") or "", data.get("investigation_id"))
+                    orch.audit.record("recommendation.outcome", {"recommendation_id": rec_id, "user": user, "outcome": data.get("outcome")})
+                    return self._json(200, {"recommendation_id": rec_id, "outcome": saved})
+                if cloud_app.enabled() and any(path.startswith(prefix) for prefix in ("/api/optimize/","/api/govern/","/api/anomalies/","/api/budgets")):
+                    raise ApiError(501,"This workflow is not connected to the cloud backend yet.")
+                if path in ("/api/ask", "/api/ask/stream"):
+                    q = data.get("question")
+                    if not isinstance(q, str):
+                        raise ApiError(400, "question must be a string")
+                    if path == "/api/ask/stream":
+                        return self._stream_ask(orch, user, data)
+                    prev = data.get("previous")
+                    return self._json(200, orch.ask(q, prev if isinstance(prev, dict) else None, user_id=user,
+                                                    conversation_id=str(data.get("conversation_id") or "") or None))
+                if path == "/api/memories":
+                    try:
+                        return self._json(201, session.add_memory(conn, user, str(data.get("text", ""))))
+                    except session.SessionError as exc:
+                        raise ApiError(400, str(exc)) from exc
+                if path == "/api/reports":
+                    try:
+                        report = session.save_report(conn, user, int(data.get("run_id") or 0), str(data.get("title") or ""))
+                    except (session.SessionError, ValueError) as exc:
+                        raise ApiError(400, str(exc)) from exc
+                    return self._json(201, {"id": report})
+                m = re.match(r"^/api/agent/runs/(\d+)/feedback$", path)
+                if m:
+                    try:
+                        session.set_feedback(conn, user, int(m.group(1)), int(data.get("rating") or 0), str(data.get("note") or ""))
+                    except (session.SessionError, ValueError) as exc:
+                        raise ApiError(400, str(exc)) from exc
+                    return self._json(200, {"id": int(m.group(1))})
+                if path == "/api/dashboard/plan":
+                    return self._json(200, orch.plan_dashboard(data, user))
+                if path == "/api/query":
+                    if not isinstance(data.get("query"), dict):
+                        raise ApiError(400, "query must be an object")
+                    return self._json(200, orch.run_query(data["query"]))
+                m = re.match(r"^/api/anomalies/([0-9a-f]{16})$", path)
+                if m:
+                    try:
+                        anomalies.set_status(conn, m.group(1), str(data.get("status", "")), str(data.get("note", "")))
+                    except ValueError as exc:
+                        raise ApiError(400, str(exc)) from exc
+                    orch.audit.record("anomaly.status", {"id": m.group(1), "status": data.get("status")})
+                    return self._json(200, {"id": m.group(1), "status": data.get("status")})
+                m = re.match(r"^/api/optimize/([0-9a-f]{16})/implemented$", path)
+                if m:
+                    try:
+                        result = verify.mark_implemented(conn, m.group(1), str(data.get("implemented_on", "")), str(data.get("note", "")))
+                    except ValueError as exc:
+                        raise ApiError(400, str(exc)) from exc
+                    orch.audit.record("optimize.implemented", result)
+                    return self._json(201, result)
+                m = re.match(r"^/api/optimize/([0-9a-f]{16})$", path)
+                if m:
+                    try:
+                        optimize.set_status(conn, m.group(1), str(data.get("status", "")), str(data.get("note", "")))
+                    except ValueError as exc:
+                        raise ApiError(400, str(exc)) from exc
+                    orch.audit.record("optimize.status", {"id": m.group(1), "status": data.get("status")})
+                    return self._json(200, {"id": m.group(1), "status": data.get("status")})
+                m = re.match(r"^/api/govern/guardrails/([0-9a-f]{16})$", path)
+                if m:
+                    try:
+                        result = govern.set_guardrail_status(conn, m.group(1), str(data.get("status", "")), str(data.get("note", "")))
+                    except ValueError as exc:
+                        raise ApiError(400, str(exc)) from exc
+                    orch.audit.record("govern.guardrail", {"id": m.group(1), "status": result["status"]})
+                    return self._json(200, result)
+                m = re.match(r"^/api/govern/violations/([0-9a-f]{16})/exception$", path)
+                if m:
+                    try:
+                        result = govern.add_exception(conn, m.group(1), str(data.get("owner", "")), str(data.get("reason", "")),
+                                                      str(data.get("expires_on", "")))
+                    except ValueError as exc:
+                        raise ApiError(400, str(exc)) from exc
+                    orch.audit.record("govern.exception", {"id": m.group(1), "expires_on": result["expires_on"]})
+                    return self._json(201, result)
+                m = re.match(r"^/api/govern/policies/([a-z0-9-]{1,63})$", path)
+                if m:
+                    if not isinstance(data.get("enabled"), bool):
+                        raise ApiError(400, "enabled must be true or false")
+                    try:
+                        govern.set_policy_enabled(conn, m.group(1), data["enabled"])
+                    except ValueError as exc:
+                        raise ApiError(404, str(exc)) from exc
+                    orch.audit.record("govern.policy", {"id": m.group(1), "enabled": data["enabled"]})
+                    return self._json(200, {"id": m.group(1), "enabled": data["enabled"]})
+                if path == "/api/budgets/parse":
+                    text = data.get("text")
+                    if not isinstance(text, str):
+                        raise ApiError(400, "text must be a string")
+                    return self._json(200, budgets.parse_budget(text, orch.vocabulary(), engine.reference_date(conn)))
+                if path == "/api/budgets":
+                    try:
+                        spec = budgets.BudgetSpec.from_dict(data.get("spec"))
+                        bid = budgets.create(conn, spec, str(data.get("source_text") or "")[:600])
+                    except budgets.BudgetError as exc:
+                        raise ApiError(400, str(exc)) from exc
+                    handled = [h for h in budgets.evaluate(conn) if h["budget_id"] == bid]
+                    return self._json(201, {"id": bid, "notifications": handled})
+                if path == "/api/budgets/evaluate":
+                    return self._json(200, {"notifications": budgets.evaluate(conn)})
+                if path == "/api/virtual-tags/preview":
+                    definition, today = virtual_tags.validate(data.get("definition")), reference_day(conn)
+                    found = (cloud_app.virtual_preview(definition) if cloud_app.enabled() else
+                             virtual_tags.local_preview(conn, definition, today - timedelta(days=30), today))
+                    show = lambda nanos: {"display": display(nanos), "share": None if not found["total"] else str((Decimal(nanos) * 100 / found["total"]).quantize(Decimal("0.1")))}
+                    return self._json(200, {"total": display(found["total"]), "rest": show(found["rest"]), "default": definition["default"], "adds_up": found["adds_up"],
+                                            "rules": [{"value": r["value"], **show(r["nanos"]), "earlier": display(r["earlier"]) if r["earlier"] else None} for r in found["rules"]]})
+                if path == "/api/virtual-tags":
+                    saved = virtual_tags.save(conn, user, data.get("name"), data.get("definition"), utc_now(), data.get("replace") is True)
+                    orch.audit.record("virtual_tag.saved", {**saved, "user": user})
+                    return self._json(201, saved)
+                goal = re.match(r"^/api/kpis/([a-z0-9_]{1,40})$", path)
+                if goal:
+                    if set(data) != {"target"}:
+                        raise ApiError(400, "Send the target.")
+                    target = kpis.parse_target(goal.group(1), data["target"])
+                    conn.execute("INSERT INTO kpi_targets(kpi, target, updated_by, updated_at) VALUES (?,?,?,?) ON CONFLICT(kpi) DO UPDATE SET "
+                                 "target=excluded.target, updated_by=excluded.updated_by, updated_at=excluded.updated_at", (goal.group(1), target, user, utc_now()))
+                    orch.audit.record("kpi.target", {"kpi": goal.group(1), "target": target, "user": user})
+                    return self._json(200, {"kpi": goal.group(1), "target": target})
+                if path == "/api/dashboards":
+                    saved = dashboards.save(conn, user, data, reference_day(conn))
+                    orch.audit.record("dashboard.saved", {"id": saved["id"], "user": user})
+                    return self._json(201, saved)
+                changed = re.match(r"^/api/dashboards/(\d+)$", path)
+                if changed:
+                    saved = dashboards.change(conn, user, int(changed.group(1)), data, reference_day(conn), dashboard_admin())
+                    orch.audit.record("dashboard.changed", {"id": saved["id"], "user": user, "shared": saved["shared"]})
+                    return self._json(200, saved)
+                if path == "/api/pins":
+                    title = data.get("title")
+                    if not isinstance(title, str) or not 0 < len(title.strip()) <= 120:
+                        raise ApiError(400, "title must be 1-120 characters")
+                    q = CostQuery.from_dict(data.get("query") or {})
+                    cur = conn.execute("INSERT INTO pins(title, query_json, created_at) VALUES (?,?,?)",
+                                       (title.strip(), json.dumps(q.to_dict()), utc_now()))
+                    orch.audit.record("pin.created", {"id": cur.lastrowid, "title": title.strip()})
+                    return self._json(201, {"id": cur.lastrowid})
+                raise ApiError(404, "Not found")
+            self._dispatch(route)
+
+        def do_DELETE(self):
+            path = urlparse(self.path).path
+
+            def route(conn):
+                data = self._body()  # enforces JSON content type + same origin
+                user = self._user()
+                if cloud_app.enabled() and path == "/api/budgets/aws":
+                    if not cloud_app.aws_writes_enabled():
+                        raise ApiError(403, "Read-only: CostLens does not delete AWS Budgets.")
+                    result = aws_budgets.backend().delete(data)
+                    Orchestrator(conn).audit.record("aws.budgets.delete", {"name": data.get("name"), "user": user})
+                    return self._json(200, result)
+                if cloud_app.enabled() and any(path.startswith(prefix) for prefix in ("/api/optimize/","/api/govern/","/api/anomalies/","/api/budgets")):
+                    raise ApiError(501,"This workflow is not connected to the cloud backend yet.")
+                for pattern, remove, cast in ((r"^/api/memories/(\d+)$", session.delete_memory, int),
+                                              (r"^/api/reports/(\d+)$", session.delete_report, int),
+                                              (r"^/api/conversations/([0-9a-f]{16})$", session.delete_conversation, str)):
+                    ms = re.match(pattern, path)
+                    if ms:
+                        if not remove(conn, user, cast(ms.group(1))):
+                            raise ApiError(404, "Not found")
+                        return self._json(200, {"deleted": ms.group(1)})
+                mi = re.match(r"^/api/optimize/([0-9a-f]{16})/implemented$", path)
+                if mi:
+                    if not verify.undo(conn, mi.group(1)):
+                        raise ApiError(404, "No recorded change for this finding")
+                    Orchestrator(conn).audit.record("optimize.implemented_undone", {"id": mi.group(1)})
+                    return self._json(200, {"undone": mi.group(1)})
+                mb = re.match(r"^/api/budgets/(\d+)$", path)
+                if mb:
+                    if not budgets.delete(conn, int(mb.group(1))):
+                        raise ApiError(404, "Budget not found")
+                    return self._json(200, {"deleted": int(mb.group(1))})
+                saved = re.match(r"^/api/dashboards/(\d+)$", path)
+                if saved:
+                    dashboards.remove(conn, user, int(saved.group(1)), dashboard_admin())
+                    Orchestrator(conn).audit.record("dashboard.deleted", {"id": int(saved.group(1)), "user": user})
+                    return self._json(200, {"deleted": int(saved.group(1))})
+                made = re.match(r"^/api/virtual-tags/([a-z0-9_]{1,40})$", path)
+                if made:
+                    virtual_tags.remove(conn, made.group(1))
+                    Orchestrator(conn).audit.record("virtual_tag.deleted", {"key": made.group(1), "user": user})
+                    return self._json(200, {"deleted": made.group(1)})
+                m = re.match(r"^/api/pins/(\d+)$", path)
+                if not m:
+                    raise ApiError(404, "Not found")
+                cur = conn.execute("DELETE FROM pins WHERE id=?", (int(m.group(1)),))
+                if cur.rowcount == 0:
+                    raise ApiError(404, "Pin not found")
+                Orchestrator(conn).audit.record("pin.deleted", {"id": int(m.group(1))})
+                return self._json(200, {"deleted": int(m.group(1))})
+            self._dispatch(route)
+
+    return Handler
+
+
+def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, source_label: str = "local folder") -> ThreadingHTTPServer:
+    from .agent.telemetry import configure_aws_export
+    configure_aws_export()
+    httpd = ThreadingHTTPServer((host, port), make_handler(db_path, source_label))
+    httpd.daemon_threads = True
+    return httpd

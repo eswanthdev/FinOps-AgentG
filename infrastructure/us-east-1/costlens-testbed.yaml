@@ -1,0 +1,228 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Small real workloads that give the CostLens bill something to show while it is in development: four teams, prod and dev, clean and
+  messy tags, deliberate waste and two AI apps with their own identities. About 21 USD a month. Nothing accepts connections.
+  Delete the stack to stop the cost (empty the bucket first).
+Metadata:
+  AWSToolsMetrics: {AWSAgentToolkit: aws-cloudformation@3}
+Parameters:
+  VpcId: {Type: "AWS::EC2::VPC::Id", Description: Any VPC}
+  SubnetId: {Type: "AWS::EC2::Subnet::Id", Description: A subnet in that VPC}
+  ArmImage: {Type: "AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>", Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64}
+  IntelImage: {Type: "AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>", Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}
+Resources:
+  Closed:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: No traffic in or out
+      VpcId: !Ref VpcId
+      SecurityGroupEgress: [{IpProtocol: "-1", CidrIp: 127.0.0.1/32, Description: Nothing may leave}]
+  Arm:  # current generation, Graviton, gp3
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref ArmImage
+        InstanceType: t4g.nano
+        CreditSpecification: {CpuCredits: standard}
+        MetadataOptions: {HttpTokens: required, HttpEndpoint: enabled}
+        BlockDeviceMappings: [{DeviceName: /dev/xvda, Ebs: {VolumeSize: 8, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true}}]
+        NetworkInterfaces: [{DeviceIndex: 0, SubnetId: !Ref SubnetId, AssociatePublicIpAddress: false, Groups: [!Ref Closed], DeleteOnTermination: true}]
+  ArmSpot:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref ArmImage
+        InstanceType: t4g.nano
+        CreditSpecification: {CpuCredits: standard}
+        MetadataOptions: {HttpTokens: required, HttpEndpoint: enabled}
+        InstanceMarketOptions: {MarketType: spot, SpotOptions: {SpotInstanceType: one-time}}
+        BlockDeviceMappings: [{DeviceName: /dev/xvda, Ebs: {VolumeSize: 8, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true}}]
+        NetworkInterfaces: [{DeviceIndex: 0, SubnetId: !Ref SubnetId, AssociatePublicIpAddress: false, Groups: [!Ref Closed], DeleteOnTermination: true}]
+  Intel:  # could move to Graviton
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref IntelImage
+        InstanceType: t3.nano
+        CreditSpecification: {CpuCredits: standard}
+        MetadataOptions: {HttpTokens: required, HttpEndpoint: enabled}
+        BlockDeviceMappings: [{DeviceName: /dev/xvda, Ebs: {VolumeSize: 8, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true}}]
+        NetworkInterfaces: [{DeviceIndex: 0, SubnetId: !Ref SubnetId, AssociatePublicIpAddress: false, Groups: [!Ref Closed], DeleteOnTermination: true}]
+  Old:  # previous generation with a gp2 disk
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref IntelImage
+        InstanceType: t2.nano
+        CreditSpecification: {CpuCredits: standard}
+        MetadataOptions: {HttpTokens: required, HttpEndpoint: enabled}
+        BlockDeviceMappings: [{DeviceName: /dev/xvda, Ebs: {VolumeSize: 8, VolumeType: gp2, Encrypted: true, DeleteOnTermination: true}}]
+        NetworkInterfaces: [{DeviceIndex: 0, SubnetId: !Ref SubnetId, AssociatePublicIpAddress: false, Groups: [!Ref Closed], DeleteOnTermination: true}]
+  Checkout:
+    Type: AWS::EC2::Instance
+    Properties:
+      LaunchTemplate: {LaunchTemplateId: !Ref Arm, Version: !GetAtt Arm.LatestVersionNumber}
+      PropagateTagsToVolumeOnCreation: true
+      Tags: [{Key: Name, Value: checkout-api}, {Key: team, Value: payments}, {Key: env, Value: prod}, {Key: app, Value: checkout}]
+  Catalog:
+    Type: AWS::EC2::Instance
+    Properties:
+      LaunchTemplate: {LaunchTemplateId: !Ref Intel, Version: !GetAtt Intel.LatestVersionNumber}
+      PropagateTagsToVolumeOnCreation: true
+      Tags: [{Key: Name, Value: catalog-search}, {Key: team, Value: search}, {Key: env, Value: prod}, {Key: app, Value: catalog}]
+  Etl:
+    Type: AWS::EC2::Instance
+    Properties:
+      LaunchTemplate: {LaunchTemplateId: !Ref Old, Version: !GetAtt Old.LatestVersionNumber}
+      PropagateTagsToVolumeOnCreation: true
+      Tags: [{Key: Name, Value: etl-dev}, {Key: team, Value: data}, {Key: env, Value: dev}, {Key: app, Value: etl}]
+  Crawler:  # messy on purpose: same team and environment as Catalog, spelled differently
+    Type: AWS::EC2::Instance
+    Properties:
+      LaunchTemplate: {LaunchTemplateId: !Ref ArmSpot, Version: !GetAtt ArmSpot.LatestVersionNumber}
+      PropagateTagsToVolumeOnCreation: true
+      Tags: [{Key: Name, Value: search-crawler}, {Key: team, Value: Search}, {Key: env, Value: Production}]
+  ForgottenDisk:  # waste: attached to nothing, no owner
+    Type: AWS::EC2::Volume
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties: {AvailabilityZone: !GetAtt Checkout.AvailabilityZone, Size: 20, VolumeType: gp2, Encrypted: true, Tags: [{Key: Name, Value: search-old-index}]}
+  ForgottenAddress:  # waste: attached to nothing
+    Type: AWS::EC2::EIP
+    Properties: {Domain: vpc, Tags: [{Key: Name, Value: old-gateway}, {Key: team, Value: platform}, {Key: env, Value: shared}]}
+  Orders:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{AttributeName: id, AttributeType: S}]
+      KeySchema: [{AttributeName: id, KeyType: HASH}]
+      SSESpecification: {SSEEnabled: false}  # the AWS owned key is free
+      TimeToLiveSpecification: {AttributeName: expires, Enabled: true}
+      Tags: [{Key: team, Value: payments}, {Key: env, Value: prod}, {Key: app, Value: checkout}]
+  Files:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      BucketEncryption: {ServerSideEncryptionConfiguration: [{ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}}]}
+      LifecycleConfiguration: {Rules: [{Id: expire, Status: Enabled, ExpirationInDays: 45}]}
+      Tags: [{Key: team, Value: data}, {Key: env, Value: prod}, {Key: app, Value: reports}]
+  FilesPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref Files
+      PolicyDocument: {Version: "2012-10-17", Statement: [{Effect: Deny, Principal: "*", Action: "s3:*", Resource: [!GetAtt Files.Arn, !Sub "${Files.Arn}/*"], Condition: {Bool: {"aws:SecureTransport": "false"}}}]}
+  AppLogs:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties: {LogGroupName: !Sub "/costlens/${AWS::StackName}", RetentionInDays: 7}
+  SupportBotRole:  # one role per app, so the bill can show which app called the model
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument: {Version: "2012-10-17", Statement: [{Effect: Allow, Principal: {Service: lambda.amazonaws.com}, Action: "sts:AssumeRole"}]}
+      Policies:
+        - PolicyName: app
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - {Effect: Allow, Action: ["logs:CreateLogStream", "logs:PutLogEvents"], Resource: !GetAtt AppLogs.Arn}
+              - {Effect: Allow, Action: "bedrock:InvokeModel", Resource: [!Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/us.amazon.ergo-1.0", "arn:aws:bedrock:us-*::foundation-model/amazon.ergo-1.0"]}
+              - {Effect: Allow, Action: "dynamodb:PutItem", Resource: !GetAtt Orders.Arn}
+              - {Effect: Allow, Action: "s3:PutObject", Resource: !Sub "${Files.Arn}/*"}
+      Tags: [{Key: team, Value: support}, {Key: app, Value: support-bot}]
+  SearchAssistantRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument: {Version: "2012-10-17", Statement: [{Effect: Allow, Principal: {Service: lambda.amazonaws.com}, Action: "sts:AssumeRole"}]}
+      Policies:
+        - PolicyName: app
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - {Effect: Allow, Action: ["logs:CreateLogStream", "logs:PutLogEvents"], Resource: !GetAtt AppLogs.Arn}
+              - {Effect: Allow, Action: "bedrock:InvokeModel", Resource: [!Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/us.amazon.ergo-1.0", "arn:aws:bedrock:us-*::foundation-model/amazon.ergo-1.0"]}
+              - {Effect: Allow, Action: "dynamodb:PutItem", Resource: !GetAtt Orders.Arn}
+              - {Effect: Allow, Action: "s3:PutObject", Resource: !Sub "${Files.Arn}/*"}
+      Tags: [{Key: team, Value: search}, {Key: app, Value: search-assistant}]
+  SupportBot:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: index.handler
+      Role: !GetAtt SupportBotRole.Arn
+      Timeout: 60
+      MemorySize: 256
+      LoggingConfig: {LogGroup: !Ref AppLogs}
+      Environment: {Variables: {TABLE: !Ref Orders, BUCKET: !Ref Files, CALLS: "2", PROMPT: "Write a polite two-sentence reply to a customer whose parcel is one day late."}}
+      Tags: [{Key: team, Value: support}, {Key: env, Value: prod}, {Key: app, Value: support-bot}]
+      Code:
+        ZipFile: |
+          import os, time, uuid
+          import boto3
+          E = os.environ
+
+          def handler(event, context):
+              model = boto3.client("bedrock-runtime")
+              used = 0
+              for _ in range(int(E["CALLS"])):
+                  r = model.converse(modelId="us.amazon.ergo-1.0", messages=[{"role": "user", "content": [{"text": E["PROMPT"]}]}],
+                                     inferenceConfig={"maxTokens": 300})
+                  used += r["usage"]["totalTokens"]
+              now = int(time.time())
+              table = boto3.client("dynamodb")
+              for _ in range(20):
+                  table.put_item(TableName=E["TABLE"], Item={"id": {"S": str(uuid.uuid4())}, "expires": {"N": str(now + 30 * 86400)}})
+              s3 = boto3.client("s3")
+              for kind in ("STANDARD", "STANDARD_IA"):
+                  s3.put_object(Bucket=E["BUCKET"], Key=f"{kind.lower()}/{now}.bin", Body=os.urandom(5_000_000), StorageClass=kind)
+              return {"tokens": used}
+  SearchAssistant:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: index.handler
+      Timeout: 60
+      MemorySize: 256
+      LoggingConfig: {LogGroup: !Ref AppLogs}
+      Role: !GetAtt SearchAssistantRole.Arn
+      Environment: {Variables: {TABLE: !Ref Orders, BUCKET: !Ref Files, CALLS: "5", PROMPT: "Suggest five search keywords for running shoes suitable for wet weather."}}
+      Tags: [{Key: team, Value: search}, {Key: env, Value: prod}, {Key: app, Value: search-assistant}]
+      Code:
+        ZipFile: |
+          import os, time, uuid
+          import boto3
+          E = os.environ
+
+          def handler(event, context):
+              model = boto3.client("bedrock-runtime")
+              used = 0
+              for _ in range(int(E["CALLS"])):
+                  r = model.converse(modelId="us.amazon.ergo-1.0", messages=[{"role": "user", "content": [{"text": E["PROMPT"]}]}],
+                                     inferenceConfig={"maxTokens": 300})
+                  used += r["usage"]["totalTokens"]
+              now = int(time.time())
+              table = boto3.client("dynamodb")
+              for _ in range(20):
+                  table.put_item(TableName=E["TABLE"], Item={"id": {"S": str(uuid.uuid4())}, "expires": {"N": str(now + 30 * 86400)}})
+              s3 = boto3.client("s3")
+              for kind in ("STANDARD", "STANDARD_IA"):
+                  s3.put_object(Bucket=E["BUCKET"], Key=f"{kind.lower()}/{now}.bin", Body=os.urandom(5_000_000), StorageClass=kind)
+              return {"tokens": used}
+  ScheduleRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument: {Version: "2012-10-17", Statement: [{Effect: Allow, Principal: {Service: scheduler.amazonaws.com}, Action: "sts:AssumeRole", Condition: {StringEquals: {"aws:SourceAccount": !Ref "AWS::AccountId"}}}]}
+      Policies:
+        - {PolicyName: start, PolicyDocument: {Version: "2012-10-17", Statement: [{Effect: Allow, Action: "lambda:InvokeFunction", Resource: [!GetAtt SupportBot.Arn, !GetAtt SearchAssistant.Arn]}]}}
+  SupportBotSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties: {ScheduleExpression: rate(2 hours), FlexibleTimeWindow: {Mode: "OFF"}, Target: {Arn: !GetAtt SupportBot.Arn, RoleArn: !GetAtt ScheduleRole.Arn, RetryPolicy: {MaximumRetryAttempts: 1}}}
+  SearchAssistantSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties: {ScheduleExpression: rate(3 hours), FlexibleTimeWindow: {Mode: "OFF"}, Target: {Arn: !GetAtt SearchAssistant.Arn, RoleArn: !GetAtt ScheduleRole.Arn, RetryPolicy: {MaximumRetryAttempts: 1}}}

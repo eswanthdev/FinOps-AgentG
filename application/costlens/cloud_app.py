@@ -1,0 +1,379 @@
+"""Application boundary to the configured IAM-protected AgentCore runtime.
+
+Cloud failures never fall back to a different local dataset. No credentials or
+AWS endpoint choices are accepted from browser requests.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import threading
+import time
+import uuid
+from .agent.telemetry import traced, trace_headers
+
+_log = logging.getLogger("costlens.cloud")
+
+
+class CloudUnavailable(RuntimeError):
+    pass
+
+
+def enabled():
+    return os.environ.get("COSTLENS_BACKEND", "local").strip().lower() == "cloud"
+
+
+def local_runtime():
+    """Run the AgentCore runtime code in-process against scoped Athena (no AgentCore/Gateway deployment)."""
+    return os.environ.get("COSTLENS_RUNTIME", "").strip().lower() == "local"
+
+
+def aws_writes_enabled():
+    """Native AWS Budgets / Cost Anomaly Detection changes are off unless explicitly enabled."""
+    return os.environ.get("COSTLENS_AWS_WRITES", "").strip().lower() == "true"
+
+
+def mode():
+    if local_runtime():
+        return {"mode":"model","label":"AI-assisted · Athena","detail":"Local agent runtime with scoped Athena tools over the S3 data lake."}
+    return {"mode":"model","label":"AI-assisted · Cloud","detail":"AgentCore chat and scoped Athena dashboards."}
+
+
+class LocalTools:
+    """In-process equivalent of the MCP Gateway: the same fixed allow-list and typed dispatch."""
+
+    def __init__(self, backend):
+        self.backend = backend
+
+    def initialize(self):
+        return {}
+
+    def discover(self):
+        from .agent.cloud_tools import NAMES
+        return sorted(NAMES)
+
+    def call(self, tool: str, **arguments):
+        from .agent.cloud_tools import NAMES, dispatch
+        from .workflow.access import CURRENT
+        from .workflow.operations import consume
+        if "_access_context" in arguments:
+            raise PermissionError("Models cannot supply application identity.")
+        consume(tool_calls=1)
+        context = CURRENT.get()
+        if context:
+            arguments["_access_context"] = context.to_dict()
+        if tool not in NAMES:
+            raise PermissionError("tool is outside the fixed allow-list")
+        try:
+            value = dispatch(self.backend, tool, arguments)
+        except ValueError as exc:
+            return {"status": "rejected", "reason": "Invalid typed input: " + str(exc)[:300]}
+        except (TypeError, KeyError, PermissionError, TimeoutError) as exc:
+            _log.warning("tool %s rejected: %s", tool, type(exc).__name__)
+            return {"status": "rejected", "reason": "Tool input, configured scope or execution bounds were not satisfied."}
+        except RuntimeError as exc:
+            _log.warning("tool %s failed: %s", tool, str(exc)[:200])
+            raise ValueError("Tool execution failed") from exc
+        if not isinstance(value, dict):
+            raise ValueError("tool response must be an object")
+        return json.loads(json.dumps(value, default=str))
+
+
+_BACKEND = {}
+_BACKEND_LOCK = threading.Lock()
+_DIMENSIONS_LOCK = threading.Lock()
+
+
+def local_backend():
+    """One scoped Athena backend per day (the reference date moves with the calendar)."""
+    from datetime import date
+    from dataclasses import replace
+    from .query.athena import AthenaBackend, AthenaScope
+    today = date.today().isoformat()
+    with _BACKEND_LOCK:
+        cached = _BACKEND.get("value")
+        from . import lake
+        raw = lake.raw() if lake.enabled() else None
+        if cached is not None and _BACKEND.get("day") == today and _BACKEND.get("raw") == raw:
+            return cached
+        raw = raw or os.environ.get("COSTLENS_ATHENA_SCOPE")
+        if not raw and os.environ.get("COSTLENS_ATHENA_SCOPE_FILE"):
+            with open(os.environ["COSTLENS_ATHENA_SCOPE_FILE"], encoding="utf-8") as handle:
+                raw = handle.read()
+        if not raw:
+            raise CloudUnavailable("COSTLENS_ATHENA_SCOPE or COSTLENS_ATHENA_SCOPE_FILE is not configured")
+        config = json.loads(raw)
+        scope = AthenaScope.from_dict(config)
+        if "reference_date" not in config:
+            scope = replace(scope, reference_date=today)
+        import boto3
+        from botocore.config import Config
+        session = boto3.Session(profile_name=os.environ.get("COSTLENS_AWS_PROFILE") or None, region_name=scope.region)
+        sdk = Config(connect_timeout=5, read_timeout=30, retries={"max_attempts": 3})
+        backend = AthenaBackend(scope, session.client("athena", config=sdk), session.client("glue", config=sdk))
+        if cached is not None and not lake.enabled():
+            backend._tables = cached._tables
+        _BACKEND.update(value=backend, day=today, raw=raw if lake.enabled() else None)
+        return backend
+
+
+# Operations whose whole response (status, trace, usage) is returned, including a finished but failed agent run.
+WHOLE_RESULT = {"ask", "investigate_recommendation"}
+
+
+def _accepted(operation, result):
+    status = result.get("status")
+    if status == "ok":
+        return True
+    return (operation == "ask" and status == "partial") or (operation == "investigate_recommendation" and status == "failed")
+
+
+class Client:
+    def __init__(self, sdk=None):
+        self.local = local_runtime() and sdk is None
+        if self.local:
+            return
+        self.arn = os.environ.get("COSTLENS_AGENTCORE_RUNTIME_ARN", "")
+        match = re.fullmatch(r"arn:aws:bedrock-agentcore:([a-z0-9-]+):(\d{12}):runtime/([A-Za-z0-9_-]+)",self.arn)
+        if not match:
+            raise CloudUnavailable("Cloud runtime is not configured")
+        self.region = match[1]
+        if sdk is None:
+            import boto3
+            from botocore.config import Config
+            profile = os.environ.get("COSTLENS_AWS_PROFILE") or None
+            sdk = boto3.Session(profile_name=profile,region_name=self.region).client("bedrock-agentcore",
+                config=Config(connect_timeout=4,read_timeout=175,retries={"max_attempts":0}))
+        self.sdk = sdk
+
+    @traced("application.runtime_request")
+    def invoke(self, operation, **arguments):
+        try:
+            from .workflow.access import CURRENT
+            context = CURRENT.get()
+            if context is not None:
+                arguments["_access_context"] = context.to_dict()
+            if self.local:
+                from .agent.cloud_runtime import invoke
+                result = json.loads(json.dumps(invoke({"operation": operation, **arguments}, tools=LocalTools(local_backend())), default=str))
+                if not _accepted(operation, result):
+                    if operation == "ask":  # the reason is for the operator; the user gets the message
+                        _log.warning("answer failed: %s", json.dumps([{k: a.get(k) for k in ("agent", "status", "note", "tools", "turns", "seconds")} for a in result.get("agents") or []], default=str)[:1500])
+                    raise CloudUnavailable(result.get("message","Athena runtime did not return a verified result"))
+                return result if operation in WHOLE_RESULT else result["result"]
+            correlation = trace_headers()
+            response = self.sdk.invoke_agent_runtime(agentRuntimeArn=self.arn,runtimeSessionId=str(uuid.uuid4()),
+                contentType="application/json",accept="application/json",payload=json.dumps({"operation":operation,**arguments}).encode(),
+                **({"traceParent": correlation["traceparent"]} if correlation else {}))
+            body = response["response"].read(1_048_577)
+            if len(body)>1_048_576:
+                raise ValueError("cloud result too large")
+            result = json.loads(body)
+            if not _accepted(operation, result):
+                raise CloudUnavailable(result.get("message","Cloud service did not return a verified result"))
+            return result if operation in WHOLE_RESULT else result["result"]
+        except CloudUnavailable:
+            raise
+        except Exception as exc:
+            _log.warning("runtime %s failed: %s: %s", operation, type(exc).__name__, str(exc)[:300])
+            raise CloudUnavailable("Cloud backend is unavailable. No local data was substituted.") from exc
+
+
+_QUERIES = {}
+_QUERIES_LOCK = threading.Lock()
+QUERY_CACHE_SECONDS, QUERY_CACHE_ENTRIES = 600, 200
+
+
+def query(raw):
+    """One dashboard query. Billing data changes about once a day, so an identical query by a user with the same access is
+    answered from memory for ten minutes. Only complete answers are kept."""
+    from .query import virtual_tags
+    from .query.model import CostQuery
+    from .workflow.access import CURRENT
+    validated = CostQuery.from_dict(raw)
+    context = CURRENT.get()
+    used = virtual_tags.wanted(validated, virtual_tags.CURRENT.get())
+    access = {k: v for k, v in context.to_dict().items() if k != "user_id"} if context else None
+    key = json.dumps([validated.to_dict(), used, access, time.strftime("%Y-%m-%d", time.gmtime())], sort_keys=True)
+    with _QUERIES_LOCK:
+        hit = _QUERIES.get(key)
+        if hit and hit[0] > time.monotonic():
+            return json.loads(hit[1])
+    result = _query(validated, used)
+    if result.get("status") == "ok":
+        with _QUERIES_LOCK:
+            if len(_QUERIES) >= QUERY_CACHE_ENTRIES:
+                _QUERIES.clear()
+            _QUERIES[key] = (time.monotonic() + QUERY_CACHE_SECONDS, json.dumps(result, default=str))
+    return result
+
+
+def _query(validated, used=None):
+    result = Client().invoke("query", query=validated.to_dict(), **({"virtual": used} if used else {}))
+    if result.get("status") not in ("ok","insufficient_data"):
+        raise CloudUnavailable(result.get("reason","Cloud query was rejected"))
+    return result
+
+
+def dimensions():
+    result = Client().invoke("dimensions")
+    if result.get("status")!="ok":
+        raise CloudUnavailable("Cloud dimensions are unavailable")
+    return result["dimensions"]
+
+
+_DIMENSIONS = {}
+DIMENSIONS_SECONDS = 1800
+
+
+def cached_dimensions():
+    """Filter values for this workspace. They change once a day, so repeated questions do not repeat the Athena scan."""
+    with _DIMENSIONS_LOCK:
+        if _DIMENSIONS.get("until", 0) < time.monotonic():
+            _DIMENSIONS.update(value=dimensions(), until=time.monotonic() + DIMENSIONS_SECONDS)
+        return _DIMENSIONS["value"]
+
+
+_DAYS = {}
+
+
+def cached_days():
+    """First and last day with billing data, re-read every half hour. None when unknown, which only removes a hint."""
+    from datetime import date
+    with _DIMENSIONS_LOCK:
+        if _DAYS.get("until", 0) < time.monotonic():
+            try:
+                found = status()
+                value = (date.fromisoformat(found["data_from"]), date.fromisoformat(found["data_through"])) if found.get("data_from") else None
+            except (CloudUnavailable, ValueError, KeyError, TypeError) as exc:
+                _log.warning("billing days are unknown: %s", type(exc).__name__)
+                return None
+            _DAYS.update(value=value, until=time.monotonic() + DIMENSIONS_SECONDS)
+        return _DAYS["value"]
+
+
+def virtual_values():
+    from .query import virtual_tags
+    return {key: virtual_tags.values(d) for key, d in virtual_tags.CURRENT.get().items()}
+
+
+def vocabulary():
+    from .agent.interpreter import Vocabulary
+    values = cached_dimensions()
+    names = lambda key: [item["value"] for item in values.get(key, []) if item.get("value")]
+    return Vocabulary(names("service"), {item["value"]: str(item.get("label") or item["value"]) for item in values.get("account", [])},
+                      names("region"), names("usage_type"), values.get("tags") or {}, virtual_values())
+
+
+def status():
+    result = Client().invoke("status")
+    if result.get("status")!="ok":
+        raise CloudUnavailable("Cloud data status is unavailable")
+    return result["data_status"]
+
+
+def virtual_preview(definition):
+    result = Client().invoke("virtual", definition=definition)
+    if result.get("status") != "ok":
+        raise CloudUnavailable("The preview could not be read from the bill")
+    return result["preview"]
+
+
+def kpi_facts():
+    from .query import kpis, virtual_tags
+    known = virtual_tags.CURRENT.get()
+    made = kpis.owner_tag(known)
+    result = Client().invoke("kpis", **({"virtual": {made: known[made]}} if made else {}))
+    if result.get("status") != "ok":
+        raise CloudUnavailable("The KPI figures could not be read from the bill")
+    return result["facts"]
+
+
+def opportunities():
+    result = Client().invoke("opportunities",account="")
+    if result.get("status")!="ok":
+        raise CloudUnavailable("Cloud opportunities are unavailable")
+    return result
+
+
+def optimization(view="overview"):
+    result=Client().invoke("optimization", view=view)
+    if result.get("status")!="ok":
+        raise CloudUnavailable("Cloud optimization analysis is unavailable")
+    return result["summary"]
+
+
+def governance():
+    result = Client().invoke("governance")
+    if result.get("status") != "ok":
+        raise CloudUnavailable("Cloud governance analysis is unavailable")
+    return result["summary"]
+
+
+def commitments(page, params):
+    """One Commitments console page (Savings Plans / Reservations), read-only and payer level."""
+    result = Client().invoke("commitments", page=page, params=params)
+    if result.get("status") == "rejected":
+        raise ValueError(result.get("reason", "Invalid commitments selection"))
+    if result.get("status") != "ok":
+        raise CloudUnavailable("Cloud commitments data is unavailable")
+    return result["summary"]
+
+
+def compile_policy(instruction):
+    result = Client().invoke("compile_policy", instruction=instruction)
+    if "policy" not in result:
+        raise ValueError(result.get("clarification", "Describe the resource and violation condition."))
+    return result["policy"]
+
+
+def investigate_recommendation(conn, recommendation_id, user_id):
+    """Run the agent investigation for one recommendation and keep it with the recommendation (and in Agent runs)."""
+    from .agent import session
+    from . import recommendation_reviews as reviews
+    reviews.valid_id(recommendation_id)
+    if session.tokens_this_month(conn) >= session.monthly_token_cap():
+        raise CloudUnavailable("The monthly model limit has been reached. No model request was made.")
+    started = time.monotonic()
+    question = f"Investigate recommendation {recommendation_id}"
+    try:
+        result = Client().invoke("investigate_recommendation", recommendation_id=recommendation_id)
+    except CloudUnavailable as exc:
+        if "not in the current Optimize report" in str(exc) or "not available" in str(exc):
+            raise
+        session.record_run(conn, user_id, None, "Recommendation investigation", question,
+                           {"status": "failed", "usage_complete": False, "note": "Remote execution failed; usage could not be recovered."},
+                           int((time.monotonic() - started) * 1000))
+        raise
+    run_id = session.record_run(conn, user_id, None, "Recommendation investigation · " + (result.get("model") or "model"), question,
+                                {**result, "answer": result.get("message", ""), "turns": result.get("turns", 0)}, int((time.monotonic() - started) * 1000))
+    saved = reviews.save_investigation(conn, user_id, recommendation_id, result, run_id)
+    return {**saved, "estimated_cost": session.estimate(result.get("input_tokens", 0), result.get("output_tokens", 0), result.get("trace", [])),
+            "playbook": result.get("playbook"), "tier": result.get("tier"), "note": None if result.get("status") == "ok" else result.get("note")}
+
+
+def ask(conn,question,previous,user_id,conversation,past,on_event=None):
+    from .agent import session
+    if session.tokens_this_month(conn)>=session.monthly_token_cap():
+        raise CloudUnavailable("The monthly model limit has been reached. No model request was made.")
+    notes = [m["text"] for m in session.list_memories(conn,user_id)]
+    if on_event:
+        from .agent.coordinator import plan
+        names = ", ".join(agent.title() for agent in plan(question))
+        on_event({"type":"step","text":f"Coordinator routed this to {names}. Investigating cloud evidence through AgentCore…"})
+    started = time.monotonic()
+    try:
+        response = Client().invoke("ask",question=question,previous=previous,history=past,notes=notes)
+    except CloudUnavailable:
+        session.record_run(conn,user_id,conversation,"AgentCore scoped investigator",question,
+            {"status":"failed", "usage_complete":False, "note":"Remote execution failed; usage could not be recovered."}, int((time.monotonic()-started)*1000))
+        raise
+    recorded = {**response,"answer":response["message"],"turns":len(response.get("trace",[]))+1}
+    run_id = session.record_run(conn,user_id,conversation,"AgentCore · model gateway",question,recorded,int((time.monotonic()-started)*1000))
+    response.update(run_id=run_id,memories_used=len(notes),result=None,
+                    estimated_cost=session.estimate(response.get("input_tokens",0),response.get("output_tokens",0),response.get("trace",[])),
+                    backend="cloud",
+                    interpretation={"status":"ok","module":"investigator","understood":[],"assumptions":[],"query":None})
+    return response

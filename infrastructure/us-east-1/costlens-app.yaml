@@ -1,0 +1,325 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  CostLens application on real billing data, without servers: API Gateway, Lambda, Cognito sign-in and an S3 bucket. The function
+  runs the agents itself and reads the costlens-lake data through Athena. Deploy after costlens-lake.yaml and costlens-build.yaml,
+  in the same region. us-east-1 only (US profile of Amazon Ergo).
+Metadata:
+  AWSToolsMetrics: {AWSAgentToolkit: aws-cloudformation@3}
+Parameters:
+  DomainName: {Type: String, AllowedPattern: "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$", Description: "Hostname users open, for example costlens.example.com"}
+  CertificateArn: {Type: String, AllowedPattern: "^arn:aws:acm:.+", Description: "Issued ACM certificate for DomainName, in this region"}
+  ImageTag: {Type: String, AllowedPattern: "^[A-Za-z0-9_.-]{1,128}$", Description: "Image tag in the costlens ECR repository. Change it to release"}
+  AdminEmail: {Type: String, AllowedPattern: "^[^@\\s]+@[^@\\s]+$", Description: "First administrator. Also gets cost and health alerts"}
+  CognitoDomainPrefix: {Type: String, AllowedPattern: "^[a-z0-9-]{3,40}$", Description: Prefix of the sign-in page address}
+  LakePrefix: {Type: String, Default: costlens-lake, Description: Prefix parameter of costlens-lake.yaml}
+  Database: {Type: String, Default: costlens_lake, Description: Database parameter of costlens-lake.yaml}
+  MonthlyBudgetUsd: {Type: Number, Default: 60, MinValue: 1, MaxValue: 500, Description: Monthly account cost that triggers an email at 80%}
+Resources:
+  StateBucket:  # conversations, saved dashboards, reports and actions (one SQLite file), and the current data scope
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata: {com.aws.cloudformation.Context: {why: "The only durable copy of what users create in CostLens", must: "Keep versioning on: old versions are the backup"}}
+    Properties:
+      BucketName: !Sub "${AWS::StackName}-app-${AWS::AccountId}"
+      BucketEncryption: {ServerSideEncryptionConfiguration: [{ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}}]}
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      OwnershipControls: {Rules: [{ObjectOwnership: BucketOwnerEnforced}]}
+      VersioningConfiguration: {Status: Enabled}
+      LifecycleConfiguration: {Rules: [{Id: old-versions, Status: Enabled, NoncurrentVersionExpiration: {NoncurrentDays: 30}, AbortIncompleteMultipartUpload: {DaysAfterInitiation: 7}}]}
+  StateBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref StateBucket
+      PolicyDocument: {Version: "2012-10-17", Statement: [{Sid: HttpsOnly, Effect: Deny, Principal: "*", Action: "s3:*", Resource: [!GetAtt StateBucket.Arn, !Sub "${StateBucket.Arn}/*"], Condition: {Bool: {"aws:SecureTransport": "false"}}}]}
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: !Sub "/costlens/${AWS::StackName}", RetentionInDays: 30}
+  ReadData:  # read only: budgets, anomalies, commitments and prices cannot be changed or bought
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Description: CostLens reads the data lake and billing services, and writes only its own state and query results
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Effect: Allow, Action: ["athena:StartQueryExecution", "athena:StopQueryExecution", "athena:GetQueryExecution", "athena:GetQueryResults", "athena:GetWorkGroup"], Resource: !Sub "arn:aws:athena:${AWS::Region}:${AWS::AccountId}:workgroup/${LakePrefix}"}
+          - {Effect: Allow, Action: ["glue:GetDatabase", "glue:GetTable", "glue:GetTables", "glue:GetPartition", "glue:GetPartitions", "glue:BatchGetPartition"], Resource: [!Sub "arn:aws:glue:${AWS::Region}:${AWS::AccountId}:catalog", !Sub "arn:aws:glue:${AWS::Region}:${AWS::AccountId}:database/${Database}", !Sub "arn:aws:glue:${AWS::Region}:${AWS::AccountId}:table/${Database}/*"]}
+          - {Effect: Allow, Action: ["s3:ListBucket", "s3:GetBucketLocation"], Resource: !Sub "arn:aws:s3:::${LakePrefix}-*-${AWS::AccountId}"}
+          - {Effect: Allow, Action: "s3:GetObject", Resource: !Sub "arn:aws:s3:::${LakePrefix}-*-${AWS::AccountId}/*"}
+          - {Effect: Allow, Action: ["s3:PutObject", "s3:AbortMultipartUpload"], Resource: !Sub "arn:aws:s3:::${LakePrefix}-athena-${AWS::AccountId}/costlens/*"}
+          - Effect: Allow
+            Action: ["ce:GetAnomalies", "ce:GetAnomalyMonitors", "ce:GetAnomalySubscriptions", "ce:GetCostForecast", "ce:GetUsageForecast", "ce:GetSavingsPlansUtilization", "ce:GetSavingsPlansUtilizationDetails", "ce:GetSavingsPlansCoverage", "ce:GetSavingsPlansPurchaseRecommendation", "ce:GetReservationUtilization", "ce:GetReservationCoverage", "ce:GetReservationPurchaseRecommendation", "savingsplans:DescribeSavingsPlans", "pricing:GetProducts", "budgets:ViewBudget", "cost-optimization-hub:ListRecommendations", "ec2:DescribeReservedInstances", "ec2:DescribeVolumes", "rds:DescribeReservedDBInstances", "elasticloadbalancing:DescribeLoadBalancers", "elasticloadbalancing:DescribeTargetGroups"]
+            Resource: "*"
+          - {Effect: Allow, Action: ["s3:GetObject", "s3:PutObject"], Resource: [!Sub "${StateBucket.Arn}/state/costlens.sqlite", !Sub "${StateBucket.Arn}/config/scope.json"]}
+          - {Effect: Allow, Action: "s3:ListBucket", Resource: !GetAtt StateBucket.Arn}
+          - {Effect: Allow, Action: ["logs:CreateLogStream", "logs:PutLogEvents"], Resource: !GetAtt LogGroup.Arn}
+  WebRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument: {Version: "2012-10-17", Statement: [{Effect: Allow, Principal: {Service: lambda.amazonaws.com}, Action: "sts:AssumeRole"}]}
+      ManagedPolicyArns: [!Ref ReadData]
+      Policies:
+        - PolicyName: web
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - {Effect: Allow, Action: "cognito-idp:DescribeUserPoolClient", Resource: !GetAtt UserPool.Arn}
+              - Effect: Allow  # Amazon Ergo through its US profile: prompts stay in US regions
+                Action: "bedrock:InvokeModel"
+                Resource: [!Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/us.amazon.ergo-1.0", "arn:aws:bedrock:us-*::foundation-model/amazon.ergo-1.0"]
+  JobsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument: {Version: "2012-10-17", Statement: [{Effect: Allow, Principal: {Service: lambda.amazonaws.com}, Action: "sts:AssumeRole"}]}
+      ManagedPolicyArns: [!Ref ReadData]
+  Web:
+    Type: AWS::Lambda::Function
+    Metadata: {com.aws.cloudformation.Context: {why: "The whole application. It checks the Cognito session on every request itself", must: "Never give it a function URL or another public trigger without the same login settings"}}
+    Properties:
+      Description: CostLens web application and agents
+      PackageType: Image
+      Code: {ImageUri: !Sub "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/costlens:${ImageTag}"}
+      ImageConfig: {Command: [python, -m, costlens, serve, --db, /tmp/costlens.sqlite, --port, "8765"]}
+      Role: !GetAtt WebRole.Arn
+      MemorySize: 2048
+      Timeout: 300  # above the investigator's 150-second limit
+      LoggingConfig: {LogGroup: !Ref LogGroup}
+      Environment:
+        Variables:
+          AWS_LWA_PORT: "8765"
+          AWS_LWA_READINESS_CHECK_PATH: /healthz
+          AWS_LWA_INVOKE_MODE: response_stream
+          AWS_LWA_ASYNC_INIT: "true"
+          COSTLENS_ACCOUNT: !Ref AWS::AccountId
+          COSTLENS_LAKE: !Ref LakePrefix
+          COSTLENS_LAKE_DATABASE: !Ref Database
+          COSTLENS_STATE_URI: !Sub "s3://${StateBucket}/state/costlens.sqlite"
+          COSTLENS_SCOPE_URI: !Sub "s3://${StateBucket}/config/scope.json"
+          COSTLENS_BACKEND: cloud
+          COSTLENS_RUNTIME: local
+          COSTLENS_WORKSPACE_ID: production
+          COSTLENS_WORKFLOW_ENABLED: "true"
+          COSTLENS_WORKFLOW_SNAPSHOT_URI: !Sub "s3://${LakePrefix}-athena-${AWS::AccountId}/costlens/workflow/current.json"
+          COSTLENS_COLLECTOR_CONFIG: !Sub '{"accounts":["${AWS::AccountId}"],"regions":["${AWS::Region}"]}'
+          COSTLENS_CE_CACHE_DIR: /tmp/ce-cache
+          COSTLENS_CE_MONTHLY_USD: "5"
+          COSTLENS_NATIVE_PRICING: "true"
+          COSTLENS_MODEL_PROVIDER: bedrock-converse
+          COSTLENS_BEDROCK_REGION: !Ref AWS::Region
+          COSTLENS_BEDROCK_MODEL: us.amazon.ergo-1.0
+          COSTLENS_ALLOWED_HOSTS: !Ref DomainName
+          COSTLENS_LOGIN: cognito
+          COSTLENS_LOGIN_URL: !Sub "https://${UserPoolDomain}.auth.${AWS::Region}.amazoncognito.com"
+          COSTLENS_OIDC_CLIENT: !Ref UserPoolClient
+          COSTLENS_OIDC_ISSUER: !Sub "https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}"
+          COSTLENS_LOG_LEVEL: INFO
+  Jobs:  # hourly: data scope, workflow jobs, removal of old conversations. No public address
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: CostLens scheduled work
+      PackageType: Image
+      Code: {ImageUri: !Sub "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/costlens:${ImageTag}"}
+      ImageConfig: {Command: [python, -m, costlens, jobs, --db, /tmp/costlens.sqlite, --port, "8765"]}
+      Role: !GetAtt JobsRole.Arn
+      MemorySize: 1024
+      Timeout: 600
+      LoggingConfig: {LogGroup: !Ref LogGroup}
+      Environment:
+        Variables:
+          AWS_LWA_PORT: "8765"
+          AWS_LWA_READINESS_CHECK_PATH: /healthz
+          AWS_LWA_ASYNC_INIT: "true"
+          AWS_LWA_ERROR_STATUS_CODES: "500-599"
+          COSTLENS_ACCOUNT: !Ref AWS::AccountId
+          COSTLENS_LAKE: !Ref LakePrefix
+          COSTLENS_LAKE_DATABASE: !Ref Database
+          COSTLENS_STATE_URI: !Sub "s3://${StateBucket}/state/costlens.sqlite"
+          COSTLENS_SCOPE_URI: !Sub "s3://${StateBucket}/config/scope.json"
+          COSTLENS_BACKEND: cloud
+          COSTLENS_RUNTIME: local
+          COSTLENS_WORKSPACE_ID: production
+          COSTLENS_WORKFLOW_ENABLED: "true"
+          COSTLENS_WORKER_CONFIG: !Sub '{"sources": [], "publication": {"uri": "s3://${LakePrefix}-athena-${AWS::AccountId}/costlens/workflow/current.json", "region": "${AWS::Region}", "account_id": "${AWS::AccountId}"}}'
+          COSTLENS_COLLECTOR_CONFIG: !Sub '{"accounts":["${AWS::AccountId}"],"regions":["${AWS::Region}"]}'
+          COSTLENS_LOG_LEVEL: INFO
+  ScheduleRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument: {Version: "2012-10-17", Statement: [{Effect: Allow, Principal: {Service: scheduler.amazonaws.com}, Action: "sts:AssumeRole", Condition: {StringEquals: {"aws:SourceAccount": !Ref "AWS::AccountId"}}}]}
+      Policies: [{PolicyName: start, PolicyDocument: {Version: "2012-10-17", Statement: [{Effect: Allow, Action: "lambda:InvokeFunction", Resource: !GetAtt Jobs.Arn}]}}]
+  Hourly:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Description: Starts the CostLens scheduled work
+      ScheduleExpression: rate(1 hour)
+      FlexibleTimeWindow: {Mode: "OFF"}
+      Target: {Arn: !GetAtt Jobs.Arn, RoleArn: !GetAtt ScheduleRole.Arn, Input: '{"job": "hourly"}', RetryPolicy: {MaximumRetryAttempts: 1, MaximumEventAgeInSeconds: 1800}}
+  Api:  # REST, not HTTP: only REST APIs stream answers and wait longer than 30 seconds
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: !Ref AWS::StackName
+      Description: CostLens. The application checks the login
+      EndpointConfiguration: {Types: [REGIONAL]}
+      DisableExecuteApiEndpoint: true  # only DomainName works
+  AnyPath:
+    Type: AWS::ApiGateway::Resource
+    Properties: {RestApiId: !Ref Api, ParentId: !GetAtt Api.RootResourceId, PathPart: "{proxy+}"}
+  HomeMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref Api
+      ResourceId: !GetAtt Api.RootResourceId
+      HttpMethod: ANY
+      AuthorizationType: NONE  # the application redirects to Cognito and verifies the session itself
+      Integration: {Type: AWS_PROXY, IntegrationHttpMethod: POST, ResponseTransferMode: STREAM, TimeoutInMillis: 300000, Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2021-11-15/functions/${Web.Arn}/response-streaming-invocations"}
+  AnyMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref Api
+      ResourceId: !Ref AnyPath
+      HttpMethod: ANY
+      AuthorizationType: NONE
+      Integration: {Type: AWS_PROXY, IntegrationHttpMethod: POST, ResponseTransferMode: STREAM, TimeoutInMillis: 300000, Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2021-11-15/functions/${Web.Arn}/response-streaming-invocations"}
+  ApiMayStartWeb:
+    Type: AWS::Lambda::Permission
+    Properties: {FunctionName: !Ref Web, Action: "lambda:InvokeFunction", Principal: apigateway.amazonaws.com, SourceAccount: !Ref AWS::AccountId, SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/*"}
+  Release:  # a change to the API needs a new logical ID here
+    Type: AWS::ApiGateway::Deployment
+    DependsOn: [HomeMethod, AnyMethod]
+    Properties: {RestApiId: !Ref Api}
+  ApiLogRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument: {Version: "2012-10-17", Statement: [{Effect: Allow, Principal: {Service: apigateway.amazonaws.com}, Action: "sts:AssumeRole"}]}
+      ManagedPolicyArns: ["arn:aws:iam::aws:policy/service-role/AmazonAPIGatewayPushToCloudWatchLogs"]
+  ApiLogging:  # one setting for every API in this account and region
+    Type: AWS::ApiGateway::Account
+    Properties: {CloudWatchRoleArn: !GetAtt ApiLogRole.Arn}
+  AccessLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: !Sub "/costlens/${AWS::StackName}/access", RetentionInDays: 30}
+  Live:
+    Type: AWS::ApiGateway::Stage
+    DependsOn: ApiLogging
+    Properties:
+      RestApiId: !Ref Api
+      DeploymentId: !Ref Release
+      StageName: live
+      MethodSettings: [{HttpMethod: "*", ResourcePath: "/*", ThrottlingRateLimit: 50, ThrottlingBurstLimit: 100, MetricsEnabled: false, LoggingLevel: "OFF"}]
+      AccessLogSetting:  # no query text: sign-in codes travel there
+        DestinationArn: !GetAtt AccessLogs.Arn
+        Format: '{"id":"$context.requestId","time":"$context.requestTime","ip":"$context.identity.sourceIp","method":"$context.httpMethod","path":"$context.path","status":"$context.status","ms":"$context.responseLatency","bytes":"$context.responseLength","error":"$context.integrationErrorMessage"}'
+  Domain:
+    Type: AWS::ApiGateway::DomainName
+    Properties: {DomainName: !Ref DomainName, RegionalCertificateArn: !Ref CertificateArn, EndpointConfiguration: {Types: [REGIONAL]}, SecurityPolicy: TLS_1_2}
+  DomainMapping:
+    Type: AWS::ApiGateway::BasePathMapping
+    Properties: {DomainName: !Ref Domain, RestApiId: !Ref Api, Stage: !Ref Live}
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      UserPoolName: !Ref AWS::StackName
+      AdminCreateUserConfig: {AllowAdminCreateUserOnly: true}
+      MfaConfiguration: "OFF"
+      Policies: {PasswordPolicy: {MinimumLength: 12, RequireLowercase: true, RequireUppercase: true, RequireNumbers: true, RequireSymbols: true}}
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+  UserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties: {Domain: !Ref CognitoDomainPrefix, UserPoolId: !Ref UserPool}
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      GenerateSecret: true
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [code]
+      AllowedOAuthScopes: [openid, email]
+      SupportedIdentityProviders: [COGNITO]
+      CallbackURLs: [!Sub "https://${DomainName}/oauth2/idpresponse"]
+      LogoutURLs: [!Sub "https://${DomainName}/oauth2/signed-out"]
+      PreventUserExistenceErrors: ENABLED
+      IdTokenValidity: 8  # a working day; then users sign in again
+      AccessTokenValidity: 1
+      TokenValidityUnits: {IdToken: hours, AccessToken: hours}
+  Admin:  # no email yet; resend the invitation when the domain points here
+    Type: AWS::Cognito::UserPoolUser
+    Properties: {UserPoolId: !Ref UserPool, Username: !Ref AdminEmail, MessageAction: SUPPRESS, UserAttributes: [{Name: email, Value: !Ref AdminEmail}, {Name: email_verified, Value: "true"}]}
+  AdministratorGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties: {GroupName: administrator, UserPoolId: !Ref UserPool, Description: "Everything, including settings, for all accounts"}
+  ApproverGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties: {GroupName: approver, UserPoolId: !Ref UserPool, Description: "Read, change and approve actions, for all accounts"}
+  OperatorGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties: {GroupName: operator, UserPoolId: !Ref UserPool, Description: "Read and change, for all accounts"}
+  ViewerGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties: {GroupName: viewer, UserPoolId: !Ref UserPool, Description: "Read only, for all accounts"}
+  AdminRole:  # a user without a group can sign in but sees nothing
+    Type: AWS::Cognito::UserPoolUserToGroupAttachment
+    DependsOn: Admin
+    Properties: {UserPoolId: !Ref UserPool, GroupName: !Ref AdministratorGroup, Username: !Ref AdminEmail}
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties: {KmsMasterKeyId: alias/aws/sns, Subscription: [{Protocol: email, Endpoint: !Ref AdminEmail}]}
+  WebErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: CostLens web function failed more than 5 times in 5 minutes
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{Name: FunctionName, Value: !Ref Web}]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+  WebThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: CostLens was refused capacity. Raise the Lambda concurrency quota
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions: [{Name: FunctionName, Value: !Ref Web}]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 20
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+  JobsErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: CostLens scheduled work failed twice in three hours
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{Name: FunctionName, Value: !Ref Jobs}]
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+  MonthlyBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget: {BudgetName: !Ref "AWS::StackName", BudgetType: COST, TimeUnit: MONTHLY, BudgetLimit: {Amount: !Ref MonthlyBudgetUsd, Unit: USD}}
+      NotificationsWithSubscribers:
+        - {Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 80, ThresholdType: PERCENTAGE}, Subscribers: [{SubscriptionType: EMAIL, Address: !Ref AdminEmail}]}
+Outputs:
+  DnsTarget: {Description: Point DomainName at this with a CNAME record, Value: !GetAtt Domain.RegionalDomainName}
+  UserPoolId: {Description: Add users here and put each in one group, Value: !Ref UserPool}
+  WebFunction: {Description: Application, Value: !Ref Web}
+  JobsFunction: {Description: Scheduled work, Value: !Ref Jobs}
+  StateBucketName: {Description: What users create in CostLens, Value: !Ref StateBucket}

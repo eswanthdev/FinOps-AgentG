@@ -1,0 +1,352 @@
+"""Fixed tools exposed through the authenticated AgentCore Gateway."""
+from __future__ import annotations
+
+import json
+import os
+import copy
+import re
+from datetime import date, timedelta
+
+from ..query.athena import AthenaBackend, AthenaScope
+from ..query.model import tag_name
+from .investigator import TOOL_SPECS
+
+SPECS = copy.deepcopy([spec for spec in TOOL_SPECS if spec["name"] in ("query_costs", "data_coverage")])
+_query_properties = SPECS[0]["input_schema"]["properties"]
+_query_properties["start"] = {"type":"string","description":"Inclusive start date, YYYY-MM-DD."}
+_query_properties["end"] = {"type":"string","description":"EXCLUSIVE end date, YYYY-MM-DD. For a full calendar month use the first day of the NEXT month."}
+_query_properties["group_by"] = {"type":"string","enum":["service","account","region","usage_type","line_item_type","resource",
+    "tag:team","tag:env","tag:app",""],"description":"For total bills use service. For no grouping use the zero-length string, never the word empty."}
+SPECS += [
+    {"name":"dashboard_governance","description":"Published, source-backed governance checks and guardrail drafts; no enforcement or workflow writes.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
+    {"name": "list_opportunities", "description": "Use first for savings questions: common, deduplicated opportunities with source links and alternatives. Claims remain unvalidated and are not additive.",
+     "input_schema": {"type": "object", "additionalProperties": False, "properties": {
+         "account": {"type": "string", "description": "Allowed account ID, or empty for the configured workspace"}}, "required": ["account"]}},
+    {"name": "list_recommendations", "description": "Source recommendation evidence. Sources overlap; never sum their estimates or call them realised savings.",
+     "input_schema": {"type": "object", "additionalProperties": False, "properties": {
+         "source": {"type": "string", "enum": ["cost-optimization-hub", "compute-optimizer", "trusted-advisor", "savings-plans"]},
+         "account": {"type": "string", "description": "Allowed account ID, or empty for the configured workspace"}}, "required": ["source", "account"]}},
+    {"name": "storage_metrics", "description": "S3 Storage Lens bucket metrics from the latest daily export: storage bytes, object count, incomplete multipart and noncurrent-version bytes. Empty bucket lists the largest buckets.",
+     "input_schema": {"type": "object", "additionalProperties": False, "properties": {
+         "account": {"type": "string"}, "bucket": {"type": "string"}}, "required": ["account", "bucket"]}},
+]
+MODEL_SPECS = list(SPECS)
+SPECS += [
+    {"name":"dashboard_optimization","description":"Optimize report from the data lake: AWS-native recommendations (Cost Optimization Hub, Compute Optimizer, Cost Explorer commitments) and CostLens catalogue rules. view: overview (services, totals, top items), commitments, or service:<key> such as service:ec2.","input_schema":{"type":"object","additionalProperties":False,"properties":{
+        "view":{"type":"string","description":"overview | commitments | service:<key> (for example service:ec2, service:rds, service:s3)"}},"required":[]}},
+    {"name":"dashboard_query","description":"Render a validated dashboard query for the application.","input_schema":{
+        "type":"object","additionalProperties":False,"properties":{"query":{"type":"object","description":"CostQuery JSON object, validated by the service"},"virtual":{"type":"object","description":"Virtual tag definitions used by the query"}},"required":["query"]}},
+    {"name":"dashboard_virtual","description":"Cost matched by each rule of a virtual tag over the last 30 days.","input_schema":{"type":"object","additionalProperties":False,"properties":{"definition":{"type":"object","description":"Virtual tag definition"}},"required":["definition"]}},
+    {"name":"dashboard_dimensions","description":"Scoped dimension values for application filters.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
+    {"name":"dashboard_status","description":"Live source coverage for the application.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
+    {"name":"dashboard_kpis","description":"Daily billing sums behind the KPI dashboard.","input_schema":{"type":"object","additionalProperties":False,"properties":{"virtual":{"type":"object","description":"The virtual tag that names an owner"}},"required":[]}},
+    {"name":"dashboard_commitments","description":"Commitments console (read-only, payer level): Savings Plans and Reservations overview, inventory, recommendations, utilization and coverage from AWS Cost Explorer, cached and capped.","input_schema":{"type":"object","additionalProperties":False,"properties":{
+        "page":{"type":"string","description":"sp_overview | sp_inventory | sp_recs | sp_util | sp_cov | ri_overview | ri_inventory | ri_util | ri_cov | ri_recs"},
+        "params":{"type":"object","description":"Page selectors, each from a fixed list (period, granularity, group_by, plan_type, term, payment, lookback, scope, service, offering_class)"}},"required":["page"]}},
+]
+# Recommendation investigation: one recommendation, one resource, and its peers (read-only billing evidence).
+INVESTIGATION_SPECS = [
+    {"name": "recommendation_detail", "description": "One Optimize recommendation by ID with the definition of the rule that produced it (test, thresholds, savings basis, limits).",
+     "input_schema": {"type": "object", "additionalProperties": False, "properties": {
+         "recommendation_id": {"type": "string", "description": "The recommendation ID exactly as given"}}, "required": ["recommendation_id"]}},
+    {"name": "resource_usage", "description": "Daily cost and usage per usage type for one billed resource, an hourly activity profile and its billing tags. Billing evidence only.",
+     "input_schema": {"type": "object", "additionalProperties": False, "properties": {
+         "account": {"type": "string", "description": "12-digit account ID of the resource"},
+         "region": {"type": "string", "description": "Region code of the resource, for example eu-west-1"},
+         "resource": {"type": "string", "description": "CUR resource ID, usually the full ARN"},
+         "days": {"type": "integer", "description": "Daily window, 7 to 90"},
+         "hourly_days": {"type": "integer", "description": "Hourly profile window, 0 to 14"}}, "required": ["account", "region", "resource", "days", "hourly_days"]}},
+    {"name": "peer_resources", "description": "Other billed resources of the same billing product in one account and Region, with usage per usage type and the last day with usage.",
+     "input_schema": {"type": "object", "additionalProperties": False, "properties": {
+         "account": {"type": "string"}, "region": {"type": "string"},
+         "product_code": {"type": "string", "description": "CUR product code, for example AWSELB"},
+         "days": {"type": "integer", "description": "Window, 7 to 30"}}, "required": ["account", "region", "product_code", "days"]}},
+    {"name": "bucket_profile", "description": "S3 Storage Lens metrics for one bucket per storage class (noncurrent versions, delete markers, incomplete uploads and the part older than 7 days, Object Lock, replication, versioning), the export date and age, and monthly cost estimates from the bucket's own CUR rate per storage class.",
+     "input_schema": {"type": "object", "additionalProperties": False, "properties": {
+         "account": {"type": "string", "description": "12-digit account ID of the bucket"},
+         "bucket": {"type": "string", "description": "Bucket name"}}, "required": ["account", "bucket"]}},
+]
+SPECS += INVESTIGATION_SPECS
+from ..workflow.tools import SPECS as WORKFLOW_SPECS
+SPECS += copy.deepcopy(WORKFLOW_SPECS)
+MODEL_SPECS += copy.deepcopy(WORKFLOW_SPECS)
+MODEL_SPECS = copy.deepcopy(SPECS)
+for _spec in SPECS:
+    _spec["input_schema"]["properties"]["_access_context"] = {
+        "type": "object", "properties": {
+            "user_id": {"type": "string"}, "workspace_id": {"type": "string"}, "role": {"type": "string"},
+            "accounts": {"type": "array", "items": {"type": "string"}},
+            "teams": {"type": "array", "items": {"type": "string"}}, "unrestricted": {"type": "boolean"}},
+        "required": ["user_id", "workspace_id", "role", "accounts", "teams", "unrestricted"]}
+NAMES = frozenset(spec["name"] for spec in SPECS)
+INVESTIGATION_NAMES = frozenset(spec["name"] for spec in INVESTIGATION_SPECS)
+_REC_ID = re.compile(r"[\w:/.@+=,#%\-]{1,200}")
+_REC_FIELDS = ("id", "service", "kind", "source_type", "rule_id", "recommendation_source", "title", "action", "account_id", "account", "region",
+               "resource_id", "resource_arn", "resource_type", "component", "classification", "current", "recommended", "logic",
+               "evidence_source", "savings_note", "confidence", "confidence_reason", "risk", "effort", "counted", "alternative_to",
+               "overlaps", "last_evaluated", "automatic_remediation")
+
+
+def recommendation_detail(backend, recommendation_id):
+    """The recommendation as Optimize shows it, plus its rule definition. Amounts are given as display strings."""
+    if not isinstance(recommendation_id, str) or not _REC_ID.fullmatch(recommendation_id):
+        raise ValueError("invalid recommendation ID")
+    report = _optimization_report(backend)
+    if report.get("state") != "ok":
+        return {"status": "unavailable", "reason": report.get("reason", "No optimization evidence")}
+    governance = report.get("governance") or {}
+    rec = next((r for r in report["recommendations"] + governance.get("findings", []) if r.get("id") == recommendation_id), None)
+    if rec is None:
+        return {"status": "not_found", "reason": "The recommendation is not in the current Optimize report (it may have been resolved)."}
+    out = {k: rec.get(k) for k in _REC_FIELDS if rec.get(k) not in (None, "", [])}
+    for key in ("monthly_savings_usd", "current_monthly_cost_usd", "modeled_monthly_savings_usd"):
+        if rec.get(key) is not None:
+            out[key.removesuffix("_usd") + "_display"] = f"${rec[key]:,.2f}"
+    rules = [c for rs in report["catalogue"].get("by_service", {}).values() for c in rs] + governance.get("rules", [])
+    rule = next((c for c in rules if c.get("id") == rec.get("rule_id")), None)
+    if rule:
+        out["rule"] = {k: rule[k] for k in ("id", "title", "test", "parameters", "savings", "exclusions", "evidence", "plain", "source")
+                       if rule.get(k) not in (None, "", [], {})}
+    return {"status": "ok", "recommendation": out, "report_window": report.get("window"),
+            "note": "CostLens recommendations are proposals from billing and AWS evidence; nothing has been changed."}
+
+
+def gateway_schema(schema):
+    """Gateway's API supports a subset of JSON Schema; handler keeps full validation."""
+    value = {key: schema[key] for key in ("type", "required", "description") if key in schema}
+    if "enum" in schema:
+        value["description"] = (value.get("description", "") + " Allowed: " + ", ".join(schema["enum"])).strip()
+    if "properties" in schema:
+        value["properties"] = {key: gateway_schema(item) for key, item in schema["properties"].items()}
+    if "items" in schema:
+        value["items"] = gateway_schema(schema["items"])
+    return value
+
+
+_REPORTS = {}
+_RULES = {}
+
+
+def _cached(backend, name, build):
+    """Reports change at most daily; reuse a result within one process for COSTLENS_REPORT_CACHE_SECONDS."""
+    import time
+    ttl = int(os.environ.get("COSTLENS_REPORT_CACHE_SECONDS", "3600"))
+    key = (name, backend.scope.workspace_id, backend.scope.accounts, backend.scope.reference_date)
+    hit = _REPORTS.get(key)
+    if hit and time.monotonic() - hit[0] < ttl:
+        return copy.deepcopy(hit[1])
+    value = build()
+    if value.get("status") == "ok":
+        _REPORTS[key] = (time.monotonic(), copy.deepcopy(value))
+    return value
+
+
+def _governance(backend):
+    from ..query.cloud_governance_report import CloudGovernance, load_policies
+    config = load_policies()
+    budgets = organizations = None
+    try:
+        import boto3
+        if config and any(p["kind"] == "budget_coverage" for p in config["policies"]):
+            budgets = boto3.client("budgets", region_name="us-east-1")
+        if config and config.get("organization"):
+            organizations = boto3.client("organizations", region_name="us-east-1")
+    except ImportError:
+        pass
+    report = CloudGovernance(backend, config, budgets, organizations).run()
+    if report.get("state") != "ok":
+        return {"status": "unavailable", "reason": report.get("reason", "No governance evidence")}
+    return {"status": "ok", "summary": report}
+
+
+def _optimization_rules(region):
+    """Rules for the Optimize report: the DynamoDB table when configured (re-read at most once a minute), else the bundled copy."""
+    import time
+    from ..query.optimization_rules import Rules, RulesTable
+    table = os.environ.get("COSTLENS_RULES_TABLE", "").strip()
+    if not table:
+        return Rules.bundled()
+    hit = _RULES.get(table)
+    if hit and time.monotonic() - hit[0] < 60:
+        return hit[1]
+    try:
+        import boto3
+        from botocore.config import Config
+        client = boto3.client("dynamodb", region_name=region, config=Config(connect_timeout=3, read_timeout=10, retries={"max_attempts": 2}))
+        rules = RulesTable(client, table).load()
+    except Exception as exc:  # noqa: BLE001 - the bundled rules still work, with a visible note
+        rules = Rules.bundled(f"Rules table {table} could not be read ({type(exc).__name__}); the rules bundled with the code are used.")
+    _RULES[table] = (time.monotonic(), rules)
+    return rules
+
+
+def _code_version():
+    """Digest of the Optimize code and bundled rule files: a deploy invalidates cached reports from older code."""
+    import hashlib
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1] / "query"
+    digest = hashlib.sha256()
+    for name in ("optimize_lake.py", "optimization_rules.py", "cloudwatch_rules.py", "commitments.py", "optimization_definitions.json",
+                 "optimization_catalogue.json", "signal_engine.py", "ec2_other_rules.py", "ec2_other_plain.py", "vpc_rules.py", "vpc_plain.py",
+                 "network_firewall_rules.py", "network_firewall_catalogue.json", "rds_rules.py", "rds_catalogue.json"):
+        path = root / name
+        if path.exists():
+            digest.update(path.read_bytes())
+    return digest.hexdigest()[:12]
+
+
+CODE_VERSION = _code_version()
+
+
+def _optimization_report(backend):
+    """The full Optimize report, cached in this container and in S3 (shared by every container).
+
+    The cache key includes a digest of the rules, so an edit in the rules table rebuilds the report on the next request."""
+    import time
+    ttl = float(os.environ.get("COSTLENS_OPT_REPORT_HOURS", "6")) * 3600
+    rules = _optimization_rules(backend.scope.region)
+    key = ("optimization-report", backend.scope.workspace_id, backend.scope.accounts, backend.scope.reference_date, rules.digest, CODE_VERSION)
+    hit = _REPORTS.get(key)
+    if hit and time.monotonic() - hit[0] < ttl:
+        return hit[1]
+    from ..query import commitments as ce, optimize_lake
+    from ..query.pricing import Prices
+    store = prices = commitments = None
+    try:
+        import boto3
+        scope = backend.scope
+        bucket, _, prefix = scope.results_uri[len("s3://"):].partition("/")
+        s3 = boto3.client("s3", region_name=scope.region)
+        store = ce.S3Store(s3, bucket, prefix + "reports/", scope.account_id)
+        cached = store.get(f"optimization-{scope.workspace_id}.json")
+        if (cached and time.time() - cached.get("epoch", 0) < ttl and cached.get("reference_date") == scope.reference_date
+                and cached.get("rules_digest") == rules.digest and cached.get("code_version") == CODE_VERSION):
+            _REPORTS[key] = (time.monotonic(), cached["report"])
+            return cached["report"]
+        commitments = ce.from_environment(scope)
+        prices = Prices(boto3.client("pricing", region_name="us-east-1"), ce.S3Store(s3, bucket, prefix + "price-cache/", scope.account_id))
+    except Exception:  # noqa: BLE001 - without AWS access the report still builds from Athena alone
+        store = None
+    report = optimize_lake.Report(backend, commitments=commitments, prices=prices, rules=rules).build()
+    if report.get("state") == "ok":
+        _REPORTS[key] = (time.monotonic(), report)
+        if store is not None:
+            try:
+                store.put(f"optimization-{backend.scope.workspace_id}.json",
+                          {"epoch": time.time(), "reference_date": backend.scope.reference_date, "rules_digest": rules.digest,
+                           "code_version": CODE_VERSION, "report": report})
+            except Exception:  # noqa: BLE001 - the cache is an optimisation only
+                pass
+    return report
+
+
+def dispatch(backend: AthenaBackend, name: str, arguments: dict):
+    from ..workflow import tools as workflow_tools
+    arguments = dict(arguments)
+    access = arguments.pop("_access_context", None)
+    context = workflow_tools.from_wire(access, backend.scope.workspace_id, backend.scope.accounts) if access else None
+    if os.environ.get("COSTLENS_REQUIRE_ACCESS_CONTEXT") == "true" and context is None:
+        raise PermissionError("Trusted application access context is required.")
+    if name in workflow_tools.FIELDS:
+        return workflow_tools.dispatch(backend, name, arguments, context)
+    if context and (not context.unrestricted or context.teams):
+        if name.startswith("dashboard_") or name in INVESTIGATION_NAMES or context.teams:
+            raise PermissionError("Use a scoped workflow tool for this view.")
+        backend = workflow_tools.narrow_backend(backend, context)
+    if name not in NAMES or not isinstance(arguments, dict):
+        raise PermissionError("tool is outside the fixed allow-list")
+    if name == "query_costs":
+        arguments.setdefault("credits", "exclude")  # the same default as the dashboards
+    spec = next(spec for spec in SPECS if spec["name"] == name)["input_schema"]
+    if set(arguments) - set(spec["properties"]) or not set(spec["required"]) <= set(arguments):
+        raise ValueError("tool fields do not match its schema")
+    if name.startswith("dashboard_"):
+        from ..query import cloud_dashboard
+        if name == "dashboard_kpis":
+            from ..query import kpis
+            made = backend.with_virtual(arguments.get("virtual") or {})
+            return _cached(backend, name + json.dumps(made.virtual, sort_keys=True),
+                           lambda: {"status": "ok", "facts": kpis.athena_facts(made, date.fromisoformat(backend.scope.reference_date))})
+        if name == "dashboard_governance":
+            return _cached(backend, name, lambda: _governance(backend))
+        if name == "dashboard_optimization":
+            from ..query import optimize_lake
+            view = arguments.get("view") or "overview"
+            if not isinstance(view, str) or not re.fullmatch(r"overview|actions|commitments|governance|service:[a-z0-9_]{1,40}", view):
+                raise ValueError("view must be overview, actions, commitments, governance or service:<key>")
+            report = _optimization_report(backend)
+            if report.get("state") != "ok":
+                return {"status": "unavailable", "reason": report.get("reason", "No optimization evidence")}
+            return {"status": "ok", "summary": optimize_lake.view(report, view)}
+        if name == "dashboard_commitments":
+            from ..query import commitments_console
+            return commitments_console.dashboard(backend, arguments.get("page"), arguments.get("params") or {})
+        if name == "dashboard_query":
+            return cloud_dashboard.dashboard(backend.with_virtual(arguments["virtual"]) if arguments.get("virtual") else backend, arguments["query"])
+        if name == "dashboard_virtual":
+            from ..query import virtual_tags
+            today = date.fromisoformat(backend.scope.reference_date)
+            return {"status": "ok", "preview": virtual_tags.athena_preview(backend, arguments["definition"], today - timedelta(days=30), today)}
+        if name == "dashboard_dimensions":
+            return {"status":"ok","dimensions":cloud_dashboard.dimensions(backend)}
+        return {"status":"ok","data_status":cloud_dashboard.status(backend)}
+    if name == "query_costs":
+        raw = dict(arguments)
+        filters = raw.pop("filters")
+        if not isinstance(filters, list) or len(filters) > 8:
+            raise ValueError("filters must be a bounded list")
+        mapped = {}
+        for entry in filters:
+            if not isinstance(entry, dict) or set(entry) != {"dimension", "values"} or entry["dimension"] in mapped:
+                raise ValueError("invalid or duplicate filter dimension")
+            mapped[entry["dimension"]] = entry["values"]
+        def actual(dimension):  # tag:team names the tag; the bill may call it user_team
+            wanted = dimension[4:] if isinstance(dimension, str) and dimension.startswith("tag:") else None
+            if wanted is None or wanted in backend.scope.tag_keys:
+                return dimension
+            return next(("tag:" + k for k in backend.scope.tag_keys if tag_name(k) == tag_name(wanted)), dimension)
+        raw["filters"] = {actual(k): v for k, v in mapped.items()}
+        raw["group_by"] = actual(raw.get("group_by"))
+        return backend.query(raw)
+    if name == "data_coverage":
+        return backend.coverage(**arguments)
+    if name == "recommendation_detail":
+        return recommendation_detail(backend, arguments["recommendation_id"])
+    if name in ("resource_usage", "peer_resources", "bucket_profile"):
+        from ..query import resource_evidence
+        return getattr(resource_evidence, name)(backend, **arguments)
+    if name == "list_recommendations":
+        return backend.recommendations(**arguments)
+    if name == "list_opportunities":
+        return backend.opportunities(**arguments)
+    if not all(isinstance(arguments[k], str) for k in ("account", "bucket")):
+        raise ValueError("storage selectors must be strings")
+    if arguments["account"] and arguments["account"] not in backend.scope.accounts:
+        raise PermissionError("requested account is outside this workspace")
+    return backend.storage_metrics(arguments["account"], arguments["bucket"])
+
+
+def lambda_handler(event, context):
+    """Gateway supplies the tool identity in trusted Lambda client context."""
+    custom = getattr(getattr(context, "client_context", None), "custom", {}) or {}
+    name = custom.get("bedrockAgentCoreToolName", "")
+    prefix = os.environ.get("COSTLENS_GATEWAY_TARGET", "finops") + "___"
+    if not name.startswith(prefix):
+        raise PermissionError("request did not identify a registered Gateway tool")
+    import boto3
+    from botocore.config import Config
+    raw = os.environ.get("COSTLENS_ATHENA_SCOPE")
+    if not raw:
+        # Large scopes (many accounts) exceed Lambda's 4 KB environment limit and ship in the package.
+        with open(os.environ["COSTLENS_ATHENA_SCOPE_FILE"], encoding="utf-8") as handle:
+            raw = handle.read()
+    scope = AthenaScope.from_dict(json.loads(raw))
+    sdk_config = Config(connect_timeout=3, read_timeout=10, retries={"max_attempts": 2})
+    backend = AthenaBackend(scope, boto3.client("athena", region_name=scope.region, config=sdk_config),
+                            boto3.client("glue", region_name=scope.region, config=sdk_config))
+    try:
+        return dispatch(backend, name[len(prefix):], event)
+    except ValueError as exc:
+        return {"status": "rejected", "reason": "Invalid typed input: " + str(exc)[:300]}
+    except (TypeError, KeyError, PermissionError, TimeoutError):
+        return {"status": "rejected", "reason": "Tool input, configured scope or execution bounds were not satisfied."}

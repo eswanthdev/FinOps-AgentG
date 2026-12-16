@@ -1,0 +1,117 @@
+/* Virtual tags: make business groups from rules, see what they match, save. All text is inserted with textContent. */
+(function () {
+  "use strict";
+  const U = () => window.CostLensUI;
+  const el = (...a) => U().h(...a);
+  let meta = null, draft = null;
+  const page = () => document.getElementById("virtualPage");
+  const named = key => key.charAt(0).toUpperCase() + key.slice(1).replace(/_/g, " ");
+  const blankRule = () => ({ value: "", when: [{ field: "service", op: "is", values: [] }] });
+  const button = (text, run, cls, label) => el("button", { class: cls || "btn-ghost", type: "button", text, onclick: run, ...(label ? { "aria-label": label } : {}) });
+
+  function fields() {
+    const tags = Object.keys((U().state.dims && U().state.dims.tags) || {});
+    return Object.entries(meta.fields).concat(tags.map(t => ["tag:" + t, "AWS tag: " + t.replace(/^user[:_]/, "")]));
+  }
+  // Values seen in the bill, offered while typing.
+  function known(field) {
+    const d = U().state.dims || {};
+    const list = field.startsWith("tag:") ? (d.tags || {})[field.slice(4)] : (d[field] || []).map(x => x.value);
+    return (list || []).slice(0, 200);
+  }
+  function pick(label, value, options, change) {
+    const s = el("select", { "aria-label": label, onchange: e => change(e.target.value) }, options.map(([v, t]) => el("option", { value: v, text: t })));
+    if (!options.some(([v]) => v === value)) s.appendChild(el("option", { value, text: value }));
+    s.value = value;
+    return s;
+  }
+
+  function conditionRow(rule, c, i, r) {
+    const list = "vt" + r + "_" + i;
+    const row = el("div", { class: "vt-when" }, el("span", { class: "vt-word", text: i ? "and" : "when" }),
+      pick(`Rule ${r + 1} field`, c.field, fields(), v => { c.field = v; drawEditor(); }),
+      pick(`Rule ${r + 1} comparison`, c.op, Object.entries(meta.operators), v => { c.op = v; drawEditor(); }));
+    if (c.op !== "empty") {
+      row.append(el("input", { type: "text", list, value: c.values.join(", "), placeholder: "value, or several with commas", "aria-label": `Rule ${r + 1} values`,
+        oninput: e => { c.values = e.target.value.split(",").map(x => x.trim()).filter(Boolean); stale(); } }),
+        el("datalist", { id: list }, known(c.field).map(v => el("option", { value: v }))));
+    }
+    if (rule.when.length > 1) row.append(button("×", () => { rule.when.splice(i, 1); drawEditor(); }, "btn-ghost", `Remove condition ${i + 1} of rule ${r + 1}`));
+    return row;
+  }
+  function ruleCard(rule, r) {
+    const move = (d, text) => button(text, () => { const [x] = draft.rules.splice(r, 1); draft.rules.splice(r + d, 0, x); drawEditor(); }, "btn-ghost", `Move rule ${r + 1} ${d < 0 ? "up" : "down"}`);
+    return el("div", { class: "vt-rule" },
+      el("div", { class: "vt-then" }, el("strong", { text: r + 1 + "." }), el("label", {}, "Put in ", el("input", { type: "text", value: rule.value, maxlength: "128", placeholder: "for example Payments", "aria-label": `Rule ${r + 1} group`, oninput: e => { rule.value = e.target.value; stale(); } })),
+        el("span", { class: "vt-tools" }, r ? move(-1, "↑") : null, r < draft.rules.length - 1 ? move(1, "↓") : null,
+          draft.rules.length > 1 ? button("Remove", () => { draft.rules.splice(r, 1); drawEditor(); }, "btn-ghost", `Remove rule ${r + 1}`) : null)),
+      rule.when.map((c, i) => conditionRow(rule, c, i, r)),
+      rule.when.length < 5 ? button("+ And", () => { rule.when.push({ field: "region", op: "is", values: [] }); drawEditor(); }, "kc-edit", `Add a condition to rule ${r + 1}`) : null);
+  }
+  const definition = () => ({ default: draft.default, rules: draft.rules });
+  function stale() { const p = document.getElementById("vtPreview"); if (p && p.childNodes.length) p.classList.add("old"); }
+
+  async function preview() {
+    const box = document.getElementById("vtPreview");
+    box.classList.remove("old");
+    box.replaceChildren(el("p", { class: "thinking", text: "Checking the last 30 days of your bill…" }));
+    let r;
+    try { r = await U().api("/api/virtual-tags/preview", { method: "POST", body: { definition: definition() } }); }
+    catch (e) { box.replaceChildren(el("div", { class: "notice error", text: e.message })); return; }
+    const share = x => x.share === null ? "—" : x.share + "%";
+    const row = (n, name, x, note) => el("tr", {}, el("td", { text: n }), el("td", {}, name, note ? el("div", { class: "muted", text: note }) : null), el("td", { class: "num", text: x.display }), el("td", { class: "num", text: share(x) }));
+    box.replaceChildren(el("h3", { text: "What these rules match, last 30 days" }),
+      el("div", { class: "tbl-wrap" }, el("table", { class: "tbl" }, el("thead", {}, el("tr", {}, ["Rule", "Group", "Cost", "Share"].map((t, i) => el("th", { class: i > 1 ? "num" : "", text: t })))),
+        el("tbody", {}, r.rules.map((x, i) => row(String(i + 1), x.value, x, x.earlier ? `${x.earlier} more matches, but an earlier rule took it` : x.display === "$0.00" ? "Nothing matches this rule yet" : "")), row("", r.default, r.rest, "Everything no rule matches")),
+        el("tfoot", {}, el("tr", {}, el("td", { text: "" }), el("td", { text: "Total" }), el("td", { class: "num", text: r.total }), el("td", { class: "num", text: "" }))))),
+      el("p", { class: r.adds_up ? "vt-ok" : "notice error", text: r.adds_up ? "✓ The groups add up to the total cost before credits." : "The groups do not add up to the total. Do not use these rules yet." }));
+  }
+  async function save() {
+    try {
+      const s = await U().api("/api/virtual-tags", { method: "POST", body: { name: draft.name, definition: definition(), replace: draft.existing } });
+      U().toast(s.version > 1 ? "Saved. Past costs use the new rules right away." : "Saved. You can now split and filter cost by it.");
+      await U().loadDims();
+      draft = null;
+      render();
+    } catch (e) { U().toast(e.message); }
+  }
+
+  function drawEditor() {
+    const box = document.getElementById("vtEditor");
+    const shown = document.getElementById("vtPreview");
+    const result = shown || el("div", { id: "vtPreview", "aria-live": "polite" });
+    box.replaceChildren(el("section", { class: "card vt-editor" },
+      el("div", { class: "vt-name" }, el("label", {}, "Name ", el("input", { type: "text", value: draft.name, maxlength: "40", placeholder: "for example Team", "aria-label": "Virtual tag name", ...(draft.existing ? { disabled: true } : {}), oninput: e => { draft.name = e.target.value; } })),
+        el("label", {}, "Everything else is ", el("input", { type: "text", value: draft.default, maxlength: "128", "aria-label": "Name for everything else", oninput: e => { draft.default = e.target.value; stale(); } }))),
+      el("p", { class: "muted", text: "Rules run from top to bottom, and the first one that matches wins. Upper and lower case are the same." }),
+      draft.rules.map(ruleCard),
+      el("div", { class: "vt-buttons" }, button("+ Add rule", () => { draft.rules.push(blankRule()); drawEditor(); }), button("Preview", preview, "btn"), button("Save", save, "btn primary"), button("Cancel", () => { draft = null; render(); }))), result);
+    stale();
+  }
+  function edit(tag) {
+    draft = tag ? { name: named(tag.key), existing: true, default: tag.default, rules: JSON.parse(JSON.stringify(tag.rules)) } : { name: "", existing: false, default: "Unallocated", rules: [blankRule()] };
+    const old = document.getElementById("vtPreview");
+    if (old) old.remove();
+    drawEditor();
+    document.getElementById("vtEditor").scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+  function tagCard(t) {
+    const name = named(t.key);
+    return el("article", { class: "card saved-card", "data-tag": t.key },
+      el("div", { class: "saved-main" }, el("h3", { text: name }), el("p", { class: "muted", text: `${t.rules.length} rule${t.rules.length === 1 ? "" : "s"} · version ${t.version} · changed ${U().fmtDate(t.updated_at.slice(0, 10))}` }),
+        el("div", { class: "filters-row" }, t.values.slice(0, 8).map(v => el("span", { class: "chip", text: v })), t.values.length > 8 ? el("span", { class: "chip", text: `${t.values.length - 8} more` }) : null)),
+      el("div", { class: "card-actions" }, button("Show cost", () => window.CostLens.ask(`Cost by ${t.key.replace(/_/g, " ")} this month`)),
+        meta.can_edit ? button("Edit", () => edit(t), "btn-ghost", `Edit ${name}`) : null,
+        meta.can_edit ? button("Remove", async () => { try { await U().api("/api/virtual-tags/" + t.key, { method: "DELETE", body: {} }); U().toast("Removed"); await U().loadDims(); render(); } catch (e) { U().toast(e.message); } }, "btn-ghost", `Remove ${name}`) : null));
+  }
+  async function render() {
+    page().replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "Virtual tags" }),
+      el("p", { class: "muted", text: "Group cost by team, product or anything else with your own rules, even when AWS tags are missing. Nothing changes in AWS, and past costs are grouped too." })), el("p", { class: "thinking", text: "Loading…" }));
+    try { meta = await U().api("/api/virtual-tags"); }
+    catch (e) { page().lastChild.replaceWith(el("div", { class: "notice error", text: e.message })); return; }
+    page().lastChild.remove();
+    page().append(meta.can_edit ? button("New virtual tag", () => edit(null), "btn primary") : el("p", { class: "muted", text: "Your role can use virtual tags but not change them." }), el("div", { id: "vtEditor" }),
+      ...(meta.tags.length ? meta.tags.map(tagCard) : [el("div", { class: "empty-pins" }, el("p", { text: "No virtual tags yet." }), el("p", { class: "muted", text: "Start with one called Team: put each service, account or resource with the people who own it." }))]));
+  }
+  window.CostLensVirtual = { render };
+})();
