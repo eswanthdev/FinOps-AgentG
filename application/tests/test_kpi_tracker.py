@@ -148,6 +148,11 @@ def test_old_snapshots_need_a_year_of_bills():
     assert made(rows=[])[0]["status"] == "no_data"
 
 
+def test_a_share_of_less_than_a_cent_is_not_shown():
+    _, k = made(rows=[{**row("2026-11", spend=1), "gp": 900, "gp3": 900}])
+    assert k["gp3"][2] == {"value": None, "met": None, "saving": None, "note": "Costs less than 1 cent, too little for a percentage"} and "note" not in k["old"][2]
+
+
 def test_the_list_is_the_one_aws_publishes():
     assert len(kpi_tracker.SPECS) == 19 and len(kpi_tracker.GOALS) == 19 and not set(kpi_tracker.IDS) & set(kpis.IDS)
     assert kpi_tracker.GOALS | {"rds_open": "75", "s3_standard": "65", "gp3": "50", "compute_od": "30"} == kpi_tracker.GOALS

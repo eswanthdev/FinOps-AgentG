@@ -72,7 +72,7 @@
         more.hidden = true;
         const name = el("button", { class: "kt-name", type: "button", "aria-expanded": "false", text: s.name, onclick: () => { more.hidden = !more.hidden; name.setAttribute("aria-expanded", String(!more.hidden)); } });
         body.append(el("tr", { "data-kpi": s.id }, el("th", { scope: "row" }, name), el("td", { class: "kt-goal", text: goalText(s) }),
-          cells.map(c => el("td", { class: c.met ? "met" : c.met === false ? "missed" : "none", title: c.met ? "Goal met" : c.met === false ? "Goal not met" : s.missing || "Not used", text: c.value ? (c.met ? "✓ " : "") + c.value : "–" }))), more);
+          cells.map(c => el("td", { class: c.met ? "met" : c.met === false ? "missed" : "none", title: c.met ? "Goal met" : c.met === false ? "Goal not met" : s.missing || c.note || "Not used", text: c.value ? (c.met ? "✓ " : "") + c.value : "–" }))), more);
       }
     }
     return el("div", { class: "kt-scroll", tabindex: "0", role: "region", "aria-label": "KPI tracker" + (g.name === "All" ? "" : " for " + g.name) }, el("table", { class: "kt" }, headRow(t, "KPI", true), body));
@@ -103,7 +103,7 @@
       const save = g => [el("h3", { class: "kc-group", text: "Extra savings if the goals are met" }), savingsTable(g, r)];
       if (!r.group) out.push(trackerTable(t.groups[0], r), ...save(t.groups[0]));
       else t.groups.forEach((g, i) => { const d = el("details", { class: "kt-one" }, el("summary", null, el("b", { text: g.name }), el("span", { class: "muted", text: `${g.spend[g.spend.length - 1]} in ${t.months.length} months · ${g.savings[g.savings.length - 1]} less if the goals were met` })), trackerTable(g, r), ...save(g)); d.open = i === 0; out.push(d); });
-      out.push(el("p", { class: "kt-note muted", text: "Green means the goal is met. Select a KPI for its formula. Spend is before credits. KPIs, default goals and saving rates come from the AWS Cloud Intelligence KPI Dashboard. AWS counts only the gap to the goal, so the savings are careful estimates. Several KPIs look at the same cost, so the total takes the largest one of each." }));
+      out.push(el("p", { class: "kt-note muted", text: "Green means the goal is met. A dash means not used, or less than 1 cent. Select a KPI for its formula. Spend is before credits. KPIs, default goals and saving rates come from the AWS Cloud Intelligence KPI Dashboard. AWS counts only the gap to the goal, so the savings are careful estimates. Several KPIs look at the same cost, so the total takes the largest one of each." }));
     }
     if (!r.group && r.kpis.length) out.push(el("h3", { class: "kc-group", text: "More KPIs for this month" }), el("div", { class: "kc-grid" }, r.kpis.map(k => card(k, r))));
     return out;
@@ -116,7 +116,7 @@
       const shared = { min: "0", max: "100", step: "1", value: s.goal === null ? s.default : s.goal };
       const slide = el("input", { type: "range", ...shared, "aria-label": `${s.name} goal` }), box = el("input", { type: "number", inputmode: "numeric", ...shared, "aria-label": `${s.name} goal in percent` });
       const state = el("small", { class: "kg-state", role: "status" });
-      const say = () => { state.textContent = (!now ? "" : now.value ? `${monthName(t.months[full].month)}: ${now.value}. ` : s.missing ? s.missing + " " : `Not used in ${monthName(t.months[full].month)}. `) + (s.goal === s.default ? "AWS default." : `AWS default: ${s.default}%.`); };
+      const say = () => { state.textContent = (!now ? "" : now.value ? `${monthName(t.months[full].month)}: ${now.value}. ` : s.missing ? s.missing + " " : `${monthName(t.months[full].month)}: ${now.note ? "less than 1 cent" : "not used"}. `) + (s.goal === s.default ? "AWS default." : `AWS default: ${s.default}%.`); };
       const save = async value => {
         try { const kept = await U().api("/api/kpis/" + s.id, { method: "POST", body: { target: value } }); s.goal = kept.target; slide.value = box.value = kept.target; data.stale = true; say(); U().toast(`${s.name}: ${sayGoal(s)}. Saved for everybody`); }
         catch (x) { slide.value = box.value = s.goal === null ? s.default : s.goal; U().toast(x.message); }

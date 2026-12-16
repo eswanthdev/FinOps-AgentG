@@ -20,6 +20,7 @@ from .money_text import money
 FAMILIES = json.loads((Path(__file__).parent / "kpi_instances.json").read_text(encoding="utf-8"))["families"]
 OPEN_ENGINES = ("Aurora MySQL", "Aurora PostgreSQL", "MariaDB", "PostgreSQL", "MySQL")
 MAX_GROUPS = 12
+CENT = 10_000_000  # nano-USD. Free usage leaves billionths of a dollar behind, and a percentage of that says nothing
 
 # id, name, page group, better, default goal, (part, whole), [(sum, saving rate in percent)], spending it shares with other KPIs, formula, saving rule, what is behind it
 _EC2, _USE = {"service": ["AmazonEC2"]}, "usage_type"
@@ -166,14 +167,15 @@ def _round(value: Decimal) -> int:
 
 def _value(spec, row: dict) -> Decimal | None:
     part, whole = spec[5]
-    return Decimal(row[part]) / Decimal(row[whole]) if row[whole] > 0 else None
+    return Decimal(row[part]) / Decimal(row[whole]) if row[whole] >= (1 if whole in COUNTS else CENT) else None
 
 
 def _cell(spec, row: dict, goal: Decimal | None, usable: bool) -> tuple[dict, int | None]:
     """What the table shows, and the saving in nano-USD if the goal were met: possible saving x distance to the goal, as AWS calculates it."""
     value = _value(spec, row) if usable else None
     if value is None:
-        return {"value": None, "met": None, "saving": None}, None
+        tiny = usable and row[spec[5][1]] != 0
+        return {"value": None, "met": None, "saving": None, **({"note": "Costs less than 1 cent, too little for a percentage"} if tiny else {})}, None
     if goal is None:
         return {"value": _percent(value), "met": None, "saving": None}, None
     met = value >= goal if spec[3] == "min" else value <= goal

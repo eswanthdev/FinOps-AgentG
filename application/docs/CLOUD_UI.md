@@ -29,6 +29,7 @@ Differences from the AWS dashboard, on purpose:
 
 - Spend is before credits, like the rest of CostLens.
 - Snapshots older than a year need 12 months of bills. Until then the KPI shows no value and says why, not 0%.
+- A KPI on less than 1 cent of cost shows no percentage. Free usage leaves billionths of a dollar on the bill.
 - The total of the savings counts only the largest saving for the same cost (for example Spot, Graviton and commitments all look at EC2).
 - The total column of the savings is the sum of the months.
 
