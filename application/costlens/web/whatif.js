@@ -246,7 +246,7 @@
         el("div", { class: "whatif-sections" }, used.map(s => el("button", { class: "whatif-section", type: "button", "data-section": s.id, onclick: () => open(s.id) },
           el("b", { text: s.name }), el("strong", { text: s.now }), el("span", { text: `a month · ${many(s.items)} item${s.items === 1 ? "" : "s"}` }),
           el("small", { text: s.kinds.slice(0, 4).map(k => `${k.name} ${many(k.items)}`).join(" · ") + (s.kinds.length > 4 ? ` · ${s.kinds.length - 4} more` : "") })))),
-        empty.length ? el("p", { class: "muted", text: `Nothing running in: ${empty.map(s => s.name).join(", ")}.` }) : null);
+        empty.length ? el("p", { class: "muted", text: `Nothing running in: ${empty.map(s => s.name).join(", ")}.` }) : "");
     }
 
     root.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "What-if" }), el("p", { class: "muted", text: "See what a change would do to your bill before you make it. It shows the cost, what the resource is attached to, and whether something still uses it." })), top, note, holder);

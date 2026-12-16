@@ -266,6 +266,7 @@ def test_sections_on_the_page(page):
     page.locator('[data-tab="whatif"]').click()
     page.locator(".whatif-section").first.wait_for()
     assert page.locator(".whatif-section").count() == 2 and "Servers 2 · Functions 4" in page.locator('[data-section="compute"]').inner_text()
+    assert "null" not in page.locator("#whatifPage").inner_text()
     assert "Nothing running in: Network" in page.locator("#whatifPage").inner_text()
     page.locator('[data-section="compute"]').click()
     page.get_by_text("Compute: running now").wait_for()
