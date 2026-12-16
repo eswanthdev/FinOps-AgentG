@@ -320,6 +320,7 @@ def run_explore(conn, q: CostQuery) -> dict:
         "buckets": buckets,
         "series": series,
         "bucket_totals_cents": [_cents(v) for v in bucket_totals],
+        "bucket_totals_nanos": [str(v) for v in bucket_totals],  # exact, as text: a browser number cannot hold them all
         "total": nanos_to_cents_str(grand),
         "total_display": _fmt_usd(grand),
         "days_with_data": len(days),

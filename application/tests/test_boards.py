@@ -108,13 +108,14 @@ def result(query):
     series = [{"key": k, "name": k, "total": t, "total_display": "$" + t, "share_pct": t.split(".")[0] + ".0", "other_count": None,
                "values_cents": [round(float(t) * 100 / len(buckets))] * len(buckets)} for k, t in groups]
     return {"status": "ok", "kind": "explore", "query": query, "title": "Cost", "group_label": "Service", "chart": "stacked", "buckets": buckets, "series": series, "total": "100.00", "total_display": "$100.00",
-            "bucket_totals_cents": [sum(s["values_cents"][i] for s in series) for i in range(len(buckets))], "days_with_data": 14, "daily_average_display": "$7.14",
+            "bucket_totals_cents": [sum(s["values_cents"][i] for s in series) for i in range(len(buckets))],
+            "bucket_totals_nanos": [str(sum(s["values_cents"][i] for s in series) * 10**7) for i in range(len(buckets))], "days_with_data": 14, "daily_average_display": "$7.14",
             "effective_start": "2026-12-01", "effective_end": "2026-12-15", "coverage": {"periods": []}, "warnings": []}
 
 
 @needs_browser
 def test_chart_types_splits_and_the_month_end(page):
-    page.evaluate("window.CostLensUI.state.status = Object.assign(window.CostLensUI.state.status || {}, { reference_date: '2026-12-15' })")
+    page.evaluate("window.CostLensUI.state.status = Object.assign(window.CostLensUI.state.status || {}, { reference_date: '2026-12-15', data_through: '2026-12-14' })")
     page.route("**/api/query", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps({"result": result(r.request.post_data_json["query"])})))
 
     def planned(route):

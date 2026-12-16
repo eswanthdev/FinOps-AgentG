@@ -62,7 +62,7 @@ def dashboard(backend, raw):
         before, before_evidence = backend._aggregate(before_q)
         before_days = sorted({day for row in before for day in row["days"]})
         if not before_days:
-            return {"status": "insufficient_data", "query": q.to_dict(), "coverage": cov, "reason": "No comparison-period billing evidence."}
+            return {"status": "insufficient_data", "query": q.to_dict(), "coverage": cov, "reason": "There is no bill for the period before this one, so there is nothing to compare yet."}
         bases, currents = {}, {}
         for row in before:
             bases[row["key"]] = bases.get(row["key"], 0) + row["nanos"]
@@ -110,8 +110,9 @@ def dashboard(backend, raw):
     for entry, share in zip(series, shares([sum(cells.get((bucket, entry["key"]), 0) for bucket in buckets) for entry in series], total)):
         entry["share_pct"] = share
     chart = q.chart if q.chart != "auto" else ("hbar" if q.granularity=="total" and q.group_by else "table" if q.granularity=="total" else "stacked" if q.group_by else "line")
+    daily = [sum(cells.get((bucket, key), 0) for key in keep + (["Other"] if extra else [])) for bucket in buckets]
     result.update(kind="explore",chart=chart,buckets=buckets,series=series,
-                  bucket_totals_cents=[cents(sum(cells.get((bucket,key),0) for key in keep+(["Other"] if extra else []))) for bucket in buckets],
+                  bucket_totals_cents=[cents(v) for v in daily], bucket_totals_nanos=[str(v) for v in daily],
                   total=nanos_to_cents_str(total),total_display=display(total),days_with_data=len(days),daily_average_display=display(total//len(days)),
                   effective_start=days[0],effective_end=(date.fromisoformat(days[-1])+timedelta(days=1)).isoformat(),
                   range_label=days[0]+" to "+days[-1],comparison=None,comparison_note="Previous-period comparison was not requested.",

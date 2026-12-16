@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import calendar
 import re
-from datetime import date
+from datetime import date, timedelta
 from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
 
 from ..money import pct_change
@@ -123,7 +123,7 @@ def local_facts(conn, today: date) -> dict:
 # id, name, group, unit, better, default target, formula, why there is no value
 SPECS = [
     ("month_cost", "Cost so far", "Spend", "usd", None, None, "All charges this month before AWS credits are taken off.", "No billed days yet."),
-    ("month_pace", "Month at this pace", "Spend", "usd", "max", None, "Average cost per billed day × days in the month. Set your monthly budget as the target.", "Needs at least 3 billed days."),
+    ("month_pace", "Month at this pace", "Spend", "usd", "max", None, "Average cost per full day × days in the month. Yesterday is left out, because AWS is still adding to it. Set your monthly budget as the target.", "Needs at least 3 full days."),
     ("month_change", "Change on last month", "Spend", "pct", "max", None, "(Cost so far − the same days last month) ÷ the same days last month. Finished months are compared as whole months.", "There is no bill for the same days last month yet."),
     ("ai_cost", "AI spend", "Spend", "usd", "max", None, "Amazon Bedrock, Bedrock AgentCore, SageMaker and Amazon Q charges this month, before credits.", "No billed days yet."),
     ("tagged", "Cost with an owner", "Allocation and waste", "pct", "min", "80", "Cost of usage with an owner, from a virtual tag such as Team or an AWS tag, ÷ cost of all usage. Tax, fees and credits are left out.", "No AWS tag such as team is active in the bill yet. Make a virtual tag called Team to fill this now."),
@@ -148,7 +148,7 @@ BEHIND = {
 }
 
 
-def _value(kpi: str, days: list[dict], last: int, before: list[dict], year: int, month: int, tag_key) -> Decimal | int | None:
+def _value(kpi: str, days: list[dict], last: int, before: list[dict], year: int, month: int, tag_key, today: date) -> Decimal | int | None:
     """Percent as Decimal, money as nano-USD, or None when the bill cannot answer."""
     if not days:
         return None
@@ -157,9 +157,13 @@ def _value(kpi: str, days: list[dict], last: int, before: list[dict], year: int,
     if kpi == "month_cost":
         return total("cost")
     if kpi == "month_pace":
-        if len(days) < 3:
+        length = calendar.monthrange(year, month)[1]
+        if len(days) == length:
+            return total("cost")  # a finished month needs no estimate
+        full = [r for r in days if r["day"] < (today - timedelta(days=1)).isoformat()]  # AWS is still adding to yesterday
+        if len(full) < 3:
             return None
-        return int((Decimal(total("cost")) / len(days) * calendar.monthrange(year, month)[1]).quantize(Decimal(1), rounding=ROUND_HALF_EVEN))
+        return int((Decimal(total("cost", full)) / len(full) * length).quantize(Decimal(1), rounding=ROUND_HALF_EVEN))
     if kpi == "month_change":
         whole = last == calendar.monthrange(year, month)[1]  # a finished month is compared with the whole month before it
         same = [r for r in before if whole or int(r["day"][8:]) <= last]
@@ -219,7 +223,7 @@ def report(facts: dict, targets: dict[str, str | None], today: date) -> dict:
         for name in names:
             days, (year, month) = months[name], map(int, name.split("-"))
             earlier = f"{year - (month == 1)}-{(month - 2) % 12 + 1:02d}"
-            value = _value(kpi, days, int(days[-1]["day"][8:]), months.get(earlier, []), year, month, facts["tag_key"])
+            value = _value(kpi, days, int(days[-1]["day"][8:]), months.get(earlier, []), year, month, facts["tag_key"], today)
             trend.append({"month": name, "value": value})
         value = trend[-1]["value"]
         target = targets.get(kpi, default) if better else None

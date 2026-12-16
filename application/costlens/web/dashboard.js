@@ -143,12 +143,18 @@
     const credit = result.series.find(s => s.key === "Credit");
     return credit && cents(credit.total) !== 0 ? { credit: credit.total_display, billed: result.total_display.replace(/^-(\$0\.00)$/, "$1") } : null;
   }
-  // This month at the average pace so far. Only for a view that starts on the first of the current month.
+  // This month at the average of its full days. Only for a daily view that starts on the first of the current month.
+  // Yesterday is left out, because AWS is still adding to it. The KPI dashboard uses the same rule and the same exact amounts.
   function pace(trend) {
-    const ref = U().state.status && U().state.status.reference_date, q = trend.query;
-    if (!ref || q.start !== ref.slice(0, 8) + "01" || q.end < ref || trend.days_with_data < 3) return null;
+    const s = U().state.status, ref = s && s.reference_date, q = trend.query;
+    if (!ref || q.granularity !== "daily" || q.start !== ref.slice(0, 8) + "01" || q.end < ref) return null;
     const days = new Date(Date.UTC(+ref.slice(0, 4), +ref.slice(5, 7), 0)).getUTCDate();
-    return { value: Math.round(cents(trend.total) / trend.days_with_data * days), days };
+    const before = U().addDays(ref, -2), last = s.data_through && s.data_through < before ? s.data_through : before;
+    const full = last < q.start ? 0 : +last.slice(8);
+    if (full < 3) return null;
+    const total = trend.buckets.reduce((a, b, i) => b <= last ? a + BigInt(trend.bucket_totals_nanos[i]) : a, 0n);
+    const month = total * BigInt(days), by = BigInt(full) * 10000000n;
+    return { value: Number((month + (month < 0n ? -by : by) / 2n) / by), days, last };
   }
 
   function table(r) {
@@ -265,7 +271,7 @@
         t === undefined ? wait("Total") : ok ? U().kpi(q.credits === "exclude" ? "Cost before credits" : "Total", t.total_display, `${t.days_with_data} day${t.days_with_data === 1 ? "" : "s"} of data`) : U().kpi("Total", "No data", ""),
         t === undefined ? wait("Daily average") : ok && t.days_with_data > 1 ? U().kpi("Daily average", t.daily_average_display) : null,
         c === undefined ? wait("Change") : c.status === "ok" ? U().kpi("Change", c.delta_display, `${c.delta_pct === null ? "" : (c.delta_pct.startsWith("-") ? "" : "+") + c.delta_pct + "% "}vs ${billed(c.query.compare_start, c.query.compare_end, c.baseline)}`, moved < 0 ? "down" : moved > 0 ? "up" : "") : U().kpi("Change", "—", "No earlier data to compare"),
-        p ? U().kpi("Month at this pace", "≈ " + C().money(p.value), `Average day × ${p.days} days`) : null,
+        p ? U().kpi("Month at this pace", "≈ " + C().money(p.value), `Average full day × ${p.days} days`) : null,
         top ? U().kpi("Largest " + dimName(q.group_by), top.name.length > 24 ? top.name.slice(0, 23) + "…" : top.name, top.total_display + (top.share_pct === null ? "" : ` · ${top.share_pct}%`)) : null].filter(Boolean));
       const b = bill(results.bill);
       reconcile.hidden = !(b && ok);
@@ -317,12 +323,12 @@
       const p = r.status === "ok" ? pace(r) : null;
       tile.dataset.state = p ? "ready" : "empty";
       content.textContent = "";
-      if (!p) { content.appendChild(el("p", { class: "muted", text: "This needs at least three billed days." })); return; }
+      if (!p) { content.appendChild(el("p", { class: "muted", text: "This needs at least three full days." })); return; }
       const chart = el("div", { class: "chart-wrap" }), at = [], values = [];
       r.buckets.forEach((b, i) => { if (b < r.effective_end) { at.push(+b.slice(8)); values.push(r.bucket_totals_cents[i]); } });
       const target = plan.target ? cents(plan.target) : 0, over = p.value - target;
       const paint = () => C().pace(chart, { at, values, days: p.days, end: p.value, target, name: MONTHS[+q.start.slice(5, 7) - 1].slice(0, 3) });
-      content.append(chart, el("p", { class: "dash-hint", text: `The dashed line repeats the average billed day to the end of the month. ` + (target
+      content.append(chart, el("p", { class: "dash-hint", text: `The dashed line adds the average full day until the month ends. Yesterday is left out of the average, because AWS is still adding to it. ` + (target
         ? over > 0 ? `That is ${C().money(over)} above the target of ${C().money(target)}.` : `That is ${C().money(-over)} under the target of ${C().money(target)}.`
         : plan.target === undefined || Object.keys(q.filters).length || q.credits !== "exclude" || q.metric !== "unblended" ? "" : "Set a target for “Month at this pace” on the KPI dashboard to see it here.") }));
       requestAnimationFrame(paint);
@@ -456,7 +462,9 @@
       total = r; days = r.days_with_data;
       items = r.series.filter(x => x.key !== "Other").slice(0, 3).map(x => [x.name, x.total_display, "", x.key]);
     }
-    const last = new Date(Date.UTC(+start.slice(0, 4), +start.slice(5, 7), 0)).getUTCDate();
+    const ahead = el("span", { class: "glance-sub" });
+    if (!early) U().api("/api/query", { method: "POST", body: { query: Object.assign({}, query, { kind: "explore", compare_start: null, compare_end: null, granularity: "daily" }) } })
+      .then(x => { const p = x.result.status === "ok" ? pace(x.result) : null; if (p) ahead.textContent = `≈ ${C().money(p.value, true)} for the month at this pace`; }, () => { /* the total is complete without it */ });
     const name = MONTHS[+start.slice(5, 7) - 1];
     const moved = change ? cents(change.current.total) - cents(change.baseline.total) : 0;
     const open = (question, filters, asked) => ask(question, { query: Object.assign({}, query, { kind: "explore", compare_start: null, compare_end: null, granularity: "daily", filters, group_by: filters.service ? "usage_type" : "service" }), asked });
@@ -466,7 +474,7 @@
         el("span", { class: "glance-total", text: total.total_display }),
         el("span", { class: "glance-sub" }, change && change.delta_pct !== null ? el("b", { class: moved > 0 ? "up" : "down", text: `${moved > 0 ? "▲" : "▼"} ${abs(change.delta_pct)}%` }) : null,
           change ? ` vs ${billed(query.compare_start, query.compare_end, change.baseline)}` : `${days} days of data, before credits`),
-        early || days < 3 ? null : el("span", { class: "glance-sub", text: `≈ ${C().money(Math.round(cents(total.total) / days * last), true)} for the month at this pace` })),
+        ahead),
       el("div", { class: "glance-movers" }, el("span", { class: "glance-label", text: change ? "Biggest changes" : "Largest services" }),
         items.length ? items.map(([n, v, cls, key]) => el("button", { class: "glance-mover", type: "button", onclick: () => open(change ? `Why did ${n} cost change?` : `${n} cost`, { service: [key] }, change ? "change" : null) },
           el("span", { text: n }), el("b", { class: cls, text: v }))) : el("span", { class: "glance-sub", text: "No service changed." })));

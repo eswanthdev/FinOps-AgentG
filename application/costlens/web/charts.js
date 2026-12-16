@@ -268,7 +268,9 @@
     container.appendChild(svg);
     const key = document.createElement("p");
     key.className = "heat-key";
-    key.append("Low", Object.assign(document.createElement("i"), {}), "High. Each row is shaded against its own highest day.");
+    const scale = document.createElement("span");
+    scale.append("Low", document.createElement("i"), "High");
+    key.append(scale, "Each row is shaded against its own highest day.");
     container.appendChild(key);
   }
 

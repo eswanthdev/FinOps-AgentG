@@ -95,3 +95,11 @@ def test_targets_are_set_on_the_page(page):
 
 
 TARGETS = {}
+
+
+def test_the_month_end_leaves_out_the_day_that_is_still_filling():
+    billed = [day(f"2026-12-{n:02d}", cost=10) for n in range(1, 6)] + [{**day("2026-12-06", cost=0), "cost": 3 * USD}]
+    assert cards(billed, today=date(2026, 12, 7))[1]["month_pace"]["display"] == "$310.00"
+    assert cards(billed, today=date(2026, 12, 7))[1]["month_cost"]["display"] == "$53.00"
+    november = [day(f"2026-11-{n:02d}", cost=2) for n in range(1, 31)]
+    assert cards(november, today=date(2026, 12, 1))[1]["month_pace"]["display"] == "$60.00"

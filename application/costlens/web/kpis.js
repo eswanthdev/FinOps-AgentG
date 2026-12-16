@@ -9,7 +9,7 @@
 
   function trend(k) {
     const known = k.trend.filter(t => t.display !== null);
-    if (known.length < 2) return el("p", { class: "kc-note", text: known.length ? "The trend starts when a second month is billed." : "" });
+    if (known.length < 2) return null;
     return el("div", { class: "kc-trend", role: "img", "aria-label": "Trend: " + k.trend.map(t => `${monthName(t.month)} ${t.display || "no data"}`).join(", ") },
       k.trend.map((t, i) => {
         const bar = el("span", { class: "kc-bar" + (i === k.trend.length - 1 ? " now" : "") });
@@ -58,7 +58,7 @@
     page.lastChild.replaceWith(el("div", { class: "kc-summary" },
       el("strong", { text: `${count("met")} on target` }), el("strong", { class: count("missed") ? "bad" : "", text: `${count("missed")} off target` }),
       el("span", { text: `${r.kpis.filter(k => k.status === "no_target" && k.better).length} without a target · ${count("no_data")} without enough data` }),
-      el("span", { class: "muted", text: `${U().fmtDate(r.start)} – ${U().fmtDate(r.data_through)}. Before credits ${r.bill.cost}, credits ${r.bill.credits}, billed ${r.bill.billed}.` })));
+      el("span", { class: "muted", text: `${U().fmtDate(r.start)} – ${U().fmtDate(r.data_through)}. Before credits ${r.bill.cost}, credits ${r.bill.credits}, billed ${r.bill.billed}.${r.kpis.some(k => k.trend.length > 1) ? "" : " Trends start when a second month is billed."}` })));
     for (const group of [...new Set(r.kpis.map(k => k.group))]) {
       page.append(el("h3", { class: "kc-group", text: group }), el("div", { class: "kc-grid" }, r.kpis.filter(k => k.group === group).map(k => card(k, r))));
     }
