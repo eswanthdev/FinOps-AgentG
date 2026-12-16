@@ -106,7 +106,7 @@ def test_the_athena_query_is_scoped():
     backend._table = lambda source: '"db"."cur"'
     rows = [{"part": "check", "n": "0"}, {"part": "day", "k1": "2026-12-10", "series": "memory|1|5,tokens|0|2"}, {"part": "agent", "k1": "bot-Ab12Cd34Ef", "k2": "1", "k3": "2026-12-10", "n": "5", "m": "5", "c": "1", "i": "1"},
             {"part": "who", "k1": "role", "k2": "1", "k3": "tokens", "k4": "", "n": "2"}, {"part": "usage", "k1": "USE1-demo-input-tokens", "k2": "1K tokens", "k3": "", "n": "2", "m": "1.0", "series": "2026-12-10|2|1.0"}]
-    backend._execute = lambda source, sql, params: (sent.append((sql, params)), (rows if len(sent) == 1 else [{"app": "bot", "service": "AmazonEC2", "n": "9"}], {}))[1]
+    backend._execute = lambda source, sql, params: (sent.append((sql, params)), (rows if sql.startswith("WITH a") else [{"app": "bot", "service": "AmazonEC2", "n": "9"}], {}))[1]
     facts = a.athena_facts(backend, 90, DAY)
     assert all("'123456789012'" in p and "'2026-09-17'" in p and s.count("?") - s.count("(?i)") - s.count(")?") == len(p) for s, p in sent)
     assert sum(d["n"] for d in facts["days"]) == 7 and facts["agents"][0]["idle"] == 5 and facts["apps"][0]["n"] == 9 and facts["app_key"] == "tag:user_app"
@@ -129,6 +129,11 @@ def test_questions_only_this_page_can_answer(question, section, days):
                                       "What are the total costs?", "Bedrock cost per day", "What is our real cost?", "ElastiCache cost", "unused public IP addresses"])
 def test_other_questions_are_left_alone(question):
     assert read(question) is None
+
+
+def test_generated_endings_are_left_out_of_names():
+    assert a.caller_name("costlens-WebRole-bRQzyllo0tpI") == "costlens-WebRole" and a.agent_name("support_bot-Ab12Cd34Ef") == "support_bot"
+    assert a.caller_name("costlens-agent-visualize") == "costlens-agent-visualize" and a.caller_name("team-productionx") == "team-productionx"
 
 
 def test_quicksight_is_not_ai():

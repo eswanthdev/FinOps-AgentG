@@ -7,6 +7,7 @@ adding to it. The price of uncached text comes from the same bill, never from a 
 from __future__ import annotations
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from decimal import ROUND_HALF_EVEN, Decimal
 
@@ -85,7 +86,14 @@ def athena_facts(backend, days: int, today: date) -> dict:
            f"array_join(array_agg(concat(day, '|', CAST(n AS VARCHAR), '|', CAST(q AS VARCHAR))), ',') FROM u GROUP BY usage, unit, model "
            f"ORDER BY regexp_like(usage, '(?i)cache') DESC, SUM(n) DESC LIMIT {MAX_USAGE})")
     sql = sql.replace(f"SELECT 'check' AS part, {empty(4)},", "SELECT 'check' AS part, '' AS k1, '' AS k2, '' AS k3, '' AS k4,", 1)
-    rows, evidence = backend._execute("cur", sql, params)
+    key = app_key(backend.scope.tag_keys, backend.virtual)
+    app = f"coalesce({backend._dimension(key)}, '')" if key else "''"
+    near = (f"WITH b AS (SELECT {app} AS app, {product} AS service, {money} AS n FROM {backend._table('cur')} WHERE {where} AND {used} AND NOT {ai}) "
+            f"SELECT app, service, CAST(SUM(n) AS VARCHAR) AS n FROM b WHERE app <> '' GROUP BY 1,2 HAVING SUM(n) > 0 ORDER BY SUM(b.n) DESC LIMIT {MAX_APPS}")
+    with ThreadPoolExecutor(1) as side:  # both read the same bill; together they take as long as the slower one
+        other = side.submit(backend._execute, "cur", near, params) if key else None
+        rows, evidence = backend._execute("cur", sql, params)
+        found, more = other.result() if other else ([], None)
     part = lambda name: [r for r in rows if r["part"] == name]
     if any(int(r["n"]) for r in part("check")):
         raise ValueError("AI costs need a bill in US dollars.")
@@ -95,13 +103,7 @@ def athena_facts(backend, days: int, today: date) -> dict:
         "who": [{"name": r["k1"], "account": r["k2"], "kind": r["k3"], "owner": r["k4"] or "", "n": int(r["n"])} for r in part("who")],
         "usage": [{"usage": r["k1"], "unit": r["k2"] or "", "model": r["k3"] or "", "n": int(r["n"]), "q": r["m"],
                    "series": [[d, int(n), q] for d, n, q in (p.split("|") for p in r["series"].split(","))]} for r in part("usage")],
-        "apps": [], "owner_key": owner_key, "app_key": app_key(backend.scope.tag_keys, backend.virtual), "evidence": [evidence]}
-    if facts["app_key"] and facts["days"]:
-        app = f"coalesce({backend._dimension(facts['app_key'])}, '')"
-        found, more = backend._execute("cur", f"WITH b AS (SELECT {app} AS app, {product} AS service, {money} AS n FROM {backend._table('cur')} WHERE {where} AND {used} AND NOT {ai}) "
-                                              f"SELECT app, service, CAST(SUM(n) AS VARCHAR) AS n FROM b WHERE app <> '' GROUP BY 1,2 HAVING SUM(n) > 0 ORDER BY SUM(b.n) DESC LIMIT {MAX_APPS}", params)
-        facts["apps"] = [{"app": r["app"], "service": r["service"], "n": int(r["n"])} for r in found]
-        facts["evidence"].append(more)
+        "apps": [{"app": r["app"], "service": r["service"], "n": int(r["n"])} for r in found], "owner_key": owner_key, "app_key": key, "evidence": [evidence, *([more] if more else [])]}
     return facts
 
 
@@ -179,6 +181,11 @@ def agent_name(raw: str) -> str:
     return re.sub(r"-[A-Za-z0-9]{10}$", "", raw)
 
 
+def caller_name(raw: str) -> str:
+    """Without the random ending that CloudFormation gives a role: costlens-WebRole-bRQzyllo0tpI."""
+    return re.sub(r"-(?=[A-Za-z]*\d)[A-Za-z0-9]{12}$", "", raw)
+
+
 _TOKENS = re.compile(r"^(?P<place>MP:[A-Z0-9]+_|[A-Z]{2,5}\d?-)?(?P<model>.*?)[-_]?(?:(?P<form>text|speech|image|video|audio)-)?(?P<kind>cache-?read|cache-?write|input|output)(?P<tail>.*)$", re.I)
 
 
@@ -245,7 +252,7 @@ def around(facts: dict) -> list[dict]:
             continue
         best = max((a for a, p in apps.items() if len(p) >= 4 and p in plain(w["name"])), key=lambda a: len(apps[a]), default=None)
         if best:
-            linked.setdefault(best, []).append(agent_name(w["name"]))
+            linked.setdefault(best, []).append(caller_name(agent_name(w["name"])))
     out = []
     for app, callers in linked.items():
         lines = sorted((a for a in facts["apps"] if a["app"] == app), key=lambda a: -a["n"])
@@ -289,7 +296,7 @@ def report(facts: dict, days: int, accounts: dict | None = None) -> dict:
             owned[w["owner"]] = owned.get(w["owner"], 0) + w["n"]
     unowned = total - sum(owned.values())  # a caller outside the list counts as unowned: it cannot be shown to have an owner
     labels = {"tokens": "Model calls", "memory": "Agent runtime", "tools": "Agent tools", "bedrock": "Bedrock", "other": "AI service"}
-    people = [{"name": service_name(name) if set(x["kinds"]) == {"other"} else agent_name(name) if "tokens" not in x["kinds"] and "bedrock" not in x["kinds"] else name, "id": name,
+    people = [{"name": service_name(name) if set(x["kinds"]) == {"other"} else agent_name(name) if "tokens" not in x["kinds"] and "bedrock" not in x["kinds"] else caller_name(name), "id": name,
                "account": accounts.get(account, account), "what": labels[max(x["kinds"], key=x["kinds"].get)], "owner": max(x["owners"], key=x["owners"].get) or None,
                "cost": money(x["n"]), "share": percent(x["n"], total), "level": _level(x["n"], total)} for (name, account), x in sorted(who.items(), key=lambda p: -p[1]["n"])]
 
@@ -321,7 +328,7 @@ def report(facts: dict, days: int, accounts: dict | None = None) -> dict:
                  "app_tag": _tag(facts["app_key"])},
         "idle": {"cost": money(idle), "running": money(running), "days": len(idle_days), "run_days": len(run_days), "share": share["idle"] or "0%", "chart": chart, "has_agents": running > 0,
                  "agents": [{"name": agent_name(a["name"]), "id": a["name"], "account": accounts.get(a["account"], a["account"]), "cost": money(a["n"]), "idle": money(a["idle"]), "days": a["days"], "idle_days": a["idle_days"],
-                             "last": a["last"], "stopped": (last - date.fromisoformat(a["last"])).days >= 1, "level": _level(a["idle"], a["n"])} for a in facts["agents"] if a["n"] > 0]},
+                             "last": a["last"], "stopped": (last - date.fromisoformat(a["last"])).days >= 2, "level": _level(a["idle"], a["n"])} for a in facts["agents"] if a["n"] > 0]},
         "cache": {"rows": [{k: v for k, v in c.items() if k != "saved_nanos"} for c in caches], "saved": money(abs(saved)) if known else None, "state": "losing" if saved < 0 else "saving"},
         "owners": {"tag": owner, "unowned": money(unowned), "unowned_share": percent(unowned, total) or "0%", "rows": people[:15], "more": max(0, len(people) - 15), "unlisted": money(total - listed) if total - listed > 0 else None,
                    "teams": [{"name": k, "cost": money(n), "share": percent(n, total)} for k, n in sorted(owned.items(), key=lambda p: -p[1])[:10]]},
