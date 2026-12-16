@@ -53,6 +53,13 @@ def test_older_answers_use_the_average_price_and_say_so(fresh_conn):
     assert r["approximate"] == 1 and r["total"] == "$7.45"  # 24.5 / 40 for each 1,000 tokens read, and 5 written
 
 
+def test_a_failed_try_without_a_recorded_cost_is_not_called_included(fresh_conn):
+    run(fresh_conn, "2026-12-14T10:00:00+00:00", input_tokens=1000)
+    run(fresh_conn, "2026-12-14T11:00:00+00:00", status="failed", lost=True)
+    r = w.report(fresh_conn, FACTS, 30, DAY, "me")
+    assert "included" not in r["lead"] and r["failed"] == {"count": 1, "cost": "$0.00", "unknown": 1}
+
+
 def test_nothing_unknown_is_shown_as_free(fresh_conn):
     assert w.report(fresh_conn, FACTS, 30, DAY, "me")["status"] == "no_data"
     run(fresh_conn, "2026-12-14T10:00:00+00:00", input_tokens=4000, output_tokens=1000)

@@ -128,7 +128,7 @@ def report(conn, facts: dict, days: int, today: date, user: str, role: str | Non
         "parts": [{"id": k, "name": PARTS[k], "cost": money(n), "share": percent(n, total) or "0%", "level": _level(n, total)} for k, n in sorted(parts.items(), key=lambda p: -p[1]) if n > 0],
         "dear": [{"id": r["id"], "time": r["started_at"], "kind": r["kind"], "question": r["question"] if r["user_id"] == user else None, "cost": small(r["nanos"]), "tokens": f"{r['tokens']:,}", "seconds": str(_whole(Decimal(r["duration_ms"]) / 1000))} for r in dear],
         "check": None}
-    out["lead"] = (f"One AI answer from CostLens costs about {out['each']}" + (", failed tries included" if failed else "") + f". {count(len(good), 'answer')} cost {out['total']} in total." if each is not None else
+    out["lead"] = (f"One AI answer from CostLens costs about {out['each']}" + (", failed tries included" if any(r["nanos"] for r in failed) else "") + f". {count(len(good), 'answer')} cost {out['total']} in total." if each is not None else
                    f"{count(len(good), 'answer')} cost {out['total']}, and none was marked as good.")
     # Days that the bill has in full: the newest billed day is still growing.
     latest = max((d["day"] for d in facts["days"]), default="")
