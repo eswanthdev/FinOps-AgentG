@@ -208,7 +208,9 @@ def service_name(code: str) -> str:
 
 
 def item_name(line: dict) -> str:
-    """A short name for people. The full ID stays in the item."""
+    """A short name for people: its Name tag when known. The full ID stays in the item."""
+    if line.get("title"):
+        return line["title"]
     if not line["resource"] or line["resource"] == REST:
         return f"Smaller {service_name(line['service'])} items" if line["resource"] else _PREFIX.sub("", line["usage_type"])
     tail = line["resource"].split(":", 5)[-1] if line["resource"].startswith("arn:") else line["resource"]
@@ -398,7 +400,7 @@ def _day(text: str) -> str:
 
 def choose(facts: dict, scenario: dict) -> tuple[list[str] | None, list[str]]:
     """(item IDs whose name was in the question, the words that matched). None when no name matched."""
-    hits = {w: [i for i in dict.fromkeys(item_id(x) for x in facts["lines"] if w in x["resource"].lower())] for w in scenario["words"]}
+    hits = {w: [i for i in dict.fromkeys(item_id(x) for x in facts["lines"] if w in x["resource"].lower() or w in x.get("title", "").lower())] for w in scenario["words"]}
     hits = {w: ids for w, ids in hits.items() if ids}
     if not hits:
         return None, []
@@ -435,7 +437,7 @@ def assess(facts: dict, scenario: dict, now: datetime, prices: dict | None = Non
             gone["last"] = max(gone["last"], x["last"])
             continue
         k = kind(x)
-        item = items.setdefault(key, {"id": key, "name": item_name(x), "resource": x["resource"], "service": service_name(x["service"]), "region": x["region"], "account": names.get(x["account"], x["account"]),
+        item = items.setdefault(key, {"id": key, "name": item_name(x), "resource": x["resource"], "service": service_name(x["service"]), "code": x["service"], "region": x["region"], "account": names.get(x["account"], x["account"]), "account_id": x["account"],
                                       "kinds": {}, "now": 0, "after": 0, "why": {}, "picked": picked(x), "span": 0})
         after, why = _after(x, m, s, only_storage, prices) if item["picked"] else (m["now"], "")
         item["now"] += m["now"]
@@ -492,8 +494,8 @@ def assess(facts: dict, scenario: dict, now: datetime, prices: dict | None = Non
     if len(facts["lines"]) >= MAX_LINES:
         notes.append("Only the most expensive items are listed one by one. The rest are added together.")
     shown = order[:MAX_ITEMS]
-    show = lambda i: {**{k: i[k] for k in ("id", "name", "resource", "service", "region", "account", "picked")}, "kind": max(i["kinds"], key=i["kinds"].get), "now": _money(i["now"]), "after": _money(i["after"]),
-                      "saving": _money(i["now"] - i["after"]), "better": (i["now"] > i["after"]) - (i["now"] < i["after"]), "why": max(i["why"], key=i["why"].get) if i["why"] else "", "now_nanos": str(i["now"])}
+    show = lambda i: {**{k: i[k] for k in ("id", "name", "resource", "service", "region", "account", "account_id", "picked")}, "kind": max(i["kinds"], key=i["kinds"].get), "now": _money(i["now"]), "after": _money(i["after"]),
+                      "saving": _money(i["now"] - i["after"]), "better": (i["now"] > i["after"]) - (i["now"] < i["after"]), "why": max(i["why"], key=i["why"].get) if i["why"] else "", "short": i["resource"].split(":")[-1].split("/")[-1], "code": i["code"], "saving_nanos": str(i["now"] - i["after"])}
     parts = {kind(x)["behaves"] for x, _ in live} if live else {kind(x)["behaves"] for x, m in measured if m["running"]}
     usable = [x for x, _ in live] or [x for x, m in measured if m["running"]]
     switch = [t for t in ("smaller", "bigger", "graviton", "gp3", "s3-ia", "s3-instant") if any(_with_type(x, t) for x in usable)]

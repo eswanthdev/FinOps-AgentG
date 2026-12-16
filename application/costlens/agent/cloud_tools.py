@@ -39,6 +39,8 @@ SPECS += [
     {"name":"dashboard_virtual","description":"Cost matched by each rule of a virtual tag over the last 30 days.","input_schema":{"type":"object","additionalProperties":False,"properties":{"definition":{"type":"object","description":"Virtual tag definition"}},"required":["definition"]}},
     {"name":"dashboard_whatif","description":"Cost, first and last hour and weekly pattern of each billed item over the last 30 days, for a what-if.","input_schema":{"type":"object","additionalProperties":False,"properties":{"filters":{"type":"object","description":"CostQuery filters"},"words":{"type":"array","items":{"type":"string"},"description":"Parts of resource names to list first"},"topic":{"type":"string","description":"A known kind of cost, or empty"},"virtual":{"type":"object","description":"Virtual tag definitions used by the filters"}},"required":["filters","words","topic"]}},
     {"name":"dashboard_prices","description":"AWS public on-demand list prices for exact usage types.","input_schema":{"type":"object","additionalProperties":False,"properties":{"wanted":{"type":"array","items":{"type":"object"},"description":"service, usage_type, operation and region of each price"}},"required":["wanted"]}},
+    {"name":"dashboard_checks","description":"Live read-only checks: what resources are attached to, what uses them and whether a change is safe.","input_schema":{"type":"object","additionalProperties":False,"properties":{"items":{"type":"array","items":{"type":"object"}},"action":{"type":"string"},"off":{"type":"object"},"zone":{"type":"integer"},"lines":{"type":"object"},"trails":{"type":"boolean"}},"required":["items","action"]}},
+    {"name":"dashboard_names","description":"Name tags of resources in billed accounts and Regions.","input_schema":{"type":"object","additionalProperties":False,"properties":{"places":{"type":"array","items":{"type":"array"}}},"required":["places"]}},
     {"name":"dashboard_dimensions","description":"Scoped dimension values for application filters.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
     {"name":"dashboard_status","description":"Live source coverage for the application.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
     {"name":"dashboard_kpis","description":"Daily billing sums behind the KPI dashboard.","input_schema":{"type":"object","additionalProperties":False,"properties":{"virtual":{"type":"object","description":"The virtual tag that names an owner"}},"required":[]}},
@@ -143,7 +145,16 @@ def _cached(backend, name, build):
     return value
 
 
-_PRICES = {}
+_PRICES, _READERS = {}, {}
+
+
+def _read_clients():
+    """Read-only AWS clients through the role the operator named, or None."""
+    role = os.environ.get("COSTLENS_READ_ROLE", "").strip()
+    if role and role not in _READERS:
+        from ..query.dependencies import role_clients
+        _READERS[role] = role_clients(role)
+    return _READERS.get(role)
 
 
 def _list_prices(backend):
@@ -309,6 +320,19 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             from ..query import whatif
             return _cached(backend, name + json.dumps(arguments, sort_keys=True),
                            lambda: {"status": "ok", "facts": whatif.athena_facts(backend.with_virtual(arguments.get("virtual") or {}), arguments["filters"], arguments["words"], arguments["topic"], date.fromisoformat(backend.scope.reference_date))})
+        if name in ("dashboard_checks", "dashboard_names"):
+            from ..query import dependencies
+            clients = _read_clients()
+            if clients is None:
+                return {"status": "unavailable", "reason": "No read-only role is configured"}
+            wanted = arguments.get("places") if name == "dashboard_names" else [[i.get("account"), i.get("region")] for i in arguments["items"]]
+            if not isinstance(wanted, list) or any(not isinstance(p, list) or len(p) != 2 or p[0] not in backend.scope.accounts for p in wanted):
+                raise PermissionError("requested account is outside this workspace")
+            if name == "dashboard_names":
+                return _cached(backend, name + json.dumps(sorted(wanted)), lambda: {"status": "ok", "names": dependencies.names(clients, wanted)})
+            if arguments.get("trails"):
+                return {"status": "ok", "checks": [dependencies.trails(clients, account, backend.scope.region) for account in backend.scope.accounts[:5]]}
+            return {"status": "ok", "checks": dependencies.check_all(clients, arguments["items"], arguments["action"], off=arguments.get("off"), zone=arguments.get("zone") or 0, lines=arguments.get("lines") or {})}
         if name == "dashboard_prices":
             from ..query import whatif
             return {"status": "ok", "prices": whatif.list_prices(_list_prices(backend), arguments["wanted"])}

@@ -64,6 +64,10 @@ Resources:
             Version: "2012-10-17"
             Statement:
               - {Effect: Allow, Action: "cognito-idp:DescribeUserPoolClient", Resource: !GetAtt UserPool.Arn}
+              - Effect: Allow  # What-if looks at live resources through the read-only role of each account in this organisation
+                Action: "sts:AssumeRole"
+                Resource: "arn:aws:iam::*:role/CostLensReadOnly"
+                Condition: {StringEquals: {"aws:ResourceOrgID": "${aws:PrincipalOrgID}"}}
               - Effect: Allow  # Amazon Ergo through its US profile: prompts stay in US regions
                 Action: "bedrock:InvokeModel"
                 Resource: [!Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/us.amazon.ergo-1.0", "arn:aws:bedrock:us-*::foundation-model/amazon.ergo-1.0"]
@@ -108,6 +112,7 @@ Resources:
           COSTLENS_BEDROCK_REGION: !Ref AWS::Region
           COSTLENS_BEDROCK_MODEL: us.amazon.ergo-1.0
           COSTLENS_ALLOWED_HOSTS: !Ref DomainName
+          COSTLENS_READ_ROLE: CostLensReadOnly
           COSTLENS_LOGIN: cognito
           COSTLENS_LOGIN_URL: !Sub "https://${UserPoolDomain}.auth.${AWS::Region}.amazoncognito.com"
           COSTLENS_OIDC_CLIENT: !Ref UserPoolClient

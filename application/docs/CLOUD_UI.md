@@ -36,6 +36,11 @@ and works for anything that is charged: a service, an account, a Region, a tag v
 - Changes: stop, delete, off for some hours, use less or more, switch type or size, move to another Region. The last two use the AWS
   price list; without one exact list price the item keeps its cost and says so.
 - Stopping a server keeps its disk cost. Usage covered by a Savings Plan or reservation shows no saving.
+- `query/dependencies.py` answers "is it safe?" with live, read-only AWS calls through the role `CostLensReadOnly` (`COSTLENS_READ_ROLE`):
+  what a resource is attached to, its use in the last 14 days, its DNS names, load balancers, snapshots and stack. A check that fails is
+  shown as not checked, never as safe. Up to 12 items per question, kept for five minutes. Accounts outside the workspace are refused.
+- The AI answer uses only that result and the tool `check_resource`, so it can follow a chain such as disk, server, load balancer. Its
+  amounts are checked against the tool results, as in Ask. Questions typed on the What-if page are kept under Conversations.
 - Not included: credits, tax, data transfer during a move, and new things that are not in the bill yet. Nothing is changed in AWS.
 
 ## Virtual tags

@@ -225,7 +225,7 @@ def make_handler(db_path: str, source_label: str):
                     context = workflow_access.resolve(self.headers)
                     access_token = workflow_access.CURRENT.set(context)
                     if self.command in ("POST", "DELETE") and not path.startswith("/api/workflow/"):
-                        read_operations = {"/api/query", "/api/dashboard/plan", "/api/virtual-tags/preview", "/api/whatif", "/api/ask", "/api/ask/stream", "/api/budgets/forecast", "/api/recommendations/investigate"}
+                        read_operations = {"/api/query", "/api/dashboard/plan", "/api/virtual-tags/preview", "/api/whatif", "/api/whatif/check", "/api/whatif/ask", "/api/ask", "/api/ask/stream", "/api/budgets/forecast", "/api/recommendations/investigate"}
                         personal = ("/api/conversations", "/api/reports", "/api/memories", "/api/agent/runs/")
                         if path not in read_operations and not path.startswith(personal):
                             context.require("admin" if path.startswith(("/api/budgets", "/api/anomalies", "/api/govern")) else "write")
@@ -507,6 +507,10 @@ def make_handler(db_path: str, source_label: str):
                     return self._json(200, orch.plan_dashboard(data, user))
                 if path == "/api/whatif":
                     return self._json(200, orch.what_if(data, user))
+                if path == "/api/whatif/check":
+                    return self._json(200, orch.check_what_if(data))
+                if path == "/api/whatif/ask":
+                    return self._json(200, orch.ask_what_if(data, user))
                 if path == "/api/query":
                     if not isinstance(data.get("query"), dict):
                         raise ApiError(400, "query must be an object")

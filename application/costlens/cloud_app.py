@@ -120,14 +120,14 @@ def local_backend():
 
 
 # Operations whose whole response (status, trace, usage) is returned, including a finished but failed agent run.
-WHOLE_RESULT = {"ask", "investigate_recommendation"}
+WHOLE_RESULT = {"ask", "investigate_recommendation", "whatif_ask"}
 
 
 def _accepted(operation, result):
     status = result.get("status")
     if status == "ok":
         return True
-    return (operation == "ask" and status == "partial") or (operation == "investigate_recommendation" and status == "failed")
+    return (operation == "ask" and status == "partial") or (operation in ("investigate_recommendation", "whatif_ask") and status == "failed")
 
 
 class Client:
@@ -289,6 +289,47 @@ def whatif_facts(filters, words, topic):
     if result.get("status") != "ok":
         raise CloudUnavailable("The bill could not be read for this what-if")
     return result["facts"]
+
+
+_CHECKS = {}
+CHECK_SECONDS = 300
+
+
+def live_checks(items, action, off=None, zone=0, lines=None, trails=False):
+    """Live checks of up to 12 resources, kept for five minutes. None when no read-only role is configured."""
+    from .workflow.access import CURRENT
+    context = CURRENT.get()
+    key = json.dumps([items, action, off, zone, trails, context.to_dict() if context else None], sort_keys=True, default=str)
+    with _QUERIES_LOCK:
+        hit = _CHECKS.get(key)
+        if hit and hit[0] > time.monotonic():
+            return json.loads(hit[1])
+    result = Client().invoke("checks", items=items, action=action, zone=zone, lines=lines or {}, trails=trails, **({"off": off} if off else {}))
+    if result.get("status") != "ok":
+        return None
+    with _QUERIES_LOCK:
+        if len(_CHECKS) >= QUERY_CACHE_ENTRIES:
+            _CHECKS.clear()
+        _CHECKS[key] = (time.monotonic() + CHECK_SECONDS, json.dumps(result["checks"], default=str))
+    return result["checks"]
+
+
+def resource_names(places):
+    try:
+        return Client().invoke("names", places=places).get("names") or {}
+    except CloudUnavailable:  # names are a convenience; the IDs are always shown
+        return {}
+
+
+def ask_what_if(conn, question, context, user_id, conversation, past):
+    from .agent import session
+    if session.tokens_this_month(conn) >= session.monthly_token_cap():
+        raise CloudUnavailable("The monthly model limit has been reached. No model request was made.")
+    started = time.monotonic()
+    result = Client().invoke("whatif_ask", question=question, context=context, history=past)
+    session.record_run(conn, user_id, conversation, "What-if · " + (result.get("model") or "model"), question,
+                       {**result, "answer": result["message"] if result.get("status") == "ok" else ""}, int((time.monotonic() - started) * 1000))
+    return result
 
 
 def list_prices(wanted):

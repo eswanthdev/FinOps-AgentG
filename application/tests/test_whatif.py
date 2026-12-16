@@ -128,6 +128,9 @@ def test_ask_change_and_choose(page):
         lines = [line(), line("EBS:VolumeUsage.gp3", resource="vol-1", nanos=24 * USD), line(resource="i-old", last="2026-12-15 10", hours=227)]
         route.fulfill(status=200, content_type="application/json", body=json.dumps(w.assess({"lines": lines, "latest": "2026-12-15 23", "seen": 3}, w.validate(scenario), NOW)))
     page.route("**/api/whatif", answer)
+    checks = {"status": "ok", "total": 1, "summary": "Checked 1 of 1 item in AWS: 1 in use or blocked.", "checks": [{"id": "1|AmazonEC2|vol-1", "name": "vol-1", "verdict": "stop", "saving": "$73.00",
+              "headline": "You cannot delete it now: it is attached to checkout-api.", "facts": ["It was written 480 times."], "steps": [], "unknown": [], "chain": [{"kind": "Disk", "name": "vol-1", "state": "attached"}, {"kind": "Server", "name": "checkout-api", "state": "running"}]}]}
+    page.route("**/api/whatif/check", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps(checks)))
     page.locator("#question").fill("What if I stop EC2 at night?")
     page.keyboard.press("Enter")
     card = page.locator(".msg .whatif")
@@ -141,3 +144,6 @@ def test_ask_change_and_choose(page):
     page.locator("#whatifPage").get_by_label("Include vol-1").check()
     page.locator("#whatifPage").get_by_text("You would save about $73.00 a month").wait_for()
     assert sent[-1]["items"] == ["1|AmazonEC2|vol-1"]
+    page.locator("#whatifPage").get_by_text("You cannot delete it now").wait_for()
+    assert page.locator("#whatifPage .whatif-chain li").all_inner_texts()[1].startswith("Server")
+    assert page.locator('#whatifPage tr[data-item="1|AmazonEC2|vol-1"] .status-pill').inner_text() == "In use or blocked"

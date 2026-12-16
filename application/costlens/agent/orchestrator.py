@@ -16,7 +16,7 @@ import os
 import re
 import time
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
 
 from ..query import engine, kpis
@@ -184,7 +184,7 @@ class Orchestrator:
                     previous = None
             question = str(data.get("question") or "")[:2000]
             seen = dashboard_plan.Seen.from_dict(data.get("seen"))
-            scenario = whatif.read(question, vocabulary, previous, seen, data.get("whatif") if isinstance(data.get("whatif"), dict) else None)
+            scenario = whatif.read(question, vocabulary, previous, seen, data.get("whatif") if isinstance(data.get("whatif"), dict) else None, data.get("page") == "whatif")
             if scenario:
                 self.audit.record("dashboard.planned", {"status": "whatif", "widgets": 0})
                 return {"status": "whatif", "scenario": scenario}
@@ -200,15 +200,22 @@ class Orchestrator:
         self.audit.record("dashboard.planned", {"status": plan["status"], "widgets": len(plan["widgets"])})
         return plan
 
-    def what_if(self, data: dict, user_id: str = "local") -> dict:
-        """What a change would do to the monthly bill. Reads the bill and the AWS price list; changes nothing in AWS."""
+    def _what_if(self, raw) -> tuple[dict, dict, dict]:
+        """(checked scenario, facts from the bill, the calculated answer)."""
         from .. import cloud_app
         from ..query import whatif
         live = cloud_app.enabled()
-        scenario = whatif.validate(data.get("scenario"))
+        scenario = whatif.validate(raw)
         today = date.today() if live else engine.reference_date(self.conn)
         facts = (cloud_app.whatif_facts(scenario["filters"], scenario["words"], scenario["topic"]) if live else
                  whatif.local_facts(self.conn, scenario["filters"], scenario["words"], scenario["topic"], today))
+        if live:
+            places = sorted({(x["account"], x["region"]) for x in facts["lines"] if x["region"] in whatif.REGIONS})
+            titles = cloud_app.resource_names([list(p) for p in places]) if places else {}
+            for x in facts["lines"]:
+                name = titles.get(x["resource"].split(":")[-1].split("/")[-1]) if x["resource"] else None
+                if name:
+                    x["title"] = name
         unknown = ""
         if scenario["items"] is None:
             ids, matched = whatif.choose(facts, scenario) if scenario["words"] else (None, [])
@@ -233,6 +240,50 @@ class Orchestrator:
             result["notes"].insert(0, f"No resource name contains {' or '.join(scenario['words'][:3])}, so this covers all of {scenario['label'] or 'the bill'}.")
         if unknown:
             result["lead"] = unknown + (" Choose it in the list below." if result["items"] else "")
+        return scenario, facts, result
+
+    def _what_if_checks(self, scenario: dict, facts: dict, result: dict) -> dict:
+        """Live checks of the items that would change, most expensive first, and how much of the saving looks safe."""
+        from .. import cloud_app
+        from ..query import dependencies, whatif
+        from ..query.athena import display
+        empty = {"status": "ok", "checks": [], "summary": "", "total": 0}
+        if not cloud_app.enabled():
+            return {**empty, "status": "unavailable", "summary": "Live checks need a connected AWS account. This figure comes from the bill only."}
+        if not result["items"] and scenario["topic"] == "CloudTrail":
+            found = cloud_app.live_checks([], scenario["action"], trails=True)
+            return {**empty, "checks": found or [], "total": len(found or [])} if found is not None else {**empty, "status": "unavailable"}
+        changed = [i for i in result["items"] if i["picked"] and (scenario["action"] in ("none", "percent") or int(i["saving_nanos"]))]
+        if not changed or scenario["action"] == "region":
+            return empty
+        chosen = changed[:dependencies.MAX_CHECKS]
+        lines = {i["id"]: [{k: x[k] for k in ("usage_type", "last")} for x in facts["lines"] if whatif.item_id(x) == i["id"]] for i in chosen}
+        items = [{"id": i["id"], "name": i["name"], "resource": i["resource"], "code": i["code"], "kind": i["kind"], "account": i["account_id"], "region": i["region"] or "us-east-1"} for i in chosen]
+        for i in items:
+            if ":bedrock:" in i["resource"]:
+                today = date.today()
+                try:
+                    who = cloud_app.query({"start": (today - timedelta(days=30)).isoformat(), "end": (today + timedelta(days=1)).isoformat(), "group_by": "caller", "granularity": "total", "filters": {"resource": [i["resource"]]}})
+                    i["callers"] = [s["name"] for s in who.get("series", []) if not s["name"].startswith("(")][:5]
+                except cloud_app.CloudUnavailable:
+                    pass
+        found = cloud_app.live_checks(items, scenario["action"], scenario.get("off"), scenario["zone"], lines)
+        if found is None:
+            return {**empty, "status": "unavailable", "summary": "Live checks are not connected yet. This figure comes from the bill only."}
+        saving = {i["id"]: int(i["saving_nanos"]) for i in chosen}
+        for c in found:
+            c["saving"] = display(saving.get(c["id"], 0)) if saving.get(c["id"], 0) > 0 else ""
+        count = lambda v: sum(c["verdict"] == v for c in found)
+        safe, total = sum(saving[c["id"]] for c in found if c["verdict"] == "ok"), sum(saving.values())
+        parts = [f"{count(v)} {text}" for v, text in (("stop", "in use or blocked"), ("care", "to check first"), ("ok", "with nothing using it"), ("unknown", "that could not be fully checked"), ("gone", "already gone")) if count(v)]
+        summary = f"Checked {len(found)} of {len(changed)} item{'s' if len(changed) != 1 else ''} in AWS: {', '.join(parts)}."
+        if scenario["action"] in ("stop", "delete", "hours") and total > 0:
+            summary += f" {'All' if safe == total else display(safe) if safe else 'None'} of the {display(total)} a month looks safe to save now."
+        return {**empty, "checks": found, "summary": summary, "total": len(changed)}
+
+    def what_if(self, data: dict, user_id: str = "local") -> dict:
+        """What a change would do to the monthly bill. Reads the bill and the AWS price list; changes nothing in AWS."""
+        scenario, _, result = self._what_if(data.get("scenario"))
         question = str(data.get("question") or "").strip()[:2000]
         if question:
             from . import session
@@ -242,6 +293,38 @@ class Orchestrator:
             result["conversation_id"] = conversation
         self.audit.record("whatif", {"action": scenario["action"], "state": result["state"], "items": len(result["items"])})
         return result
+
+    def check_what_if(self, data: dict) -> dict:
+        """Is it safe? Live, read-only checks in AWS of what the what-if would change."""
+        found = self._what_if_checks(*self._what_if(data.get("scenario")))
+        self.audit.record("whatif.checked", {"items": len(found["checks"]), "verdicts": sorted({c["verdict"] for c in found["checks"]})})
+        return found
+
+    def ask_what_if(self, data: dict, user_id: str = "local") -> dict:
+        """Any question about the what-if on screen, answered by the agent from the bill and the live checks."""
+        from .. import cloud_app
+        from . import session
+        question = str(data.get("question") or "").strip()[:2000]
+        if not question:
+            raise QueryError("Ask a question first.")
+        if not cloud_app.enabled() or model_mode()["mode"] != "model":
+            return {"status": "unavailable", "message": "The written analysis needs the AI model, which is not connected here."}
+        scenario, facts, result = self._what_if(data.get("scenario"))
+        checks = self._what_if_checks(scenario, facts, result)
+        keep = ("id", "verdict", "headline", "facts", "steps", "unknown", "chain", "name", "saving")
+        context = {"change": result["title"], "cost": result["lead"], "totals": result.get("totals"), "notes": result["notes"],
+                   "items": [{k: i[k] for k in ("name", "resource", "kind", "service", "region", "account_id", "now", "after", "saving", "why")} for i in result["items"] if i["picked"]][:20],
+                   "live_checks": [{k: c[k] for k in keep if k in c} for c in checks["checks"]], "live_summary": checks["summary"],
+                   "cost_warnings": [f"{c['name']}: {c['text']}" for c in result["checks"]]}
+        wanted = str(data.get("conversation_id") or "") or None
+        past = session.history(self.conn, user_id, wanted)[-6:]
+        conversation = session.ensure_conversation(self.conn, user_id, wanted, question)
+        answer = cloud_app.ask_what_if(self.conn, question, context, user_id, conversation, past)
+        if data.get("first") is not True:  # the first question is already saved with the card
+            session.add_message(self.conn, conversation, "user", question)
+        session.add_message(self.conn, conversation, "assistant", answer["message"])
+        return {"status": answer.get("status"), "message": answer["message"], "conversation_id": conversation,
+                "checked": [s["input"] for s in answer.get("trace", []) if s.get("tool") == "check_resource"]}
 
     def _special(self, question: str) -> dict | None:
         """Route budget, anomaly and forecast requests to their workers."""

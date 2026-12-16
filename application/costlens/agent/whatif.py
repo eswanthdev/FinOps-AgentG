@@ -14,6 +14,9 @@ from .interpreter import DeterministicInterpreter, Vocabulary
 ASKS = (r"\bwhat[' ]?if\b|\bwhat (?:will|would|happens?|is going to happen|do i save|could i save|can i save)\b.*\b(?:if|when|by)\b|\bhow much\b.*\b(?:save|cost|pay|less|more|cheaper)\b.*\b(?:if|by|when)\b|"
         r"\b(?:suppose|imagine|assume|simulate)\b|\bif (?:i|we|you) (?:\w+ ){0,2}(?:stop|turn|switch|shut|delete|remove|disable|reduce|move|change|resize|double|cut|halve|run|use|upgrade|downgrade|convert|migrate|pause|terminate|drop|cancel|close)\b|"
         r"\b(?:impact|effect|savings?) (?:of|from|by) (?:stopping|deleting|removing|turning|switching|disabling|moving|resizing|reducing|changing|pausing|shutting)\b")
+# Questions about use and dependencies: "is anything using this IP?", "is it safe to delete the disk?"
+DEPENDS = (r"\bsafe (?:to|if)\b|\b(?:is|are|does|do|did) (?:it|this|that|these|those|anything|anyone|any ?body|something|the|my|our|any)\b.*\b(?:safe|attached|us(?:e|es|ing|ed)|needed?|connected|depends?|active|idle)\b|"
+           r"\bwho (?:uses|is using|needs|owns)\b|\bwhat (?:depends|breaks?|will break|would break|is attached|uses|is using|is connected)\b|\b(?:implications?|dependenc\w+|consequences?|side effects?|depends? on)\b")
 _DELETE = r"\b(?:delet\w*|remov\w*|terminat\w*|get(?:ting)? rid|drop(?:ping)?|destroy\w*|clean(?:ing)? up)\b"
 _STOP = r"\b(?:stop\w*|turn(?:ing|ed)? (?:\w+ ){0,5}?off|switch(?:ing|ed)? (?:\w+ ){0,5}?off|shut\w*|disabl\w*|paus\w*|cancel\w*|clos(?:e|ing)|kill\w*|suspend\w*|without)\b"
 _LESS = r"\b(?:reduc\w*|cut(?:ting)?|lower\w*|decreas\w*|less|fewer|shrink\w*|drop\w*|halv\w*|half)\b"
@@ -115,13 +118,19 @@ def change(text: str) -> dict:
     return {"action": "none"}
 
 
-def read(question: str, vocab: Vocabulary, previous=None, seen: Seen | None = None, last: dict | None = None) -> dict | None:
-    """The scenario for a what-if question, or None when it is something else. `last` is the scenario on screen, for a follow-up."""
+def read(question: str, vocab: Vocabulary, previous=None, seen: Seen | None = None, last: dict | None = None, always: bool = False) -> dict | None:
+    """The scenario for a what-if question, or None when it is something else. `last` is the scenario on screen, for a follow-up.
+    `always`: the question was typed on the What-if page, so it is one."""
     text = re.sub(r"\bcloud ?trials?\b", "cloudtrail", _clean(question or ""))
     found = change(text)
-    asks = _has(ASKS, text)
-    if not asks and not (last and found["action"] != "none" and (len(text.split()) <= 9 or re.match(r"(?:and|or|what about|how about|ok|now|instead|but)\b", text))):
+    asks = always or _has(ASKS, text)
+    depends = _has(DEPENDS, text)
+    if depends and not asks:  # only when it names something, or something is on screen
+        asks = bool(_topic(text, vocab) or _service(text, vocab) or re.search(r"\b[a-z0-9]+[-_/][a-z0-9-]{4,}", text)) and not _has(r"\b(?:cost|spend|bill)\b", text)
+    if not asks and not (last and depends) and not (last and found["action"] != "none" and (len(text.split()) <= 9 or re.match(r"(?:and|or|what about|how about|ok|now|instead|but)\b", text))):
         return None
+    if last and depends and found["action"] == "none" and _has(r"\b(?:this|that|it|these|those|them)\b", text):
+        return last  # "is it attached to a machine?" is about what is on screen
     topic, named = _topic(text, vocab), _service(text, vocab)
     filters: dict = {}
     label, used, kind = "", "", ""
@@ -151,8 +160,10 @@ def read(question: str, vocab: Vocabulary, previous=None, seen: Seen | None = No
         strange = [w for w in words if re.search(r"\d", w) and re.search(r"[-_/]", w)]
         if not strange and not _has(_WIDE, text):
             if last and not asks:
-                return {**last, "off": None, "to": None, "percent": None, **found}
+                return last if found["action"] == "none" else {**last, "off": None, "to": None, "percent": None, **found}
             if _has(r"\b(?:this|that|it|these|those|them)\b", text):
+                if last and found["action"] == "none":
+                    return last
                 if last:
                     return {**last, "off": None, "to": None, "percent": None, **found}
                 if previous is not None and previous.filters:

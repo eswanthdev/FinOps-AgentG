@@ -6,6 +6,9 @@
   const el = (...a) => U().h(...a);
   const ROWS = 12;
   const CHANGES = [["stop", "Stop it"], ["delete", "Delete it"], ["hours", "Switch it off for some hours"], ["percent", "Use less or more"], ["type", "Switch its type or size"], ["region", "Move it to another Region"]];
+  const VERDICT = { stop: ["In use or blocked", "st-failed"], care: ["Check first", "st-warn"], ok: ["Nothing uses it", "st-on_track"], gone: ["Already gone", "st-dismissed"], unknown: ["Not fully checked", "st-dismissed"] };
+  const pill = v => el("span", { class: "status-pill " + VERDICT[v][1], text: VERDICT[v][0] });
+  const waiting = text => el("div", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), text);
   const zone = () => -new Date().getTimezoneOffset();
   const clean = s => { const out = { filters: s.filters || {}, topic: s.topic || "", label: s.label || "", words: s.words || [], items: s.items === undefined ? null : s.items, action: s.action || "stop", zone: zone() };
     ["off", "percent", "to"].forEach(k => { if (s[k] !== null && s[k] !== undefined) out[k] = s[k]; }); return out; };
@@ -21,7 +24,7 @@
   async function render(holder, scenario, opts) {
     opts = opts || {};
     const token = holder._whatif = {};
-    let all = false;
+    let all = false, first = opts.question || "";
     holder.replaceChildren(el("div", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), "Reading what is still running from your bill…"));
     await load(clean(scenario), opts.question);
 
@@ -86,12 +89,67 @@
           el("div", { class: "card-actions" }, el("button", { class: "btn-ghost", type: "button", text: "Copy", onclick: copy }))),
         r.notes.length ? el("ul", { class: "dash-points whatif-notes" }, r.notes.map(n => el("li", { text: n }))) : null,
         r.items.length ? controls : null, kpis, bars,
-        r.checks.length ? el("div", { class: "whatif-checks" }, el("h4", { text: "Check this first" }), el("dl", {}, r.checks.map(c => el("div", {}, el("dt", { text: c.name }), el("dd", { text: c.text }))))) : null,
+        el("div", { class: "whatif-safe" }), el("div", { class: "whatif-talk" }),
+        r.checks.length ? el("div", { class: "whatif-checks" }, el("h4", { text: "Good to know" }), el("dl", {}, r.checks.map(c => el("div", {}, el("dt", { text: c.name }), el("dd", { text: c.text }))))) : null,
         r.items.length ? table(r, change, answered) : null,
         r.ended && r.ended.length ? el("details", { class: "whatif-ended" }, el("summary", { text: `Already stopped: ${r.ended_count}` }), el("ul", {}, r.ended.map(e => el("li", { text: `${e.name} (${e.service}), last charged ${e.last}, ${e.cost} in the last 30 days` }))),
           r.ended_count > r.ended.length ? el("p", { class: "muted", text: `And ${r.ended_count - r.ended.length} more.` }) : null) : null,
         el("div", { class: "dash-foot" }, "An estimate from the last 30 days of your AWS bill", r.data_through ? ` (up to ${U().fmtDate(r.data_through)}, ${r.data_through.slice(11, 13)}:00 UTC)` : "", ", before credits and tax. CostLens does not change anything in AWS."));
       holder.replaceChildren(card);
+      inspect(r, card);
+    }
+
+    // After the figures: look at the live resources, then let the agent explain. Each change starts this again.
+    async function inspect(r, card) {
+      const turn = token.turn, old = () => holder._whatif !== token || token.turn !== turn;
+      const safe = card.querySelector(".whatif-safe"), talk = card.querySelector(".whatif-talk");
+      if (r.state === "choose" || r.state === "no_data" || r.state === "ended") { safe.hidden = talk.hidden = true; return; }
+      safe.append(el("h4", { text: "Is it safe?" }), waiting("Looking in AWS at what these are attached to and who uses them…"));
+      let c;
+      try { c = await U().api("/api/whatif/check", { method: "POST", body: { scenario: clean(r.scenario) } }); }
+      catch (e) { c = { checks: [], summary: "The live check did not finish: " + e.message }; }
+      if (old()) return;
+      safe.lastChild.remove();
+      safe.hidden = !c.summary && !c.checks.length;
+      if (c.summary) safe.append(el("p", { class: "whatif-summary", "aria-live": "polite", text: c.summary }));
+      c.checks.forEach((x, n) => safe.append(verdict(x, n < 3)));
+      if (c.checks.length < c.total) safe.append(el("p", { class: "muted", text: `The ${c.checks.length} items that matter most were checked. Choose fewer items below to check the others.` }));
+      c.checks.forEach(x => { const row = card.querySelector(`[data-item="${CSS.escape(x.id)}"] b`); if (row) row.after(" ", pill(x.verdict)); });
+      chat(r, talk, old);
+    }
+
+    function verdict(x, open) {
+      const chain = x.chain.length ? el("ol", { class: "whatif-chain", "aria-label": "What it is connected to" }, x.chain.map(n => el("li", {}, el("small", { text: n.kind }), el("b", { text: n.name }), n.state ? el("span", { text: n.state }) : null))) : null;
+      const list = (title, rows) => rows.length ? el("div", {}, el("h5", { text: title }), el("ul", {}, rows.map(t => el("li", { text: t })))) : null;
+      return el("details", Object.assign({ class: "whatif-check", "data-verdict": x.verdict }, open ? { open: "" } : {}),
+        el("summary", {}, pill(x.verdict), el("b", { text: x.name }), x.saving ? el("span", { class: "whatif-worth", text: x.saving + " a month" }) : null, el("span", { class: "whatif-head", text: x.headline })),
+        chain, el("div", { class: "whatif-why" }, list("What we found", x.facts), list("The safe way", x.steps), list("What we could not check", x.unknown)));
+    }
+
+    function chat(r, talk, old) {
+      const live = U().state.status && U().state.status.model && U().state.status.model.mode === "model";
+      if (!live) { talk.hidden = true; return; }
+      const log = el("div", { class: "whatif-log", "aria-live": "polite" }), field = el("input", { type: "text", maxlength: "500", placeholder: "Ask anything about this, for example: what breaks if I do it?", "aria-label": "Ask about this change" });
+      const send = el("button", { class: "btn", type: "submit", text: "Ask" });
+      const ask = async (question, opening) => {
+        const spot = el("div", { class: "whatif-answer" }, opening ? null : el("p", { class: "whatif-q", text: question }), waiting("Checking…"));
+        log.append(spot);
+        send.disabled = true;
+        let text;
+        try {
+          const a = await U().api("/api/whatif/ask", { method: "POST", body: { scenario: clean(r.scenario), question, first: opening, conversation_id: U().state.conversationId } });
+          if (a.conversation_id) U().state.conversationId = a.conversation_id;
+          text = a.message;
+        } catch (e) { text = "The answer is not available: " + e.message; }
+        send.disabled = false;
+        if (old()) return;
+        spot.lastChild.remove();
+        spot.append(el("div", { class: "whatif-text" }, text.split(/\n+/).map(line => el("p", { class: /^\s*[-•*]\s/.test(line) ? "point" : "", text: line.replace(/^\s*[-•*]\s+/, "").replace(/\*\*/g, "") }))));
+      };
+      talk.append(el("h4", { text: "Analysis" }), log,
+        el("form", { class: "whatif-ask", onsubmit: e => { e.preventDefault(); const q = field.value.trim(); if (q && !send.disabled) { field.value = ""; ask(q, false); } } }, field, send),
+        el("p", { class: "muted", text: "Written by AI from the bill and the live checks above. It can look at connected resources, but it cannot change anything." }));
+      if (first) { const q = first; first = ""; ask(q, true); } else log.hidden = false;
     }
 
     function table(r, change, answered) {
@@ -108,8 +166,8 @@
           el("tbody", {}, shown.map(i => {
             const tick = el("input", { type: "checkbox", "aria-label": `Include ${i.name}`, onchange: e => toggle(i.id, e.target.checked) });
             tick.checked = i.picked;
-            return el("tr", { class: i.picked ? "" : "off" }, el("td", {}, tick),
-              el("td", {}, el("b", { text: i.name, title: i.resource || i.name }), el("small", { text: [i.kind === "Use" ? i.service : i.kind, i.region].filter(Boolean).join(" · ") + (i.picked && i.why ? ". " + i.why : "") })),
+            return el("tr", { class: i.picked ? "" : "off", "data-item": i.id }, el("td", {}, tick),
+              el("td", {}, el("b", { text: i.name, title: i.resource || i.name }), el("small", { text: [i.kind === "Use" ? i.service : i.kind, i.short !== i.name ? i.short : "", i.region].filter(Boolean).join(" · ") + (i.picked && i.why ? ". " + i.why : "") })),
               el("td", { class: "num", text: i.now }), answered ? el("td", { class: "num", text: i.picked ? i.after : "–" }) : null,
               answered ? el("td", { class: "num " + (i.picked && i.better > 0 ? "down" : i.picked && i.better < 0 ? "up" : ""), text: i.picked && i.better ? i.saving : "–" }) : null);
           }))),
@@ -124,18 +182,20 @@
   function page() {
     const root = document.getElementById("whatifPage"), holder = el("div"), note = el("div");
     const field = el("input", { type: "text", maxlength: "300", placeholder: "What if I stop… switch off at night… move to…", "aria-label": "What if" });
+    let last = null;
     const go = async text => {
+      U().state.conversationId = null; // each question on this page is kept as its own conversation
       field.value = text;
       note.replaceChildren();
       try {
-        const plan = await U().api("/api/dashboard/plan", { method: "POST", body: { question: /^\s*what\b|\bif\b/i.test(text) ? text : "What if I " + text } });
-        if (plan.status === "whatif") return render(holder, plan.scenario);
+        const plan = await U().api("/api/dashboard/plan", { method: "POST", body: { question: text, page: "whatif", whatif: last } });
+        if (plan.status === "whatif") return render(holder, plan.scenario, { question: text, onScenario: s => { last = s; } });
         note.replaceChildren(el("div", { class: "notice neutral", text: "Say what you would change, for example: What if I stop EC2 at night?" }));
       } catch (e) { note.replaceChildren(el("div", { class: "notice error", text: e.message })); }
     };
-    root.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "What-if" }), el("p", { class: "muted", text: "See what a change would do to your bill before you make it. It works for everything you pay AWS for." })),
+    root.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "What-if" }), el("p", { class: "muted", text: "See what a change would do to your bill before you make it. It shows the cost, what the resource is attached to, and whether something still uses it." })),
       el("form", { class: "whatif-ask", onsubmit: e => { e.preventDefault(); if (field.value.trim()) go(field.value.trim()); } }, field, el("button", { class: "btn", type: "submit", text: "Show me" })),
-      el("div", { class: "followups" }, ["What if I stop EC2 at night and on weekends?", "What if I delete the public IP addresses?", "What if I stop CloudTrail?", "What if Bedrock usage doubles?"].map(q => el("button", { class: "followup", type: "button", text: q, onclick: () => go(q) }))),
+      el("div", { class: "followups" }, ["What if I stop EC2 at night and on weekends?", "What if I delete the disks?", "Is anything using the public IP address?", "What if I stop CloudTrail?", "What if Bedrock usage doubles?"].map(q => el("button", { class: "followup", type: "button", text: q, onclick: () => go(q) }))),
       note, holder);
     render(holder, { action: "stop", items: [], label: "" });
   }
