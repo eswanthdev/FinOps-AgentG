@@ -51,6 +51,10 @@ and works for anything that is charged: a service, an account, a Region, a tag v
   and number of items. A section has groups such as Servers or Disks, and a search. Only the open section is read, so a large bill stays usable.
   `query/sections.py` holds the one list of rules; it runs in Athena and in Python. A question inside a section is about that section, or about
   the items that are ticked, unless it names something else. A question without a change is answered by the agent from the items of the section.
+- Every item that costs money is listed, 80 on a page, most expensive first. Items that stopped are listed apart.
+- Stopped servers come from EC2 itself (`CostLensReadOnly`), because a stopped server has no line on the bill. Their cost is that of their disks and
+  fixed IP addresses, which are also counted under Storage and Network.
+- New accounts of the organisation appear by themselves: the hourly job adds each account that has a line on the bill. Until then the page names them.
 - `agent/whatif.py` reads the question. If it cannot tell what is meant, the card lists what is running and the person chooses.
 - `query/whatif.py` does the arithmetic. Monthly cost is the cost since the item started (at most 30 days) per hour, times 730 hours.
   An item that ran all the time and has no charge for 12 hours counts as stopped; anything else after 3 days. Stopped items are no saving.

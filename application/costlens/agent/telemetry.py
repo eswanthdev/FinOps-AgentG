@@ -22,11 +22,11 @@ _SESSION = ContextVar("costlens_session", default=None)
 _TOOLS = frozenset({"query_costs", "data_coverage", "list_opportunities", "list_recommendations", "storage_metrics",
                     "workflow_findings", "storage_lens_metrics",
                     "billing_coverage", "measure_resource", "measure_commitment", "resource_evidence", "list_actions", "savings_results", "policy_results", "commitment_scenarios", "resource_configuration", "resource_metrics", "native_commitments",
-                    "dashboard_query", "dashboard_dimensions", "dashboard_status", "dashboard_kpis", "dashboard_virtual", "dashboard_sections", "dashboard_whatif", "dashboard_prices", "dashboard_checks", "dashboard_audit", "dashboard_aicost", "audit_events", "activity_result", "dashboard_names", "check_resource", "what_if_result", "dashboard_optimization", "dashboard_governance", "dashboard_commitments"})
+                    "dashboard_query", "dashboard_dimensions", "dashboard_status", "dashboard_kpis", "dashboard_virtual", "dashboard_sections", "dashboard_stopped", "dashboard_whatif", "dashboard_prices", "dashboard_checks", "dashboard_audit", "dashboard_aicost", "audit_events", "activity_result", "dashboard_names", "check_resource", "what_if_result", "dashboard_optimization", "dashboard_governance", "dashboard_commitments"})
 _LABELS = {
     "agent": {"coordinator", "visualize", "optimize", "operate"},
     "tool": _TOOLS,
-    "operation": {"ask", "health", "query", "dimensions", "status", "kpis", "virtual", "sections", "whatif", "prices", "checks", "names", "whatif_ask", "audit", "audit_ask", "aicost", "opportunities", "optimization", "governance", "commitments", "workflow", "compile_policy", "initialize", "tools/list", "tools/call"},
+    "operation": {"ask", "health", "query", "dimensions", "status", "kpis", "virtual", "sections", "stopped", "whatif", "prices", "checks", "names", "whatif_ask", "audit", "audit_ask", "aicost", "opportunities", "optimization", "governance", "commitments", "workflow", "compile_policy", "initialize", "tools/list", "tools/call"},
     "status": {"ok", "partial", "failed", "unavailable", "error", "rejected", "unsupported", "insufficient_data", "not_started", "unknown"},
     "reason": {"exception", "permission", "deadline", "model_error", "limit", "refused", "rejected", "stopped", "empty", "failed"},
 }

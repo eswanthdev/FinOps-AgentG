@@ -163,6 +163,9 @@ def read(question: str, vocab: Vocabulary, previous=None, seen: Seen | None = No
             reset = {"off": None, "to": None, "percent": None}
             if last.get("items") and not wide and not kind_here and not places:
                 return {**last, **reset, **found}
+            billed = (last.get("filters") or {}).get("account") if isinstance(last.get("filters"), dict) else None
+            if billed and "account" not in filters:  # one account is chosen on the page
+                filters["account"] = billed
             here = {"section": inside, "kind": kind_here or last.get("kind") or "", "find": "" if kind_here else last.get("find") or ""}
             name = sections.subject(**{"section": inside, "kind": here["kind"], "find": here["find"]}) + (f" in {', '.join(places)}" if places else "")
             return {**found, **here, "filters": filters, "topic": "", "label": name[:80] if found["action"] != "none" else "", "words": [], "items": None if found["action"] != "none" else []}

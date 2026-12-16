@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import logging
 import os
 import re
 import time
@@ -222,7 +223,7 @@ class Orchestrator:
         live = cloud_app.enabled()
         scenario = whatif.validate(raw)
         today = date.today() if live else engine.reference_date(self.conn)
-        inside = [scenario[k] for k in ("section", "kind", "find")]
+        inside = [scenario[k] for k in ("section", "kind", "find", "page")]
         facts = (cloud_app.whatif_facts(scenario["filters"], scenario["words"], scenario["topic"], *inside) if live else
                  whatif.local_facts(self.conn, scenario["filters"], scenario["words"], scenario["topic"], today, *inside))
         if live:
@@ -409,13 +410,30 @@ class Orchestrator:
         self.audit.record("whatif", {"action": scenario["action"], "state": result["state"], "items": len(result["items"])})
         return result
 
-    def what_if_sections(self) -> dict:
+    def what_if_sections(self, account: str = "") -> dict:
         """What is running now, by section: Compute, Storage, Network and so on."""
         from .. import cloud_app
         from ..query import sections, whatif
         live = cloud_app.enabled()
-        facts = cloud_app.whatif_sections() if live else whatif.local_sections(self.conn, engine.reference_date(self.conn))
-        return sections.overview(facts["rows"], facts["latest"])
+        facts = cloud_app.whatif_sections(account) if live else whatif.local_sections(self.conn, engine.reference_date(self.conn))
+        return {**sections.overview(facts["rows"], facts["latest"]), "account": account, "accounts": facts.get("accounts", []), "live": live}
+
+    def stopped_servers(self) -> dict:
+        """Servers that are switched off and still cost money: their disks and fixed IP addresses, with the cost from the bill."""
+        from .. import cloud_app
+        from ..query import whatif
+        found = cloud_app.stopped_servers() if cloud_app.enabled() else None
+        if found is None:
+            return {"status": "unavailable", "servers": []}
+        accounts = {a["value"]: a["label"] for a in cloud_app.cached_dimensions().get("account", [])}
+        servers = []
+        for s in found["servers"]:
+            parts = [{"id": i, "kind": kind, **found["costs"][i]} for kind, ids in (("Disk", s["disks"]), ("Fixed IP address", s["addresses"])) for i in ids if i in found["costs"]]
+            servers.append({**{k: s[k] for k in ("id", "name", "type", "region", "since")}, "account": accounts.get(s["account"], s["account"]), "account_id": s["account"], "disks": len(s["disks"]), "addresses": len(s["addresses"]),
+                            "nanos": sum(p["now"] for p in parts), "parts": [{"id": p["id"], "kind": p["kind"], "item": p["item"], "now": whatif._money(p["now"])} for p in parts]})
+        servers.sort(key=lambda s: (-s["nanos"], s["name"]))
+        return {"status": "ok", "total": whatif._money(sum(s["nanos"] for s in servers)), "servers": [{**{k: v for k, v in s.items() if k != "nanos"}, "now": whatif._money(s["nanos"])} for s in servers],
+                "missed": len(found["missed"])}
 
     def check_what_if(self, data: dict) -> dict:
         """Is it safe? Live, read-only checks in AWS of what the what-if would change."""
@@ -450,14 +468,19 @@ class Orchestrator:
         return {"status": answer.get("status"), "message": answer["message"], "conversation_id": conversation,
                 "checked": [s["input"] for s in answer.get("trace", []) if s.get("tool") == "check_resource"]}
 
-    @staticmethod
-    def _section_context(scenario: dict, result: dict) -> dict:
+    def _section_context(self, scenario: dict, result: dict) -> dict:
         """For a question about a whole section: its items, most expensive first, and how many are not listed."""
         if not scenario["section"] or result["state"] != "choose":
             return {}
         listed = [{k: i[k] for k in ("name", "resource", "kind", "service", "region", "account_id", "now")} for i in result["items"]][:40]
+        stopped = []
+        if scenario["section"] == "compute":
+            try:
+                stopped = self.stopped_servers()["servers"][:20]
+            except (RuntimeError, ValueError) as exc:  # the answer works without them
+                logging.getLogger("costlens.whatif").warning("stopped servers: %s", type(exc).__name__)
         return {"change": "None yet. The person is looking at a section of the bill and asks about it.", "section": result["section"]["name"], "group": scenario["kind"], "search": scenario["find"],
-                "items": listed, "items_not_listed": len(result["items"]) - len(listed) + result["more_items"]}
+                "items": listed, "items_not_listed": max(result["running_items"] - len(listed), 0), "stopped_servers": stopped}
 
     def _special(self, question: str) -> dict | None:
         """Route budget, anomaly and forecast requests to their workers."""

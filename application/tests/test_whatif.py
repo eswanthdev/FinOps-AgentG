@@ -292,3 +292,91 @@ def test_sections_on_the_page(page):
 def test_the_sections_endpoint_answers(page):
     found = page.evaluate("fetch('/api/whatif/sections').then(async r => [r.status, await r.json()])")
     assert found[0] == 200 and len(found[1]["sections"]) == len(sections.SECTIONS)
+
+
+def test_every_item_is_on_one_page():
+    lines = [x for n in range(170) for x in hours("BoxUsage:t3.nano", "AmazonEC2", f"i-{n:04x}", .001 * (200 - n), "2026-12-15T20:00", "2026-12-15T23:00")]
+    lines += [x for n in range(30) for x in hours("BoxUsage:t3.nano", "AmazonEC2", f"i-f{n:04x}", 5, "2026-12-01T00:00", "2026-12-01T03:00")] + hours("USE1-AWS-Out-Bytes", "AmazonEC2", "i-00a9", .0001, "2026-12-15T22:00", "2026-12-15T23:00")
+    b, seen = duck(lines), []
+    for page in (1, 2, 3):
+        facts = w.athena_facts(b, {}, [], "", DAY, "compute", page=page)
+        r = w.assess(facts, w.validate({"action": "stop", "section": "compute", "items": [], "page": page}), NOW)
+        assert (r["running_items"], r["pages"], r["from"]) == (170, 3, 80 * (page - 1) + 1)
+        seen += [i["resource"] for i in r["items"]]
+        if page == 1:
+            assert r["ended_count"] == 30 and len(r["ended"]) == 20 and len(r["items"]) == 80  # expensive items that stopped take no place on the page
+    assert len(seen) == len(set(seen)) == 170 and seen[0] == "i-0000" and seen[-1] == "i-00a9"
+    everything = w.assess(w.athena_facts(b, {}, [], "", DAY, "compute"), w.validate({"action": "stop", "section": "compute"}), NOW)
+    assert everything["totals"]["now"] == sections.overview(w.athena_sections(b, DAY)["rows"], "x")["sections"][0]["now"]
+
+
+def test_stopped_servers_show_what_stays(monkeypatch):
+    from costlens import cloud_app
+    from costlens.agent.orchestrator import Orchestrator
+    from costlens.query import dependencies
+
+    class Pages:
+        def paginate(self, **wanted):
+            assert wanted["Filters"][0]["Values"] == ["stopping", "stopped"]
+            return [{"Reservations": [{"Instances": [{"InstanceId": "i-0a", "InstanceType": "m5.large", "Tags": [{"Key": "Name", "Value": "old-shop"}], "StateTransitionReason": "User initiated (2026-11-14 10:00:00 GMT)",
+                                                       "BlockDeviceMappings": [{"Ebs": {"VolumeId": "vol-0aa"}}]}]}]}]
+
+    class Ec2:
+        def get_paginator(self, name):
+            return Pages()
+
+        def describe_addresses(self):
+            return {"Addresses": [{"InstanceId": "i-0a", "AllocationId": "eipalloc-0a"}, {"AllocationId": "eipalloc-0b"}]}
+
+    def clients(service, account, region):
+        if account == "2":
+            raise PermissionError
+        return Ec2()
+    servers, missed = dependencies.stopped(clients, [["1", "us-east-1"], ["2", "us-east-1"]])
+    assert missed == [["2", "us-east-1"]] and servers[0]["since"] == "2026-11-14" and servers[0]["addresses"] == ["eipalloc-0a"]
+    costs = w.athena_costs(duck([*BILL, *hours("PublicIPv4:IdleAddress", "AmazonVPC", "arn:aws:ec2:us-east-1:1:elastic-ip/eipalloc-0a", .005, "2026-12-10T00:00", "2026-12-15T23:00")]), ["vol-0aa", "eipalloc-0a", "x' OR 1"], DAY)
+    assert {k: v["now"] for k, v in costs.items()} == {"vol-0aa": 730_000_000, "eipalloc-0a": 3_650_000_000} and costs["vol-0aa"]["item"] == "1|AmazonEC2|vol-0aa"
+    monkeypatch.setattr(cloud_app, "enabled", lambda: True)
+    monkeypatch.setattr(cloud_app, "cached_dimensions", lambda: {"account": [{"value": "1", "label": "Main"}]})
+    monkeypatch.setattr(cloud_app, "stopped_servers", lambda: {"servers": servers, "costs": costs, "missed": missed})
+    found = Orchestrator.stopped_servers(None)
+    assert found["total"] == "$4.38" and found["servers"][0]["name"] == "old-shop" and [p["now"] for p in found["servers"][0]["parts"]] == ["$0.73", "$3.65"]
+
+
+@needs_browser
+def test_stopped_servers_accounts_and_pages(page):
+    import json
+    posted, asked = [], []
+    rows = [{"place": "compute/Servers", "items": 170, "now": 30 * USD}]
+    made = {**sections.overview(rows, "2026-12-15 23"), "live": True, "account": "", "accounts": [{"id": "1" * 12, "name": "Main", "billed": True}, {"id": "2" * 12, "name": "Shop", "billed": True}, {"id": "3" * 12, "name": "staging", "billed": False}]}
+
+    def overview(route):
+        asked.append(route.request.url)
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(made))
+    page.route("**/api/whatif/sections*", overview)
+    off = {"status": "ok", "total": "$4.38", "missed": 0, "servers": [{"id": "i-0a", "name": "old-shop", "type": "m5.large", "region": "us-east-1", "since": "2026-11-14", "account": "Main", "account_id": "1" * 12, "disks": 1, "addresses": 1, "now": "$4.38",
+           "parts": [{"id": "vol-0aa", "kind": "Disk", "item": "1|AmazonEC2|vol-0aa", "now": "$0.73"}]}]}
+    page.route("**/api/whatif/stopped", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps(off)))
+
+    def answer(route):
+        posted.append(json.loads(route.request.post_data)["scenario"])
+        facts = {"lines": [line(resource="vol-0aa", usage="EBS:VolumeUsage.gp3"), line(resource="i-2")], "latest": "2026-12-15 23", "seen": 2, "running_items": 170}
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(w.assess(facts, w.validate(posted[-1]), NOW)))
+    page.route("**/api/whatif", answer)
+    page.locator('[data-tab="whatif"]').click()
+    page.get_by_text("1 stopped server still costs money").wait_for()
+    assert "No costs on the bill yet for staging" in page.locator("#whatifPage").inner_text()
+    page.get_by_label("What if I delete old-shop?").click()
+    page.get_by_text("What if you delete what is left of old-shop?").wait_for()
+    assert posted[-1]["items"] == ["1|AmazonEC2|vol-0aa"] and posted[-1]["words"] == ["vol-0aa"]
+    page.get_by_role("button", name="← All sections").click()
+    page.get_by_label("Account", exact=True).select_option("2" * 12)
+    page.wait_for_function("!document.querySelector('#whatifPage .whatif-off')")
+    page.locator('[data-section="compute"]').click()
+    page.get_by_text("1–80 of 170").wait_for()
+    assert asked[-1].endswith("account=" + "2" * 12) and posted[-1]["filters"] == {"account": ["2" * 12]}
+    page.get_by_role("button", name="Next →").click()
+    page.get_by_text("81–160 of 170").wait_for()
+    assert posted[-1]["page"] == 2 and not page.errors
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")

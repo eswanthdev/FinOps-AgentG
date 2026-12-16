@@ -409,7 +409,13 @@ def make_handler(db_path: str, source_label: str):
                                             "can_edit": context is None or "write" in workflow_access.ROLES[context.role]})
                 if path == "/api/whatif/sections":
                     self._user()
-                    return self._json(200, Orchestrator(conn).what_if_sections())
+                    account = parse_qs(urlparse(self.path).query).get("account", [""])[0]
+                    if account and not re.fullmatch(r"\d{12}", account):
+                        raise ApiError(400, "Choose an account from the list.")
+                    return self._json(200, Orchestrator(conn).what_if_sections(account))
+                if path == "/api/whatif/stopped":
+                    self._user()
+                    return self._json(200, Orchestrator(conn).stopped_servers())
                 if path == "/api/kpis":
                     self._user()
                     today = reference_day(conn)

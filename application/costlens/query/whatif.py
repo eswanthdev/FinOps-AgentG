@@ -16,7 +16,7 @@ from . import sections
 from .athena import _literal, display
 from .model import CostQuery, QueryError
 
-DAYS, HOURS_IN_MONTH, MAX_LINES, MAX_ITEMS = 30, 730, 150, 100  # AWS also counts a month as 730 hours
+DAYS, HOURS_IN_MONTH, PAGE, ENDED, MAX_ITEMS = 30, 730, 80, 20, 100  # AWS also counts a month as 730 hours
 USED = ("Usage", "DiscountedUsage", "SavingsPlanCoveredUsage")
 REST = "(smaller items)"
 ACTIONS = ("none", "stop", "delete", "hours", "percent", "type", "region")
@@ -105,7 +105,7 @@ def validate(raw) -> dict:
     find = " ".join(find.lower().split())
     if find and not (section and sections.FIND.fullmatch(find)):
         raise QueryError("Search for part of a name or an ID, with letters and numbers.")
-    found = {"action": action, "filters": filters, "topic": topic, "section": section, "kind": part, "find": find, "label": label.strip()[:80], "words": words, "items": items, "zone": _whole(raw.get("zone", 0), -840, 840, "The time zone")}
+    found = {"action": action, "filters": filters, "topic": topic, "section": section, "kind": part, "find": find, "page": _whole(raw.get("page") or 1, 1, 1000, "The page"), "label": label.strip()[:80], "words": words, "items": items, "zone": _whole(raw.get("zone", 0), -840, 840, "The time zone")}
     if action == "hours":
         off = raw.get("off") if isinstance(raw.get("off"), dict) else {}
         found["off"] = {"night": off.get("night") is True, "weekend": off.get("weekend") is True,
@@ -146,30 +146,56 @@ def _narrow_section(backend, section: str, part: str, find: str) -> str:
     return narrow
 
 
-def athena_sections(backend, today: date) -> dict:
-    """What each group of each section costs a month if it goes on like this. The same rules as `measure`."""
-    where, params = backend._where(_query({}, today))
+def _when(hour: str) -> str:
+    return f"date_parse({hour}, '%Y-%m-%d %H')"
+
+
+def _running(first: str, last: str, hours: str, latest: str) -> tuple[str, str]:
+    """(is a line still running, its hours to divide by), in Athena. The same rules as `measure`."""
+    ran = f"(date_diff('hour', {_when(first)}, {_when(last)}) + 1)"
+    steady = f"({hours} * 10 >= {ran} * 8 AND {hours} > 1)"
+    return (f"(date_diff('hour', {_when(last)}, {_when(latest)}) <= CASE WHEN {steady} THEN 12 ELSE 72 END)",
+            f"CASE WHEN {steady} THEN {ran} ELSE greatest(date_diff('hour', {_when(first)}, {_when(latest)}) + 1, 24) END")
+
+
+def _monthly(backend, today: date, filters: dict) -> tuple[str, list]:
+    """Common table expressions m (the latest hour) and l: every running line with its monthly cost, its item and its resource."""
+    where, params = backend._where(_query(filters, today))
     hour = "replace(substr(CAST(line_item_usage_start_date AS VARCHAR), 1, 13), 'T', ' ')"
-    when = lambda h: f"date_parse({h}, '%Y-%m-%d %H')"
-    sql = (f"WITH h AS (SELECT line_item_usage_account_id AS account, line_item_product_code AS service, coalesce(line_item_resource_id, '') AS resource, line_item_usage_type AS usage_type, "
-           f"coalesce(line_item_operation, '') AS operation, coalesce(product_region_code, '') AS region, line_item_line_item_type <> 'Usage' AS covered, "
-           f"SUM({backend._nanos(f'coalesce({backend._workflow_amortized()}, 0)')}) AS n, min({hour}) AS first, max({hour}) AS last, count(DISTINCT {hour}) AS hours, "
-           f"count_if(coalesce(line_item_currency_code, 'USD') <> 'USD') AS foreign_rows FROM {backend._table('cur')} WHERE {where} AND line_item_line_item_type IN ({','.join(map(_literal, USED))}) GROUP BY 1,2,3,4,5,6,7), "
-           f"m AS (SELECT max(last) AS latest, SUM(foreign_rows) AS foreign_rows FROM h), "
-           f"s AS (SELECT h.*, m.latest, m.foreign_rows AS bad, date_diff('hour', {when('first')}, {when('last')}) + 1 AS ran, date_diff('hour', {when('last')}, {when('m.latest')}) AS quiet, "
-           f"date_diff('hour', {when('first')}, {when('m.latest')}) + 1 AS age FROM h CROSS JOIN m), "
-           f"r AS (SELECT *, hours * 10 >= ran * 8 AND hours > 1 AS steady FROM s WHERE n > 0), "
-           f"l AS (SELECT {sections.sql('service', 'usage_type', 'resource')} AS place, concat(account, '|', service, '|', CASE WHEN resource = '' THEN concat('use:', usage_type) ELSE resource END) AS item, "
-           f"CAST(round(CAST(n AS DECIMAL(28,0)) * {HOURS_IN_MONTH} / CASE WHEN steady THEN ran ELSE greatest(age, 24) END) AS DECIMAL(38,0)) AS monthly FROM r WHERE quiet <= CASE WHEN steady THEN 12 ELSE 72 END) "
-           f"SELECT (SELECT latest FROM m) AS latest, (SELECT CAST(foreign_rows AS VARCHAR) FROM m) AS foreign_rows, place, count(DISTINCT item) AS items, CAST(SUM(monthly) AS VARCHAR) AS now FROM l GROUP BY place ORDER BY SUM(monthly) DESC LIMIT {backend.scope.max_rows}")
-    rows, evidence = backend._execute("cur", sql, params)
+    running, span = _running("first", "last", "hours", "latest")
+    return (f"h AS (SELECT line_item_usage_account_id AS account, line_item_product_code AS service, coalesce(line_item_resource_id, '') AS resource, line_item_usage_type AS usage_type, "
+            f"coalesce(line_item_operation, '') AS operation, coalesce(product_region_code, '') AS region, line_item_line_item_type <> 'Usage' AS covered, "
+            f"SUM({backend._nanos(f'coalesce({backend._workflow_amortized()}, 0)')}) AS n, min({hour}) AS first, max({hour}) AS last, count(DISTINCT {hour}) AS hours, "
+            f"count_if(coalesce(line_item_currency_code, 'USD') <> 'USD') AS foreign_rows FROM {backend._table('cur')} WHERE {where} AND line_item_line_item_type IN ({','.join(map(_literal, USED))}) GROUP BY 1,2,3,4,5,6,7), "
+            f"m AS (SELECT max(last) AS latest, SUM(foreign_rows) AS foreign_rows FROM h), "
+            f"l AS (SELECT h.account, h.service, h.resource, h.usage_type, concat(h.account, '|', h.service, '|', CASE WHEN h.resource = '' THEN concat('use:', h.usage_type) ELSE h.resource END) AS item, "
+            f"CAST(round(CAST(h.n AS DECIMAL(28,0)) * {HOURS_IN_MONTH} / {span}) AS DECIMAL(38,0)) AS monthly FROM h CROSS JOIN m WHERE h.n > 0 AND {running})"), params
+
+
+def athena_sections(backend, today: date, account: str = "") -> dict:
+    """What each group of each section costs a month if it goes on like this."""
+    tables, params = _monthly(backend, today, {"account": [account]} if account else {})
+    rows, evidence = backend._execute("cur", f"WITH {tables}, p AS (SELECT {sections.sql('service', 'usage_type', 'resource')} AS place, item, monthly FROM l) "
+                                      f"SELECT (SELECT latest FROM m) AS latest, (SELECT CAST(foreign_rows AS VARCHAR) FROM m) AS foreign_rows, place, count(DISTINCT item) AS items, "
+                                      f"CAST(SUM(monthly) AS VARCHAR) AS now FROM p GROUP BY place ORDER BY SUM(monthly) DESC LIMIT {backend.scope.max_rows}", params)
     if rows and int(rows[0]["foreign_rows"] or 0):
         raise ValueError("What-if needs a bill in US dollars.")
     return {"rows": [{"place": r["place"], "items": int(r["items"]), "now": int(Decimal(r["now"]))} for r in rows], "latest": rows[0]["latest"] if rows else None, "evidence": [evidence]}
 
 
+def athena_costs(backend, ids: list[str], today: date) -> dict:
+    """Monthly cost and item ID of disks and fixed IP addresses, by their short ID."""
+    ids = sorted({i for i in ids if isinstance(i, str) and re.fullmatch(r"(?:vol|eipalloc)-[0-9a-f]{1,40}", i)})[:800]
+    if not ids:
+        return {}
+    tables, params = _monthly(backend, today, {})
+    rows, _ = backend._execute("cur", f"WITH {tables}, c AS (SELECT regexp_extract(resource, '[^/:]+$') AS id, item, monthly FROM l WHERE service IN ('AmazonEC2', 'AmazonVPC')) "
+                               f"SELECT id, min(item) AS item, CAST(SUM(monthly) AS VARCHAR) AS now FROM c WHERE id IN ({','.join(map(_literal, ids))}) GROUP BY id LIMIT {backend.scope.max_rows}", params)
+    return {r["id"]: {"item": r["item"], "now": int(Decimal(r["now"]))} for r in rows}
+
+
 def local_sections(conn, today: date) -> dict:
-    facts, groups = local_facts(conn, {}, [], "", today, limit=None), {}
+    facts, groups = local_facts(conn, {}, [], "", today, page=None), {}
     for x in facts["lines"]:
         m = measure(x, facts["latest"])
         if m["running"]:
@@ -179,7 +205,7 @@ def local_sections(conn, today: date) -> dict:
     return {"rows": [{"place": p, "items": len(g["items"]), "now": g["now"]} for p, g in groups.items()], "latest": facts["latest"], "evidence": []}
 
 
-def athena_facts(backend, filters: dict, words: list[str], topic: str, today: date, section: str = "", part: str = "", find: str = "") -> dict:
+def athena_facts(backend, filters: dict, words: list[str], topic: str, today: date, section: str = "", part: str = "", find: str = "", page: int = 1) -> dict:
     """Cost, first and last hour, and cost per hour of the week for each resource and usage type. Items that were asked for by name come first."""
     if not isinstance(words, list) or len(words) > 8 or not all(isinstance(w, str) and WORD.fullmatch(w) for w in words):
         raise ValueError("invalid names")
@@ -192,34 +218,50 @@ def athena_facts(backend, filters: dict, words: list[str], topic: str, today: da
     narrow += _narrow_section(backend, section, part, find)
     used = f"line_item_line_item_type IN ({','.join(map(_literal, USED))})"
     hour = "replace(substr(CAST(line_item_usage_start_date AS VARCHAR), 1, 13), 'T', ' ')"
+    if isinstance(page, bool) or not isinstance(page, int) or not 1 <= page <= 1000:
+        raise ValueError("invalid page")
     named = " OR ".join(f"strpos(lower(resource), {_literal(w)}) > 0" for w in words) or "false"
     keys = "resource, service, usage_type, operation, region, account, covered"
+    item = "account, service, CASE WHEN resource = '' THEN usage_type ELSE resource END"
+    running, span = _running("first", "last", "hours", "latest")
+    low = (page - 1) * PAGE
+    # Running items first, page by page. The first page also has the rest of them added together, and the items that stopped last cost.
+    on_page = f"(u.live AND u.place > {low} AND u.place <= {low + PAGE}" + (f" OR NOT u.live AND u.place <= {ENDED})" if page == 1 else ")")
+    rest = f"u.live AND u.running AND u.place > {PAGE}" if page == 1 else "false"
+    kept = f"({on_page} OR {rest})"
+    own = lambda column, other: f"CASE WHEN {on_page} THEN h.{column} ELSE {_literal(other)} END AS {column}"
     sql = (f"WITH h AS (SELECT coalesce(line_item_resource_id, '') AS resource, line_item_product_code AS service, line_item_usage_type AS usage_type, "
            f"coalesce(line_item_operation, '') AS operation, coalesce(product_region_code, '') AS region, line_item_usage_account_id AS account, "
            f"line_item_line_item_type <> 'Usage' AS covered, {hour} AS hour, SUM({backend._nanos(f'coalesce({backend._workflow_amortized()}, 0)')}) AS n, "
            f"count_if(coalesce(line_item_currency_code, 'USD') <> 'USD') AS foreign_rows "
            f"FROM {backend._table('cur')} WHERE {where} AND {used}{narrow} GROUP BY 1,2,3,4,5,6,7,8), "
-           f"t AS (SELECT {keys}, SUM(n) AS nanos, row_number() OVER (ORDER BY ({named}) DESC, SUM(n) DESC, resource, usage_type) AS place FROM h GROUP BY {keys} HAVING SUM(n) > 0), "
-           f"m AS (SELECT (SELECT max({hour}) FROM {backend._table('cur')} WHERE {whole} AND {used}) AS latest, "
-           f"(SELECT count(*) FROM h) AS seen, (SELECT coalesce(SUM(foreign_rows), 0) FROM h) AS foreign_rows), "
-           f"j AS (SELECT CASE WHEN t.place <= {MAX_LINES} THEN h.resource ELSE {_literal(REST)} END AS resource, h.service, CASE WHEN t.place <= {MAX_LINES} THEN h.usage_type ELSE '' END AS usage_type, "
-           f"CASE WHEN t.place <= {MAX_LINES} THEN h.operation ELSE '' END AS operation, CASE WHEN t.place <= {MAX_LINES} THEN h.region ELSE '' END AS region, h.account, h.covered, h.hour, h.n "
-           f"FROM h JOIN t ON " + " AND ".join(f"h.{k} = t.{k}" for k in keys.split(", ")) + "), "
+           f"e AS (SELECT max({hour}) AS latest FROM {backend._table('cur')} WHERE {whole} AND {used}), "
+           f"k AS (SELECT {keys}, SUM(n) AS nanos, min(hour) AS first, max(hour) AS last, count(DISTINCT hour) AS hours FROM h GROUP BY {keys} HAVING SUM(n) > 0), "
+           f"t AS (SELECT {keys}, nanos, {running} AS running, CAST(round(CAST(nanos AS DECIMAL(28,0)) * {HOURS_IN_MONTH} / {span}) AS DECIMAL(38,0)) AS monthly FROM k CROSS JOIN e), "
+           f"i AS (SELECT *, SUM(nanos) OVER (PARTITION BY {item}) AS total, max(CASE WHEN running THEN 1 ELSE 0 END) OVER (PARTITION BY {item}) = 1 AS live FROM t), "
+           f"u AS (SELECT *, dense_rank() OVER (PARTITION BY live ORDER BY ({named}) DESC, total DESC, {item}) AS place FROM i), "
+           f"m AS (SELECT (SELECT latest FROM e) AS latest, (SELECT count(*) FROM h) AS seen, (SELECT coalesce(SUM(foreign_rows), 0) FROM h) AS foreign_rows, "
+           f"(SELECT coalesce(max(place), 0) FROM u WHERE live) AS running_items, (SELECT coalesce(max(place), 0) FROM u WHERE NOT live) AS ended_items), "
+           f"j AS (SELECT {own('resource', REST)}, h.service, {own('usage_type', '')}, {own('operation', '')}, {own('region', '')}, h.account, h.covered, h.hour, h.n "
+           f"FROM h JOIN u ON " + " AND ".join(f"h.{k} = u.{k}" for k in keys.split(", ")) + f" WHERE {kept}), "
+           f"c AS (SELECT account, service, covered, CAST(SUM(monthly) AS VARCHAR) AS monthly FROM u WHERE {rest} GROUP BY 1, 2, 3), "
            f"w AS (SELECT {keys}, (day_of_week(date(substr(hour, 1, 10))) - 1) * 24 + CAST(substr(hour, 12, 2) AS INTEGER) AS slot, SUM(n) AS n, min(hour) AS first, max(hour) AS last, "
            f"count(DISTINCT hour) AS hours FROM j GROUP BY {keys}, 8), "
            f"l AS (SELECT {keys}, CAST(SUM(n) AS VARCHAR) AS nanos, min(first) AS first, max(last) AS last, SUM(hours) AS hours, "
            f"array_join(array_agg(concat(CAST(slot AS VARCHAR), ':', CAST(n AS VARCHAR))), ',') AS week FROM w GROUP BY {keys}) "
-           f"SELECT m.latest, m.seen, m.foreign_rows, l.* FROM m LEFT JOIN l ON true LIMIT {backend.scope.max_rows + 1}")
+           f"SELECT m.latest, m.seen, m.foreign_rows, m.running_items, m.ended_items, l.*, c.monthly FROM m LEFT JOIN l ON true "
+           f"LEFT JOIN c ON l.resource = {_literal(REST)} AND l.account = c.account AND l.service = c.service AND l.covered = c.covered LIMIT {backend.scope.max_rows + 1}")
     rows, evidence = backend._execute("cur", sql, [*params, *whole_params])
     if rows and int(rows[0]["foreign_rows"] or 0):
         raise ValueError("What-if needs a bill in US dollars.")
     lines = [{**{k: r[k] or "" for k in ("resource", "service", "usage_type", "operation", "region", "account", "first", "last")}, "covered": r["covered"] == "true",
-              "nanos": int(r["nanos"]), "hours": int(r["hours"]), "week": [[int(v) for v in part.split(":")] for part in r["week"].split(",")]}
+              "nanos": int(r["nanos"]), "hours": int(r["hours"]), **({"monthly": int(Decimal(r["monthly"]))} if r.get("monthly") else {}), "week": [[int(v) for v in part.split(":")] for part in r["week"].split(",")]}
              for r in rows if r.get("nanos")]
-    return {"lines": lines, "latest": rows[0]["latest"] if rows else None, "seen": int(rows[0]["seen"] or 0) if rows else 0, "evidence": [evidence]}
+    count = lambda name: int(rows[0].get(name) or 0) if rows else 0
+    return {"lines": lines, "latest": rows[0]["latest"] if rows else None, "seen": count("seen"), "running_items": count("running_items"), "ended_items": count("ended_items"), "evidence": [evidence]}
 
 
-def local_facts(conn, filters: dict, words: list[str], topic: str, today: date, section: str = "", part: str = "", find: str = "", limit: int | None = MAX_LINES) -> dict:
+def local_facts(conn, filters: dict, words: list[str], topic: str, today: date, section: str = "", part: str = "", find: str = "", page: int | None = 1) -> dict:
     """The same from the local database, which holds days, not hours: each day is spread evenly over its 24 hours."""
     from . import engine
     q = _query(filters, today)
@@ -242,7 +284,15 @@ def local_facts(conn, filters: dict, words: list[str], topic: str, today: date, 
     lines = [{**x, "week": [list(p) for p in x["week"].items()]} for x in found.values() if x["nanos"] > 0]
     lines.sort(key=lambda x: (not any(w in x["resource"].lower() for w in words), -x["nanos"], x["resource"], x["usage_type"]))
     latest = conn.execute(f"SELECT max(usage_date) FROM line_items WHERE line_item_type IN ({marks})", USED).fetchone()[0]
-    return {"lines": lines[:limit], "latest": latest and latest + " 23", "seen": seen, "evidence": []}
+    latest, live, gone = latest and latest + " 23", {}, {}
+    for x in lines:
+        (live if measure(x, latest)["running"] else gone).setdefault(item_id(x), 0)
+        if item_id(x) in live:
+            live[item_id(x)] += x["nanos"]
+    order = sorted(live, key=lambda i: (not any(w in i.lower() for w in words), -live[i], i))
+    gone = [i for i in gone if i not in live]
+    keep = set(order[(page - 1) * PAGE:page * PAGE] + (gone[:ENDED] if page == 1 else [])) if page else None
+    return {"lines": lines if keep is None else [x for x in lines if item_id(x) in keep], "latest": latest, "seen": seen, "running_items": len(order), "ended_items": len(gone), "evidence": []}
 
 
 # ------------------------------------------------------------------ what each line is
@@ -293,6 +343,8 @@ def measure(line: dict, latest: str) -> dict:
     first, last, end = _hour(line["first"]), _hour(line["last"]), _hour(latest)
     ran = int((last - first).total_seconds()) // 3600 + 1
     steady = line["hours"] * 10 >= ran * 8 and line["hours"] > 1
+    if "monthly" in line:  # many small items added together: each was measured by itself
+        return {"running": True, "steady": steady, "now": line["monthly"], "span": ran}
     quiet = int((end - last).total_seconds()) // 3600
     if quiet > (12 if steady else 72):
         return {"running": False, "steady": steady, "now": 0, "span": ran}
@@ -551,16 +603,17 @@ def assess(facts: dict, scenario: dict, now: datetime, prices: dict | None = Non
         notes.append(f"{'This is' if count == 1 else f'{len(young)} of these are' if len(young) > 1 else 'One of these is'} new: the bill has less than 3 days of it, so the monthly figure can still move.")
     if state == "ok" and gone:
         notes.append(f"{len(gone)} item{'s have' if len(gone) > 1 else ' has'} already stopped and {'are' if len(gone) > 1 else 'is'} not counted.")
-    if len(facts["lines"]) >= MAX_LINES:
-        notes.append("Only the most expensive items are listed one by one. The rest are added together." + (" Search for a name or an ID to see the others." if s["section"] else ""))
-    shown = order[:MAX_ITEMS]
+    listed, running_items = [i for i in order if i["resource"] != REST or state != "choose"], facts.get("running_items", len(items))
+    if running_items > PAGE and state != "choose":
+        notes.append(f"The {PAGE} most expensive items are listed one by one. The rest are added together." if s["items"] is None else f"These come from page {s['page']} of the list.")
+    shown = listed[:MAX_ITEMS]
     show = lambda i: {**{k: i[k] for k in ("id", "name", "resource", "service", "region", "account", "account_id", "picked")}, "kind": max(i["kinds"], key=i["kinds"].get), "now": _money(i["now"]), "after": _money(i["after"]),
                       "saving": _money(i["now"] - i["after"]), "better": (i["now"] > i["after"]) - (i["now"] < i["after"]), "why": max(i["why"], key=i["why"].get) if i["why"] else "", "short": i["resource"].split(":")[-1].split("/")[-1], "code": i["code"], "saving_nanos": str(i["now"] - i["after"])}
     parts = {kind(x)["behaves"] for x, _ in live} if live else {kind(x)["behaves"] for x, m in measured if m["running"]}
     usable = [x for x, _ in live] or [x for x, m in measured if m["running"]]
     switch = [t for t in ("smaller", "bigger", "graviton", "gp3", "s3-ia", "s3-instant") if any(_with_type(x, t) for x in usable)]
-    return {**base, **({"title": f"{sections.label(s['kind']) if s['kind'] else sections.SECTIONS[s['section']]}: running now" if s["section"] else "What is running now"} if state == "choose" else {}), "state": state, "lead": lead, "items": [show(i) for i in shown], "more_items": len(order) - len(shown), "count": count,
-            "ended": [{"name": e["name"], "service": e["service"], "last": _day(e["last"]), "cost": _money(e["nanos"]), "picked": e["picked"]} for e in sorted(ended.values(), key=lambda e: -e["nanos"])[:20]], "ended_count": len(ended),
+    return {**base, **({"title": f"{sections.label(s['kind']) if s['kind'] else sections.SECTIONS[s['section']]}: running now" if s["section"] else "What is running now"} if state == "choose" else {}), "state": state, "lead": lead, "items": [show(i) for i in shown], "more_items": max(running_items - PAGE * s["page"], 0), "running_items": running_items, "page": s["page"], "pages": max(1, -(-running_items // PAGE)), "from": PAGE * (s["page"] - 1) + 1, "count": count,
+            "ended": [{"name": e["name"], "service": e["service"], "last": _day(e["last"]), "cost": _money(e["nanos"]), "picked": e["picked"]} for e in sorted(ended.values(), key=lambda e: -e["nanos"])[:20]], "ended_count": max(facts.get("ended_items", 0), len(ended)),
             "totals": {"now": _money(total), "after": _money(after), "saving": _money(abs(saving)), "more": saving < 0, "year": _money(abs(saving) * 12), "rest_of_month": _money(div(abs(saving) * left, HOURS_IN_MONTH * 60)),
                        "after_share": min(100, div(after * 100, max(total, after))) if max(total, after) > 0 else 0, "now_share": div(total * 100, max(total, after)) if max(total, after) > 0 else 0},
             "checks": [{"name": n, "text": v[0]} for n, v in sorted(checks.items(), key=lambda c: -c[1][1])[:5]], "notes": notes, "can_pause": "pause" in parts,

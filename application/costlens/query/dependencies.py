@@ -636,6 +636,34 @@ def names(clients, places: list) -> dict:
     return found
 
 
+def stopped(clients, places: list) -> tuple[list[dict], list]:
+    """Stopped servers with what stays with them: disks and fixed IP addresses. Their cost comes from the bill, not from here."""
+    def read(place):
+        ec2 = clients("ec2", *place)
+        pages = ec2.get_paginator("describe_instances").paginate(Filters=[{"Name": "instance-state-name", "Values": ["stopping", "stopped"]}], PaginationConfig={"MaxItems": 1000})
+        found = [i for page in pages for r in page["Reservations"] for i in r["Instances"]]
+        fixed = {}
+        for a in ec2.describe_addresses()["Addresses"] if found else []:
+            if a.get("InstanceId") and a.get("AllocationId"):
+                fixed.setdefault(a["InstanceId"], []).append(a["AllocationId"])
+        out = []
+        for i in found:
+            since = re.search(r"\((\d{4}-\d\d-\d\d)", i.get("StateTransitionReason") or "")
+            out.append({"id": i["InstanceId"], "name": _tag(i.get("Tags")) or i["InstanceId"], "type": i.get("InstanceType", ""), "account": place[0], "region": place[1], "since": since[1] if since else None,
+                        "disks": [b["Ebs"]["VolumeId"] for b in i.get("BlockDeviceMappings", []) if "Ebs" in b], "addresses": fixed.get(i["InstanceId"], [])})
+        return out
+
+    def safe(place):
+        try:
+            return read(place), None
+        except Exception as exc:  # noqa: BLE001 - one closed account or Region does not hide the others
+            log.warning("stopped servers in %s: %s", place, type(exc).__name__)
+            return [], place
+    with ThreadPoolExecutor(8) as pool:
+        results = list(pool.map(safe, places[:100]))
+    return [i for found, _ in results for i in found], [p for _, p in results if p]
+
+
 def trails(clients, account: str, region: str) -> dict:
     """CloudTrail as a whole: which trails exist, and which one is an extra, paid copy."""
     look = Look(clients, {"account": account, "region": region, "resource": "", "id": "cloudtrail", "name": "CloudTrail"}, "stop")

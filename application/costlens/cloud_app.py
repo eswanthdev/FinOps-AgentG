@@ -281,18 +281,28 @@ def virtual_preview(definition):
     return result["preview"]
 
 
-def whatif_sections():
-    result = Client().invoke("sections")
+def stopped_servers():
+    """Stopped servers, the cost of what stays with them, and the places that could not be read. None without a read-only role."""
+    result = Client().invoke("stopped")
+    if result.get("status") == "unavailable":
+        return None
+    if result.get("status") != "ok":
+        raise CloudUnavailable("The stopped servers could not be read")
+    return result
+
+
+def whatif_sections(account=""):
+    result = Client().invoke("sections", **({"account": account} if account else {}))
     if result.get("status") != "ok":
         raise CloudUnavailable("The bill could not be read for this what-if")
-    return result["facts"]
+    return {**result["facts"], "accounts": result.get("accounts") or []}
 
 
-def whatif_facts(filters, words, topic, section="", kind="", find=""):
+def whatif_facts(filters, words, topic, section="", kind="", find="", page=1):
     from .query import virtual_tags
     known = virtual_tags.CURRENT.get()
     used = {k[5:]: known[k[5:]] for k in filters if k.startswith("vtag:") and k[5:] in known}
-    result = Client().invoke("whatif", filters=filters, words=words, topic=topic, **{k: v for k, v in (("section", section), ("kind", kind), ("find", find), ("virtual", used)) if v})
+    result = Client().invoke("whatif", filters=filters, words=words, topic=topic, **{k: v for k, v in (("section", section), ("kind", kind), ("find", find), ("page", page if page > 1 else 0), ("virtual", used)) if v})
     if result.get("status") != "ok":
         raise CloudUnavailable("The bill could not be read for this what-if")
     return result["facts"]

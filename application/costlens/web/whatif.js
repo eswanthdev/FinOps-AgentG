@@ -11,7 +11,7 @@
   const many = n => n.toLocaleString("en-US");
   const waiting = text => el("div", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), text);
   const zone = () => -new Date().getTimezoneOffset();
-  const clean = s => { const out = { filters: s.filters || {}, topic: s.topic || "", section: s.section || "", kind: s.kind || "", find: s.find || "", label: s.label || "", words: s.words || [], items: s.items === undefined ? null : s.items, action: s.action || "stop", zone: zone() };
+  const clean = s => { const out = { filters: s.filters || {}, topic: s.topic || "", section: s.section || "", kind: s.kind || "", find: s.find || "", page: s.page || 1, label: s.label || "", words: s.words || [], items: s.items === undefined ? null : s.items, action: s.action || "stop", zone: zone() };
     ["off", "percent", "to"].forEach(k => { if (s[k] !== null && s[k] !== undefined) out[k] = s[k]; }); return out; };
 
   function pick(label, value, options, change) {
@@ -158,9 +158,11 @@
       const s = r.scenario, box = el("div", { class: "tbl-wrap whatif-items" });
       const chosen = () => r.items.filter(i => i.picked).map(i => i.id);
       const toggle = (id, on) => change({ items: on ? chosen().concat([id]) : chosen().filter(x => x !== id) });
+      const accounts = new Set(r.items.map(i => i.account)).size;
       const some = r.items.some(i => i.picked), every = r.items.every(i => i.picked);
       const head = el("input", { type: "checkbox", "aria-label": "Choose all items", onchange: e => change({ items: e.target.checked ? r.items.map(i => i.id) : [] }) });
       head.checked = every; head.indeterminate = some && !every;
+      const turn = (text, n) => { const b = el("button", { class: "btn-ghost", type: "button", text, onclick: () => { all = true; load(clean(Object.assign({}, s, { page: n, items: [] }))); } }); b.disabled = n < 1 || n > r.pages; return b; };
       const paint = () => {
         const shown = all ? r.items : r.items.slice(0, ROWS), hidden = r.items.length - shown.length;
         box.replaceChildren(...[el("table", { class: "tbl" },
@@ -169,11 +171,12 @@
             const tick = el("input", { type: "checkbox", "aria-label": `Include ${i.name}`, onchange: e => toggle(i.id, e.target.checked) });
             tick.checked = i.picked;
             return el("tr", { class: i.picked ? "" : "off", "data-item": i.id }, el("td", {}, tick),
-              el("td", {}, el("b", { text: i.name, title: i.resource || i.name }), el("small", { text: [i.kind === "Use" ? i.service : i.kind, i.short !== i.name ? i.short : "", i.region].filter(Boolean).join(" · ") + (i.picked && i.why ? ". " + i.why : "") })),
+              el("td", {}, el("b", { text: i.name, title: i.resource || i.name }), el("small", { text: [i.kind === "Use" ? i.service : i.kind, i.short !== i.name ? i.short : "", i.region, accounts > 1 ? i.account : ""].filter(Boolean).join(" · ") + (i.picked && i.why ? ". " + i.why : "") })),
               el("td", { class: "num", text: i.now }), answered ? el("td", { class: "num", text: i.picked ? i.after : "–" }) : null,
               answered ? el("td", { class: "num " + (i.picked && i.better > 0 ? "down" : i.picked && i.better < 0 ? "up" : ""), text: i.picked && i.better ? i.saving : "–" }) : null);
           }))),
-          hidden ? el("button", { class: "btn-ghost", type: "button", text: `Show ${hidden} more`, onclick: () => { all = true; paint(); } }) : null].filter(Boolean));
+          hidden ? el("button", { class: "btn-ghost", type: "button", text: `Show ${hidden} more`, onclick: () => { all = true; paint(); } }) : null,
+          r.pages > 1 && r.section ? el("nav", { class: "whatif-pages", "aria-label": "Pages" }, turn("← Previous", r.page - 1), el("span", { text: `${many(r.from)}–${many(Math.min(r.from + 79, r.running_items))} of ${many(r.running_items)}` }), turn("Next →", r.page + 1)) : null].filter(Boolean));
       };
       paint();
       return box;
@@ -193,7 +196,7 @@
 
   function page() {
     const root = document.getElementById("whatifPage"), top = el("div"), note = el("div"), holder = el("div");
-    let last = null, map = null, here = null; // here: the open section {section, kind, find}
+    let last = null, map = null, here = null, off = null, account = ""; // off: stopped servers, account: the chosen account, here: the open section {section, kind, find}
     const show = scenario => scenario.section ? { section: scenario.section, kind: scenario.kind || "", find: scenario.find || "" } : null;
 
     const go = async text => {
@@ -213,8 +216,27 @@
       last = null;
       note.replaceChildren();
       head("");
-      render(holder, { action: "stop", items: [], ...here }, { onScenario: keep });
+      render(holder, { action: "stop", items: [], ...here, filters: account ? { account: [account] } : {} }, { onScenario: keep });
+      if (section === "compute") note.replaceChildren(stopped() || "");
     };
+
+    // Servers that are off. They are not on the bill, but their disks and fixed IP addresses are.
+    function stopped() {
+      if (!off || !off.servers.length) return null;
+      const rows = off.servers.filter(s => !account || s.account_id === account);
+      if (!rows.length) return null;
+      const remove = s => {
+        here = here || { section: "", kind: "", find: "" };
+        note.replaceChildren(); head("");
+        render(holder, { action: "delete", items: s.parts.map(p => p.item), words: s.parts.slice(0, 8).map(p => p.id), label: `what is left of ${s.name}` }, { onScenario: keep });
+      };
+      return el("details", Object.assign({ class: "whatif-off" }, rows.length < 6 ? { open: "" } : {}), el("summary", {}, el("b", { text: `${many(rows.length)} stopped server${rows.length === 1 ? "" : "s"} still cost${rows.length === 1 ? "s" : ""} money` }),
+        el("span", { class: "muted", text: account ? "" : `${off.total} a month` })),
+        el("p", { class: "muted", text: "A stopped server is free, but its disks and fixed IP addresses are not. These costs are already counted under Storage and Network." }),
+        el("div", { class: "tbl-wrap" }, el("table", { class: "tbl" }, el("tbody", {}, rows.map(s => el("tr", {}, el("td", {}, el("b", { text: s.name }),
+          el("small", { text: [s.type, s.since ? "stopped since " + U().fmtDate(s.since) : "", `${s.disks} disk${s.disks === 1 ? "" : "s"}`, s.addresses ? `${s.addresses} fixed IP` : "", s.region, map.accounts.length > 1 ? s.account : ""].filter(Boolean).join(" · ") })),
+          el("td", { class: "num", text: s.now }), el("td", {}, s.parts.length ? el("button", { class: "btn-ghost", type: "button", text: "What if I delete it?", "aria-label": `What if I delete ${s.name}?`, onclick: () => remove(s) }) : null)))))));
+    }
 
     function head(text) {
       const s = here && map && map.sections.find(x => x.id === here.section), name = s ? s.name : "";
@@ -242,19 +264,27 @@
       if (!map) return;
       if (map.status !== "ok") { holder.replaceChildren(el("div", { class: "notice neutral", text: "There is no bill for the last 30 days yet." })); return; }
       const used = map.sections.filter(s => s.items), empty = map.sections.filter(s => !s.items && s.id !== "other");
-      holder.replaceChildren(el("div", { class: "whatif-all" }, el("h3", { text: "What is running now" }), el("span", { class: "muted", text: `${many(map.items)} items · ${map.total} a month` })),
+      const billed = (map.accounts || []).filter(a => a.billed), later = map.live ? (map.accounts || []).filter(a => !a.billed) : [];
+      const pickAccount = billed.length > 1 ? el("select", { "aria-label": "Account", onchange: e => { account = e.target.value; begin(); } }, [["", `All ${billed.length} accounts`], ...billed.map(a => [a.id, a.name])].map(([v, t]) => el("option", { value: v, text: t }))) : null;
+      if (pickAccount) pickAccount.value = account;
+      holder.replaceChildren(el("div", { class: "whatif-all" }, el("h3", { text: "What costs money now" }), el("span", { class: "muted", text: `${many(map.items)} items · ${map.total} a month` }), pickAccount || ""),
         el("div", { class: "whatif-sections" }, used.map(s => el("button", { class: "whatif-section", type: "button", "data-section": s.id, onclick: () => open(s.id) },
           el("b", { text: s.name }), el("strong", { text: s.now }), el("span", { text: `a month · ${many(s.items)} item${s.items === 1 ? "" : "s"}` }),
           el("small", { text: s.kinds.slice(0, 4).map(k => `${k.name} ${many(k.items)}`).join(" · ") + (s.kinds.length > 4 ? ` · ${s.kinds.length - 4} more` : "") })))),
-        empty.length ? el("p", { class: "muted", text: `Nothing running in: ${empty.map(s => s.name).join(", ")}.` }) : "");
+        empty.length ? el("p", { class: "muted", text: `Nothing running in: ${empty.map(s => s.name).join(", ")}.` }) : "", stopped() || "",
+        later.length ? el("p", { class: "muted", text: `No costs on the bill yet for ${later.map(a => a.name).join(", ")}. ${later.length === 1 ? "It appears" : "They appear"} here by ${later.length === 1 ? "itself" : "themselves"} with the first charge.` }) : "");
     }
 
     root.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "What-if" }), el("p", { class: "muted", text: "See what a change would do to your bill before you make it. It shows the cost, what the resource is attached to, and whether something still uses it." })), top, note, holder);
-    head("");
-    holder.replaceChildren(waiting("Reading what is still running from your bill…"));
-    const start = holder.firstChild;
-    U().api("/api/whatif/sections").then(r => { map = r; if (!here && holder.firstChild === start) home(); else if (here) head(""); },
-      e => { if (holder.firstChild === start) holder.replaceChildren(el("div", { class: "notice error" }, el("div", { text: e.message }), el("button", { class: "btn-ghost", type: "button", text: "Retry", onclick: page }))); });
+    function begin() {
+      head("");
+      holder.replaceChildren(waiting("Reading what is still running from your bill…"));
+      const start = holder.firstChild;
+      U().api("/api/whatif/sections" + (account ? "?account=" + account : "")).then(r => { map = r; if (!here && holder.firstChild === start) home(); else if (here) head(""); },
+        e => { if (holder.firstChild === start) holder.replaceChildren(el("div", { class: "notice error" }, el("div", { text: e.message }), el("button", { class: "btn-ghost", type: "button", text: "Retry", onclick: begin }))); });
+    }
+    begin();
+    U().api("/api/whatif/stopped").then(r => { off = r; if (!map) return; if (!here) home(); else if (here.section === "compute" && !note.firstChild && last && !(last.items || []).length) note.replaceChildren(stopped() || ""); }, () => {});
   }
 
   window.CostLensWhatIf = { render, page };
