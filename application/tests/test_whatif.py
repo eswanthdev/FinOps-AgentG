@@ -72,6 +72,7 @@ def test_switching_type_and_region_uses_list_prices():
     prices = {key("BoxUsage:t3.small"): "0.0208", key("BoxUsage:t3.micro"): "0.0104", key("EUC1-BoxUsage:t3.small", "eu-central-1"): "0.0240"}
     assert run([line()], "type", prices, to="smaller")["totals"]["after"] == "$365.00"
     assert run([line()], "region", prices, to="eu-central-1")["totals"]["after"] == "$842.31"
+    assert "Arm image" in run([line()], "type", {**prices, key("BoxUsage:t4g.small"): "0.0168"}, to="t4g.small")["checks"][0]["text"]
     missing = run([line()], "type", {}, to="graviton")
     assert missing["totals"]["saving"] == "$0.00" and "no single list price" in missing["lead"]
     assert w._with_type(line("InstanceUsage:db.m5.large", "AmazonRDS"), "graviton") == "InstanceUsage:db.m7g.large"

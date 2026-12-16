@@ -460,9 +460,9 @@ def assess(facts: dict, scenario: dict, now: datetime, prices: dict | None = Non
                 name = k["name"] if k["name"] != "Use" else service_name(x["service"])
                 checks[name] = [k["check"], checks.get(name, [0, 0])[1] + m["now"]]
     elif s["action"] == "type" and saving:
-        checks["Before you switch"] = [{"gp3": "The change runs while the disk is in use. Check disks that need more than 3,000 operations a second.", "graviton": "Graviton is an Arm processor. Test that your software runs on Arm first.",
+        checks["Before you switch"] = [{"gp3": "The change runs while the disk is in use. Check disks that need more than 3,000 operations a second.", "graviton": "Graviton is an Arm processor. A server needs a new Arm image, because its current image will not start, and your software has to run on Arm. A managed database or cache only restarts.",
                                         "s3-ia": "Reading these files costs extra, and each file is billed for at least 30 days.", "s3-instant": "Reading these files costs extra, and each file is billed for at least 90 days."}.get(
-                                            s["to"], "Check processor and memory use first. The server or database restarts when its size changes."), 0]
+                                            "graviton" if re.match(r"(?:db\.|cache\.)?[a-z]+\d+[a-z]*g[a-z]*\.", s["to"]) else s["to"], "Check processor and memory use first. The server or database restarts when its size changes."), 0]
     elif s["action"] == "region" and saving:
         checks["Before you move"] = ["You pay for data transfer during the move, and for both Regions until it is finished. Those costs are not in this estimate.", 0]
     if not count:
