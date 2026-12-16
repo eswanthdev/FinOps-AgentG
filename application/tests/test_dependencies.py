@@ -141,3 +141,15 @@ def test_questions_about_use():
     assert read("who uses checkout", vocab, always=True)["words"] == ["checkout"]
     for other in ("Which services are used most?", "Show cost by service", "Is the EC2 cost going up?", "Is the bill higher because of S3 usage?"):
         assert read(other, vocab) is None
+
+
+def test_the_summary_says_how_much_is_safe(fresh_conn, monkeypatch):
+    from costlens import cloud_app
+    from costlens.agent.orchestrator import Orchestrator
+    monkeypatch.setattr(cloud_app, "enabled", lambda: True)
+    item = lambda n: {"id": n, "name": n, "resource": n, "code": "AmazonEC2", "kind": "Disk", "account_id": "1", "region": "us-east-1", "picked": True, "saving_nanos": str(2 * 10**9)}
+    result = {"items": [item("a"), item("b"), item("c")]}
+    check = lambda *verdicts: Orchestrator(fresh_conn)._what_if_checks({"action": "delete", "topic": "", "zone": 0}, {"lines": []}, result)["summary"] if not monkeypatch.setattr(
+        cloud_app, "live_checks", lambda *a, **k: [{"id": i, "verdict": v} for i, v in zip("abc", verdicts)]) else None
+    assert "$2.00 of the $6.00 a month looks safe to save now; $2.00 a month needs a check first." in check("ok", "care", "stop")
+    assert "Nothing here can be saved safely" in check("stop", "stop", "stop")

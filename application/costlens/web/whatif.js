@@ -161,7 +161,7 @@
       head.checked = every; head.indeterminate = some && !every;
       const paint = () => {
         const shown = all ? r.items : r.items.slice(0, ROWS), hidden = r.items.length - shown.length;
-        box.replaceChildren(el("table", { class: "tbl" },
+        box.replaceChildren(...[el("table", { class: "tbl" },
           el("thead", {}, el("tr", {}, el("th", {}, head), el("th", { text: "Item" }), el("th", { class: "num", text: "Now" }), answered ? el("th", { class: "num", text: "After" }) : null, answered ? el("th", { class: "num", text: "Saving" }) : null)),
           el("tbody", {}, shown.map(i => {
             const tick = el("input", { type: "checkbox", "aria-label": `Include ${i.name}`, onchange: e => toggle(i.id, e.target.checked) });
@@ -171,7 +171,7 @@
               el("td", { class: "num", text: i.now }), answered ? el("td", { class: "num", text: i.picked ? i.after : "–" }) : null,
               answered ? el("td", { class: "num " + (i.picked && i.better > 0 ? "down" : i.picked && i.better < 0 ? "up" : ""), text: i.picked && i.better ? i.saving : "–" }) : null);
           }))),
-          hidden ? el("button", { class: "btn-ghost", type: "button", text: `Show ${hidden} more`, onclick: () => { all = true; paint(); } }) : null);
+          hidden ? el("button", { class: "btn-ghost", type: "button", text: `Show ${hidden} more`, onclick: () => { all = true; paint(); } }) : null].filter(Boolean));
       };
       paint();
       return box;

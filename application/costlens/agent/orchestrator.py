@@ -222,7 +222,7 @@ class Orchestrator:
             named = {whatif.item_id(x): whatif.item_name(x) for x in facts["lines"]}
             if ids:
                 scenario["items"] = ids
-                scenario["label"] = named[ids[0]] if len(ids) == 1 else f"{len(ids)} items named {' '.join(matched)}"
+                scenario["label"] = named[ids[0]] if len({named[i] for i in ids}) == 1 else f"{len(ids)} items named {' '.join(matched)}"
             elif not scenario["label"] and not scenario["filters"]:
                 scenario["items"] = []
                 unknown = (f"I found nothing named {' '.join(scenario['words'])} in the last {whatif.DAYS} days of your bill." if scenario["words"] else
@@ -278,7 +278,9 @@ class Orchestrator:
         parts = [f"{count(v)} {text}" for v, text in (("stop", "in use or blocked"), ("care", "to check first"), ("ok", "with nothing using it"), ("unknown", "that could not be fully checked"), ("gone", "already gone")) if count(v)]
         summary = f"Checked {len(found)} of {len(changed)} item{'s' if len(changed) != 1 else ''} in AWS: {', '.join(parts)}."
         if scenario["action"] in ("stop", "delete", "hours") and total > 0:
-            summary += f" {'All' if safe == total else display(safe) if safe else 'None'} of the {display(total)} a month looks safe to save now."
+            later = sum(saving[c["id"]] for c in found if c["verdict"] in ("care", "unknown"))
+            parts = [f"{display(safe)} of the {display(total)} a month looks safe to save now"] * bool(safe) + [f"{display(later)} a month needs a check first"] * bool(later)
+            summary += f" {'; '.join(parts) if parts else 'Nothing here can be saved safely as it is now'}."
         return {**empty, "checks": found, "summary": summary, "total": len(changed)}
 
     def what_if(self, data: dict, user_id: str = "local") -> dict:

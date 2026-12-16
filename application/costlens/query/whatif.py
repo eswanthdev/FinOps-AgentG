@@ -376,7 +376,7 @@ TO_NAMES = {"smaller": "one size smaller", "bigger": "one size bigger", "gravito
 
 def describe(s: dict) -> str:
     """The change in words, to follow 'if you'."""
-    what = s["label"] or "the chosen items"
+    what = {"Disks": "the disks", "Public IPv4": "the public IP addresses", "Load balancers": "the load balancers", "Databases": "the databases", "EBS snapshots": "the disk snapshots", "NAT gateway": "the NAT gateways"}.get(s["label"], s["label"]) or "the chosen items"
     if s["action"] == "hours":
         off = s["off"]
         when = " and ".join([f"from {_clock(off['start'])} to {_clock(off['end'])}"] * off["night"] + ["at weekends"] * off["weekend"])
