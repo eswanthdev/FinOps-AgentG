@@ -478,3 +478,13 @@
 .ai-fix > div { flex: 1 1 260px; }
 .ai-foot { padding: 0; border: 0; }
 @media (max-width: 640px) { .ai-row { grid-template-columns: minmax(0, 1fr) auto auto; } .ai-row .ai-track { grid-column: 1 / -1; grid-row: 2; } .ai-section { padding: 16px; } }
+.ai-facts { display: flex; flex-wrap: wrap; gap: 10px 34px; }
+.ai-facts > div { display: grid; gap: 2px; align-content: start; }
+.ai-facts span { font-size: 13px; color: var(--ink-2); }
+.ai-facts strong { font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.ai-facts small { font-size: 12.5px; color: var(--ink-2); }
+.ai-dear summary { cursor: pointer; font-weight: 600; font-size: 14px; }
+.ai-dear ul { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 10px; }
+.ai-dear li { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 2px 12px; font-size: 14px; overflow-wrap: anywhere; }
+.ai-dear small { grid-column: 2; color: var(--ink-2); font-size: 12.5px; }
+.ai-list { padding-left: 18px; display: grid; gap: 4px; }

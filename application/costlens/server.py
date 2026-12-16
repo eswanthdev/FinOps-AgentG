@@ -27,7 +27,7 @@ from . import anomalies, budgets, dashboards, hosting, login, notify, cloud_app,
 from .agent import govern, optimize, session, verify
 from .agent.orchestrator import ACTIVE_WORKERS, Orchestrator, PLANNED_WORKERS, model_mode
 from .agent import boards
-from .query import aicost, engine, kpis, virtual_tags
+from .query import aicost, answers, engine, kpis, virtual_tags
 from .query.athena import display
 from .query.model import CostQuery, QueryError
 from .status import data_status
@@ -415,14 +415,17 @@ def make_handler(db_path: str, source_label: str):
                     context = workflow_access.CURRENT.get()
                     return self._json(200, {**kpis.report(facts, targets, today), "can_edit": context is None or "write" in workflow_access.ROLES[context.role]})
                 if path == "/api/ai-costs":
-                    self._user()
+                    user = self._user()
                     try:
                         days = aicost.check_days(int(parse_qs(urlparse(self.path).query).get("days", ["30"])[0]))
                     except ValueError as exc:
                         raise ApiError(400, "Choose 30, 60 or 90 days.") from exc
                     facts = cloud_app.ai_cost_facts(days) if cloud_app.enabled() else aicost.local_facts(conn, days, reference_day(conn))
                     accounts = {a["value"]: a["label"] for a in cloud_app.cached_dimensions().get("account", [])} if cloud_app.enabled() else engine.account_names(conn)
-                    return self._json(200, aicost.report(facts, days, accounts))
+                    found = aicost.report(facts, days, accounts)
+                    if found["status"] == "ok":
+                        found["answers"] = answers.report(conn, facts, days, date.today() if cloud_app.enabled() else reference_day(conn), user, cloud_app.own_role() if cloud_app.enabled() else None)
+                    return self._json(200, found)
                 if path == "/api/dashboards":
                     return self._json(200, {"dashboards": dashboards.listing(conn, self._user(), reference_day(conn)), "boards": boards.listing()})
                 opened = re.match(r"^/api/dashboards/(\d+)$", path)

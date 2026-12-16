@@ -9,6 +9,7 @@ import re
 _AI = r"\b(?:ai|gen ?ai|bedrock|agent ?core|agents?|llms?|tokens?|prompts?|(?:ai|language|foundation) models?)\b"
 _OTHER = r"\b(?:what[' ]?if|who (?:created|made|changed|deployed|deleted|did)|recommend\w*|ec2|rds|servers?|disks?|database|dax|redis|elasticache|cloudfront)\b"
 _SECTIONS = (
+    ("answers", r"\b(?:per|each|one|an|every|single) (?:ai |costlens )?answers?\b|\b(?:per|each|one|every|single) (?:ai )?(?:questions?|repl(?:y|ies)|responses?)\b|\banswers? costs?\b"),
     ("idle", r"\b(?:idle|idling|unused|not (?:being )?used|no ?(?:body|one) (?:is )?us(?:es|ed|ing)|nobody|doing nothing|did nothing|sitting|waiting|asleep|no (?:calls|requests|usage))\b"),
     ("cache", r"\bcach(?:e|es|ed|ing)\b"),
     ("owners", r"\b(?:owns?|owners?|owned|ownership|no owner|unowned|unassigned|responsible|unallocated)\b|\bwho (?:is )?(?:us(?:es|ing)|spends?|spending|calls?|calling)\b"),
@@ -22,7 +23,7 @@ def read(question: str) -> dict | None:
     """{'section', 'days'} for the AI costs page, or None."""
     text = re.sub(r"[^a-z0-9$%' -]+", " ", question.lower().replace("’", "'")).strip()
     text = re.sub(r"\s+", " ", text)
-    if not re.search(_AI, text) or re.search(_OTHER, text):
+    if not re.search(_AI, text) and not (re.search(_SECTIONS[0][1], text) and re.search(r"\bcosts?\b|\bpay\w*\b", text)) or re.search(_OTHER, text):
         return None
     number = re.search(r"\b(?:last|past) (\d{1,3}) days\b", text)
     asked = int(number[1]) if number else 90 if re.search(r"\b(?:last|past) (?:3|three) months\b|\bquarter\b", text) else 60 if re.search(r"\b(?:last|past) (?:2|two) months\b", text) else 30
@@ -30,7 +31,7 @@ def read(question: str) -> dict | None:
     bare = re.sub(r" ?\b(?:in|for|over|during)?(?: the)? ?(?:last|past) (?:\d{1,3}|two|three) (?:days|months)\b", "", text).strip()
     for section, pattern in _SECTIONS:
         if re.search(pattern, bare):
-            if section in ("owners", "bill") and (re.search(_OWN_VIEW, bare) or not re.search(r"\b(?:costs?|spen[dt]\w*|pay\w*|paid|bill|money|charges?|uses?|using|calls?|owns?|owners?|responsible)\b", bare)):
+            if section in ("owners", "bill", "answers") and ((section != "answers" or re.search(r"\bwhy\b", bare)) and re.search(_OWN_VIEW, bare) or not re.search(r"\b(?:costs?|spen[dt]\w*|pay\w*|paid|bill|money|charges?|uses?|using|calls?|owns?|owners?|responsible)\b", bare)):
                 return None
             return {"section": section, "days": days}
     return {"section": "bill", "days": days} if re.match(_PLAIN, bare) else None

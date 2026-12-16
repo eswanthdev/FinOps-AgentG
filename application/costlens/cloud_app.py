@@ -377,6 +377,21 @@ def ai_cost_facts(days):
     return result["facts"]
 
 
+_ROLE = {}
+
+
+def own_role() -> str | None:
+    """The role that CostLens itself calls the model with, as the bill names it."""
+    if "name" not in _ROLE:
+        try:
+            import boto3
+            found = re.search(r":assumed-role/([^/]+)/", boto3.client("sts", region_name=os.environ.get("AWS_REGION", "us-east-1")).get_caller_identity()["Arn"])
+            _ROLE["name"] = found[1] if found else None
+        except Exception:  # noqa: BLE001 - without it the comparison with the bill is left out
+            return None
+    return _ROLE["name"]
+
+
 def opportunities():
     result = Client().invoke("opportunities",account="")
     if result.get("status")!="ok":

@@ -193,7 +193,7 @@ class Orchestrator:
             wanted = aicost.read(question)
             if wanted:
                 from . import session
-                names = {"idle": "what was paid while no model was called", "cache": "whether prompt caching pays", "owners": "who owns the AI cost", "bill": "the full AI bill"}
+                names = {"idle": "what was paid while no model was called", "cache": "whether prompt caching pays", "owners": "who owns the AI cost", "answers": "what one AI answer costs", "bill": "the full AI bill"}
                 conversation = session.ensure_conversation(self.conn, user_id, str(data.get("conversation_id") or "") or None, question)
                 session.add_message(self.conn, conversation, "user", question)
                 session.add_message(self.conn, conversation, "assistant", f"Showed AI costs of the last {wanted['days']} days: {names[wanted['section']]}.")

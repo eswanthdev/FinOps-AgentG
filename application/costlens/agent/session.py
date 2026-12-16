@@ -192,7 +192,7 @@ def estimate(input_tokens: int, output_tokens: int, trace: list, price: dict | N
     if price is None:
         return None
     by_model, by_agent, model = {}, {}, 0.0
-    handoffs = [step for step in trace if step.get("event") == "handoff" and step.get("model_usage")]
+    handoffs = [step for step in trace if step.get("event") in ("handoff", "usage") and step.get("model_usage")]
     if handoffs:
         for step in handoffs:
             for usage in step["model_usage"]:
@@ -201,7 +201,8 @@ def estimate(input_tokens: int, output_tokens: int, trace: list, price: dict | N
                 model += cost
                 label = rate["label"] or usage.get("model") or "model"
                 by_model[label] = round(by_model.get(label, 0) + cost, 5)
-                by_agent[step["agent"]] = round(by_agent.get(step["agent"], 0) + cost, 5)
+                if step.get("agent"):
+                    by_agent[step["agent"]] = round(by_agent.get(step["agent"], 0) + cost, 5)
     else:
         rate = price["models"][price["default"]]
         model = _usage_cost({"input_tokens": input_tokens, "output_tokens": output_tokens}, rate)
@@ -227,6 +228,8 @@ def tokens_this_month(conn) -> int:
 def record_run(conn, user_id: str, conversation_id: str | None, model: str, question: str, result: dict, duration_ms: int) -> int:
     trace = result.get("trace", [])
     tool_calls = result.get("_budget_usage", {}).get("tool_calls", sum(bool(step.get("tool")) for step in trace))
+    if result.get("model_usage") and not any(step.get("model_usage") for step in trace):  # what-if and activity answers: keep the kinds of tokens, so that each answer has an exact price
+        trace = [*trace, {"event": "usage", "model_usage": result["model_usage"]}]
     evidence = list(result.get("evidence_queries", []))
     if result.get("usage_complete") is False:
         evidence.append({"accounting_unknown": True})

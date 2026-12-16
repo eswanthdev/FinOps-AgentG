@@ -75,13 +75,14 @@ def athena_facts(backend, days: int, today: date) -> dict:
            "m AS (SELECT DISTINCT day, account FROM a WHERE kind = 'tokens'), "
            f"r AS (SELECT a.*, ({run} AND m.day IS NULL AND a.day < (SELECT max(day) FROM a)) AS idle FROM a LEFT JOIN m ON a.day = m.day AND a.account = m.account), "
            "d AS (SELECT day, kind, idle, SUM(n) AS n FROM r GROUP BY 1,2,3), "
+           f"w AS (SELECT who, account, CASE WHEN kind = 'cpu' THEN 'memory' ELSE kind END AS kind, owner, day, SUM(n) AS n FROM a GROUP BY 1,2,3,4,5), "
            "u AS (SELECT usage, unit, model, day, SUM(n) AS n, SUM(q) AS q FROM a WHERE kind = 'tokens' GROUP BY 1,2,3,4) "
            f"SELECT 'check' AS part, {empty(4)}, CAST(coalesce(SUM(foreign_rows), 0) AS VARCHAR) AS n, '' AS m, '' AS c, '' AS i, '' AS series FROM a "
            f"UNION ALL SELECT 'day', day, {empty(3)}, '', '', '', '', array_join(array_agg(concat(kind, '|', CASE WHEN idle THEN '1' ELSE '0' END, '|', CAST(n AS VARCHAR))), ',') FROM d GROUP BY day "
            f"UNION ALL SELECT * FROM (SELECT 'agent', who, account, max(day), '', CAST(SUM(n) AS VARCHAR), CAST(SUM(CASE WHEN idle THEN n ELSE 0 END) AS VARCHAR), CAST(count(DISTINCT day) AS VARCHAR), "
            f"CAST(count(DISTINCT CASE WHEN idle THEN day END) AS VARCHAR), '' FROM r WHERE {run} GROUP BY who, account ORDER BY SUM(n) DESC LIMIT {AGENTS}) "
-           f"UNION ALL SELECT * FROM (SELECT 'who', who, account, CASE WHEN kind = 'cpu' THEN 'memory' ELSE kind END, owner, CAST(SUM(n) AS VARCHAR), '', '', '', '' FROM a "
-           f"GROUP BY who, account, 4, owner ORDER BY SUM(n) DESC LIMIT {MAX_WHO}) "
+           f"UNION ALL SELECT * FROM (SELECT 'who', who, account, kind, owner, CAST(SUM(n) AS VARCHAR), '', '', '', array_join(array_agg(concat(day, '|', CAST(n AS VARCHAR))), ',') FROM w "
+           f"GROUP BY who, account, kind, owner ORDER BY SUM(n) DESC LIMIT {MAX_WHO}) "
            f"UNION ALL SELECT * FROM (SELECT 'usage', usage, unit, model, '', CAST(SUM(n) AS VARCHAR), CAST(SUM(q) AS VARCHAR), '', '', "
            f"array_join(array_agg(concat(day, '|', CAST(n AS VARCHAR), '|', CAST(q AS VARCHAR))), ',') FROM u GROUP BY usage, unit, model "
            f"ORDER BY regexp_like(usage, '(?i)cache') DESC, SUM(n) DESC LIMIT {MAX_USAGE})")
@@ -100,7 +101,8 @@ def athena_facts(backend, days: int, today: date) -> dict:
     facts = {
         "days": [{"day": r["k1"], "kind": k, "idle": idle == "1", "n": int(n)} for r in part("day") for k, idle, n in (p.split("|") for p in r["series"].split(","))],
         "agents": [{"name": r["k1"], "account": r["k2"], "last": r["k3"], "n": int(r["n"]), "idle": int(r["m"]), "days": int(r["c"]), "idle_days": int(r["i"])} for r in part("agent")],
-        "who": [{"name": r["k1"], "account": r["k2"], "kind": r["k3"], "owner": r["k4"] or "", "n": int(r["n"])} for r in part("who")],
+        "who": [{"name": r["k1"], "account": r["k2"], "kind": r["k3"], "owner": r["k4"] or "", "n": int(r["n"]),
+                 "series": [[d, int(n)] for d, n in (p.split("|") for p in r["series"].split(","))]} for r in part("who")],
         "usage": [{"usage": r["k1"], "unit": r["k2"] or "", "model": r["k3"] or "", "n": int(r["n"]), "q": r["m"],
                    "series": [[d, int(n), q] for d, n, q in (p.split("|") for p in r["series"].split(","))]} for r in part("usage")],
         "apps": [{"app": r["app"], "service": r["service"], "n": int(r["n"])} for r in found], "owner_key": owner_key, "app_key": key, "evidence": [evidence, *([more] if more else [])]}
@@ -143,13 +145,13 @@ def local_facts(conn, days: int, today: date) -> dict:
             a["on"].add(r["day"])
             a["off"].update([r["day"]] if idle else [])
         k = (r["who"], r["account"], "memory" if r["kind"] == "cpu" else r["kind"], r["owner"])
-        who[k] = who.get(k, 0) + r["n"]
+        who.setdefault(k, {})[r["day"]] = who.get(k, {}).get(r["day"], 0) + r["n"]
         if r["kind"] == "tokens":
             u = use.setdefault(r["usage"], {}).setdefault(r["day"], [0, Decimal(0)])
             u[0], u[1] = u[0] + r["n"], u[1] + r["q"]
     return {"days": [{"day": d, "kind": k, "idle": i, "n": n} for (d, k, i), n in sorted(by_day.items())],
             "agents": sorted(({"name": w, "account": a, "last": max(v["on"]), "n": v["n"], "idle": v["idle"], "days": len(v["on"]), "idle_days": len(v["off"])} for (w, a), v in agents.items()), key=lambda x: -x["n"])[:AGENTS],
-            "who": sorted(({"name": w, "account": a, "kind": k, "owner": o, "n": n} for (w, a, k, o), n in who.items()), key=lambda x: -x["n"])[:MAX_WHO],
+            "who": sorted(({"name": w, "account": a, "kind": k, "owner": o, "n": sum(by.values()), "series": sorted(map(list, by.items()))} for (w, a, k, o), by in who.items()), key=lambda x: -x["n"])[:MAX_WHO],
             "usage": [{"usage": u, "unit": "", "model": "", "n": sum(v[0] for v in d.values()), "q": str(sum((v[1] for v in d.values()), Decimal(0))), "series": [[x, v[0], str(v[1])] for x, v in d.items()]} for u, d in use.items()],
             "apps": [{"app": a, "service": s, "n": n} for (a, s), n in sorted(apps.items(), key=lambda x: -x[1])][:MAX_APPS], "owner_key": owner_key, "app_key": key, "evidence": []}
 

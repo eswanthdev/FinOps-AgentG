@@ -186,3 +186,5 @@ The AI costs tab of Visualize reads the bill only (`query/aicost.py`, operation 
 - **Prompt cache:** cost of all prompt text compared with the same text at the uncached price in the same bill. Without that price the result is "not enough data".
 - **Around your AI apps:** other cost whose app tag appears in the name of an AI caller or agent. It is a match by name, shown apart and never added to the AI total.
 - **Owner:** a virtual tag such as Team, or else an AWS tag. Virtual tags can use the field AI caller.
+- **What one answer costs** (`query/answers.py`): the recorded tokens of each AI answer of CostLens, at the token prices in the bill. Failed tries are part of the cost. The result is compared
+  with the model charges of CostLens's own role on days that the bill has in full. Questions of other people are never shown.

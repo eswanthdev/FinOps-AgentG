@@ -5,9 +5,10 @@
   const U = () => window.CostLensUI;
   const el = (...a) => U().h(...a);
   const PERIODS = [30, 60, 90];
-  const SECTIONS = ["bill", "idle", "cache", "owners"];
+  const SECTIONS = ["bill", "idle", "answers", "cache", "owners"];
   const STATE = { saving: ["Saving money", "st-on_track"], losing: ["Losing money", "st-failed"], even: ["No difference", "st-dismissed"], unknown: ["Not enough data", "st-dismissed"] };
   const waiting = text => el("div", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), text);
+  const when = iso => new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
   const bar = (level, cls) => { const fill = el("span", { class: "ai-fill " + (cls || "") }); fill.style.width = Math.max(level / 10, level ? 0.6 : 0) + "%"; return el("span", { class: "ai-track", "aria-hidden": "true" }, fill); };
   const section = (id, title, sub, ...rest) => el("section", { class: "card ai-section", "data-section": id, "aria-label": title }, el("h3", { text: title }), sub ? el("p", { class: "ai-sub", text: sub }) : null, ...rest);
@@ -45,6 +46,27 @@
       el("p", { class: "ai-note", text: "A day is idle when the account was billed for no model call at all. An agent can still do other work on such a day, so check before you switch it off. The newest day is never counted, because AWS is still adding to it." }));
   }
 
+  function answers(r) {
+    const a = r.answers, title = "What one answer costs";
+    if (!a || a.status !== "ok") return section("answers", title, a ? a.reason : "CostLens wrote no AI answer in this period.");
+    const many = (n, one, more) => `${n} ${n === 1 ? one : more}`;
+    const fact = (label, value, note) => el("div", {}, el("span", { text: label }), el("strong", { text: value }), note ? el("small", { text: note }) : null);
+    const tries = a.failed.count ? `${many(a.failed.count, "try", "tries")} failed${a.failed.unknown ? `, and the cost of ${a.failed.unknown === a.failed.count ? (a.failed.count === 1 ? "it" : "them") : a.failed.unknown} was not recorded` : ` and cost ${a.failed.cost}`}.` : "No try failed.";
+    const notes = [tries, a.code ? `${many(a.code, "question was", "questions were")} answered by code alone, with no AI cost.` : null,
+      a.rated ? `${many(a.bad.count, "answer was", "answers were")} marked as bad (${a.bad.cost}).` : "Nobody has marked an answer as good or bad yet. Use the buttons under an answer, so that this shows the cost of a good answer.",
+      a.approximate ? `${many(a.approximate, "older answer is", "older answers are")} priced at an average, because the kinds of text were not recorded then.` : null,
+      a.unpriced ? `${many(a.unpriced, "answer is", "answers are")} left out, because the bill does not show the price of the model yet.` : null].filter(Boolean);
+    return section("answers", title, a.lead,
+      el("div", { class: "ai-facts" }, fact("Typical answer", a.typical), fact("Dearest answer", a.dearest), a.thousand ? fact("1,000 answers", a.thousand, "at this average") : null,
+        a.check ? fact("Explained by the bill", a.check.share, a.check.over ? `Recorded ${a.check.explained}, billed ${a.check.billed}` : `${a.check.explained} of ${a.check.billed} on ${plural(a.check.days, "full day")}`) : null),
+      el("div", { class: "ai-rows" }, el("h4", { text: "What you pay for in an answer" }), a.parts.map(x => el("div", { class: "ai-row" }, el("div", { class: "ai-name" }, el("b", { text: x.name })), bar(x.level, "tokens"), el("b", { class: "ai-num", text: x.cost }), el("span", { class: "ai-num muted", text: x.share })))),
+      el("div", { class: "tbl-wrap" }, el("table", { class: "tbl ai-table" }, el("thead", {}, el("tr", {}, el("th", { text: "Kind of question" }), ["Answers", "Each", "Total", "Tokens each", "Seconds"].map(t => el("th", { class: "num", text: t })))),
+        el("tbody", {}, a.kinds.map(k => el("tr", {}, el("td", {}, el("b", { text: k.name })), [String(k.answers), k.each, k.total, k.tokens, k.seconds].map(t => el("td", { class: "num", text: t }))))))),
+      el("details", { class: "ai-dear" }, el("summary", { text: `The ${a.dear.length === 1 ? "dearest answer" : a.dear.length + " dearest answers"}` }), el("ul", {}, a.dear.map(d => el("li", {}, el("b", { text: d.cost }), el("span", { text: d.question || `A question by another person (${d.kind})` }), el("small", { text: `${when(d.time)} · ${d.tokens} tokens · ${d.seconds} seconds` }))))),
+      el("ul", { class: "ai-sub ai-list" }, notes.map(n => el("li", { text: n }))),
+      el("p", { class: "ai-note", text: "These are the answers that CostLens itself wrote, at the token prices in your bill. Hosting and data reads are not included." + (a.check && !a.check.over && a.check.share !== "100%" ? " The rest of the bill can be tests, failed tries or other work of the same app." : "") }));
+  }
+
   function cache(r) {
     const rows = r.cache.rows;
     if (!rows.length) return section("cache", "Is prompt caching paying off?", "No model in this bill used a prompt cache in this period.");
@@ -72,7 +94,7 @@
       o.more ? el("p", { class: "ai-note", text: `And ${plural(o.more, "smaller caller")}.` }) : null);
   }
 
-  const DRAW = { bill, idle, cache, owners };
+  const DRAW = { bill, idle, answers, cache, owners };
 
   // only: one section, for an answer in the Ask tab.
   async function render(holder, opts) {
