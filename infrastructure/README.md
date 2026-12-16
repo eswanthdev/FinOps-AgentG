@@ -15,6 +15,13 @@ Four CloudFormation stacks. The first three are CostLens, deployed in this order
 
 The agents (Coordinator, Visualize, Optimize and Operate) have no resources of their own here. They run inside the site's function.
 
+## Every account: `all-accounts/`
+
+[`all-accounts/costlens-read-role.yaml`](all-accounts/costlens-read-role.yaml) creates the role `CostLensReadOnly`. Administrators and the
+CostLens functions in the payer account are trusted to use it. It shows resources and settings; it cannot change anything or read stored data,
+secrets or logs. The payer account has it as the stack `costlens-read-role`. The other accounts get it from a StackSet, which needs trusted access
+between CloudFormation and Organizations. The CostLens functions also need `sts:AssumeRole` on their side, which is not granted yet.
+
 ## Which change needs what
 
 | You changed | What to deploy |
