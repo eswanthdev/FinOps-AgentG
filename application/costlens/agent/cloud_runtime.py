@@ -54,7 +54,7 @@ def _invoke(payload: dict, *, tools=None, client=None):
         raise ValueError("invocation must be an object")
     operation = payload.get("operation","ask")
     allowed = {"ask":{"question","previous","operation","history","notes"},"health":{"operation"},
-               "query":{"operation","query","virtual"},"virtual":{"operation","definition"},"dimensions":{"operation"},"status":{"operation"},"kpis":{"operation","virtual"},"optimization":{"operation","view"},"governance":{"operation"},"opportunities":{"operation","account"}}
+               "query":{"operation","query","virtual"},"virtual":{"operation","definition"},"whatif":{"operation","filters","words","topic","virtual"},"prices":{"operation","wanted"},"dimensions":{"operation"},"status":{"operation"},"kpis":{"operation","virtual"},"optimization":{"operation","view"},"governance":{"operation"},"opportunities":{"operation","account"}}
     allowed["compile_policy"] = {"operation", "instruction"}
     allowed["workflow"] = {"operation", "tool", "arguments"}
     allowed["investigate_recommendation"] = {"operation", "recommendation_id"}
@@ -72,7 +72,7 @@ def _invoke(payload: dict, *, tools=None, client=None):
         if operation != "ask":
             return remote.direct(operation, payload)
     if role in CONTRACTS:
-        direct = {"visualize": {"query", "dimensions", "status", "kpis", "virtual"}, "optimize": {"opportunities", "investigate_recommendation"}, "operate": {"optimization", "governance", "compile_policy", "commitments"}}
+        direct = {"visualize": {"query", "dimensions", "status", "kpis", "virtual", "whatif", "prices"}, "optimize": {"opportunities", "investigate_recommendation"}, "operate": {"optimization", "governance", "compile_policy", "commitments"}}
         if operation == "workflow":
             from ..workflow.tools import OWNERS
             if OWNERS.get(payload.get("tool")) != role:
@@ -109,6 +109,8 @@ def _invoke(payload: dict, *, tools=None, client=None):
         if not isinstance(payload.get("page"), str) or not isinstance(params, dict):
             raise ValueError("Invalid commitments page")
         return {"status": "ok", "result": tools.call("dashboard_commitments", page=payload["page"], params=params)}
+    if operation in ("whatif", "prices"):
+        return {"status": "ok", "result": tools.call("dashboard_" + operation, **{k: payload.get(k) for k in allowed[operation] - {"operation"} if k in payload})}
     if operation in ("query","dimensions","status","kpis","virtual","opportunities","optimization","governance"):
         name = {"query":"dashboard_query","dimensions":"dashboard_dimensions","status":"dashboard_status","kpis":"dashboard_kpis","virtual":"dashboard_virtual","optimization":"dashboard_optimization","governance":"dashboard_governance","opportunities":"list_opportunities"}[operation]
         arguments = ({"query":payload.get("query"), **({"virtual":payload["virtual"]} if payload.get("virtual") else {})} if operation=="query" else {"definition":payload.get("definition")} if operation=="virtual" else {"virtual":payload["virtual"]} if operation=="kpis" and payload.get("virtual") else {"account":payload.get("account","")} if operation=="opportunities"

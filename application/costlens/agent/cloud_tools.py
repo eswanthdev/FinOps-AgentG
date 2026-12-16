@@ -37,6 +37,8 @@ SPECS += [
     {"name":"dashboard_query","description":"Render a validated dashboard query for the application.","input_schema":{
         "type":"object","additionalProperties":False,"properties":{"query":{"type":"object","description":"CostQuery JSON object, validated by the service"},"virtual":{"type":"object","description":"Virtual tag definitions used by the query"}},"required":["query"]}},
     {"name":"dashboard_virtual","description":"Cost matched by each rule of a virtual tag over the last 30 days.","input_schema":{"type":"object","additionalProperties":False,"properties":{"definition":{"type":"object","description":"Virtual tag definition"}},"required":["definition"]}},
+    {"name":"dashboard_whatif","description":"Cost, first and last hour and weekly pattern of each billed item over the last 30 days, for a what-if.","input_schema":{"type":"object","additionalProperties":False,"properties":{"filters":{"type":"object","description":"CostQuery filters"},"words":{"type":"array","items":{"type":"string"},"description":"Parts of resource names to list first"},"topic":{"type":"string","description":"A known kind of cost, or empty"},"virtual":{"type":"object","description":"Virtual tag definitions used by the filters"}},"required":["filters","words","topic"]}},
+    {"name":"dashboard_prices","description":"AWS public on-demand list prices for exact usage types.","input_schema":{"type":"object","additionalProperties":False,"properties":{"wanted":{"type":"array","items":{"type":"object"},"description":"service, usage_type, operation and region of each price"}},"required":["wanted"]}},
     {"name":"dashboard_dimensions","description":"Scoped dimension values for application filters.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
     {"name":"dashboard_status","description":"Live source coverage for the application.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
     {"name":"dashboard_kpis","description":"Daily billing sums behind the KPI dashboard.","input_schema":{"type":"object","additionalProperties":False,"properties":{"virtual":{"type":"object","description":"The virtual tag that names an owner"}},"required":[]}},
@@ -139,6 +141,22 @@ def _cached(backend, name, build):
     if value.get("status") == "ok":
         _REPORTS[key] = (time.monotonic(), copy.deepcopy(value))
     return value
+
+
+_PRICES = {}
+
+
+def _list_prices(backend):
+    """The AWS price list, with found prices kept in S3 for a week next to the other cached reports."""
+    if "value" not in _PRICES:
+        import boto3
+        from ..query import commitments as ce
+        from ..query.pricing import Prices
+        scope = backend.scope
+        bucket, _, prefix = scope.results_uri[len("s3://"):].partition("/")
+        _PRICES["value"] = Prices(boto3.client("pricing", region_name="us-east-1"),
+                                  ce.S3Store(boto3.client("s3", region_name=scope.region), bucket, prefix + "price-cache/", scope.account_id))
+    return _PRICES["value"]
 
 
 def _governance(backend):
@@ -287,6 +305,13 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             from ..query import virtual_tags
             today = date.fromisoformat(backend.scope.reference_date)
             return {"status": "ok", "preview": virtual_tags.athena_preview(backend, arguments["definition"], today - timedelta(days=30), today)}
+        if name == "dashboard_whatif":
+            from ..query import whatif
+            return _cached(backend, name + json.dumps(arguments, sort_keys=True),
+                           lambda: {"status": "ok", "facts": whatif.athena_facts(backend.with_virtual(arguments.get("virtual") or {}), arguments["filters"], arguments["words"], arguments["topic"], date.fromisoformat(backend.scope.reference_date))})
+        if name == "dashboard_prices":
+            from ..query import whatif
+            return {"status": "ok", "prices": whatif.list_prices(_list_prices(backend), arguments["wanted"])}
         if name == "dashboard_dimensions":
             return {"status":"ok","dimensions":cloud_dashboard.dimensions(backend)}
         return {"status":"ok","data_status":cloud_dashboard.status(backend)}

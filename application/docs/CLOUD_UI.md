@@ -16,7 +16,7 @@ the UI on your own machine, use `infrastructure/agentcore/run_local_ui.ps1`; see
 
 ## Visualize
 
-Visualize is one menu entry with the tabs Ask, KPI dashboard and Virtual tags (`#visualizeTabs`, `VISUALIZE` in `app.js`).
+Visualize is one menu entry with the tabs Ask, What-if, KPI dashboard and Virtual tags (`#visualizeTabs`, `VISUALIZE` in `app.js`).
 
 ## KPI dashboard
 
@@ -24,6 +24,19 @@ Visualize is one menu entry with the tabs Ask, KPI dashboard and Virtual tags (`
 Every card shows its formula, target and trend. Days that are still being billed are left out. A KPI without evidence says
 "Not enough data" and why. Targets are shared by the workspace (`kpi_targets`); changing one needs the operator role or higher.
 Ratios use public on-demand prices. They are never added to savings from Cost Optimization Hub or Compute Optimizer.
+
+## What-if
+
+A question such as "what if I stop EC2 at night?" opens a What-if card instead of a dashboard. It reads the last 30 days of the bill
+and works for anything that is charged: a service, an account, a Region, a tag value or part of a resource name.
+
+- `agent/whatif.py` reads the question. If it cannot tell what is meant, the card lists what is running and the person chooses.
+- `query/whatif.py` does the arithmetic. Monthly cost is the cost since the item started (at most 30 days) per hour, times 730 hours.
+  An item that ran all the time and has no charge for 12 hours counts as stopped; anything else after 3 days. Stopped items are no saving.
+- Changes: stop, delete, off for some hours, use less or more, switch type or size, move to another Region. The last two use the AWS
+  price list; without one exact list price the item keeps its cost and says so.
+- Stopping a server keeps its disk cost. Usage covered by a Savings Plan or reservation shows no saving.
+- Not included: credits, tax, data transfer during a move, and new things that are not in the bill yet. Nothing is changed in AWS.
 
 ## Virtual tags
 

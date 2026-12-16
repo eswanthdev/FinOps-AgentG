@@ -281,6 +281,23 @@ def virtual_preview(definition):
     return result["preview"]
 
 
+def whatif_facts(filters, words, topic):
+    from .query import virtual_tags
+    known = virtual_tags.CURRENT.get()
+    used = {k[5:]: known[k[5:]] for k in filters if k.startswith("vtag:") and k[5:] in known}
+    result = Client().invoke("whatif", filters=filters, words=words, topic=topic, **({"virtual": used} if used else {}))
+    if result.get("status") != "ok":
+        raise CloudUnavailable("The bill could not be read for this what-if")
+    return result["facts"]
+
+
+def list_prices(wanted):
+    result = Client().invoke("prices", wanted=wanted)
+    if result.get("status") != "ok":
+        raise CloudUnavailable("The AWS price list could not be read")
+    return result["prices"]
+
+
 def kpi_facts():
     from .query import kpis, virtual_tags
     known = virtual_tags.CURRENT.get()

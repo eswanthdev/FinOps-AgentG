@@ -387,6 +387,8 @@
       if (top && typeof top.key === "string" && !fixed(q.group_by) && !(m && m.key === top.key && plan.asked !== "change")) items.push([`What is inside ${top.name}?`, () => drill(q.group_by, top.key, top.name)]);
       ["account", "region", "instance_type", "resource"].filter(d => d !== q.group_by && !fixed(d) && !plan.widgets.some(w => w.query && w.query.group_by === d) && (d !== "instance_type" || JSON.stringify(q.filters).includes("EC2")))
         .slice(0, 2).forEach(d => items.push([`Split by ${dimName(d)}`, () => adjust({ group_by: d }, undefined, null)]));
+      if (top && typeof top.key === "string" && ["service", "usage_type", "resource", "account", "region"].includes(q.group_by)) items.splice(2, 0, [`What if we stop ${top.name}?`, () => U().ask(`What if we stop ${top.name}?`,
+        { scenario: { action: "stop", label: top.name, filters: Object.assign(clone(q.filters || {}), { [q.group_by]: [top.key] }) } })]);
       items.push(["Where can we save?", () => U().showView("optimize")]);
       next.hidden = false;
       next.textContent = "";

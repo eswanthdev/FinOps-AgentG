@@ -212,11 +212,11 @@
   }
 
   // ------------------------------------------------------------ views
-  const VISUALIZE = ["chat", "kpis", "virtual"];  // the tabs of the Visualize section
+  const VISUALIZE = ["chat", "whatif", "kpis", "virtual"];  // the tabs of the Visualize section
   function showView(v, id) {
     if (v !== "chat") cancelVoice();
     state.view = v;
-    ["chat", "kpis", "virtual", "dashboards", "data", "optimize", "commitments", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workflow"].forEach(x => { $("view-" + x).hidden = x !== v; });
+    ["chat", "whatif", "kpis", "virtual", "dashboards", "data", "optimize", "commitments", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workflow"].forEach(x => { $("view-" + x).hidden = x !== v; });
     document.querySelectorAll(".nav-item[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === (VISUALIZE.includes(v) ? "chat" : v)));
     $("visualizeTabs").hidden = !VISUALIZE.includes(v);
     $("visualizeTabs").querySelectorAll("[data-tab]").forEach(b => {
@@ -224,12 +224,13 @@
       if (b.dataset.tab === v) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
     });
     $("topbarKicker").textContent = v !== "chat" && VISUALIZE.includes(v) ? "Visualize" : "Workspace";
-    $("topbarTitle").textContent = { chat: "Visualize", kpis: "KPI dashboard", virtual: "Virtual tags", dashboards: "Saved dashboards", data: "Data & coverage",
+    $("topbarTitle").textContent = { chat: "Visualize", whatif: "What-if", kpis: "KPI dashboard", virtual: "Virtual tags", dashboards: "Saved dashboards", data: "Data & coverage",
                                      conversations: "Conversations", reports: "Reports", memory: "Memory", runs: "Agent runs", actions:"Actions",workflow:"Workspace tools",
                                      optimize: "Optimize", commitments: "Commitments", govern: "Govern", anomalies: "Anomalies", budgets: "Budgets & forecasting" }[v];
     $("app").classList.remove("nav-open");
     C.hideTip();
     if (v === "dashboards") { if (id === "board") setLink(null); else if (id) openDashboard(id); else renderDashboards(); } else setLink(null);
+    if (v === "whatif") window.CostLensWhatIf.page();
     if (v === "kpis") window.CostLensKpis.render();
     if (v === "virtual") window.CostLensVirtual.render();
     if (v === "data") renderDataPage();
@@ -253,10 +254,11 @@
     ["Finance", ["Cost split by charge type last month", "Total tax paid in the last 3 months", "Credits received in the last 3 months", "Refunds received in the last 3 months", "Amortized cost by account last month", "Cost by account month over month"]],
     ["Product owners", ["Cost by product last month", "Cost by team month over month", "Tagged vs untagged spend last month", "Cost by environment last month", "Top 20 untagged resources with the highest cost", "Networking cost by service in the last 3 months"]],
     ["FinOps", ["Cost by pricing model last month", "Top 10 resources by daily spend", "Compute cost last month", "Cost by usage type last month", "Top 20 untagged resources with the highest cost", "Why did cost increase last month?"]],
-    ["Engineering", ["EC2 cost by account last month", "NAT gateway cost by account and region month over month", "Daily Bedrock cost by account", "Top 10 S3 buckets by cost", "RDS cost by usage type last month", "Top 20 EBS volumes by cost"]],
+    ["Engineering", ["EC2 cost by account last month", "What if I stop EC2 at night and on weekends?", "NAT gateway cost by account and region month over month", "Daily Bedrock cost by account", "Top 10 S3 buckets by cost", "RDS cost by usage type last month", "Top 20 EBS volumes by cost"]],
   ];
   const STARTERS = [
     ["Breakdown", "Show cost by service for last month"],
+    ["What if", "What if I stop EC2 at night and on weekends?"],
     ["Investigate", "Why did cost increase last month?"],
     ["Trend", "Daily EC2 cost by account for the last 30 days"],
     ["Optimize", "How can I reduce EC2 cost?"],
@@ -293,7 +295,7 @@
   }
   function newConversation() {
     cancelVoice();
-    state.previous = null; state.seen = null; state.history = []; state.conversationId = null;
+    state.previous = null; state.seen = null; state.whatif = null; state.history = []; state.conversationId = null;
     const th = $("thread");
     [...th.children].forEach(c => { if (c.id !== "emptyState") c.remove(); });
     $("emptyState").hidden = false;
@@ -361,8 +363,15 @@
       const payload = { question, previous: state.previous, seen: state.seen, conversation_id: state.conversationId };
       const live = state.status && state.status.model.mode === "model";
       // Plan first: the dashboard builds from billing data and does not wait for, or depend on, the model.
-      const plan = await api("/api/dashboard/plan", { method: "POST", body: view ? { query: view.query, title: question.replace(/^Why did (.*) change\?$/, "What changed in $1"), asked: view.asked } : payload }).catch(() => null);
+      const plan = view && view.scenario ? { status: "whatif", scenario: view.scenario } : await api("/api/dashboard/plan", { method: "POST", body: view ? { query: view.query, title: question.replace(/^Why did (.*) change\?$/, "What changed in $1"), asked: view.asked } : { ...payload, whatif: state.whatif } }).catch(() => null);
       if (plan && plan.conversation_id) state.conversationId = plan.conversation_id;
+      if (plan && plan.status === "whatif") {
+        asst.classList.add("msg-wide");
+        await window.CostLensWhatIf.render(body, plan.scenario, { question, onScenario: s => { state.whatif = s; } });
+        userMsg.scrollIntoView({ behavior: "smooth", block: "start" });
+        return;
+      }
+      state.whatif = null; // a new subject: "and at night?" no longer means the last what-if
       const elsewhere = plan && plan.status === "module" && plan.view === "commitments" && !live; // fixed rules cannot read commitments
       if (plan && (elsewhere || plan.status === "unavailable" || plan.status === "not_in_bill" || plan.status === "no_data")) {
         body.textContent = "";

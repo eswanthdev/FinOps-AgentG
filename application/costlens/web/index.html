@@ -13,6 +13,7 @@
 <script src="/static/app.js" defer></script>
 <script src="/static/dashboard.js" defer></script>
 <script src="/static/kpis.js" defer></script>
+<script src="/static/whatif.js" defer></script>
 <script src="/static/virtual.js" defer></script>
 <script src="/static/features.js" defer></script>
 <script src="/static/aws-anomalies.js" defer></script>
@@ -82,6 +83,7 @@
 
     <nav class="section-tabs" id="visualizeTabs" aria-label="Visualize">
       <button class="section-tab active" data-tab="chat" type="button" aria-current="page">Ask</button>
+      <button class="section-tab" data-tab="whatif" type="button">What-if</button>
       <button class="section-tab" data-tab="kpis" type="button">KPI dashboard</button>
       <button class="section-tab" data-tab="virtual" type="button">Virtual tags</button>
     </nav>
@@ -111,6 +113,10 @@
         <p class="composer-note voice-status" id="voiceStatus" role="status" aria-live="polite"></p>
         <p class="composer-note" id="composerNote">Numbers are computed by code from CUR line items. No AI model is used in this mode.</p>
       </form>
+    </section>
+
+    <section class="view view-kpis" id="view-whatif" hidden>
+      <div class="page" id="whatifPage"></div>
     </section>
 
     <section class="view view-kpis" id="view-kpis" hidden>

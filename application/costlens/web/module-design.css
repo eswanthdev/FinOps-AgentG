@@ -349,3 +349,33 @@
 .section-tab.active { color: var(--accent); border-bottom-color: var(--accent); }
 @media (max-width: 600px) { .section-tabs { padding: 0 10px; } }
 @media print { .section-tabs { display: none; } }
+
+/* What-if */
+.whatif-notes { padding: 0 22px; margin: 0 0 14px; }
+.whatif .kpis { margin-top: 0; }
+.whatif-bars { display: grid; gap: 8px; padding: 16px 22px; border-bottom: 1px solid var(--line-2); }
+.whatif-bar { display: grid; grid-template-columns: 44px minmax(0, 1fr) 110px; align-items: center; gap: 12px; font-size: 13px; }
+.whatif-bar b { font-variant-numeric: tabular-nums; }
+.whatif-track { height: 14px; border-radius: 4px; background: var(--surface-2); overflow: hidden; }
+.whatif-fill { display: block; height: 100%; border-radius: 4px; background: var(--ink-3); }
+.whatif-fill.after { background: var(--accent); }
+.whatif-checks { padding: 14px 22px; border-bottom: 1px solid var(--line-2); }
+.whatif-checks h4 { margin: 0 0 6px; font-size: 14px; }
+.whatif-checks dl { margin: 0; display: grid; gap: 6px; font-size: 13.5px; }
+.whatif-checks dl > div { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 12px; }
+.whatif-checks dt { font-weight: 600; }
+.whatif-checks dd { margin: 0; color: var(--ink-2); }
+.whatif-items td { vertical-align: top; }
+.whatif-items td:nth-child(2) { white-space: normal; overflow-wrap: anywhere; }
+.whatif-items th:first-child, .whatif-items td:first-child { width: 18px; padding-right: 0; }
+.whatif-items td small { display: block; color: var(--ink-2); font-size: 12.5px; }
+.whatif-items tr.off td { color: var(--ink-3); }
+.whatif-items > .btn-ghost { margin: 10px 16px; }
+.whatif-ended { padding: 12px 22px; font-size: 13.5px; border-top: 1px solid var(--line-2); }
+.whatif-ended summary { cursor: pointer; font-weight: 600; }
+.whatif-ended ul { margin: 8px 0 0; padding-left: 18px; color: var(--ink-2); }
+.whatif-type span { display: flex; gap: 6px; }
+.whatif-ask { display: flex; gap: 8px; margin: 0 0 12px; }
+.whatif-ask input { flex: 1; min-width: 0; font: inherit; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); }
+#whatifPage .followups { margin-bottom: 18px; }
+@media (max-width: 600px) { .whatif-checks dl > div { grid-template-columns: 1fr; gap: 0; } .whatif-bar { grid-template-columns: 40px minmax(0, 1fr) 84px; } }

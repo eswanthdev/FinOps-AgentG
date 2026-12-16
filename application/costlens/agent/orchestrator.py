@@ -16,7 +16,7 @@ import os
 import re
 import time
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Any, Callable
 
 from ..query import engine, kpis
@@ -165,7 +165,7 @@ class Orchestrator:
     def plan_dashboard(self, data: dict, user_id: str = "local") -> dict:
         """Plan a live dashboard for a question, or for an adjusted query. Runs no billing query and no model."""
         from . import dashboard_plan
-        from . import boards
+        from . import boards, whatif
         from .. import cloud_app
         live = cloud_app.enabled()
         today = date.today() if live else engine.reference_date(self.conn)
@@ -183,7 +183,12 @@ class Orchestrator:
                 except QueryError:
                     previous = None
             question = str(data.get("question") or "")[:2000]
-            plan = dashboard_plan.plan(question, vocabulary, today, previous, dashboard_plan.Seen.from_dict(data.get("seen")), days)
+            seen = dashboard_plan.Seen.from_dict(data.get("seen"))
+            scenario = whatif.read(question, vocabulary, previous, seen, data.get("whatif") if isinstance(data.get("whatif"), dict) else None)
+            if scenario:
+                self.audit.record("dashboard.planned", {"status": "whatif", "widgets": 0})
+                return {"status": "whatif", "scenario": scenario}
+            plan = dashboard_plan.plan(question, vocabulary, today, previous, seen, days)
             answered = plan["status"] in ("unavailable", "not_in_bill", "no_data") or plan["status"] == "ok" and model_mode()["mode"] != "model"
             if answered and question.strip():  # otherwise ask() keeps the question with the written answer
                 from . import session
@@ -194,6 +199,49 @@ class Orchestrator:
         plan["target"] = kpis.month_target(self.conn, plan)
         self.audit.record("dashboard.planned", {"status": plan["status"], "widgets": len(plan["widgets"])})
         return plan
+
+    def what_if(self, data: dict, user_id: str = "local") -> dict:
+        """What a change would do to the monthly bill. Reads the bill and the AWS price list; changes nothing in AWS."""
+        from .. import cloud_app
+        from ..query import whatif
+        live = cloud_app.enabled()
+        scenario = whatif.validate(data.get("scenario"))
+        today = date.today() if live else engine.reference_date(self.conn)
+        facts = (cloud_app.whatif_facts(scenario["filters"], scenario["words"], scenario["topic"]) if live else
+                 whatif.local_facts(self.conn, scenario["filters"], scenario["words"], scenario["topic"], today))
+        unknown = ""
+        if scenario["items"] is None:
+            ids, matched = whatif.choose(facts, scenario) if scenario["words"] else (None, [])
+            named = {whatif.item_id(x): whatif.item_name(x) for x in facts["lines"]}
+            if ids:
+                scenario["items"] = ids
+                scenario["label"] = named[ids[0]] if len(ids) == 1 else f"{len(ids)} items named {' '.join(matched)}"
+            elif not scenario["label"] and not scenario["filters"]:
+                scenario["items"] = []
+                unknown = (f"I found nothing named {' '.join(scenario['words'])} in the last {whatif.DAYS} days of your bill." if scenario["words"] else
+                           "I could not tell which service or resource you mean.")
+        prices = {}
+        if scenario["action"] in ("type", "region") and live:
+            picked = [x for x in facts["lines"] if scenario["items"] is None or whatif.item_id(x) in scenario["items"]]
+            wanted = whatif.wanted_prices(picked, scenario)
+            found = cloud_app.list_prices(wanted) if wanted else []
+            prices = {tuple(p[k] for k in ("service", "usage_type", "operation", "region")): p["price"] for p in found}
+        now = datetime.now(timezone.utc).replace(tzinfo=None) if live else datetime(today.year, today.month, today.day)
+        accounts = {a["value"]: a["label"] for a in cloud_app.cached_dimensions().get("account", [])} if live else engine.account_names(self.conn)
+        result = whatif.assess(facts, scenario, now, prices, accounts)
+        if scenario["words"] and scenario["items"] is None and result["state"] == "ok":
+            result["notes"].insert(0, f"No resource name contains {' or '.join(scenario['words'][:3])}, so this covers all of {scenario['label'] or 'the bill'}.")
+        if unknown:
+            result["lead"] = unknown + (" Choose it in the list below." if result["items"] else "")
+        question = str(data.get("question") or "").strip()[:2000]
+        if question:
+            from . import session
+            conversation = session.ensure_conversation(self.conn, user_id, str(data.get("conversation_id") or "") or None, question)
+            session.add_message(self.conn, conversation, "user", question)
+            session.add_message(self.conn, conversation, "assistant", result["lead"])
+            result["conversation_id"] = conversation
+        self.audit.record("whatif", {"action": scenario["action"], "state": result["state"], "items": len(result["items"])})
+        return result
 
     def _special(self, question: str) -> dict | None:
         """Route budget, anomaly and forecast requests to their workers."""
