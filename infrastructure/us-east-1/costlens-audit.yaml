@@ -1,0 +1,145 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  CostLens audit trail: one CloudTrail trail that records who changed what in every account and Region of the organisation, and the tables
+  that let CostLens answer questions about it. Deploy it in the payer account. Needs trusted access for CloudTrail in AWS Organizations.
+Metadata:
+  AWSToolsMetrics: {AWSAgentToolkit: aws-cloudformation@3}
+
+Parameters:
+  Prefix: {Type: String, Default: costlens-lake, Description: "Name prefix of the data lake, so its readers can also read this bucket"}
+  Database: {Type: String, Default: costlens_lake}
+  OrganizationId: {Type: String, AllowedPattern: "^o-[a-z0-9]{10,32}$"}
+  Accounts: {Type: String, AllowedPattern: "^[0-9]{12}(,[0-9]{12})*$", Description: "Account IDs of the organisation, with commas. Add a new account here, or its events are recorded but not found"}
+  Regions:
+    Type: String
+    Default: us-east-1,us-east-2,us-west-1,us-west-2,ca-central-1,sa-east-1,eu-central-1,eu-north-1,eu-west-1,eu-west-2,eu-west-3,ap-northeast-1,ap-northeast-2,ap-northeast-3,ap-south-1,ap-southeast-1,ap-southeast-2
+  KeepDays: {Type: Number, Default: 400, MinValue: 90, Description: "Days to keep the records"}
+  StartDate: {Type: String, AllowedPattern: "^20[0-9]{2}/[0-9]{2}/[0-9]{2}$", Description: "First day with records, as 2026/12/16"}
+
+Resources:
+  TrailBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata: {com.aws.cloudformation.Context: {why: "The only record of who changed what beyond 90 days", must: "Keep it when the stack is deleted. Nothing but CloudTrail writes under AWSLogs/"}}
+    Properties:
+      BucketName: !Sub "${Prefix}-trail-${AWS::AccountId}"
+      BucketEncryption: {ServerSideEncryptionConfiguration: [{ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}}]}
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      OwnershipControls: {Rules: [{ObjectOwnership: BucketOwnerEnforced}]}
+      VersioningConfiguration: {Status: Enabled}
+      LifecycleConfiguration: {Rules: [{Id: keep, Status: Enabled, ExpirationInDays: !Ref KeepDays, NoncurrentVersionExpiration: {NoncurrentDays: 30}, AbortIncompleteMultipartUpload: {DaysAfterInitiation: 7}}]}
+  TrailBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref TrailBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Sid: HttpsOnly, Effect: Deny, Principal: "*", Action: "s3:*", Resource: [!GetAtt TrailBucket.Arn, !Sub "${TrailBucket.Arn}/*"], Condition: {Bool: {"aws:SecureTransport": "false"}}}
+          - Sid: CloudTrailChecks
+            Effect: Allow
+            Principal: {Service: cloudtrail.amazonaws.com}
+            Action: s3:GetBucketAcl
+            Resource: !GetAtt TrailBucket.Arn
+            Condition: {StringEquals: {"aws:SourceArn": !Sub "arn:${AWS::Partition}:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/costlens-organization"}}
+          - Sid: CloudTrailWrites
+            Effect: Allow
+            Principal: {Service: cloudtrail.amazonaws.com}
+            Action: s3:PutObject
+            Resource: [!Sub "${TrailBucket.Arn}/AWSLogs/${AWS::AccountId}/*", !Sub "${TrailBucket.Arn}/AWSLogs/${OrganizationId}/*"]
+            Condition: {StringEquals: {"aws:SourceArn": !Sub "arn:${AWS::Partition}:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/costlens-organization"}}
+  Trail:
+    Type: AWS::CloudTrail::Trail
+    DependsOn: TrailBucketPolicy
+    Metadata: {com.aws.cloudformation.Context: {why: "The first copy of management events is free. Data events are charged per event, so they stay off", must: "Do not add data events or a second trail without a cost decision"}}
+    Properties:
+      TrailName: costlens-organization
+      S3BucketName: !Ref TrailBucket
+      IsOrganizationTrail: true
+      IsMultiRegionTrail: true
+      IncludeGlobalServiceEvents: true
+      EnableLogFileValidation: true
+      IsLogging: true
+      EventSelectors: [{ReadWriteType: All, IncludeManagementEvents: true}]
+  TrailTable:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref Database
+      TableInput:
+        Name: audit_trail
+        Description: Management events of every account, written by CloudTrail a few minutes after they happen
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          EXTERNAL: "TRUE"
+          projection.enabled: "true"
+          projection.account.type: enum
+          projection.account.values: !Ref Accounts
+          projection.region.type: enum
+          projection.region.values: !Ref Regions
+          projection.day.type: date
+          projection.day.format: yyyy/MM/dd
+          projection.day.range: !Sub "${StartDate},NOW"
+          projection.day.interval: "1"
+          projection.day.interval.unit: DAYS
+          storage.location.template: !Sub "s3://${TrailBucket}/AWSLogs/${OrganizationId}/${!account}/CloudTrail/${!region}/${!day}"
+        PartitionKeys: [{Name: account, Type: string}, {Name: region, Type: string}, {Name: day, Type: string}]
+        StorageDescriptor:
+          Location: !Sub "s3://${TrailBucket}/AWSLogs/${OrganizationId}/"
+          InputFormat: com.amazon.emr.cloudtrail.CloudTrailInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat
+          SerdeInfo: {SerializationLibrary: org.apache.hive.hcatalog.data.JsonSerDe}
+          Columns:
+            - {Name: eventversion, Type: string}
+            - {Name: useridentity, Type: "struct<type:string,principalid:string,arn:string,accountid:string,invokedby:string,accesskeyid:string,username:string,sessioncontext:struct<attributes:struct<mfaauthenticated:string,creationdate:string>,sessionissuer:struct<type:string,principalid:string,arn:string,accountid:string,username:string>>>"}
+            - {Name: eventtime, Type: string}
+            - {Name: eventsource, Type: string}
+            - {Name: eventname, Type: string}
+            - {Name: awsregion, Type: string}
+            - {Name: sourceipaddress, Type: string}
+            - {Name: useragent, Type: string}
+            - {Name: errorcode, Type: string}
+            - {Name: errormessage, Type: string}
+            - {Name: requestparameters, Type: string}
+            - {Name: responseelements, Type: string}
+            - {Name: eventid, Type: string}
+            - {Name: readonly, Type: string}
+            - {Name: eventtype, Type: string}
+            - {Name: recipientaccountid, Type: string}
+  HistoryTable:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref Database
+      TableInput:
+        Name: audit_history
+        Description: Changes from before the trail started, copied once from the 90-day CloudTrail event history
+        TableType: EXTERNAL_TABLE
+        Parameters: {EXTERNAL: "TRUE"}
+        StorageDescriptor:
+          Location: !Sub "s3://${TrailBucket}/imported-history/"
+          InputFormat: com.amazon.emr.cloudtrail.CloudTrailInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat
+          SerdeInfo: {SerializationLibrary: org.apache.hive.hcatalog.data.JsonSerDe}
+          Columns:
+            - {Name: eventversion, Type: string}
+            - {Name: useridentity, Type: "struct<type:string,principalid:string,arn:string,accountid:string,invokedby:string,accesskeyid:string,username:string,sessioncontext:struct<attributes:struct<mfaauthenticated:string,creationdate:string>,sessionissuer:struct<type:string,principalid:string,arn:string,accountid:string,username:string>>>"}
+            - {Name: eventtime, Type: string}
+            - {Name: eventsource, Type: string}
+            - {Name: eventname, Type: string}
+            - {Name: awsregion, Type: string}
+            - {Name: sourceipaddress, Type: string}
+            - {Name: useragent, Type: string}
+            - {Name: errorcode, Type: string}
+            - {Name: errormessage, Type: string}
+            - {Name: requestparameters, Type: string}
+            - {Name: responseelements, Type: string}
+            - {Name: eventid, Type: string}
+            - {Name: readonly, Type: string}
+            - {Name: eventtype, Type: string}
+            - {Name: recipientaccountid, Type: string}
+
+Outputs:
+  Bucket: {Value: !Ref TrailBucket}
+  TrailArn: {Value: !GetAtt Trail.Arn}

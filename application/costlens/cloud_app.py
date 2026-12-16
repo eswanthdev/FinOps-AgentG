@@ -120,14 +120,14 @@ def local_backend():
 
 
 # Operations whose whole response (status, trace, usage) is returned, including a finished but failed agent run.
-WHOLE_RESULT = {"ask", "investigate_recommendation", "whatif_ask"}
+WHOLE_RESULT = {"ask", "investigate_recommendation", "whatif_ask", "audit_ask"}
 
 
 def _accepted(operation, result):
     status = result.get("status")
     if status == "ok":
         return True
-    return (operation == "ask" and status == "partial") or (operation in ("investigate_recommendation", "whatif_ask") and status == "failed")
+    return (operation == "ask" and status == "partial") or (operation in ("investigate_recommendation", "whatif_ask", "audit_ask") and status == "failed")
 
 
 class Client:
@@ -314,6 +314,14 @@ def live_checks(items, action, off=None, zone=0, lines=None, trails=False):
     return result["checks"]
 
 
+def account_names():
+    """Names of every account in the organisation, as the activity records know them; empty when they cannot be read."""
+    try:
+        return Client().invoke("names", places=[]).get("accounts") or {}
+    except CloudUnavailable:
+        return {}
+
+
 def resource_names(places):
     try:
         return Client().invoke("names", places=places).get("names") or {}
@@ -321,13 +329,23 @@ def resource_names(places):
         return {}
 
 
-def ask_what_if(conn, question, context, user_id, conversation, past):
+def activity(filters):
+    """Changes that match, from the organisation trail. None when no trail is connected. Not cached: records arrive every few minutes."""
+    result = Client().invoke("audit", filters=filters)
+    if result.get("status") == "unavailable":
+        return None
+    if result.get("status") != "ok":
+        raise CloudUnavailable(result.get("reason", "The activity records could not be read"))
+    return result
+
+
+def ask_what_if(conn, question, context, user_id, conversation, past, operation="whatif_ask", label="What-if"):
     from .agent import session
     if session.tokens_this_month(conn) >= session.monthly_token_cap():
         raise CloudUnavailable("The monthly model limit has been reached. No model request was made.")
     started = time.monotonic()
-    result = Client().invoke("whatif_ask", question=question, context=context, history=past)
-    session.record_run(conn, user_id, conversation, "What-if · " + (result.get("model") or "model"), question,
+    result = Client().invoke(operation, question=question, context=context, history=past)
+    session.record_run(conn, user_id, conversation, label + " · " + (result.get("model") or "model"), question,
                        {**result, "answer": result["message"] if result.get("status") == "ok" else ""}, int((time.monotonic() - started) * 1000))
     return result
 

@@ -189,6 +189,7 @@
       note.replaceChildren();
       try {
         const plan = await U().api("/api/dashboard/plan", { method: "POST", body: { question: text, page: "whatif", whatif: last } });
+        if (plan.status === "activity") return window.CostLensActivity.render(holder, text);
         if (plan.status === "whatif") return render(holder, plan.scenario, { question: text, onScenario: s => { last = s; } });
         note.replaceChildren(el("div", { class: "notice neutral", text: "Say what you would change, for example: What if I stop EC2 at night?" }));
       } catch (e) { note.replaceChildren(el("div", { class: "notice error", text: e.message })); }

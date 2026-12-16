@@ -259,6 +259,7 @@
   const STARTERS = [
     ["Breakdown", "Show cost by service for last month"],
     ["What if", "What if I stop EC2 at night and on weekends?"],
+    ["Who did it", "Who changed something in the last 7 days?"],
     ["Investigate", "Why did cost increase last month?"],
     ["Trend", "Daily EC2 cost by account for the last 30 days"],
     ["Optimize", "How can I reduce EC2 cost?"],
@@ -288,14 +289,14 @@
       fitPeriod(chosen[1]).forEach(q => box.appendChild(h("button", { class: "suggestion", type: "button", onclick: () => ask(q) }, q)));
       return;
     }
-    const starters = (state.status && state.status.backend === "cloud" ? STARTERS.slice(0,4).concat([["Commitments","Show Savings Plans recommendations without adding them to rightsizing savings"],["Storage","Show available storage metrics"]]) : STARTERS)
+    const starters = (state.status && state.status.backend === "cloud" ? STARTERS.slice(0,5).concat([["Commitments","Show Savings Plans recommendations without adding them to rightsizing savings"],["Storage","Show available storage metrics"]]) : STARTERS)
       .flatMap(([k, q]) => fitPeriod([q]).map(x => [k, x]));
     starters.forEach(([k, q]) => box.appendChild(h("button", { class: "suggestion", type: "button", onclick: () => ask(q) },
       h("small", { text: k }), q)));
   }
   function newConversation() {
     cancelVoice();
-    state.previous = null; state.seen = null; state.whatif = null; state.history = []; state.conversationId = null;
+    state.previous = null; state.seen = null; state.whatif = null; state.activity = null; state.history = []; state.conversationId = null;
     const th = $("thread");
     [...th.children].forEach(c => { if (c.id !== "emptyState") c.remove(); });
     $("emptyState").hidden = false;
@@ -363,8 +364,16 @@
       const payload = { question, previous: state.previous, seen: state.seen, conversation_id: state.conversationId };
       const live = state.status && state.status.model.mode === "model";
       // Plan first: the dashboard builds from billing data and does not wait for, or depend on, the model.
-      const plan = view && view.scenario ? { status: "whatif", scenario: view.scenario } : await api("/api/dashboard/plan", { method: "POST", body: view ? { query: view.query, title: question.replace(/^Why did (.*) change\?$/, "What changed in $1"), asked: view.asked } : { ...payload, whatif: state.whatif } }).catch(() => null);
+      const plan = view && view.scenario ? { status: "whatif", scenario: view.scenario } : await api("/api/dashboard/plan", { method: "POST", body: view ? { query: view.query, title: question.replace(/^Why did (.*) change\?$/, "What changed in $1"), asked: view.asked } : { ...payload, whatif: state.whatif, activity: state.activity } }).catch(() => null);
       if (plan && plan.conversation_id) state.conversationId = plan.conversation_id;
+      if (plan && plan.status === "activity") {
+        asst.classList.add("msg-wide");
+        const last = state.activity;
+        await window.CostLensActivity.render(body, question, { last, onActivity: a => { state.activity = a; } });
+        userMsg.scrollIntoView({ behavior: "smooth", block: "start" });
+        return;
+      }
+      state.activity = null;
       if (plan && plan.status === "whatif") {
         asst.classList.add("msg-wide");
         await window.CostLensWhatIf.render(body, plan.scenario, { question, onScenario: s => { state.whatif = s; } });

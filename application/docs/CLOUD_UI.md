@@ -43,6 +43,18 @@ and works for anything that is charged: a service, an account, a Region, a tag v
   amounts are checked against the tool results, as in Ask. Questions typed on the What-if page are kept under Conversations.
 - Not included: credits, tax, data transfer during a move, and new things that are not in the bill yet. Nothing is changed in AWS.
 
+## Who did what
+
+"Who created checkout-api?", "what changed yesterday?" and "who deleted the load balancer?" open an activity card: a sentence, the AI's
+answer, and a list with time, person, method, resource, account and Region. Work done by CloudFormation is shown inside the deployment
+that started it. What-if checks use the same records to say who created a resource.
+
+- `agent/audit.py` reads the question; `query/audit.py` searches two Athena tables made by the stack `costlens-audit`: `audit_trail`
+  (written by the organisation trail, a few minutes after each change) and `audit_history` (copied once, main account, up to 90 days back).
+- The agent can search again with the typed tool `audit_events`. IP addresses, access keys and whole requests are never returned.
+- Only users with access to the whole workspace can use it. `COSTLENS_AUDIT_LOCATION` names the bucket; without it the feature is off.
+- The root user is a shared login, so the records cannot say which person used it. Data events, such as reading one S3 file, are not recorded.
+
 ## Virtual tags
 
 `costlens/query/virtual_tags.py` holds business groupings made of ordered rules. The first matching rule gives a bill line its group and the

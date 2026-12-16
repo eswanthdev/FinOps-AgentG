@@ -11,6 +11,7 @@ from ..query.athena import AthenaBackend, AthenaScope
 from ..query.model import tag_name
 from .investigator import TOOL_SPECS
 
+log = __import__("logging").getLogger("costlens.tools")
 SPECS = copy.deepcopy([spec for spec in TOOL_SPECS if spec["name"] in ("query_costs", "data_coverage")])
 _query_properties = SPECS[0]["input_schema"]["properties"]
 _query_properties["start"] = {"type":"string","description":"Inclusive start date, YYYY-MM-DD."}
@@ -41,6 +42,7 @@ SPECS += [
     {"name":"dashboard_prices","description":"AWS public on-demand list prices for exact usage types.","input_schema":{"type":"object","additionalProperties":False,"properties":{"wanted":{"type":"array","items":{"type":"object"},"description":"service, usage_type, operation and region of each price"}},"required":["wanted"]}},
     {"name":"dashboard_checks","description":"Live read-only checks: what resources are attached to, what uses them and whether a change is safe.","input_schema":{"type":"object","additionalProperties":False,"properties":{"items":{"type":"array","items":{"type":"object"}},"action":{"type":"string"},"off":{"type":"object"},"zone":{"type":"integer"},"lines":{"type":"object"},"trails":{"type":"boolean"}},"required":["items","action"]}},
     {"name":"dashboard_names","description":"Name tags of resources in billed accounts and Regions.","input_schema":{"type":"object","additionalProperties":False,"properties":{"places":{"type":"array","items":{"type":"array"}}},"required":["places"]}},
+    {"name":"dashboard_audit","description":"Who changed what: changes in every account of the organisation from the CloudTrail organisation trail.","input_schema":{"type":"object","additionalProperties":False,"properties":{"filters":{"type":"object"}},"required":["filters"]}},
     {"name":"dashboard_dimensions","description":"Scoped dimension values for application filters.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
     {"name":"dashboard_status","description":"Live source coverage for the application.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
     {"name":"dashboard_kpis","description":"Daily billing sums behind the KPI dashboard.","input_schema":{"type":"object","additionalProperties":False,"properties":{"virtual":{"type":"object","description":"The virtual tag that names an owner"}},"required":[]}},
@@ -145,7 +147,21 @@ def _cached(backend, name, build):
     return value
 
 
-_PRICES, _READERS = {}, {}
+_PRICES, _READERS, _ACCOUNTS = {}, {}, {}
+
+
+def _account_names(backend) -> dict:
+    """Account ID -> name for the whole organisation, read at most once an hour. The billed accounts when it cannot be read."""
+    import time
+    if _ACCOUNTS.get("until", 0) < time.monotonic():
+        names = dict(backend.scope.account_names)
+        try:
+            pages = _read_clients()("organizations", backend.scope.account_id, "us-east-1").get_paginator("list_accounts").paginate()
+            names.update({a["Id"]: a["Name"] for page in pages for a in page["Accounts"]})
+        except Exception as exc:  # noqa: BLE001 - IDs are shown instead of names
+            log.warning("account names: %s", type(exc).__name__)
+        _ACCOUNTS.update(value=names, until=time.monotonic() + 3600)
+    return _ACCOUNTS["value"]
 
 
 def _read_clients():
@@ -329,10 +345,18 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             if not isinstance(wanted, list) or any(not isinstance(p, list) or len(p) != 2 or p[0] not in backend.scope.accounts for p in wanted):
                 raise PermissionError("requested account is outside this workspace")
             if name == "dashboard_names":
-                return _cached(backend, name + json.dumps(sorted(wanted)), lambda: {"status": "ok", "names": dependencies.names(clients, wanted)})
+                return _cached(backend, name + json.dumps(sorted(wanted)), lambda: {"status": "ok", "names": dependencies.names(clients, wanted) if wanted else {}, "accounts": _account_names(backend)})
             if arguments.get("trails"):
                 return {"status": "ok", "checks": [dependencies.trails(clients, account, backend.scope.region) for account in backend.scope.accounts[:5]]}
             return {"status": "ok", "checks": dependencies.check_all(clients, arguments["items"], arguments["action"], off=arguments.get("off"), zone=arguments.get("zone") or 0, lines=arguments.get("lines") or {})}
+        if name == "dashboard_audit":
+            from ..query import audit
+            place = os.environ.get("COSTLENS_AUDIT_LOCATION", "").strip()
+            if not place:
+                return {"status": "unavailable", "reason": "No organisation trail is connected"}
+            records = audit.AuditBackend(backend, place)
+            found = audit.search(records, audit.validate(arguments["filters"], date.fromisoformat(backend.scope.reference_date)))
+            return {"status": "ok", "found": found, "names": _account_names(backend)}
         if name == "dashboard_prices":
             from ..query import whatif
             return {"status": "ok", "prices": whatif.list_prices(_list_prices(backend), arguments["wanted"])}

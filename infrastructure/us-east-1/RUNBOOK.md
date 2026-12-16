@@ -28,3 +28,15 @@ Turn on Compute Optimizer and Cost Optimization Hub for the account, and create 
   "Concurrent executions" (L-B99A9384). Until then the browser waits and tries again.
 - AWS changes from the app are off (`COSTLENS_AWS_WRITES` is not set, and the role is read-only for billing).
 - Compute Optimizer exports cover one region. Add a lake stack per region to cover more.
+
+## Audit trail
+
+The stack `costlens-audit` was created on 16 December 2026, after turning on trusted access for CloudTrail in AWS Organizations
+(`organizations enable-aws-service-access --service-principal cloudtrail.amazonaws.com`). The first copy of management events is free; the
+bucket costs a few cents a month.
+
+`imported-history/` in the trail bucket holds changes from 7 October to 16 December 2026 11:40 UTC, copied once from the CloudTrail event
+history of the main account: all changes in us-east-1, us-east-2 and us-west-2, and 46 kinds of change in eu-central-1. Routine events, such
+as Athena queries and new log streams, were left out. CloudTrail did not write these files, so log file validation does not cover them.
+
+When an account joins the organisation, its events are recorded at once, but add its ID to the `Accounts` parameter so they can be searched.

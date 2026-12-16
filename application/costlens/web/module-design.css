@@ -405,3 +405,14 @@
 .whatif-text p.point::before { content: ""; position: absolute; left: 3px; top: .62em; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
 .whatif-talk .whatif-ask { margin: 12px 0 8px; }
 .whatif-talk .muted { margin: 0; font-size: 12.5px; }
+
+/* Who did what */
+.activity-list td { vertical-align: top; }
+.activity-list td:nth-child(2), .activity-list td:nth-child(3) { white-space: normal; overflow-wrap: anywhere; }
+.activity-list td small { display: block; color: var(--ink-2); font-size: 12.5px; }
+.activity-list td small.up { color: var(--up); }
+.activity-list details { margin-top: 4px; font-size: 13px; }
+.activity-list summary { cursor: pointer; color: var(--accent); }
+.activity-list ul { margin: 6px 0; padding-left: 18px; color: var(--ink-2); }
+.activity-list > .btn-ghost { margin: 10px 16px; }
+.activity-note { margin: 10px 22px; }

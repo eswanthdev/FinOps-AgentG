@@ -184,6 +184,12 @@ class Orchestrator:
                     previous = None
             question = str(data.get("question") or "")[:2000]
             seen = dashboard_plan.Seen.from_dict(data.get("seen"))
+            if live:
+                from . import audit
+                known = audit.read(question, vocabulary, today, vocabulary.accounts, data.get("activity") if isinstance(data.get("activity"), dict) else None)
+                if known:
+                    self.audit.record("dashboard.planned", {"status": "activity", "widgets": 0})
+                    return {"status": "activity"}
             scenario = whatif.read(question, vocabulary, previous, seen, data.get("whatif") if isinstance(data.get("whatif"), dict) else None, data.get("page") == "whatif")
             if scenario:
                 self.audit.record("dashboard.planned", {"status": "whatif", "widgets": 0})
@@ -270,6 +276,7 @@ class Orchestrator:
         found = cloud_app.live_checks(items, scenario["action"], scenario.get("off"), scenario["zone"], lines)
         if found is None:
             return {**empty, "status": "unavailable", "summary": "Live checks are not connected yet. This figure comes from the bill only."}
+        self._made_by(found, items)
         saving = {i["id"]: int(i["saving_nanos"]) for i in chosen}
         for c in found:
             c["saving"] = display(saving.get(c["id"], 0)) if saving.get(c["id"], 0) > 0 else ""
@@ -282,6 +289,101 @@ class Orchestrator:
             parts = [f"{display(safe)} of the {display(total)} a month looks safe to save now"] * bool(safe) + [f"{display(later)} a month needs a check first"] * bool(later)
             summary += f" {'; '.join(parts) if parts else 'Nothing here can be saved safely as it is now'}."
         return {**empty, "checks": found, "summary": summary, "total": len(changed)}
+
+    @staticmethod
+    def _titles(facts: dict) -> dict:
+        """Resource ID -> name, for the items that have a Name tag."""
+        return {x["resource"].split(":")[-1].split("/")[-1].lower(): x["title"] for x in facts["lines"] if x.get("title")}
+
+    def _made_by(self, checks: list[dict], items: list[dict]) -> None:
+        """Adds who created each checked resource, when the trail knows it."""
+        from .. import cloud_app
+        from ..query import audit
+        ids = {i["id"]: i["resource"].split(":")[-1].split("/")[-1].lower() for i in items if i["resource"]}
+        ids = {k: v for k, v in ids.items() if audit.WORD.fullmatch(v)}
+        if not ids:
+            return
+        try:
+            result = cloud_app.activity({"kind": "created", "names": sorted(set(ids.values()))})
+        except (cloud_app.CloudUnavailable, ValueError):
+            return
+        events = (result or {}).get("found", {}).get("events", [])
+        for c in checks:
+            made = [e for e in events if ids.get(c["id"]) in e["ids"] and e["name"] not in ("CreateTags", "CreateSnapshots", "CreateSnapshot", "RegisterTargets", "CreateImage")]
+            if made:
+                first = min(made, key=lambda e: e["time"])
+                c["facts"].insert(0, f"Created on {audit.when(first['time'])} by {first['who']}" + (f", through {first['how']}." if first["how"] != "the AWS API" else "."))
+
+    def activity(self, data: dict, user_id: str = "local") -> dict:
+        """Who did what, in every account of the organisation. Read-only, from the CloudTrail organisation trail."""
+        from .. import cloud_app
+        from ..query import audit as records
+        from ..query import whatif
+        from . import audit, session
+        question, today = str(data.get("question") or "").strip()[:2000], date.today()
+        last = data.get("last") if isinstance(data.get("last"), dict) and isinstance(data["last"].get("filters"), dict) else None
+        if not cloud_app.enabled():
+            return {"status": "unavailable", "lead": "Activity needs a connected AWS account with an organisation trail.", "changes": []}
+        names = cloud_app.account_names()
+        wanted = audit.read(question, cloud_app.vocabulary(), today, names, last) or {"filters": {"kind": "changed", "start": (today - timedelta(days=7)).isoformat()}, "named": [], "any_time": False}
+        filters = dict(wanted["filters"])
+        places = [[a, r] for a in cloud_app.vocabulary().accounts for r in cloud_app.vocabulary().regions if r in whatif.REGIONS]
+        titles = {k.lower(): v for k, v in cloud_app.resource_names(places[:20]).items()}
+        for word in wanted["named"]:  # checkout-api is a Name tag; the records know only i-0ee0…
+            filters["names"] = list(dict.fromkeys([*filters.get("names", []), *[i for i, t in titles.items() if word == t.lower() or len(word) > 4 and word in t.lower()]]))[:60]
+        result = cloud_app.activity(filters)
+        if result is None:
+            return {"status": "unavailable", "lead": "No organisation trail is connected yet.", "changes": []}
+        found, names = result["found"], result.get("names") or names
+        changes = records.group(found, titles, names)
+        people = sorted({c["who"] for c in changes if c["person"]})
+        since = date.fromisoformat(filters.get("start") or today.isoformat())
+        period = "in the records" if wanted["any_time"] else f"since {since.day} {since:%B %Y}"
+        if not changes:
+            lead = f"I found no matching change {period}."
+        elif wanted["named"] and filters["kind"] in ("created", "deleted", "deployed", "stopped"):
+            ok = [c for c in changes if not c["failed"]] or changes
+            lead = records.sentence(min(ok, key=lambda c: c["time"]) if filters["kind"] == "created" else ok[0]) + "."
+        else:
+            lead = f"{len(changes)} change{'s' if len(changes) != 1 else ''} {period}" + (f", by {', '.join(people[:4])}{f' and {len(people) - 4} more' if len(people) > 4 else ''}." if people else ", all by AWS services or programs.")
+        root = any(c["who"] == "the root user" for c in changes)
+        notes = ["The root user is one shared login, so the records cannot show which person used it. Give each person their own login to see names here."] if root else []
+        if found["hits"] > len(found["events"]):
+            notes.append(f"Only the newest {len(found['events'])} of {found['hits']} records are used. Ask for a shorter period or a name.")
+        out = {"status": "ok", "question": question, "lead": lead, "notes": notes, "changes": [{**{k: v for k, v in c.items() if k != "ids"}, "parts": c["parts"][:40], "more": max(0, len(c["parts"]) - 40)} for c in changes[:100]],
+               "total": len(changes), "filters": filters, "named": wanted["named"], "any_time": wanted["any_time"], "accounts": len(found["accounts"]),
+               "coverage": "Changes are recorded in every account of the organisation since 16 December 2026, a few minutes after they happen. For the main account, changes from the 90 days before that were added once."}
+        if question and data.get("save") is not False:
+            conversation = session.ensure_conversation(self.conn, user_id, str(data.get("conversation_id") or "") or None, question)
+            session.add_message(self.conn, conversation, "user", question)
+            session.add_message(self.conn, conversation, "assistant", lead)
+            out["conversation_id"] = conversation
+        self.audit.record("activity", {"kind": filters["kind"], "changes": len(changes)})
+        out["_titles"] = titles
+        return out
+
+    def ask_activity(self, data: dict, user_id: str = "local") -> dict:
+        """The agent's written answer about the activity on screen; it can search the records again by itself."""
+        from .. import cloud_app
+        from . import session
+        question = str(data.get("question") or "").strip()[:2000]
+        if not question:
+            raise QueryError("Ask a question first.")
+        if not cloud_app.enabled() or model_mode()["mode"] != "model":
+            return {"status": "unavailable", "message": "The written answer needs the AI model, which is not connected here."}
+        shown = self.activity({"question": str(data.get("about") or question), "last": data.get("last"), "save": False}, user_id)
+        from ..query import audit as records
+        lines = [f"{records.sentence(c)} [account {c['account']}, {c['region']}]" + (f". It included: {'; '.join(c['parts'][:8])}" if c["parts"] else "") for c in shown["changes"][:30]]
+        context = {"today": date.today().isoformat(), "searched": {k: v for k, v in shown.get("filters", {}).items() if v}, "summary": shown["lead"], "changes": lines, "total": shown.get("total", 0), "notes": shown.get("notes", []),
+                   "coverage": shown.get("coverage", ""), "titles": dict(list(shown.get("_titles", {}).items())[:400])}
+        wanted = str(data.get("conversation_id") or "") or None
+        past = session.history(self.conn, user_id, wanted)[-6:]
+        conversation = session.ensure_conversation(self.conn, user_id, wanted, question)
+        answer = cloud_app.ask_what_if(self.conn, question, context, user_id, conversation, past, "audit_ask", "Activity")
+        if data.get("first") is not True:
+            session.add_message(self.conn, conversation, "user", question)
+        session.add_message(self.conn, conversation, "assistant", answer["message"])
+        return {"status": answer.get("status"), "message": answer["message"], "conversation_id": conversation}
 
     def what_if(self, data: dict, user_id: str = "local") -> dict:
         """What a change would do to the monthly bill. Reads the bill and the AWS price list; changes nothing in AWS."""
@@ -317,7 +419,7 @@ class Orchestrator:
         context = {"change": result["title"], "cost": result["lead"], "totals": result.get("totals"), "notes": result["notes"],
                    "items": [{k: i[k] for k in ("name", "resource", "kind", "service", "region", "account_id", "now", "after", "saving", "why")} for i in result["items"] if i["picked"]][:20],
                    "live_checks": [{k: c[k] for k in keep if k in c} for c in checks["checks"]], "live_summary": checks["summary"],
-                   "cost_warnings": [f"{c['name']}: {c['text']}" for c in result["checks"]]}
+                   "titles": self._titles(facts), "cost_warnings": [f"{c['name']}: {c['text']}" for c in result["checks"]]}
         wanted = str(data.get("conversation_id") or "") or None
         past = session.history(self.conn, user_id, wanted)[-6:]
         conversation = session.ensure_conversation(self.conn, user_id, wanted, question)

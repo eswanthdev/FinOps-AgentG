@@ -113,6 +113,7 @@ Resources:
           COSTLENS_BEDROCK_MODEL: us.amazon.ergo-1.0
           COSTLENS_ALLOWED_HOSTS: !Ref DomainName
           COSTLENS_READ_ROLE: CostLensReadOnly
+          COSTLENS_AUDIT_LOCATION: !Sub "s3://${LakePrefix}-trail-${AWS::AccountId}/"  # written by the stack costlens-audit
           COSTLENS_LOGIN: cognito
           COSTLENS_LOGIN_URL: !Sub "https://${UserPoolDomain}.auth.${AWS::Region}.amazoncognito.com"
           COSTLENS_OIDC_CLIENT: !Ref UserPoolClient
