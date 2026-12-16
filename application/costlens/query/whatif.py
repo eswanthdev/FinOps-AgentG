@@ -160,8 +160,8 @@ def athena_sections(backend, today: date) -> dict:
            f"date_diff('hour', {when('first')}, {when('m.latest')}) + 1 AS age FROM h CROSS JOIN m), "
            f"r AS (SELECT *, hours * 10 >= ran * 8 AND hours > 1 AS steady FROM s WHERE n > 0), "
            f"l AS (SELECT {sections.sql('service', 'usage_type', 'resource')} AS place, concat(account, '|', service, '|', CASE WHEN resource = '' THEN concat('use:', usage_type) ELSE resource END) AS item, "
-           f"CAST(round(CAST(n AS DECIMAL(28,0)) * {HOURS_IN_MONTH} / CASE WHEN steady THEN ran ELSE greatest(age, 24) END) AS DECIMAL(38,0)) AS now FROM r WHERE quiet <= CASE WHEN steady THEN 12 ELSE 72 END) "
-           f"SELECT (SELECT latest FROM m) AS latest, (SELECT CAST(foreign_rows AS VARCHAR) FROM m) AS foreign_rows, place, count(DISTINCT item) AS items, CAST(SUM(now) AS VARCHAR) AS now FROM l GROUP BY place ORDER BY SUM(now) DESC LIMIT {backend.scope.max_rows}")
+           f"CAST(round(CAST(n AS DECIMAL(28,0)) * {HOURS_IN_MONTH} / CASE WHEN steady THEN ran ELSE greatest(age, 24) END) AS DECIMAL(38,0)) AS monthly FROM r WHERE quiet <= CASE WHEN steady THEN 12 ELSE 72 END) "
+           f"SELECT (SELECT latest FROM m) AS latest, (SELECT CAST(foreign_rows AS VARCHAR) FROM m) AS foreign_rows, place, count(DISTINCT item) AS items, CAST(SUM(monthly) AS VARCHAR) AS now FROM l GROUP BY place ORDER BY SUM(monthly) DESC LIMIT {backend.scope.max_rows}")
     rows, evidence = backend._execute("cur", sql, params)
     if rows and int(rows[0]["foreign_rows"] or 0):
         raise ValueError("What-if needs a bill in US dollars.")
