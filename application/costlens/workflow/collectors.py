@@ -150,7 +150,7 @@ class Collectors:
                 "reason": None if result else "CloudWatch returned no published observations."}
 
     def commitments(self, account, region, start, end):
-        from .economics import period
+        from .values import period
         period(start, end)
         ce = self.client("ce", account, region)
         scope = {"Dimensions": {"Key": "LINKED_ACCOUNT", "Values": [account]}}

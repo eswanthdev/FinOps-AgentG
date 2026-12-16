@@ -229,7 +229,7 @@ def inspect_source(reg, session, now):
             through = stage.execute("SELECT MAX(usage_date) FROM line_items").fetchone()[0]
             if now - timestamp(through + "T00:00:00+00:00") > timedelta(hours=reg.freshness_hours+24):
                 raise Waiting("Delivery is recent but its billing observations are stale. Include the current reporting period.")
-        elif reg.kind != "business-metrics":
+        else:
             from .normalization import normalize
             for raw in snapshot["rows"]:
                 normalize(raw, reg.kind)

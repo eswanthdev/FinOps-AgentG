@@ -35,7 +35,7 @@ class SourceRegistration:
     discovery: str = "manifest"
 
     def __post_init__(self):
-        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", self.id) or self.kind not in {"cur", "cost-optimization-hub", "compute-optimizer", "trusted-advisor", "business-metrics"}:
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", self.id) or self.kind not in {"cur", "cost-optimization-hub", "compute-optimizer", "trusted-advisor"}:
             raise ValueError("Invalid source registration.")
         if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", self.bucket):
             raise ValueError("Invalid source bucket.")
@@ -244,15 +244,7 @@ def ingest_registered(conn, source, ref):
         metadata = {k: v for k, v in snapshot.items() if k != "rows"}
         metadata.update(fingerprint=fingerprint, row_count=len(snapshot["rows"]), status=result["status"], source_kind=source.config.kind, freshness_hours=source.config.freshness_hours)
         storage.put(conn, "delivery", snapshot["id"], metadata, "ingestion")
-        if source.config.kind == "business-metrics" and result["status"] == "active":
-            from ..workflow.economics import import_metrics
-            from ..workflow.access import AccessContext
-            output = io.StringIO()
-            writer = csv.DictWriter(output, fieldnames=("metric", "team", "start", "end", "value", "unit"))
-            writer.writeheader()
-            writer.writerows(snapshot["rows"])
-            import_metrics(conn, AccessContext("source-worker", role="administrator", unrestricted=True), output.getvalue())
-        elif source.config.kind != "cur" and result["status"] == "active":
+        if source.config.kind != "cur" and result["status"] == "active":
             publish_recommendations(conn, source.config, snapshot)
     return {**result, "delivery_id": snapshot["id"]}
 

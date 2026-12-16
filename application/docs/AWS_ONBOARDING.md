@@ -10,7 +10,7 @@ readiness: missing data does not establish compliance or verified savings.
 1. **AWS connection:** enter the deployment account, region, expected billing
    account IDs, Athena workgroup/database/CUR table and exact table/results locations.
 2. **Export buckets:** register exactly one authoritative CUR export and up to nine
-   additional native recommendation or business-metric sources. Each source has an
+   additional native recommendation sources. Each source has an
    explicit bucket/prefix, provider type and freshness expectation. Compute Optimizer
    supports completed-export-job discovery as well as supported manifest deliveries.
 3. **Validation:** save and run checks. The existing host worker reads the persisted

@@ -1,7 +1,7 @@
 """Inspect Terraform JSON without executing it or retaining raw/sensitive values."""
 from datetime import datetime, timezone
 from decimal import Decimal
-from .economics import number
+from .values import number
 from .storage import digest
 from ..agent.policy_language import matches
 

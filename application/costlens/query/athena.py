@@ -163,12 +163,6 @@ class AthenaBackend:
         # CUR 2.0 Parquet uses timestamp columns; CSV-based tables use strings. Both render as ISO text.
         return f"substr(CAST(line_item_usage_start_date AS VARCHAR), 1, {length})"
 
-    def _tags(self):
-        columns, _ = self._describe("cur")
-        if columns.get("resource_tags", "string").startswith("map"):
-            return "json_format(CAST(resource_tags AS JSON))"
-        return "resource_tags"
-
     def measure_resource(self, account, resource, start, end):
         """Typed measurement for savings; incomplete currency/charge evidence fails closed."""
         q = CostQuery.from_dict({"start": start, "end": end, "filters": {"account": [account], "resource": [resource]}, "group_by": None})
@@ -221,21 +215,6 @@ class AthenaBackend:
         if any(int(r["invalid"] or 0) for r in rows):
             return {"status": "insufficient_data", "reason": "Commitment charges cannot be fully amortized."}
         return {"status": "ok", "unused_nanos": sum(int(r["nanos"] or 0) for r in rows), "evidence": [evidence]}
-
-    def allocation_costs(self, start, end):
-        q = CostQuery.from_dict({"start": start, "end": end, "group_by": None})
-        where, parameters = self._where(q)
-        money = self._workflow_amortized()
-        sql = (f'SELECT line_item_usage_account_id AS account_id, line_item_resource_id AS resource_id, '
-                 f'{self._tags()} AS tags_json, CAST(SUM({self._nanos(money)}) AS VARCHAR) AS nanos, '
-               f'count_if(({money}) IS NULL OR line_item_currency_code IS NULL OR line_item_currency_code <> \'USD\') AS invalid '
-               f'FROM {self._table("cur")} WHERE {where} GROUP BY 1,2,3 LIMIT {self.scope.max_rows+1}')
-        rows, evidence = self._execute("cur", sql, parameters)
-        if any(int(r["invalid"]) for r in rows):
-            return {"status": "insufficient_data", "reason": "Allocation needs complete amortized USD costs."}
-        import json
-        return {"status": "ok", "rows": [dict(account_id=r["account_id"], resource_id=r["resource_id"],
-                 tags=json.loads(r["tags_json"] or "{}"), cost_nanos=int(r["nanos"] or 0)) for r in rows], "evidence": [evidence]}
 
     def _check(self, source: str):
         config = self.athena.get_work_group(WorkGroup=self.scope.workgroup)["WorkGroup"]["Configuration"]

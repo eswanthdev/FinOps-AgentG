@@ -7,17 +7,17 @@ from . import storage
 from .access import AccessContext
 from ..store import utc_now
 
-OWNERS = {"measure_resource": "operate", "measure_commitment": "operate", "allocation_costs": "visualize",
+OWNERS = {"measure_resource": "operate", "measure_commitment": "operate",
           "billing_coverage": "operate", "resource_configuration": "optimize", "resource_metrics": "optimize", "native_commitments": "optimize",
           "list_actions": "operate", "savings_results": "operate", "policy_results": "operate",
-          "resource_evidence": "optimize", "storage_lens_metrics": "optimize", "commitment_scenarios": "optimize", "workflow_findings": "optimize", "unit_costs": "visualize"}
+          "resource_evidence": "optimize", "storage_lens_metrics": "optimize", "commitment_scenarios": "optimize", "workflow_findings": "optimize"}
 FIELDS = {"measure_resource": ("account", "resource", "start", "end"), "measure_commitment": ("account", "start", "end"),
           "billing_coverage": ("start", "end"), "resource_configuration": ("service", "account", "region", "resource"),
           "resource_metrics": ("service", "account", "region", "resource"), "native_commitments": ("account", "region", "start", "end"),
-          "allocation_costs": ("start", "end"), "resource_evidence": ("resource",), "storage_lens_metrics": ("account", "region", "resource"),
-          "list_actions": (), "savings_results": (), "policy_results": (), "commitment_scenarios": (), "workflow_findings": (), "unit_costs": ()}
+          "resource_evidence": ("resource",), "storage_lens_metrics": ("account", "region", "resource"),
+          "list_actions": (), "savings_results": (), "policy_results": (), "commitment_scenarios": (), "workflow_findings": ()}
 KINDS = {"list_actions": "action", "savings_results": "assessment", "policy_results": "violation",
-         "resource_evidence": "resource", "commitment_scenarios": "scenario", "workflow_findings": "finding", "unit_costs": "allocation_result"}
+         "resource_evidence": "resource", "commitment_scenarios": "scenario", "workflow_findings": "finding"}
 SPECS = [{"name": name, "description": "Read scoped " + name.replace("_", " ") + ". Preserve dates; distinguish estimates from verified outcomes.",
           "input_schema": {"type": "object", "additionalProperties": False,
                            "properties": {field: {"type": "string"} for field in fields}, "required": list(fields)}} for name, fields in FIELDS.items()]
@@ -50,7 +50,7 @@ def narrow_backend(backend, context):
 def dispatch(backend, name, arguments, context=None):
     if name not in FIELDS or set(arguments) != set(FIELDS[name]) or any(not isinstance(v, str) or len(v)>256 for v in arguments.values()):
         raise ValueError("Invalid typed workflow tool input.")
-    if name in ("measure_resource", "measure_commitment", "allocation_costs"):
+    if name in ("measure_resource", "measure_commitment"):
         if context:
             backend = narrow_backend(backend, context)
         return getattr(backend, name)(**arguments)

@@ -28,7 +28,7 @@ _UNAVAILABLE = [
     (r"health events?", "AWS Health events", "Connect AWS Health for the organization."),
     (r"conformance|config rules?|compliance per|\bcompliant\b", "AWS Config compliance results", "Connect an AWS Config aggregator."),
     (r"kubernetes|\bk8s\b|name ?space|\bpods?\b", "Kubernetes pod and namespace cost", "Turn on split cost allocation data in the CUR export."),
-    (r"unit economics|per unit\b|per customer|gross margin", "Cost per unit", "Connect revenue or usage counts, such as orders or customers."),
+    (r"unit economics|per unit\b|per customer|gross margin", "Cost per unit", "CostLens does not hold revenue or usage counts, such as orders or customers."),
     (r"\bsap\b", "SAP cost", "Tag the SAP accounts or resources, then ask for that tag."),
     (r"new feature", "Cost per product feature", "Tag resources with the feature they belong to."),
     (r"licen[cs]e|software ?usage|\bsaas\b", "Software licence usage", "Connect licence or contract records."),

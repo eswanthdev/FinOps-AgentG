@@ -4,7 +4,7 @@ This evaluates operational contracts, not response quality or financial amounts.
 No logging of the incoming traces; no AWS access is needed by this Lambda.
 """
 ALLOW = {
-    "visualize": {"query_costs", "data_coverage", "allocation_costs", "unit_costs"},
+    "visualize": {"query_costs", "data_coverage"},
     "optimize": {"query_costs", "data_coverage", "list_opportunities", "list_recommendations", "storage_metrics", "storage_lens_metrics", "resource_evidence", "commitment_scenarios", "resource_configuration", "resource_metrics", "native_commitments", "workflow_findings"},
     "operate": {"data_coverage", "list_opportunities", "dashboard_optimization", "dashboard_governance", "billing_coverage", "measure_resource", "measure_commitment", "list_actions", "savings_results", "policy_results"},
 }

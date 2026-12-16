@@ -21,7 +21,7 @@ _PARENT = ContextVar("costlens_remote_parent", default=None)
 _SESSION = ContextVar("costlens_session", default=None)
 _TOOLS = frozenset({"query_costs", "data_coverage", "list_opportunities", "list_recommendations", "storage_metrics",
                     "workflow_findings", "storage_lens_metrics",
-                    "billing_coverage", "measure_resource", "measure_commitment", "allocation_costs", "resource_evidence", "list_actions", "savings_results", "policy_results", "commitment_scenarios", "unit_costs", "resource_configuration", "resource_metrics", "native_commitments",
+                    "billing_coverage", "measure_resource", "measure_commitment", "resource_evidence", "list_actions", "savings_results", "policy_results", "commitment_scenarios", "resource_configuration", "resource_metrics", "native_commitments",
                     "dashboard_query", "dashboard_dimensions", "dashboard_status", "dashboard_kpis", "dashboard_virtual", "dashboard_optimization", "dashboard_governance", "dashboard_commitments"})
 _LABELS = {
     "agent": {"coordinator", "visualize", "optimize", "operate"},

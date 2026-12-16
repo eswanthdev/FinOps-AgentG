@@ -1,7 +1,7 @@
 """Persistent application workflows. Agents propose; authenticated users decide."""
 import os
 
-STAGES = ("foundations", "actions", "savings", "resources", "governance", "economics", "commitments", "previews", "efficiency")
+STAGES = ("foundations", "actions", "savings", "governance", "commitments", "previews", "efficiency")
 
 
 def stages():

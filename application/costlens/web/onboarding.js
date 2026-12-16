@@ -4,7 +4,7 @@
   const {h, api, showView} = window.CostLensUI;
   const endpoint = "/api/workflow/onboarding";
   const labels = {draft:"Not validated", validating:"Validating", validated:"Checks passed", ready:"Ready", needs_attention:"Needs attention", waiting_for_data:"Waiting for data", passed:"Passed", failed:"Needs attention", waiting:"Waiting for data"};
-  const kinds = {cur:"Cost and Usage Report (CUR 2.0)", "cost-optimization-hub":"Cost Optimization Hub", "compute-optimizer":"Compute Optimizer", "trusted-advisor":"Trusted Advisor", "business-metrics":"Business metrics"};
+  const kinds = {cur:"Cost and Usage Report (CUR 2.0)", "cost-optimization-hub":"Cost Optimization Hub", "compute-optimizer":"Compute Optimizer", "trusted-advisor":"Trusted Advisor"};
   let record, draft, step = 0, timer, active = false, busy = false, fieldId = 0;
   const root = () => document.getElementById("workflowPage");
   const field = (label, value, onChange, hint, options) => {

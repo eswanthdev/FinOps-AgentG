@@ -102,20 +102,12 @@
   }
   async function open(mode) {
     U().showView("workflow");const page=document.getElementById("workflowPage");
-    const titles={sources:"Source deliveries and jobs",resources:"Resource investigations",policies:"Continuous governance",economics:"Teams, applications & unit costs",commitments:"Commitment planning",previews:"Change previews",efficiency:"Agent efficiency"};
+    const titles={sources:"Source deliveries and jobs",policies:"Continuous governance",commitments:"Commitment planning",previews:"Change previews",efficiency:"Agent efficiency"};
     page.replaceChildren(heading(titles[mode],"Scoped evidence and reviewable decisions inside CostLens."));
     try {
       if(mode==="sources"){
         const deliveries=await get("sources");page.append(panel("Registered deliveries",table(["Source","Period","Status","Completeness","Collected"],deliveries.records.map(r=>[r.source_id,r.period,r.status,r.completeness,r.collected_at]))));
         const jobs=await get("jobs");page.append(panel("Background jobs",table(["Job","Status","Attempts","Last error","Updated"],jobs.records.map(r=>[r.kind,r.status,r.attempts,r.last_error,r.updated_at]))));
-      }
-      if(mode==="resources"){
-        const data=await get("resources"), search=input("Search resources"), holder=h("div"),start=input("Resource spend start","date","2026-10-01"),end=input("Resource spend end (exclusive)","date","2026-11-01");
-        page.append(h("div",{class:"wf-form"},start.el,end.el));
-        const paint=()=>holder.replaceChildren(...data.records.filter(r=>JSON.stringify([r.resource_id,r.service,r.account_id]).toLowerCase().includes(search.field.value.toLowerCase())).map(r=>h("details",{class:"panel wf-panel"},h("summary",{text:`${r.resource_id} · ${r.service} · ${r.account_id}`}),
-          h("p",{class:"muted",text:`Observed: ${r.observed_at||"Unknown"} · ${r.source}`}),button("Refresh configuration",async()=>{await post(`resources/${r.id}/refresh`);await open("resources");}),button("Refresh metrics",async()=>{const metrics=await post(`resources/${r.id}/metrics`);page.append(panel("Observed metrics",evidenceDetails(metrics)));}),button("Show spend",async()=>{const spend=await get(`resources/${r.id}/spend?start=${start.field.value}&end=${end.field.value}`);page.append(panel(r.resource_id+" spend",evidenceDetails(spend)));}),button("Show related work and policies",async()=>{const detail=await get("resources/"+r.id);page.append(panel(r.resource_id,evidenceDetails({actions:detail.record.actions,policies:detail.record.policies,telemetry:detail.record.telemetry})));}),h("h3",{text:"Observed facts"}),evidenceDetails(r.facts),h("h3",{text:"Relationships"}),evidenceDetails(r.relationships),
-          h("h3",{text:"Opportunities"}),...(r.opportunities||[]).map(f=>h("p",{},f.title," ",button("Create action",async()=>{await post("actions",{finding_id:f.id});U().toast("Action created");}))))));
-        search.field.addEventListener("input",paint);page.append(search.el,holder);paint();if(!data.records.length)page.append(h("p",{text:"Refresh evidence in Actions to populate observed resources."}));
       }
       if(mode==="policies"){
         const instruction=input("Describe the guardrail","textarea"), results=h("div");let currentId=null,currentVersion=0;
@@ -124,7 +116,6 @@
         const p=await get("policies");page.append(panel("Policies",table(["Policy","Version","Status","Edit"],p.records.map(x=>[x.instruction,x.version,x.active?(x.has_draft?"Active with unpublished draft":"Active"):"Draft",button("Edit",()=>{instruction.field.value=x.instruction;currentId=x.id;currentVersion=x.version;instruction.field.focus();})]))));
         const v=await get("violations");page.append(panel("Resource results",...v.records.map(x=>h("details",{class:"wf-comment"},h("summary",{text:`${x.resource_id} · ${label(x.result)}`}),h("p",{text:"Missing evidence: "+(x.missing_fields.join(", ")||"None")}),button("Create action",async()=>{await post("actions",{source:"govern",finding_id:x.id});U().toast("Action created");}),exceptionForm(x)))));
       }
-      if(mode==="economics")await economicsView(page);
       if(mode==="commitments")await commitmentsView(page);
       if(mode==="previews"){
         const account=input("AWS account"),region=input("AWS region","text","eu-central-1"),hours=input("Monthly operating hours","number","730"),file=input("Terraform plan JSON","file");file.field.accept=".json";
@@ -141,23 +132,6 @@
     }catch(e){page.append(h("div",{class:"notice error",text:e.message}));}
   }
   function exceptionForm(violation){const owner=input("Exception owner"),reason=input("Exception reason"),expiry=input("Exception expiry","date");return h("div",{class:"wf-form"},owner.el,reason.el,expiry.el,button("Save exception",async()=>{await post("exceptions/"+violation.id,{owner:owner.field.value,reason:reason.field.value,expires_on:expiry.field.value});await post("evaluate");await open("policies");}));}
-  async function economicsView(page){
-    const start=input("Start date","date","2026-10-01"),end=input("End date (exclusive)","date","2026-11-01"),metric=input("Business metric"),results=h("div");
-    page.append(panel("Explore allocated costs",h("div",{class:"wf-form"},start.el,end.el,metric.el),button("Calculate",async()=>{const r=await get(`allocation?start=${encodeURIComponent(start.field.value)}&end=${encodeURIComponent(end.field.value)}&metric=${encodeURIComponent(metric.field.value)}`);
-      results.replaceChildren(h("p",{text:`Total allocated: ${money(r.total_nanos)} · Rules version ${r.allocation_version}`}),table(["Team","Application","Cost"],r.rows.map(x=>[x.team,x.application,money(x.cost_nanos)])),table(["Team","Metric volume","Cost per unit"],r.unit_costs.map(x=>[x.team,x.volume??"Missing",x.cost_per_unit_usd===null?"Unavailable":"$"+x.cost_per_unit_usd])));}),results));
-    try{const config=await get("allocation-rules"),account=input("Match account"),tag=input("Match tag key"),value=input("Match tag value"),team=input("Allocate to team"),app=input("Application"),shares=input("Shared percentages (team=percent, team=percent)"),usage=input("Shared usage metric");
-      let editing=null;
-      const saveRules=async rules=>{await post("allocation-rules",{rules,version:config.version});await open("economics");};
-      page.append(panel("Ownership and allocation rules",table(["Order","Account / tags","Destination","Manage"],config.rules.map((r,i)=>[i+1,`${r.account_id||"Any account"} ${JSON.stringify(r.tags||{})}`,r.team||JSON.stringify(r.shares)||r.metric,h("div",{class:"wf-buttons"},
-        button("Edit rule "+(i+1),()=>{editing=i;account.field.value=r.account_id||"";const t=Object.entries(r.tags||{});tag.field.value=t[0]?.[0]||"";value.field.value=t[0]?.[1]||"";team.field.value=r.team||"";app.field.value=r.application||"";shares.field.value=Object.entries(r.shares||{}).map(([k,v])=>`${k}=${v}`).join(", ");usage.field.value=r.metric||"";account.field.focus();}),
-        button("Move up",async()=>{if(i===0)return;const rules=[...config.rules];[rules[i-1],rules[i]]=[rules[i],rules[i-1]];await saveRules(rules);}),
-        button("Remove rule",()=>saveRules(config.rules.filter((_,index)=>index!==i))))])),
-        h("div",{class:"wf-form"},account.el,tag.el,value.el,team.el,app.el,shares.el,usage.el),button("Add ordered rule",async()=>{const rule={account_id:account.field.value,tags:tag.field.value?{[tag.field.value]:value.field.value}:{},application:app.field.value};
-          if(shares.field.value)rule.shares=Object.fromEntries(shares.field.value.split(",").map(x=>x.trim().split("=").map(y=>y.trim())));else if(usage.field.value)rule.metric=usage.field.value;else rule.team=team.field.value;
-          if(editing!==null){rule.tags={...config.rules[editing].tags,...rule.tags};await saveRules(config.rules.map((r,i)=>i===editing?rule:r));}else await saveRules([...config.rules,rule]);})),h("p",{class:"muted",text:"Edit loads a rule into the form; saving updates its position. Rules apply in order, and every change keeps the previous version."}));
-      const upload=input("Business metrics CSV","file");upload.field.accept=".csv";page.append(panel("Import business volumes",h("p",{text:"Columns: metric,team,start,end,value,unit. End dates are exclusive."}),upload.el,button("Import CSV",async()=>{const f=upload.field.files[0];if(!f||f.size>1_000_000)throw Error("Choose a CSV smaller than 1 MB.");await post("metrics",{csv:await f.text()});U().toast("Metrics imported");})));
-    }catch(e){page.append(h("p",{class:"muted",text:e.message}));}
-  }
   async function commitmentsView(page){
     const nativeAccount=input("Commitment account"),nativeRegion=input("Commitment region","text","eu-central-1"),nativeStart=input("Coverage start","date"),nativeEnd=input("Coverage end (exclusive)","date");
     page.append(panel("AWS recommendations and coverage",h("div",{class:"wf-form"},nativeAccount.el,nativeRegion.el,nativeStart.el,nativeEnd.el),button("Refresh from AWS",async()=>{await post("native-commitments",{account_id:nativeAccount.field.value,region:nativeRegion.field.value,start:nativeStart.field.value,end:nativeEnd.field.value});await open("commitments");})));
@@ -170,14 +144,14 @@
     page.append(panel("Compare a commitment scenario",h("p",{text:"Requires dated hourly eligible demand after existing commitments. Monthly savings estimates cannot substitute for hourly demand."}),h("div",{class:"wf-form"},account.el,name.el,evidence.el,demand.el,hourly.el,discount.el),h("h3",{text:"Include optimization changes"}),selection,button("Save comparison",async()=>{await post("scenarios",{account_id:account.field.value,name:name.field.value,evidence_id:evidence.field.value,action_ids:[...picked],demand_change_pct:demand.field.value,hourly_commitment_usd:hourly.field.value,discount_pct:discount.field.value});await open("commitments");})));
     const records=await get("scenarios");page.append(panel("Saved scenarios",...records.records.map(r=>h("details",{class:"wf-comment"},h("summary",{text:`${r.name} · ${r.account_id} · ${label(r.result.status)}`}),evidenceDetails(r.result),button("Create review action",async()=>{await post("actions",{source:"scenario",finding_id:r.id});U().toast("Review action created");})))));
   }
-  function available(mode){return (U().state.status?.workflow_stages||["actions","savings","resources","governance","economics","commitments","previews","efficiency"]).includes(mode==="policies"?"governance":mode);}
+  function available(mode){return (U().state.status?.workflow_stages||["actions","savings","governance","commitments","previews","efficiency"]).includes(mode==="policies"?"governance":mode);}
   function links(entries){return h("div",{class:"wf-toolbar"},entries.filter(([,mode])=>available(mode)).map(([title,mode])=>button(title,()=>open(mode))));}
   function setup(){
     active=U().state.status?.workflow_enabled===true;
     document.getElementById("actionsNav").hidden=!active||!available("actions");if(!active)return;
     const oldOptimize=window.CostLensOptimize.render,oldGovern=window.CostLensGovern.render,oldRuns=window.CostLensAgent.renderRuns;
     if(setup.done)return;setup.done=true;
-    window.CostLensOptimize.render=async()=>{await oldOptimize();document.getElementById("optimizePage").prepend(links([["Resource investigations","resources"],["Commitments","commitments"]]));};
+    window.CostLensOptimize.render=async()=>{await oldOptimize();document.getElementById("optimizePage").prepend(links([["Commitments","commitments"]]));};
     window.CostLensGovern.render=async()=>{await oldGovern();document.getElementById("governPage").prepend(links([["Continuous policies","policies"],["Change previews","previews"]]));};
     window.CostLensAgent.renderRuns=async()=>{await oldRuns();document.getElementById("runsPage").prepend(links([["Agent efficiency","efficiency"]]));};
   }

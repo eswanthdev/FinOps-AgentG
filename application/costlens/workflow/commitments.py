@@ -1,6 +1,6 @@
 """Transparent hourly commitment sensitivity; does not make purchase decisions."""
 from decimal import Decimal
-from .economics import number
+from .values import number
 
 
 def simulate(evidence, demand_change_pct, new_hourly_usd, discount_pct, selected_changes=()):

@@ -58,8 +58,6 @@ def plan(question: str) -> tuple[str, ...]:
         raise ValueError("question must be 1-2000 characters")
     selected = []
     if os.environ.get("COSTLENS_WORKFLOW_ENABLED") == "true":
-        if re.search(r"\b(allocation|unit costs?|cost per|teams? and applications?)\b", question, re.I):
-            selected.append("visualize")
         if re.search(r"\b(resources?|commitments?|scenarios?)\b", question, re.I):
             selected.append("optimize")
         if re.search(r"\b(actions?|work queue|verified savings|exceptions?)\b", question, re.I):

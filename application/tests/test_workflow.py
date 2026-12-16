@@ -7,7 +7,7 @@ import pytest
 
 from costlens.store import transaction, connect
 from costlens.workflow.access import AccessContext, verified_user
-from costlens.workflow import actions, storage, economics, governance, commitments, plan_review, savings, worker, operations
+from costlens.workflow import actions, storage, governance, commitments, plan_review, savings, worker, operations
 from costlens.ingest.native import SourceRegistration, RegisteredS3Source, ingest_registered
 from costlens.ingest.sources import DeliveryRef, FileAccessDenied
 
@@ -89,30 +89,6 @@ def test_checked_backup_preserves_workflow(fresh_conn, tmp_path):
     restored.close()
     with pytest.raises(ValueError):
         storage.backup(fresh_conn, path)
-
-
-@pytest.mark.parametrize("amount", [1, 2, 1000000001, -1000000001, 0])
-def test_shared_allocation_conserves_every_nano(amount):
-    result = economics.split(amount, {"a": "33.3", "b": "33.3", "c": "33.4"})
-    assert sum(result.values()) == amount
-
-
-def test_allocation_and_unit_costs(fresh_conn):
-    with transaction(fresh_conn):
-        storage.put(fresh_conn, "allocation", "current", {"rules": [{"account_id": ACCOUNT, "shares": {"a": "60", "b": "40"}, "application": "shop"}]}, "alice")
-        economics.import_metrics(fresh_conn, ADMIN, "metric,team,start,end,value,unit\norders,a,2026-10-01,2026-11-01,100,orders\norders,b,2026-10-01,2026-11-01,0,orders\n")
-    result = economics.allocate(fresh_conn, ADMIN, [{"account_id": ACCOUNT, "cost_nanos": 100_000_000_000}], "2026-10-01", "2026-11-01", "orders")
-    assert result["total_nanos"] == 100_000_000_000
-    assert result["unit_costs"][0]["cost_per_unit_usd"] == "0.6"
-    assert result["unit_costs"][1]["cost_per_unit_usd"] is None
-
-
-def test_metric_periods_must_match_and_not_overlap(fresh_conn):
-    with transaction(fresh_conn):
-        economics.import_metrics(fresh_conn, ADMIN, "metric,team,start,end,value,unit\norders,a,2026-10-01,2026-10-10,100,orders\n")
-    assert economics.metrics_for(fresh_conn, ADMIN, "orders", "2026-10-01", "2026-11-01") == {}
-    with pytest.raises(ValueError), transaction(fresh_conn):
-        economics.import_metrics(fresh_conn, ADMIN, "metric,team,start,end,value,unit\norders,a,2026-10-05,2026-11-01,100,orders\n")
 
 
 def test_policy_recurrence_and_unknown_evidence(fresh_conn):
@@ -320,3 +296,11 @@ def test_alb_signature_signer_and_expiry(monkeypatch):
     other = ec.generate_private_key(ec.SECP256R1())
     with pytest.raises(PermissionError):
         verified_user({"x-amzn-oidc-data": token}, lambda *args: other.public_key(), now=1000)
+
+
+@pytest.mark.parametrize("path", ["resources", "resources/x", "resources/x/spend", "allocation", "allocation-rules", "metrics"])
+def test_removed_views_are_not_served(fresh_conn, path):
+    from costlens.workflow import api
+    for method in ("GET", "POST"):
+        with pytest.raises(ValueError, match="Unknown workflow"):
+            api.dispatch(fresh_conn, ADMIN, method, "/api/workflow/" + path, {"request_key": "removed-view-1"})

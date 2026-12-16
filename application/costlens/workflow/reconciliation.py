@@ -1,6 +1,6 @@
 """Equivalent-scope reconciliation; differences are recorded, never adjusted away."""
 from datetime import date
-from .economics import period
+from .values import period
 from ..money import parse_usd_to_nanos
 from ..query import engine
 from ..query.model import CostQuery

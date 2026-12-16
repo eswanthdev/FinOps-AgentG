@@ -3,7 +3,7 @@ import json
 from datetime import datetime, timezone
 from decimal import Decimal
 from . import plan_review, storage
-from .economics import number
+from .values import number
 
 
 class PriceEvidence:

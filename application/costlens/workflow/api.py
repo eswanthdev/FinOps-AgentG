@@ -1,10 +1,9 @@
 """Authenticated workflow API, kept separate from legacy dashboard mutations."""
 import json
 import os
-from datetime import date
 from uuid import uuid4
 
-from . import storage, actions, resources, governance, savings, economics, commitments, plan_review, normalization
+from . import storage, actions, resources, governance, savings, commitments, plan_review, normalization, values
 from .. import cloud_app
 from ..agent import optimize, govern
 from ..store import transaction
@@ -45,8 +44,8 @@ def dispatch(conn, context, method, path, data=None, query=None):
         return onboarding.dispatch(conn, context, method, part[1:], data)
     from . import stages
     stage = {"overview": "actions", "actions": "actions", "activity": "actions", "savings": "savings", "verify-savings": "savings",
-             "resources": "resources", "policies": "governance", "violations": "governance", "exceptions": "governance", "evaluate": "governance",
-             "allocation": "economics", "allocation-rules": "economics", "metrics": "economics", "scenarios": "commitments", "native-commitments": "commitments",
+             "policies": "governance", "violations": "governance", "exceptions": "governance", "evaluate": "governance",
+             "scenarios": "commitments", "native-commitments": "commitments",
              "commitment-evidence": "commitments", "change-previews": "previews", "efficiency": "efficiency"}.get(name, "foundations")
     if stage not in stages():
         raise PermissionError("This workflow stage has not been enabled for this installation.")
@@ -54,17 +53,6 @@ def dispatch(conn, context, method, path, data=None, query=None):
         if name == "jobs":
             context.require("admin")
             return {"records": [dict(row) for row in conn.execute("SELECT id,kind,status,attempts,available_at,lease_until,last_error,updated_at FROM wf_jobs ORDER BY updated_at DESC LIMIT 100")]}
-        if name == "resources" and len(part) == 3 and part[2] == "spend":
-            resource = storage.get(conn, "resource", part[1])
-            context.check(resource)
-            start, end = query.get("start", [""])[0], query.get("end", [""])[0]
-            a, b = economics.period(start, end)
-            if context.teams:
-                raise PermissionError("Resource billing queries require account-scoped access until billing team attribution is configured.")
-            if cloud_app.enabled():
-                return cloud_app.Client().invoke("workflow", tool="measure_resource", arguments=dict(account=resource["account_id"], resource=resource["resource_id"], start=start, end=end))
-            result = savings.LocalEvidence(conn).measure(resource["account_id"], resource["resource_id"], a, b)
-            return dict(result, usage=str(result["usage"]), status="ok", start=start, end=end)
         if name == "overview":
             rows = storage.objects(conn, "action", context)
             return dict(summary=actions.summary(rows), actions=rows, access=context.to_dict(),
@@ -76,18 +64,14 @@ def dispatch(conn, context, method, path, data=None, query=None):
                 return {"findings": native+[f for r in storage.objects(conn, "resource", context) for f in r.get("opportunities", [])]}
             optimization, _ = synchronize(conn, context)
             return {"findings": native+[f for f in optimization.get("opportunities", []) if context.permits(f["account_id"], f.get("team", ""))]}
-        kinds = {"actions": "action", "resources": "resource", "policies": "policy", "violations": "violation",
-                 "scenarios": "scenario", "change-previews": "plan_review", "sources": "delivery", "rates": "price", "metrics": "business_metric", "commitment-evidence": "commitment_evidence", "native-commitments": "native_commitments"}
+        kinds = {"actions": "action", "policies": "policy", "violations": "violation",
+                 "scenarios": "scenario", "change-previews": "plan_review", "sources": "delivery", "rates": "price", "commitment-evidence": "commitment_evidence", "native-commitments": "native_commitments"}
         if name in kinds:
             if len(part) == 2:
                 row = storage.get(conn, kinds[name], part[1])
                 context.check(row)
                 history = [dict(r) for r in conn.execute("SELECT version,actor,created_at FROM wf_revisions WHERE kind=? AND id=? ORDER BY version DESC",
                                                          (kinds[name], part[1]))]
-                if name == "resources":
-                    linked_actions = [a for a in storage.objects(conn, "action", context) if (a["account_id"], a["resource_id"]) == (row["account_id"], row["resource_id"])]
-                    row = dict(row, actions=linked_actions, policies=[v for v in storage.objects(conn, "violation", context) if v["resource_key"] == row["id"]],
-                               telemetry=[m for m in storage.objects(conn, "resource_telemetry", context) if m.get("resource_id") == row["resource_id"] and m["account_id"] == row["account_id"]])
                 if name == "actions" and row.get("evidence_ref"):
                     supporting = storage.get(conn, "evidence", row["evidence_ref"])
                     row = dict(row, supporting_evidence=supporting)
@@ -99,37 +83,6 @@ def dispatch(conn, context, method, path, data=None, query=None):
             rows = storage.objects(conn, "action", context)
             return {"summary": actions.summary(rows), "assessments": storage.objects(conn, "assessment", context),
                     "teams": [dict(team=team or "Unallocated", **actions.summary([r for r in rows if r["team"] == team])) for team in sorted({r["team"] for r in rows})]}
-        if name == "allocation":
-            start, end = query.get("start", [""])[0], query.get("end", [""])[0]
-            economics.period(start, end)
-            if cloud_app.enabled():
-                from .operations import cached
-                deliveries = storage.objects(conn, "delivery", context)
-                generation = storage.digest(deliveries) if deliveries else None
-                result = cached(conn, context, ["allocation_costs", start, end], generation,
-                                lambda: cloud_app.Client().invoke("workflow", tool="allocation_costs", arguments={"start": start, "end": end}))
-                if result.get("status") != "ok":
-                    raise ValueError(result.get("reason", "Allocation evidence is unavailable."))
-                rows = result["rows"]
-            else:
-                rows = economics.local_cost_rows(conn, start, end, context)
-            from .operations import cached
-            metric = query.get("metric", [""])[0]
-            generation = storage.digest([rows, storage.get(conn, "allocation", "current"), storage.objects(conn, "business_metric", context)])
-            result = cached(conn, context, ["allocation", start, end, metric], generation, lambda: economics.allocate(conn, context, rows, start, end, metric))
-            # Publish a reproducible derived assessment for the Visualize agent.
-            # Multi-account aggregates remain visible only to unrestricted users.
-            if context.unrestricted and not context.teams:
-                identity = storage.digest([start, end, metric])[:32]
-                old = storage.get(conn, "allocation_result", identity)
-                if not old or old.get("generation") != generation:
-                    with transaction(conn):
-                        storage.put(conn, "allocation_result", identity, dict(result, generation=generation),
-                                    "allocation-evaluator", old["version"] if old else 0)
-            return result
-        if name == "allocation-rules":
-            context.require("admin")
-            return storage.get(conn, "allocation", "current") or {"rules": [], "version": 0}
         if name == "efficiency":
             from .operations import efficiency
             return efficiency(conn, context)
@@ -170,29 +123,10 @@ def dispatch(conn, context, method, path, data=None, query=None):
         spec = None
     if name == "policies" and len(part) == 2 and part[1] == "preview":
         return governance.preview(spec, storage.objects(conn, "resource", context))
-    if name == "resources" and len(part) == 3 and part[2] in ("refresh", "metrics"):
-        resource = storage.get(conn, "resource", part[1])
-        context.check(resource, "write")
-        arguments = dict(service=resource["service"], account=resource["account_id"], region=resource["region"], resource=resource["resource_id"])
-        tool = "storage_lens_metrics" if part[2] == "metrics" and resource["service"] == "s3" else "resource_metrics" if part[2] == "metrics" else "resource_configuration"
-        if tool == "storage_lens_metrics":
-            arguments.pop("service")
-        result = cloud_app.Client().invoke("workflow", tool=tool, arguments=arguments) if cloud_app.enabled() else None
-        if result is None:
-            from .collectors import configured
-            collector = configured()
-            if tool == "storage_lens_metrics":
-                definitions = json.loads(os.environ.get("COSTLENS_COLLECTOR_CONFIG", "{}")).get("storage_lens", {}).get(resource["resource_id"], [])
-                result = dict(status="ok", evidence=collector.storage_lens(arguments["account"], arguments["region"], arguments["resource"], definitions))
-            else:
-                result = dict(status="ok", evidence=getattr(collector, "metrics" if part[2] == "metrics" else "configuration")(**arguments))
-        if result.get("status") != "ok":
-            raise ValueError(result.get("reason", "Configuration evidence is unavailable."))
-        evidence = result["evidence"]
     if name == "native-commitments":
         context.check({"account_id": data.get("account_id", "")})
         arguments = dict(account=data["account_id"], region=data["region"], start=data["start"], end=data["end"])
-        economics.period(arguments["start"], arguments["end"])
+        values.period(arguments["start"], arguments["end"])
         if cloud_app.enabled():
             response = cloud_app.Client().invoke("workflow", tool="native_commitments", arguments=arguments)
             if response.get("status") != "ok":
@@ -219,13 +153,6 @@ def dispatch(conn, context, method, path, data=None, query=None):
             identity = storage.digest(arguments)[:32]
             old = storage.get(conn, "native_commitments", identity)
             return storage.put(conn, "native_commitments", identity, evidence, context.user_id, old["version"] if old else 0)
-        if name == "resources" and len(part) == 3 and part[2] == "metrics":
-            old = storage.get(conn, "resource_telemetry", resource["id"])
-            return storage.put(conn, "resource_telemetry", resource["id"], dict(evidence, team=resource.get("team", "")), context.user_id, old["version"] if old else 0)
-        if name == "resources" and len(part) == 3 and part[2] == "refresh":
-            row = resources.record(conn, context, evidence)
-            governance.evaluate(conn, context)
-            return row
         if name == "actions":
             if len(part) == 1:
                 return actions.create(conn, context, evidence, data.get("source", "optimize"))
@@ -244,11 +171,6 @@ def dispatch(conn, context, method, path, data=None, query=None):
         if name == "evaluate":
             context.require("admin")
             return {"results": governance.evaluate(conn, context)}
-        if name == "allocation-rules":
-            context.require("admin")
-            return storage.put(conn, "allocation", "current", {"rules": economics.validate_rules(data["rules"])}, context.user_id, data.get("version", 0))
-        if name == "metrics":
-            return economics.import_metrics(conn, context, data.get("csv", ""))
         if name == "scenarios":
             account = data.get("account_id", "")
             context.check({"account_id": account})
