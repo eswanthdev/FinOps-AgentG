@@ -409,7 +409,7 @@ def make_handler(db_path: str, source_label: str):
                                             "can_edit": context is None or "write" in workflow_access.ROLES[context.role]})
                 if path == "/api/whatif/sections":
                     self._user()
-                    return self._json(200, orch.what_if_sections())
+                    return self._json(200, Orchestrator(conn).what_if_sections())
                 if path == "/api/kpis":
                     self._user()
                     today = reference_day(conn)

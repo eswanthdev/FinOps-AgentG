@@ -285,3 +285,9 @@ def test_sections_on_the_page(page):
     page.get_by_role("button", name="← All sections").click()
     page.locator(".whatif-section").first.wait_for()
     assert not page.errors
+
+
+@needs_browser
+def test_the_sections_endpoint_answers(page):
+    found = page.evaluate("fetch('/api/whatif/sections').then(async r => [r.status, await r.json()])")
+    assert found[0] == 200 and len(found[1]["sections"]) == len(sections.SECTIONS)
