@@ -145,11 +145,15 @@ def _walk(value, found, depth=0):
             _walk(v, found, depth + 1)
 
 
+_STATE = re.compile(r'"\w*(?:[Ss]tate|[Ss]tatus)":\s*\{[^{}]*\}')  # instanceState holds {"name": "pending"}, which is no name of anything
+
+
 def _load(text):
+    text = _STATE.sub('"state":0', text) if text else text
     try:
         return json.loads(text) if text else None
     except ValueError:  # cut at 6,000 characters: the names at the start are still readable
-        return {"cut": [{k: v} for k, v in re.findall(r'"(\w*(?:Id|Name|Arn|Identifier)|name)":"([^"]{2,300})"', text)]}
+        return {"cut": [{k: v} for k, v in re.findall(r'"(\w*(?:Id|Name|Arn|Identifier)|name)":\s*"([^"]{2,300})"', text)]}
 
 
 def short(value: str) -> str:
@@ -257,7 +261,8 @@ def answer(x: dict, names: list[str], kind: str) -> str:
     part = next((p for p in reversed(x["parts"]) if any(n in p.lower() for n in names)), None)
     if not part or kind not in ("created", "deleted"):
         return sentence(x)
-    label = next((m[1] for m in [re.search(r"(\S+) \([\w:/.-]+\)$", part)] if m), part.split(" ")[-1])
+    asked = lambda text: any(n in text.lower() for n in names)
+    label = next((m[1] for m in re.finditer(r"(\S+) \([\w:/.-]+\)", part) if asked(m[0])), None) or next(w.strip(",()") for w in part.split(" ") if asked(w))
     how = f", through {x['how']}" if x["how"] not in ("the AWS API", "CloudFormation") else ""
     return f"{label} was {kind} on {when(x['time'])}, when {x['who']} {x['did']} {x['what']}{how}"
 

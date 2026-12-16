@@ -77,6 +77,18 @@
   function monthStart(iso) { return iso.slice(0, 8) + "01"; }
   function addMonths(iso, n) { const d = new Date(monthStart(iso) + "T00:00:00Z"); d.setUTCMonth(d.getUTCMonth() + n); return d.toISOString().slice(0, 10); }
   function fmtDate(iso) { if (!iso) return "—"; const [y, m, d] = iso.slice(0, 10).split("-"); return `${+d} ${["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][+m - 1]} ${y}`; }
+  const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  /* "15 December at 17:24 UTC" in a sentence -> the same moment in the reader's own time zone. */
+  function localTimes(text) {
+    return String(text).replace(/\b(\d{1,2}) ([A-Z][a-z]+)( \d{4})?( at|,)? (\d\d):(\d\d) UTC\b/g, (all, day, month, year, _at, hour, minute) => {
+      const m = MONTHS.indexOf(month), now = new Date();
+      if (m < 0) return all;
+      let t = new Date(Date.UTC(year ? +year : now.getUTCFullYear(), m, +day, +hour, +minute));
+      if (!year && t - now > 864e5) t = new Date(Date.UTC(now.getUTCFullYear() - 1, m, +day, +hour, +minute));
+      const two = n => String(n).padStart(2, "0");
+      return `${t.getDate()} ${MONTHS[t.getMonth()]}${year ? " " + t.getFullYear() : ""} at ${two(t.getHours())}:${two(t.getMinutes())} your time`;
+    });
+  }
   function fmtTs(iso) { if (!iso) return "—"; return fmtDate(iso) + " " + iso.slice(11, 16) + " UTC"; }
   function pctClass(p) { if (p === null || p === undefined) return ""; return p.startsWith("-") ? "down" : "up"; }
   function statusPill(st) { return h("span", { class: "status-pill st-" + st, text: st.replace(/_/g, " ") }); }
@@ -983,6 +995,6 @@
 
   document.addEventListener("DOMContentLoaded", boot);
   window.CostLens = { ask, showView };
-  window.CostLensUI = { presets, groupOptions, downloadCsv, pin, saveDashboard, observeResize, h, api, toast, kpi, statusPill, fmtDate, fmtTs, addDays, mountCard, showView, ask, openQuery, openConversation,
+  window.CostLensUI = { presets, groupOptions, downloadCsv, pin, saveDashboard, observeResize, h, api, toast, kpi, statusPill, fmtDate, fmtTs, localTimes, addDays, mountCard, showView, ask, openQuery, openConversation,
                         state, icon, loadStatus, loadDims };
 })();

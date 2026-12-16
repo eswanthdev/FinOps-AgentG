@@ -120,7 +120,7 @@
 
     function verdict(x, open) {
       const chain = x.chain.length ? el("ol", { class: "whatif-chain", "aria-label": "What it is connected to" }, x.chain.map(n => el("li", {}, el("small", { text: n.kind }), el("b", { text: n.name }), n.state ? el("span", { text: n.state }) : null))) : null;
-      const list = (title, rows) => rows.length ? el("div", {}, el("h5", { text: title }), el("ul", {}, rows.map(t => el("li", { text: t })))) : null;
+      const list = (title, rows) => rows.length ? el("div", {}, el("h5", { text: title }), el("ul", {}, rows.map(t => el("li", { text: U().localTimes(t) })))) : null;
       return el("details", Object.assign({ class: "whatif-check", "data-verdict": x.verdict }, open ? { open: "" } : {}),
         el("summary", {}, pill(x.verdict), el("b", { text: x.name }), x.saving ? el("span", { class: "whatif-worth", text: x.saving + " a month" }) : null, el("span", { class: "whatif-head", text: x.headline })),
         chain, el("div", { class: "whatif-why" }, list("What we found", x.facts), list("The safe way", x.steps), list("What we could not check", x.unknown)));
@@ -144,7 +144,7 @@
         send.disabled = false;
         if (old()) return;
         spot.lastChild.remove();
-        spot.append(el("div", { class: "whatif-text" }, text.split(/\n+/).map(line => el("p", { class: /^\s*[-•*]\s/.test(line) ? "point" : "", text: line.replace(/^\s*[-•*]\s+/, "").replace(/\*\*/g, "") }))));
+        spot.append(el("div", { class: "whatif-text" }, U().localTimes(text).split(/\n+/).map(line => el("p", { class: /^\s*[-•*]\s/.test(line) ? "point" : "", text: line.replace(/^\s*[-•*]\s+/, "").replace(/\*\*/g, "") }))));
       };
       talk.append(el("h4", { text: "Analysis" }), log,
         el("form", { class: "whatif-ask", onsubmit: e => { e.preventDefault(); const q = field.value.trim(); if (q && !send.disabled) { field.value = ""; ask(q, false); } } }, field, send),

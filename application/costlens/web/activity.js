@@ -7,7 +7,7 @@
   const ROWS = 15;
   const waiting = text => el("div", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), text);
   const local = iso => new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
-  const written = text => el("div", { class: "whatif-text" }, text.split(/\n+/).filter(t => t.trim()).map(line => el("p", { class: /^\s*[-•*]\s/.test(line) ? "point" : "", text: line.replace(/^\s*[-•*]\s+/, "").replace(/\*\*/g, "") })));
+  const written = text => el("div", { class: "whatif-text" }, U().localTimes(text).split(/\n+/).filter(t => t.trim()).map(line => el("p", { class: /^\s*[-•*]\s/.test(line) ? "point" : "", text: line.replace(/^\s*[-•*]\s+/, "").replace(/\*\*/g, "") })));
 
   async function render(holder, question, opts) {
     opts = opts || {};
@@ -47,7 +47,7 @@
     };
     if (r.changes.length) paint();
     holder.replaceChildren(el("section", { class: "card dash activity", "aria-label": "Activity" },
-      el("div", { class: "card-head" }, el("div", {}, el("h3", { class: "dash-title", text: "Who did what" }), el("p", { class: "dash-lead", text: r.lead }))),
+      el("div", { class: "card-head" }, el("div", {}, el("h3", { class: "dash-title", text: "Who did what" }), el("p", { class: "dash-lead", text: U().localTimes(r.lead) }))),
       r.notes.length ? el("ul", { class: "dash-points whatif-notes" }, r.notes.map(n => el("li", { text: n }))) : null,
       live ? el("div", { class: "whatif-talk" }, el("h4", { text: "Analysis" }), log,
         el("form", { class: "whatif-ask", onsubmit: e => { e.preventDefault(); const q = field.value.trim(); if (q && !send.disabled) { field.value = ""; ask(q, false); } } }, field, send),

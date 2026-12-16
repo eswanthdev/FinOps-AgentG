@@ -36,6 +36,16 @@ def test_a_server_is_traced_to_its_deployment():
     assert a.answer(changes[0], ["i-0ee"], "created") == "checkout-api was created on 15 December at 17:24 UTC, when the root user created the stack costlens-testbed, through an AI assistant connected to AWS"
 
 
+def test_the_state_of_a_server_is_not_its_name():
+    full = {"instancesSet": {"items": [{"instanceId": "i-0ee", "instanceState": {"code": 0, "name": "pending"}, "stateReason": {"code": "pending", "message": "pending"}}]}}
+    for answered in (full, json.dumps(full)[:-3]):  # a long record is cut
+        events = [a.event(r) for r in (STACK, row("RunInstances", invoked="cloudformation.amazonaws.com", answered=answered))]
+        assert events[1]["what"] == ["i-0ee"]
+    change = {"parts": ["started a new server checkout-api (i-0ee), sg-1"], "time": "2026-12-15T17:24:00Z", "who": "the root user", "did": "deployed the stack", "what": "testbed", "how": "CloudFormation"}
+    assert a.answer(change, ["i-0ee"], "created").startswith("checkout-api was created on")
+    assert a.answer({**change, "parts": ["created the table orders, pending"]}, ["orders"], "created").startswith("orders was created on")
+
+
 def test_people_and_programs():
     who = lambda **more: a.event(row("CreateVolume", **more))
     sso = who(who_type="AssumedRole", issuer="AWSReservedSSO_AdministratorAccess_1", who_arn="arn:aws:sts::1:assumed-role/AWSReservedSSO_AdministratorAccess_1/asha@example.com", useragent="Mozilla/5.0")

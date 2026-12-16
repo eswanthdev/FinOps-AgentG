@@ -347,7 +347,7 @@ class WhatIfTools:
 
 ACTIVITY_PROMPT = """You answer questions about who did what in a company's AWS accounts, from the CloudTrail records.
 The tool result activity_result holds the records already found for the question on the person's screen.
-- First sentence: the direct answer. Name who, what and when (UTC).
+- First sentence: the direct answer. Name who, what and when, always written like "15 December at 17:24 UTC".
 - Say how it was done when the records show it, such as CloudFormation, the AWS console or an AI assistant connected to AWS.
 - If the records do not answer the question, call audit_events with other filters: another name, a wider period, or the stack that made the resource. At most 4 calls.
 - To see what a resource is attached to now, call check_resource.
