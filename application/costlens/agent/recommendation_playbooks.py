@@ -10,7 +10,7 @@ import re
 VERDICTS = ("Go ahead", "Check first", "Keep as it is", "Already gone", "Not enough evidence")
 OLD_VERDICTS = ("Likely waste", "Likely needed", "Inconclusive")  # investigations saved before 17 December 2026
 ANSWER_FORMAT = (
-    "Answer in exactly this structure, plain text, short sentences a busy person understands:\n"
+    "Answer in exactly this structure, plain text, short sentences a busy person understands. Never write the names of tools or fields:\n"
     "Verdict: <one of: Go ahead | Check first | Keep as it is | Already gone | Not enough evidence>\n"
     "Confidence: <high | medium | low>\n"
     "Summary: <two or three sentences: the decision, the main reason, and what it is worth a month>\n"

@@ -110,9 +110,10 @@
     const send = el("button", { class: "btn", type: "submit", text: "Ask" });
     const answer = q => el("div", { class: "whatif-text" }, prose(String(q.answer || "").replace(/\*\*/g, "").split(/\n+/).map(x => x.trim()).filter(Boolean)),
       (q.trace || []).length ? el("details", { class: "muted inv-used" }, el("summary", { text: "Checked for this answer" }), el("ul", {}, q.trace.filter(t => t.tool !== "recommendation").map(t => el("li", { text: USED[t.tool] || t.tool })))) : null);
-    const show = q => log.append(el("div", { class: "whatif-answer" }, el("p", { class: "whatif-q", text: q.question }), answer(q)));
+    const asked = (question, body, open) => el("details", Object.assign({ class: "whatif-answer" }, open ? { open: "" } : {}), el("summary", { class: "whatif-q", text: question }), body);
+    const show = (q, i, all) => log.append(asked(q.question, answer(q), i === all.length - 1)); // earlier questions stay folded
     const ask = async question => {
-      const wait = el("p", { class: "muted", text: "Checking AWS and the bill…" }), spot = el("div", { class: "whatif-answer" }, el("p", { class: "whatif-q", text: question }), wait);
+      const wait = el("p", { class: "muted", text: "Checking AWS and the bill…" }), spot = asked(question, wait, true);
       log.append(spot); send.disabled = true;
       try {
         const q = await U().api("/api/recommendations/ask", { method: "POST", body: { recommendation_id: r.id, question } });
