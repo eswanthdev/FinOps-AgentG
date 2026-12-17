@@ -993,6 +993,7 @@
   async function boot() {
     wire();
     renderStarters();
+    window.CostLensDashboard.waiting($("glance"));
     await loadStatus();
     window.CostLensWorkflow.setup();
     renderStarters();

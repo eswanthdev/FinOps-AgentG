@@ -52,6 +52,15 @@ Paths are inside `application/`.
 - The investigator must remain read-only; money in answers must be present in tool evidence.
 - Match surrounding style and add focused tests for behavior changes.
 
+## Look of the screens
+
+Agreed with the owner on 17 December 2026. Colours and type are in `web/design.css`, the Visualize screens in `web/visualize.css`.
+
+- Show first, explain on request: a page opens with a number and a picture. Explanations go into `CostLensUI.how(...)`.
+- The frame is white and ink. Colour marks a kind of cost and stays the same for it; no green or tinted panels as decoration.
+- One topic at a time. Long lists start with five lines and a search. No capitals for labels, no repeated titles.
+- Check each screen at 1440 and 390 pixels, in light and dark.
+
 ## Way of working (development phase)
 
 Agreed with the owner on 15 December 2026, until the product goes to production. Speed matters more than avoiding every mistake.

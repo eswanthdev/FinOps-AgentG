@@ -466,6 +466,13 @@
       el("ul", { class: "days-key" }, r.series.map((s, i) => { const dot = el("i", { class: "swatch" }); dot.style.background = colour(i); return el("li", {}, dot, s.name); }), usual && at.size < count ? el("li", {}, el("i", { class: "swatch ghost" }), "Still to come, at this pace") : null));
   }
 
+  // The shape of the month stands still while the amounts are read, so that nothing jumps.
+  function waiting(holder) {
+    holder.replaceChildren(el("div", { class: "glance-wait", role: "status", "aria-label": "Reading this month from your bill" }, el("span", { class: "glance-label", text: "This month" }), el("i"),
+      el("div", { class: "days", "aria-hidden": "true" }, Array.from({ length: 31 }, () => el("span", { class: "day ahead" }, el("i"))))));
+    holder.hidden = false;
+  }
+
   // The first screen: this month against the same days of last month, before anyone asks.
   async function glance(holder, ask) {
     const ref = U().state.status && U().state.status.reference_date;
@@ -476,10 +483,7 @@
     const from = month(start, -1), limit = U().addDays(from, span(start, end));
     const query = { start, end, kind: "variance", metric: "unblended", granularity: "total", group_by: "service", filters: {}, top_n: 8, chart: "auto",
       compare_start: from, compare_end: early || limit > start ? start : limit, credits: "exclude" };
-    // The shape of the month stands still while the amounts are read, so that nothing jumps.
-    holder.replaceChildren(el("div", { class: "glance-wait", role: "status", "aria-label": "Reading this month from your bill" }, el("span", { class: "glance-label", text: early ? MONTHS[+start.slice(5, 7) - 1] : `${MONTHS[+start.slice(5, 7) - 1]} so far` }), el("i"),
-      el("div", { class: "days", "aria-hidden": "true" }, Array.from({ length: 31 }, () => el("span", { class: "day ahead" }, el("i"))))));
-    holder.hidden = false;
+    waiting(holder);
     let r;
     try { r = (await U().api("/api/query", { method: "POST", body: { query } })).result; } catch (e) { holder.hidden = true; return; }
     holder.textContent = "";
@@ -526,5 +530,5 @@
       el("button", { class: "followup", type: "button", text: s, onclick: () => ask(s) }))));
   }
 
-  window.CostLensDashboard = { render, explain, glance, spike, shift, weekend, mover };
+  window.CostLensDashboard = { render, explain, glance, waiting, spike, shift, weekend, mover };
 })();
