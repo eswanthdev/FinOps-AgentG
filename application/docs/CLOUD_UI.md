@@ -207,6 +207,10 @@ Athena scope, and evidence returned for each requested question.
 The AI costs tab of Visualize reads the bill only (`query/aicost.py`, operation `aicost`, `GET /api/ai-costs?days=30|60|90`).
 
 - **AI charges:** Amazon Bedrock, Bedrock AgentCore, SageMaker, Amazon Q, Kiro, and models bought through AWS Marketplace. Usage before credits and tax.
+- **Where the money goes in each agent** (`query/agent_parts.py`): every AgentCore charge, every model call and the CloudWatch logs and traces of agents, sorted into a part (Model, Runtime,
+  Gateway, Memory, Browser, Code interpreter, Knowledge base, Policy, Identity, Observability, Evaluations) and a sub-part. A charge with an unknown name is kept under "Other AgentCore charges".
+  A charge belongs to an agent when the names are equal apart from generic words and generated endings; with no match or two, it is shown as not tied to one agent. AWS has no charge for the harness.
+  Observability is charged by CloudWatch, so it is in this section and not in the AI total.
 - **Paid while idle:** cost of agent runtimes on days when the account was billed for no model call. The newest billed day is never counted. It does not prove that an agent did no other work.
 - **Prompt cache:** cost of all prompt text compared with the same text at the uncached price in the same bill. Without that price the result is "not enough data".
 - **Around your AI apps:** other cost whose app tag appears in the name of an AI caller or agent. It is a match by name, shown apart and never added to the AI total.

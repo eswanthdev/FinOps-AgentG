@@ -553,6 +553,24 @@
 .ai-fix { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
 .ai-fix > div { flex: 1 1 260px; }
 .ai-foot { padding: 0; border: 0; }
+.ai-group { display: grid; gap: 6px; }
+.ai-group h4 { margin: 0 0 2px; }
+.ai-open { border: 1px solid var(--line-2); border-radius: 10px; min-width: 0; }
+.ai-open > summary { cursor: pointer; list-style: none; padding: 10px 14px 10px 32px; position: relative; border-radius: 10px; }
+.ai-open > summary::-webkit-details-marker { display: none; }
+.ai-open > summary::before { content: ""; position: absolute; left: 14px; top: 18px; width: 6px; height: 6px; border-right: 2px solid var(--ink-3); border-bottom: 2px solid var(--ink-3); transform: rotate(-45deg); }
+.ai-open[open] > summary::before { transform: rotate(45deg); }
+.ai-open > summary:hover { background: var(--surface-2); }
+.ai-open .ai-name b { overflow-wrap: anywhere; }
+.ai-open .ai-track { display: block; }
+.ai-subs { list-style: none; margin: 0; padding: 2px 14px 12px 32px; display: grid; gap: 10px; }
+.ai-subs li { display: grid; grid-template-columns: minmax(0, 1fr) auto 84px 48px; gap: 14px; align-items: baseline; font-size: 13.5px; border-top: 1px solid var(--line-2); padding-top: 10px; }
+.ai-used { color: var(--ink-2); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.ai-inside { padding: 10px 0 4px; display: grid; gap: 10px; }
+.ai-inside > .ai-sub { padding: 0 14px 0 32px; }
+.ai-finding { color: var(--ink); }
+.ai-inner h5 { margin: 0; padding: 4px 14px 8px 32px; display: flex; justify-content: space-between; gap: 12px; font-size: 13.5px; }
+@media (max-width: 640px) { .ai-subs li { grid-template-columns: minmax(0, 1fr) auto auto; } .ai-subs .ai-used { grid-column: 1 / -1; grid-row: 2; } .ai-subs li { row-gap: 2px; } }
 @media (max-width: 640px) { .ai-row { grid-template-columns: minmax(0, 1fr) auto auto; } .ai-row .ai-track { grid-column: 1 / -1; grid-row: 2; } .ai-section { padding: 16px; } }
 .ai-facts { display: flex; flex-wrap: wrap; gap: 10px 34px; }
 .ai-facts > div { display: grid; gap: 2px; align-content: start; }

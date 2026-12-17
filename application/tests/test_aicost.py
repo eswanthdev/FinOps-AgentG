@@ -1,5 +1,6 @@
 """AI costs: the parts add up to the bill, idle days are days without a model call, and caching is compared with the bill's own price."""
 import json
+import re
 from datetime import date
 from types import SimpleNamespace
 
@@ -106,9 +107,10 @@ def test_the_athena_query_is_scoped():
     backend._table = lambda source: '"db"."cur"'
     rows = [{"part": "check", "n": "0"}, {"part": "day", "k1": "2026-12-10", "series": "memory|1|5,tokens|0|2"}, {"part": "agent", "k1": "bot-Ab12Cd34Ef", "k2": "1", "k3": "2026-12-10", "n": "5", "m": "5", "c": "1", "i": "1"},
             {"part": "who", "k1": "role", "k2": "1", "k3": "tokens", "k4": "", "n": "2", "series": "2026-12-10|2"}, {"part": "usage", "k1": "USE1-demo-input-tokens", "k2": "1K tokens", "k3": "", "n": "2", "m": "1.0", "series": "2026-12-10|2|1.0"}]
-    backend._execute = lambda source, sql, params: (sent.append((sql, params)), (rows if sql.startswith("WITH a") else [{"app": "bot", "service": "AmazonEC2", "n": "9"}], {}))[1]
+    pieces = [{"part": "core", "who": "runtime/bot-Ab12Cd34Ef", "account": "1", "region": "us-east-1", "usage": "Runtime:Consumption-based:Memory", "unit": None, "n": "5", "q": "2.0"}, {"part": "rest", "who": "", "account": "", "region": "", "usage": "", "unit": "", "n": "0", "q": "0"}]
+    backend._execute = lambda source, sql, params: (sent.append((sql, params)), (rows if sql.startswith("WITH a") else pieces if sql.startswith("WITH p") else [{"app": "bot", "service": "AmazonEC2", "n": "9"}], {}))[1]
     facts = a.athena_facts(backend, 90, DAY)
-    assert all("'123456789012'" in p and "'2026-09-17'" in p and s.count("?") - s.count("(?i)") - s.count(")?") == len(p) for s, p in sent)
+    assert all("'123456789012'" in p and "'2026-09-17'" in p and len(re.findall(r"(?<=[ (,])\?(?=[ ),])", s)) == len(p) for s, p in sent) and len(sent) == 3
     assert sum(d["n"] for d in facts["days"]) == 7 and facts["agents"][0]["idle"] == 5 and facts["apps"][0]["n"] == 9 and facts["app_key"] == "tag:user_app"
     assert a.report(facts, 90)["tiles"][2]["value"] == "<$0.01"
     rows[0]["n"] = "1"
@@ -121,13 +123,15 @@ def test_the_athena_query_is_scoped():
     ("What does AI really cost us?", "bill", 30), ("Show me the AI costs", "bill", 30), ("ai cost", "bill", 30), ("What is our full AI bill for the last 90 days?", "bill", 90),
     ("Which agents are running with nobody using them?", "idle", 30), ("What did we pay for idle agents in the last 3 months?", "idle", 90), ("Is prompt caching saving money?", "cache", 30),
     ("Is the Bedrock cache paying off?", "cache", 30), ("Who owns the AI cost?", "owners", 30), ("How much AI spend has no owner?", "owners", 30),
+    ("How much does each agent cost?", "parts", 30), ("Agent runtime cost", "parts", 30), ("What does the harness cost for our agents?", "parts", 30), ("Cost of every part of the agent in the last 60 days", "parts", 60),
     ("What does one answer cost?", "answers", 30), ("cost per answer in the last 60 days", "answers", 60), ("How much do we pay for each question?", "answers", 30)])
 def test_questions_only_this_page_can_answer(question, section, days):
     assert read(question) == {"section": section, "days": days}
 
 
 @pytest.mark.parametrize("question", ["AI cost by model last month", "Why did AI cost change?", "What if Bedrock usage doubles?", "Who created the support agent?", "Which EC2 servers are idle?", "Show cost by service", "AI cost yesterday",
-                                      "What are the total costs?", "Bedrock cost per day", "What is our real cost?", "ElastiCache cost", "I have a question about S3 cost", "Why did the cost per answer rise?", "unused public IP addresses"])
+                                      "What are the total costs?", "Bedrock cost per day", "What is our real cost?", "ElastiCache cost", "I have a question about S3 cost", "Why did the cost per answer rise?", "unused public IP addresses",
+                                      "NAT gateway cost", "API gateway cost", "Which agents were created?", "Why did agent cost rise?", "Cost per agent yesterday"])
 def test_other_questions_are_left_alone(question):
     assert read(question) is None
 
@@ -138,7 +142,6 @@ def test_generated_endings_are_left_out_of_names():
 
 
 def test_quicksight_is_not_ai():
-    import re
     assert all(re.search(kpis.AI, s) for s in ("AmazonBedrock", "AmazonBedrockAgentCore", "AmazonSageMaker", "AmazonQ", "AmazonQDeveloper", "Kiro")) and not re.search(kpis.AI, "AmazonQuickSight")
 
 
@@ -154,7 +157,7 @@ def test_the_page_the_ask_tab_and_the_periods(page, db):
     root = page.locator("#aicostPage")
     root.locator('[data-tile="idle"]').get_by_text("$7.00").wait_for()
     assert [t.strip() for t in page.locator("#visualizeTabs .section-tab").all_inner_texts()] == ["Ask", "What-if", "AI costs", "KPI dashboard", "Virtual tags"]
-    assert page.locator("#topbarTitle").inner_text() == "AI costs" and root.locator(".ai-section").count() == 5 and root.locator(".ai-col").count() == 3
+    assert page.locator("#topbarTitle").inner_text() == "AI costs" and root.locator(".ai-section").count() == 6 and root.locator(".ai-col").count() == 3
     assert "Saving money" in root.locator('[data-section="cache"]').inner_text()
     root.get_by_role("button", name="90 days").click()
     root.locator(".ai-period.active").get_by_text("90 days").wait_for()

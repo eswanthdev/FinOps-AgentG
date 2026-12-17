@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from decimal import ROUND_HALF_EVEN, Decimal
 
+from . import agent_parts
 from .athena import _literal, display
 from .kpis import AI, owner_tag, team_key
 from .model import NO_CALLER, CostQuery, dimension_label, tag_name
@@ -92,10 +93,12 @@ def athena_facts(backend, days: int, today: date) -> dict:
     app = f"coalesce({backend._dimension(key)}, '')" if key else "''"
     near = (f"WITH b AS (SELECT {app} AS app, {product} AS service, {money} AS n FROM {backend._table('cur')} WHERE {where} AND {used} AND NOT {ai}) "
             f"SELECT app, service, CAST(SUM(n) AS VARCHAR) AS n FROM b WHERE app <> '' GROUP BY 1,2 HAVING SUM(n) > 0 ORDER BY SUM(b.n) DESC LIMIT {MAX_APPS}")
-    with ThreadPoolExecutor(1) as side:  # both read the same bill; together they take as long as the slower one
+    with ThreadPoolExecutor(2) as side:  # all read the same bill; together they take as long as the slowest one
         other = side.submit(backend._execute, "cur", near, params) if key else None
+        inside = side.submit(backend._execute, "cur", agent_parts.sql(backend, where, used, ai, money), params)
         rows, evidence = backend._execute("cur", sql, params)
         found, more = other.result() if other else ([], None)
+        pieces, last = inside.result()
     part = lambda name: [r for r in rows if r["part"] == name]
     if any(int(r["n"]) for r in part("check")):
         raise ValueError("AI costs need a bill in US dollars.")
@@ -106,7 +109,8 @@ def athena_facts(backend, days: int, today: date) -> dict:
                  "series": [[d, int(n)] for d, n in (p.split("|") for p in r["series"].split(","))]} for r in part("who")],
         "usage": [{"usage": r["k1"], "unit": r["k2"] or "", "model": r["k3"] or "", "n": int(r["n"]), "q": r["m"],
                    "series": [[d, int(n), q] for d, n, q in (p.split("|") for p in r["series"].split(","))]} for r in part("usage")],
-        "apps": [{"app": r["app"], "service": r["service"], "n": int(r["n"])} for r in found], "owner_key": owner_key, "app_key": key, "evidence": [evidence, *([more] if more else [])]}
+        "apps": [{"app": r["app"], "service": r["service"], "n": int(r["n"])} for r in found], "owner_key": owner_key, "app_key": key,
+        "parts": [{**{k: r[k] or "" for k in ("part", "who", "account", "region", "usage", "unit")}, "n": int(r["n"]), "q": r["q"]} for r in pieces], "evidence": [evidence, *([more] if more else []), last]}
     return facts
 
 
@@ -120,11 +124,13 @@ def local_facts(conn, days: int, today: date) -> dict:
     owner_key = "vtag:" + made if made else "tag:" + tag if tag else None
     column = lambda key: "''" if not key else f"coalesce({engine._dim_expr(key)[0] if key.startswith('vtag:') else virtual_tags.local_column(key)}, '')"
     key, marks = app_key(tags, known), ",".join("?" * len(USED))
-    rows, apps = [], {}
+    rows, apps, lines = [], {}, []
     for r in conn.execute(f"SELECT usage_date, account_id, service, usage_type, resource_id, usage_amount, coalesce(amortized_nanos, unblended_nanos) AS n, {column(owner_key)} AS owner, {column(key)} AS app "
                           f"FROM line_items WHERE {where} AND line_item_type IN ({marks})", [*params, *USED]):
         usage, service = r["usage_type"], r["service"]
-        if not (re.search(AI, service) or re.search(MODELS_SOLD_BY_OTHERS, usage)):
+        is_ai = bool(re.search(AI, service) or re.search(MODELS_SOLD_BY_OTHERS, usage))
+        lines.append({**{k: r[k] for k in ("service", "usage_type", "resource_id", "account_id", "usage_amount", "n")}, "ai": is_ai})
+        if not is_ai:
             if r["app"] and r["n"] > 0:
                 apps[(r["app"], service)] = apps.get((r["app"], service), 0) + r["n"]
             continue
@@ -154,7 +160,7 @@ def local_facts(conn, days: int, today: date) -> dict:
             "agents": sorted(({"name": w, "account": a, "last": max(v["on"]), "n": v["n"], "idle": v["idle"], "days": len(v["on"]), "idle_days": len(v["off"])} for (w, a), v in agents.items()), key=lambda x: -x["n"])[:AGENTS],
             "who": sorted(({"name": w, "account": a, "kind": k, "owner": o, "n": sum(by.values()), "series": sorted(map(list, by.items()))} for (w, a, k, o), by in who.items()), key=lambda x: -x["n"])[:MAX_WHO],
             "usage": [{"usage": u, "unit": "", "model": "", "n": sum(v[0] for v in d.values()), "q": str(sum((v[1] for v in d.values()), Decimal(0))), "series": [[x, v[0], str(v[1])] for x, v in d.items()]} for u, d in use.items()],
-            "apps": [{"app": a, "service": s, "n": n} for (a, s), n in sorted(apps.items(), key=lambda x: -x[1])][:MAX_APPS], "owner_key": owner_key, "app_key": key, "evidence": []}
+            "apps": [{"app": a, "service": s, "n": n} for (a, s), n in sorted(apps.items(), key=lambda x: -x[1])][:MAX_APPS], "owner_key": owner_key, "app_key": key, "parts": agent_parts.local(lines), "evidence": []}
 
 
 # ------------------------------------------------------------------ the figures
@@ -324,6 +330,7 @@ def report(facts: dict, days: int, accounts: dict | None = None) -> dict:
                  "ratio": f"For each $1 of model tokens, you paid {display(int(ratio * 1_000_000_000))} to keep agents running." if ratio and ratio >= 2 else None,
                  "around": [{**{k: v for k, v in a.items() if k != "n"}, "cost": money(a["n"])} for a in near], "around_total": money(sum(a["n"] for a in near)) if near else None,
                  "app_tag": _tag(facts["app_key"])},
+        "parts": agent_parts.report(facts["parts"], accounts, money, percent, _level),
         "idle": {"cost": money(idle), "running": money(running), "days": len(idle_days), "run_days": len(run_days), "share": share["idle"] or "0%", "chart": chart, "has_agents": running > 0,
                  "agents": [{"name": agent_name(a["name"]), "id": a["name"], "account": accounts.get(a["account"], a["account"]), "cost": money(a["n"]), "idle": money(a["idle"]), "days": a["days"], "idle_days": a["idle_days"],
                              "last": a["last"], "stopped": (last - date.fromisoformat(a["last"])).days >= 2, "level": _level(a["idle"], a["n"])} for a in facts["agents"] if a["n"] > 0]},

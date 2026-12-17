@@ -5,7 +5,7 @@
   const U = () => window.CostLensUI;
   const el = (...a) => U().h(...a);
   const PERIODS = [30, 60, 90];
-  const SECTIONS = ["bill", "idle", "answers", "cache", "owners"];
+  const SECTIONS = ["bill", "parts", "idle", "answers", "cache", "owners"];
   const STATE = { saving: ["Saving money", "st-on_track"], losing: ["Losing money", "st-failed"], even: ["No difference", "st-dismissed"], unknown: ["Not enough data", "st-dismissed"] };
   const waiting = text => el("div", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), text);
   const when = iso => new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -21,6 +21,25 @@
         near.length ? el("p", { class: "ai-sub", text: `${r.bill.around_total} more. These are not AI charges, so they are not in the total above. They are linked by name: the value of the ${r.bill.app_tag} appears in the name of the app that calls the AI.` })
           : el("p", { class: "ai-sub", text: r.bill.app_tag ? `No value of the ${r.bill.app_tag} appears in the name of an app that calls AI, so nothing can be linked yet.` : "Tag your resources with app, or make a virtual tag called App, to see the servers, databases and storage around each AI app." }),
         near.length ? el("ul", { class: "ai-apps" }, near.map(a => el("li", {}, el("b", { text: a.app }), el("b", { class: "ai-num", text: a.cost }), el("small", { text: a.services.map(s => `${s.name} ${s.cost}`).join(" · ") }), el("small", { text: "Called by " + a.callers.join(", ") })))) : null));
+  }
+
+  // One line that opens: a part with its sub-parts, or an agent with its parts.
+  const opens = (cls, name, about, x, more, tint) => el("details", { class: "ai-open " + cls }, el("summary", {}, el("span", { class: "ai-row" }, el("span", { class: "ai-name" }, el("b", { text: name }), about ? el("small", { text: about }) : null), bar(x.level, tint), el("b", { class: "ai-num", text: x.cost }), el("span", { class: "ai-num muted", text: x.share }))), more);
+  const subparts = p => el("ul", { class: "ai-subs" }, p.subs.map(s => el("li", {}, el("div", { class: "ai-name" }, el("b", { text: s.name }), s.why ? el("small", { text: s.why }) : null), el("span", { class: "ai-used", text: s.used || "" }), el("b", { class: "ai-num", text: s.cost }), el("span", { class: "ai-num muted", text: s.share }))));
+  const tint = p => p.id === "model" ? "tokens" : "";
+
+  function parts(r) {
+    const p = r.parts;
+    if (!p) return section("parts", "Where the money goes in each agent", "No agent and no app that calls an AI model was billed in this period.");
+    return section("parts", "Where the money goes in each agent", p.lead,
+      el("div", { class: "ai-group" }, el("h4", { text: "By part" }), p.parts.map(x => opens("ai-part", x.name, x.about, x, subparts(x), tint(x))),
+        p.unused.length ? el("p", { class: "ai-sub", text: "Not charged in this period: " + p.unused.join(", ") + "." }) : null),
+      el("div", { class: "notice neutral ai-harness" }, el("div", {}, el("b", { text: "And the harness? " }), "AWS does not charge for it. It runs the loop: think, use a tool, think again. Each loop is paid for in the parts above, most of all in Model and Runtime.")),
+      el("div", { class: "ai-group" }, el("h4", { text: "By agent" }), p.agents.map(a => opens("ai-agent", a.name, [a.where, a.parts.slice(0, 3).map(x => `${x.name} ${x.cost}`).join(", ")].filter(Boolean).join(" · "), a,
+        el("div", { class: "ai-inside" }, a.finding ? el("p", { class: "ai-sub ai-finding", text: a.finding }) : null, a.note ? el("p", { class: "ai-sub", text: a.note }) : null, a.parts.map(x => el("div", { class: "ai-inner" }, el("h5", {}, el("span", { text: x.name }), el("span", { text: `${x.cost} · ${x.share}` })), subparts(x)))))),
+        p.more ? el("p", { class: "ai-note", text: `And ${plural(p.more, "smaller agent or app")}: ${p.more_cost}.` }) : null,
+        p.rest ? el("p", { class: "ai-note", text: `${p.rest} more is spread over many very small charges that are not listed.` }) : null),
+      el("p", { class: "ai-note", text: "A model call or tool belongs to an agent when their names match. " + (p.logs ? `Observability (${p.logs}) is charged by CloudWatch, so it is not in the AI cost at the top. ` : "") + "Servers and databases around an agent are not included here." }));
   }
 
   function chart(r) {
@@ -94,7 +113,7 @@
       o.more ? el("p", { class: "ai-note", text: `And ${plural(o.more, "smaller caller")}.` }) : null);
   }
 
-  const DRAW = { bill, idle, answers, cache, owners };
+  const DRAW = { bill, parts, idle, answers, cache, owners };
 
   // only: one section, for an answer in the Ask tab.
   async function render(holder, opts) {
