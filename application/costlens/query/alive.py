@@ -34,6 +34,8 @@ SINGLE = ((r":kms:.*:key/", "kms", "describe_key", lambda a: {"KeyId": a}, ("Key
 # Findings about everything of one kind in a Region ("public IP addresses in Frankfurt"): is there anything left of that kind?
 KINDS = {"EBS volumes": "vol", "EBS snapshots": "snap", "NAT gateways": "nat", "CPU credits": "i", "Public IPv4": "ip"}
 
+CHARGES = (("PublicIPv4", "ip"), ("ElasticIP", "ip"), ("EBS:Snapshot", "snap"), ("EBS:Volume", "vol"), ("NatGateway", "nat"), ("CPUCredits", "i"))  # the same, named by its charge in the bill
+
 
 def target(rec: dict):
     """(kind of lookup, what to look up) of one recommendation, or None when CostLens has no lookup for it."""
@@ -52,7 +54,7 @@ def target(rec: dict):
     if arn and any(re.search(pattern, arn) for pattern, *_ in SINGLE):
         return "single", (account, region, arn)
     if rec.get("kind", "resource") != "commitment" and (rid.startswith(account + ":") or " | " in rid):  # one finding for a whole Region
-        kind = KINDS.get(rec.get("component")) if rec.get("service") == "ec2_other" else "i" if rec.get("service") == "ec2" else None
+        kind = next((k for text, k in CHARGES if text in rid), None) or KINDS.get(rec.get("component")) if rec.get("service") == "ec2_other" else "i" if rec.get("service") == "ec2" else None
         return ("region", (account, region, kind)) if kind else None
     return None
 

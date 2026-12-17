@@ -49,6 +49,8 @@ def test_a_finding_about_a_region_goes_when_nothing_of_its_kind_is_left():
     ip = rec(f"{A}:{R}:ec2-public-ipv4-high-cost", service="ec2_other", component="Public IPv4")
     transfer = rec("EUC1-DataTransfer | RunInstances", service="ec2_other", component="Data transfer")
     assert alive.target(transfer) is None
+    charge = rec("EUC1-PublicIPv4:InUseAddress | RunInstances", service="ec2_other", component="EC2-Other overall")
+    assert alive.target(charge) == alive.target(ip)
     assert alive.gone(Aws(), [ip])[0] == {alive.target(ip)}
     assert alive.gone(Aws(describe_network_interfaces={"NetworkInterfaces": [{"Association": {"PublicIp": "203.0.113.1"}}]}), [ip])[0] == set()
 
