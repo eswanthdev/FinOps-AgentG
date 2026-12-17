@@ -29,6 +29,11 @@ def short_id(resource: str) -> str:
     return resource.split(":")[-1].split("/")[-1] if resource.startswith("arn:") and not re.search(r":loadbalancer/|:log-group:", resource) else resource
 
 
+def record_name(resource: str) -> str:
+    """The same in the activity records, where a load balancer is app/name/id."""
+    return resource.split(":loadbalancer/")[1] if ":loadbalancer/" in resource else short_id(resource)
+
+
 def _pct(value: float) -> str:
     return f"{value:.1f}%"
 
@@ -154,7 +159,7 @@ def compare(now: dict, new: dict, load: dict, memory: list | None) -> dict:
     moved, disk = _by_hour(load["in"], load["out"]), _by_hour(load["read"], load["write"])
     if moved and new["network_gbps"]:
         rate = max(moved) * 8 / 3600 / 1e9
-        add("Network", "too small" if rate > new["network_gbps"] else "check" if rate > new["network_gbps"] * .7 else "fits", f"The busiest hour used {rate:.3f} Gbit/s on average; {new['name']} has {new['network_gbps']:g} Gbit/s all the time.")
+        add("Network", "too small" if rate > new["network_gbps"] else "check" if rate > new["network_gbps"] * .7 else "fits", f"The busiest hour used {rate * 1000:.2f} Mbit/s on average; {new['name']} has {new['network_gbps'] * 1000:g} Mbit/s all the time.")
     if disk and new["disk_mbps"]:
         rate = max(disk) / 3600 / 1e6
         add("Disk speed", "too small" if rate > new["disk_mbps"] else "check" if rate > new["disk_mbps"] * .7 else "fits", f"The busiest hour used {rate:.2f} MB/s on average; {new['name']} allows {new['disk_mbps']:g} MB/s all the time.")

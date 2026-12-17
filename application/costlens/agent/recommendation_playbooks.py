@@ -14,9 +14,9 @@ ANSWER_FORMAT = (
     "Verdict: <one of: Go ahead | Check first | Keep as it is | Already gone | Not enough evidence>\n"
     "Confidence: <high | medium | low>\n"
     "Summary: <two or three sentences: the decision, the main reason, and what it is worth a month>\n"
-    "Evidence:\n- <three to six facts from the tools, with dates, percentages and amounts copied exactly>\n"
+    "Evidence:\n- <three to five facts from the tools, one per line, at most 25 words each, with dates, percentages and amounts copied exactly>\n"
     "Not known:\n- <only what could change this decision, or the word Nothing>\n"
-    "Next steps:\n- <concrete steps in the order a person should do them>")
+    "Next steps:\n- <two to four concrete steps, in the order a person should do them, at most 25 words each>")
 DECIDE = (
     "How to decide. Go ahead: the evidence supports the change and no open point can break something. Check first: the change looks "
     "right, but one or two named points must be checked by a person. Keep as it is: the evidence speaks against the change. Already "

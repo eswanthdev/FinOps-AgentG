@@ -63,6 +63,8 @@ def test_the_records_name_who_made_and_deleted_it():
                     "stacks": [event("CreateStack", "2026-11-04T10:19:00Z", what=("shop",))]}, NAME)
     assert h["created_by"] == "user Ann on 4 November at 10:19 UTC, as part of the CloudFormation stack shop"
     assert h["deleted_by"].startswith("the root user on 15 December at 14:13 UTC") and "shared login" in h["note"] and len(h["changes"]) == 1
+    lb = rf.record_name(f"arn:aws:elasticloadbalancing:{REGION}:{ACCOUNT}:loadbalancer/app/Shop/1a")
+    assert lb == "app/Shop/1a" and rf.history({"events": [event("DeleteLoadBalancer", "2026-12-15T12:59:00Z", what=(lb,))], "stacks": []}, lb)["deleted_by"].startswith("user Ann")
     assert rf.history({"events": [], "stacks": []}, NAME)["created_by"].startswith("Not in the records")
 
 

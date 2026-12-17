@@ -203,7 +203,7 @@ def _resource_facts(backend, account, region, resource, compare_to):
     resource_evidence._scope(backend, account, region)
     if not resource_evidence._RESOURCE.fullmatch(resource) or not resource_facts.COMPARE.fullmatch(compare_to):
         raise ValueError("invalid resource or size")
-    clients, place, name = _read_clients(), os.environ.get("COSTLENS_AUDIT_LOCATION", "").strip(), resource_facts.short_id(resource)
+    clients, place, name = _read_clients(), os.environ.get("COSTLENS_AUDIT_LOCATION", "").strip(), resource_facts.record_name(resource)
 
     def price(size):
         found = _list_prices(backend).unit_price("AmazonEC2", {"instanceType": size, "regionCode": region, "operatingSystem": "Linux", "tenancy": "Shared", "preInstalledSw": "NA", "capacitystatus": "Used", "marketoption": "OnDemand"})
