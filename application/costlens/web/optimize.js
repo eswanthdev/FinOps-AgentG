@@ -438,7 +438,7 @@
           el("div", { class: "card-range", text: `CUR window ${U().fmtDate(s.window.start)} – ${U().fmtDate(s.window.end)}${r.last_evaluated ? " · last evaluated " + U().fmtDate(r.last_evaluated) : ""}` }))),
         el("div", { class: "kpis" },
           U().kpi("Monthly cost", usd(r.monthly_cost_usd), `${r.accounts || 0} accounts`),
-          part ? null : U().kpi("Resources evaluated", `${(r.resources_evaluated || 0).toLocaleString()} of ${(r.resources_total || 0).toLocaleString()}${unit}`, r.coverage_pct === null || r.coverage_pct === undefined ? "coverage —" : `coverage ${pct(r.coverage_pct)}`),
+          part ? null : U().kpi("Resources evaluated", `${(r.resources_evaluated || 0).toLocaleString()} of ${(r.resources_total || 0).toLocaleString()}${unit}`, r.coverage_pct === null || r.coverage_pct === undefined ? "coverage —" : `${pct(r.coverage_pct)} of those billed in 30 days`),
           U().kpi("Recommendations", String(r.recommendation_count), `${items.filter(x => x.source_type === "aws_native").length} AWS-native · ${items.filter(x => x.source_type === "costlens_rule").length} rules`),
           U().kpi("Potential monthly savings", usd(r.potential_monthly_savings_usd), "each resource counted once", "down"))),
       compBar,

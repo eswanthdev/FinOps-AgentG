@@ -36,6 +36,7 @@ def test_the_month_is_drawn_day_by_day(page):  # noqa: F811
     page.evaluate("""() => { const s = window.CostLensUI.state.status; s.reference_date = "2026-12-17"; s.data_through = "2026-12-16";
         document.getElementById("glance").hidden = false; window.CostLensDashboard.glance(document.getElementById("glance"), window.CostLens.ask); }""")
     page.locator(".days").wait_for()
+    page.locator("#glance", has_text="About $31 by the end of the month").wait_for()  # the sentence arrives after the days
     assert page.locator("button.day").count() == 16 and page.locator(".day.ahead").count() == 15
     assert page.locator("button.day").last.get_attribute("aria-label") == "16 December: $0.40" and "About $31 by the end of the month" in page.locator("#glance").inner_text()
     for width in (390, 1300):

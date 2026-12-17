@@ -330,6 +330,47 @@ def _optimization_report(backend):
     return report
 
 
+_GONE, GONE_SECONDS = {}, 600
+
+
+def _missing(backend, rows: list[dict], label: str) -> tuple[set, int]:
+    """Which of these recommendations are about deleted resources. Asked again after ten minutes."""
+    import time
+    from ..query import alive
+    clients = _read_clients()
+    if clients is None or not rows:
+        return set(), 0
+    inside = [r for r in rows if str(r.get("account_id")) in backend.scope.accounts]
+    key = (label, backend.scope.workspace_id, backend.scope.accounts, hash(tuple(alive.target(r) for r in inside)))
+    hit = _GONE.get(key)
+    if not hit or time.monotonic() - hit[0] > GONE_SECONDS:
+        if len(_GONE) > 50:
+            _GONE.clear()
+        hit = _GONE[key] = (time.monotonic(), alive.gone(clients, inside))
+    return hit[1]
+
+
+def _live_report(backend):
+    """The Optimize report without recommendations for resources that were deleted in the meantime."""
+    from ..query import alive
+    report = _optimization_report(backend)
+    if report.get("state") != "ok":
+        return report
+    missing, unread = _missing(backend, sorted(report["recommendations"], key=lambda r: -(r.get("monthly_savings_usd") or 0)) + (report.get("governance") or {}).get("findings", []), "report")
+    return alive.prune(report, missing, unread) if missing or unread else report
+
+
+def _only_alive(backend, result: dict, field: str) -> dict:
+    """The same for the plain lists of AWS recommendations that the agent reads."""
+    from ..query import alive
+    if result.get("status") != "ok" or not result.get(field):
+        return result
+    missing, _ = _missing(backend, result[field], field)
+    rows = [r for r in result[field] if alive.target(r) not in missing]
+    left_out = len(result[field]) - len(rows)
+    return {**result, field: rows, "note": f"{result.get('note', '')} {left_out} more are about resources that no longer exist, and are left out.".strip()} if left_out else result
+
+
 def dispatch(backend: AthenaBackend, name: str, arguments: dict):
     from ..workflow import tools as workflow_tools
     arguments = dict(arguments)
@@ -376,7 +417,7 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             view = arguments.get("view") or "overview"
             if not isinstance(view, str) or not re.fullmatch(r"overview|actions|commitments|governance|section:[a-z]{1,20}|service:[a-z0-9_]{1,40}", view):
                 raise ValueError("view must be overview, actions, commitments, governance, section:<id> or service:<key>")
-            report = _optimization_report(backend)
+            report = _live_report(backend)
             if report.get("state") != "ok":
                 return {"status": "unavailable", "reason": report.get("reason", "No optimization evidence")}
             return {"status": "ok", "summary": optimize_lake.view(report, view)}
@@ -470,9 +511,9 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
         from ..query import resource_evidence
         return getattr(resource_evidence, name)(backend, **arguments)
     if name == "list_recommendations":
-        return backend.recommendations(**arguments)
+        return _only_alive(backend, backend.recommendations(**arguments), "recommendations")
     if name == "list_opportunities":
-        return backend.opportunities(**arguments)
+        return _only_alive(backend, backend.opportunities(**arguments), "opportunities")
     if not all(isinstance(arguments[k], str) for k in ("account", "bucket")):
         raise ValueError("storage selectors must be strings")
     if arguments["account"] and arguments["account"] not in backend.scope.accounts:
