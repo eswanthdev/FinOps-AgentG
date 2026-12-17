@@ -112,5 +112,7 @@ def overview(rows: list[dict], latest: str | None) -> dict:
         s["nanos"] += r["now"]
         s["items"] += r["items"]
         s["kinds"].append({"id": kind, "name": label(kind), "items": r["items"], "now": _money(r["now"])})
+    largest = max((s["nanos"] for s in found.values()), default=0)
     return {"status": "ok" if latest else "no_data", "data_through": latest, "total": _money(sum(s["nanos"] for s in found.values())), "items": sum(s["items"] for s in found.values()),
-            "sections": [{**{k: v for k, v in s.items() if k != "nanos"}, "now": _money(s["nanos"])} for s in found.values()]}
+            "sections": [{**{k: v for k, v in s.items() if k != "nanos"}, "now": _money(s["nanos"]),
+                          "level": max(s["nanos"], 0) * 1000 // largest if largest > 0 else 0} for s in found.values()]}  # level: the size on the map, 1000 for the largest

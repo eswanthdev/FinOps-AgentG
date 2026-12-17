@@ -440,6 +440,32 @@
     return Promise.all(plan.widgets.filter(w => w.query).map(load));
   }
 
+  // The month drawn day by day, with the days to come as outlines at the average of a full day. Each day opens its own cost.
+  function daysOf(box, r, p, dots, ask) {
+    const first = r.buckets[0], count = new Date(Date.UTC(+first.slice(0, 4), +first.slice(5, 7), 0)).getUTCDate();
+    const colour = i => r.series[i].key === "Other" ? "var(--c-other)" : `var(--c${i + 1})`;
+    r.series.forEach((s, i) => { if (dots[s.key]) dots[s.key].style.background = colour(i); });
+    const above = b => r.series.reduce((a, s) => a + Math.max(0, s.values_cents[b]), 0);
+    const usual = p ? p.value / p.days : 0, high = Math.max(1, usual, ...r.buckets.map((_, b) => above(b)));
+    const at = new Map(r.buckets.map((day, b) => [+day.slice(8), b]));
+    const name = MONTHS[+first.slice(5, 7) - 1];
+    const bars = Array.from({ length: count }, (_, n) => {
+      const b = at.get(n + 1);
+      if (b === undefined) {
+        const ghost = el("span", { class: "day ahead" }, usual ? el("i") : null);
+        if (usual) ghost.firstChild.style.height = usual / high * 100 + "%";
+        return ghost;
+      }
+      const day = r.buckets[b], sum = C().money(r.bucket_totals_cents[b]);
+      return el("button", { class: "day", type: "button", "aria-label": `${n + 1} ${name}: ${sum}`, title: `${n + 1} ${name}: ${sum}`,
+        onclick: () => ask(`Cost by service on ${n + 1} ${name}`, { query: Object.assign({}, r.query, { start: day, end: U().addDays(day, 1), granularity: "total", top_n: 8 }) }) },
+      r.series.map((s, i) => { const v = Math.max(0, s.values_cents[b]); if (!v) return null; const part = el("i"); part.style.height = v / high * 100 + "%"; part.style.background = colour(i); return part; }));
+    });
+    box.replaceChildren(el("div", { class: "days", role: "group", "aria-label": `${name}, day by day` }, bars),
+      el("div", { class: "days-axis", "aria-hidden": "true" }, Array.from({ length: count }, (_, n) => el("span", { text: n === 0 || (n + 1) % 5 === 0 ? String(n + 1) : "" }))),
+      el("ul", { class: "days-key" }, r.series.map((s, i) => { const dot = el("i", { class: "swatch" }); dot.style.background = colour(i); return el("li", {}, dot, s.name); }), usual && at.size < count ? el("li", {}, el("i", { class: "swatch ghost" }), "Still to come, at this pace") : null));
+  }
+
   // The first screen: this month against the same days of last month, before anyone asks.
   async function glance(holder, ask) {
     const ref = U().state.status && U().state.status.reference_date;
@@ -464,22 +490,28 @@
       total = r; days = r.days_with_data;
       items = r.series.filter(x => x.key !== "Other").slice(0, 3).map(x => [x.name, x.total_display, "", x.key]);
     }
-    const ahead = el("span", { class: "glance-sub" });
-    if (!early) U().api("/api/query", { method: "POST", body: { query: Object.assign({}, query, { kind: "explore", compare_start: null, compare_end: null, granularity: "daily" }) } })
-      .then(x => { const p = x.result.status === "ok" ? pace(x.result) : null; if (p) ahead.textContent = `≈ ${C().money(p.value, true)} for the month at this pace`; }, () => { /* the total is complete without it */ });
+    const ahead = el("span", { class: "glance-sub" }), drawing = el("div", { class: "glance-month" }), dots = {};
     const name = MONTHS[+start.slice(5, 7) - 1];
     const moved = change ? cents(change.current.total) - cents(change.baseline.total) : 0;
     const open = (question, filters, asked) => ask(question, { query: Object.assign({}, query, { kind: "explore", compare_start: null, compare_end: null, granularity: "daily", filters, group_by: filters.service ? "usage_type" : "service" }), asked });
     holder.append(
-      el("button", { class: "glance-main", type: "button", onclick: () => open(`${name} AWS cost`, {}, "change") },
-        el("span", { class: "glance-label", text: early ? name : `${name} so far` }),
-        el("span", { class: "glance-total", text: total.total_display }),
-        el("span", { class: "glance-sub" }, change && change.delta_pct !== null ? el("b", { class: moved > 0 ? "up" : "down", text: `${moved > 0 ? "▲" : "▼"} ${abs(change.delta_pct)}%` }) : null,
-          change ? ` vs ${billed(query.compare_start, query.compare_end, change.baseline)}` : `${days} days of data, before credits`),
-        ahead),
-      el("div", { class: "glance-movers" }, el("span", { class: "glance-label", text: change ? "Biggest changes" : "Largest services" }),
-        items.length ? items.map(([n, v, cls, key]) => el("button", { class: "glance-mover", type: "button", onclick: () => open(change ? `Why did ${n} cost change?` : `${n} cost`, { service: [key] }, change ? "change" : null) },
-          el("span", { text: n }), el("b", { class: cls, text: v }))) : el("span", { class: "glance-sub", text: "No service changed." })));
+      el("div", { class: "glance-top" },
+        el("button", { class: "glance-main", type: "button", onclick: () => open(`${name} AWS cost`, {}, "change") },
+          el("span", { class: "glance-label", text: early ? name : `${name} so far` }),
+          el("span", { class: "glance-total", text: total.total_display }),
+          el("span", { class: "glance-sub" }, change && change.delta_pct !== null ? el("b", { class: moved > 0 ? "up" : "down", text: `${moved > 0 ? "▲" : "▼"} ${abs(change.delta_pct)}%` }) : null,
+            change ? ` vs ${billed(query.compare_start, query.compare_end, change.baseline)}` : `${days} days of data, before credits`),
+          ahead),
+        el("div", { class: "glance-movers" }, el("span", { class: "glance-label", text: change ? "Biggest changes" : "Largest services" }),
+          items.length ? items.map(([n, v, cls, key]) => el("button", { class: "glance-mover", type: "button", onclick: () => open(change ? `Why did ${n} cost change?` : `${n} cost`, { service: [key] }, change ? "change" : null) },
+            dots[key] = el("i", { class: "swatch" }), el("span", { text: n }), el("b", { class: cls, text: v }))) : el("span", { class: "glance-sub", text: "No service changed." }))),
+      drawing);
+    U().api("/api/query", { method: "POST", body: { query: Object.assign({}, query, { kind: "explore", compare_start: null, compare_end: null, granularity: "daily", top_n: 5 }) } }).then(x => {
+      if (x.result.status !== "ok") return;
+      const p = early ? null : pace(x.result);
+      if (p) ahead.textContent = `About ${C().money(p.value, true)} by the end of the month`;
+      daysOf(drawing, named(x.result), p, dots, ask);
+    }, () => { /* the total is complete without it */ });
     holder.hidden = false;
   }
 

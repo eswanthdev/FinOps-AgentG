@@ -89,7 +89,7 @@ def test_the_section_on_the_page(page, fresh_conn):
     page.keyboard.press("Enter")
     card = page.locator('.msg [data-section="answers"]')
     card.get_by_text("One AI answer from CostLens costs about $11.00").wait_for()
-    card.locator("summary").click()
+    card.locator(".ai-dear summary").click()
     assert "<b>What if</b> I stop it?" in card.inner_text() and "28%" in card.inner_text()
     page.set_viewport_size({"width": 390, "height": 844})
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1") and not page.errors

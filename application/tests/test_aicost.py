@@ -158,10 +158,13 @@ def test_the_page_the_ask_tab_and_the_periods(page, db):
     root.locator('[data-tile="idle"]').get_by_text("$7.00").wait_for()
     assert [t.strip() for t in page.locator("#visualizeTabs .section-tab").all_inner_texts()] == ["Ask", "What-if", "AI costs", "KPI dashboard", "Business groups"]
     assert page.locator("#topbarTitle").inner_text() == "AI costs" and root.locator(".ai-section").count() == 6 and root.locator(".ai-col").count() == 3
+    assert root.locator(".ai-section:visible").count() == 1 and root.locator('[data-section="bill"]').is_visible()  # one topic at a time
+    root.locator('[data-topic="cache"]').click()
+    assert root.locator(".ai-section:visible").count() == 1
     assert "Saving money" in root.locator('[data-section="cache"]').inner_text()
     root.get_by_role("button", name="90 days").click()
     root.locator(".ai-period.active").get_by_text("90 days").wait_for()
-    assert asked == ["30", "90"]
+    assert asked == ["30", "90"] and root.locator('[data-section="cache"]').is_visible()  # the topic stays when the period changes
     page.set_viewport_size({"width": 390, "height": 844})
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
     page.set_viewport_size({"width": 1300, "height": 900})

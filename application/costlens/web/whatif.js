@@ -95,7 +95,7 @@
         r.items.length ? table(r, change, answered) : null,
         r.ended && r.ended.length ? el("details", { class: "whatif-ended" }, el("summary", { text: `Already stopped: ${r.ended_count}` }), el("ul", {}, r.ended.map(e => el("li", { text: `${e.name} (${e.service}), last charged ${e.last}, ${e.cost} in the last 30 days` }))),
           r.ended_count > r.ended.length ? el("p", { class: "muted", text: `And ${r.ended_count - r.ended.length} more.` }) : null) : null,
-        el("div", { class: "dash-foot" }, "An estimate from the last 30 days of your AWS bill", r.data_through ? ` (up to ${U().fmtDate(r.data_through)}, ${r.data_through.slice(11, 13)}:00 UTC)` : "", ", before credits and tax. CostLens does not change anything in AWS."));
+el("div", { class: "dash-foot" }, "An estimate from the last 30 days", r.data_through ? ` (up to ${U().fmtDate(r.data_through)}, ${r.data_through.slice(11, 13)}:00 UTC)` : "", ", before credits and tax. Nothing changes in AWS."));
       holder.replaceChildren(card);
       inspect(r, card);
     }
@@ -150,7 +150,7 @@
       };
       talk.append(el("h4", { text: "Analysis" }), log,
         el("form", { class: "whatif-ask", onsubmit: e => { e.preventDefault(); const q = field.value.trim(); if (q && !send.disabled) { field.value = ""; ask(q, false); } } }, field, send),
-        el("p", { class: "muted", text: "Written by AI from the bill and the live checks above. It can look at connected resources, but it cannot change anything." }));
+        el("p", { class: "muted", text: "Written by AI from the bill and the live checks. It cannot change anything." }));
       if (first) { const q = first; first = ""; ask(q, true); } else log.hidden = false;
     }
 
@@ -185,7 +185,7 @@
 
   // The What-if tab: ask in words, or open a section (Compute, Storage, Network…) and ask about what is in it.
   const ASK = {
-    "": ["What if I stop EC2 at night and on weekends?", "What if I delete the disks?", "Is anything using the public IP address?", "What if I stop CloudTrail?", "What if Bedrock usage doubles?"],
+    "": ["What if I stop EC2 at night and on weekends?", "What if I delete the disks?", "Is anything using the public IP address?", "What if Bedrock usage doubles?"],
     compute: ["What if I switch everything off at night and on weekends?", "What if I move the servers to Graviton?", "Which ones look unused?"],
     storage: ["What if I delete the disk snapshots?", "What if I move the disks to gp3?", "Which disks are not attached to anything?"],
     network: ["What if I delete the public IP addresses?", "Which ones does nothing use?"],
@@ -263,19 +263,41 @@
       head("");
       if (!map) return;
       if (map.status !== "ok") { holder.replaceChildren(el("div", { class: "notice neutral", text: "There is no bill for the last 30 days yet." })); return; }
-      const used = map.sections.filter(s => s.items), empty = map.sections.filter(s => !s.items && s.id !== "other");
+      const used = map.sections.filter(s => s.items).sort((a, b) => b.level - a.level), empty = map.sections.filter(s => !s.items && s.id !== "other");
       const billed = (map.accounts || []).filter(a => a.billed), later = map.live ? (map.accounts || []).filter(a => !a.billed) : [];
       const pickAccount = billed.length > 1 ? el("select", { "aria-label": "Account", onchange: e => { account = e.target.value; begin(); } }, [["", `All ${billed.length} accounts`], ...billed.map(a => [a.id, a.name])].map(([v, t]) => el("option", { value: v, text: t }))) : null;
       if (pickAccount) pickAccount.value = account;
-      holder.replaceChildren(el("div", { class: "whatif-all" }, el("h3", { text: "What costs money now" }), el("span", { class: "muted", text: `${many(map.items)} items · ${map.total} a month` }), pickAccount || ""),
-        el("div", { class: "whatif-sections" }, used.map(s => el("button", { class: "whatif-section", type: "button", "data-section": s.id, onclick: () => open(s.id) },
-          el("b", { text: s.name }), el("strong", { text: s.now }), el("span", { text: `a month · ${many(s.items)} item${s.items === 1 ? "" : "s"}` }),
-          el("small", { text: s.kinds.slice(0, 4).map(k => `${k.name} ${many(k.items)}`).join(" · ") + (s.kinds.length > 4 ? ` · ${s.kinds.length - 4} more` : "") })))),
-        empty.length ? el("p", { class: "muted", text: `Nothing running in: ${empty.map(s => s.name).join(", ")}.` }) : "", stopped() || "",
-        later.length ? el("p", { class: "muted", text: `No costs on the bill yet for ${later.map(a => a.name).join(", ")}. ${later.length === 1 ? "It appears" : "They appear"} here by ${later.length === 1 ? "itself" : "themselves"} with the first charge.` }) : "");
+      const sum = used.reduce((a, s) => a + s.level, 0), large = used.filter((s, i) => i < 2 || s.level * 25 >= sum), small = used.filter(s => !large.includes(s));
+      const tile = s => el("button", { class: "whatif-section", type: "button", "data-section": s.id, title: `${s.name}: ${s.now} a month`, onclick: () => open(s.id) },
+        el("b", { text: s.name }), el("strong", { text: s.now }), el("small", { text: s.kinds.slice(0, 4).map(k => `${k.name} ${many(k.items)}`).join(", ") + (s.kinds.length > 4 ? `, ${s.kinds.length - 4} more` : "") }));
+      const unseen = [empty.length ? `Nothing running in: ${empty.map(s => s.name).join(", ")}.` : "",
+        later.length ? `No costs on the bill yet for ${later.map(a => a.name).join(", ")}. ${later.length === 1 ? "It appears" : "They appear"} here by ${later.length === 1 ? "itself" : "themselves"} with the first charge.` : ""].filter(Boolean);
+      holder.replaceChildren(el("div", { class: "whatif-all" }, el("h3", {}, el("strong", { text: map.total }), " a month, right now"), el("span", { class: "muted", text: `${many(map.items)} things running. Pick a block to look inside.` }), pickAccount || ""),
+        blocks(large, tile), small.length ? el("div", { class: "whatif-small" }, small.map(tile)) : "", stopped() || "",
+        unseen.length ? U().how("What is not on this map", unseen) : "");
     }
 
-    root.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "What-if" }), el("p", { class: "muted", text: "See what a change would do to your bill before you make it. It shows the cost, what the resource is attached to, and whether something still uses it." })), top, note, holder);
+    // The bill as a map: the larger the block, the larger the monthly cost.
+    function blocks(list, tile) {
+      const box = el("div", { class: "whatif-map" }), tiles = list.map(tile);
+      box.append(...tiles);
+      const lay = () => {
+        const w = box.clientWidth, h = 380;
+        if (!w) return;
+        const flat = w < 560;
+        box.classList.toggle("flat", flat);
+        tiles.forEach(t => { t.style.cssText = ""; t.classList.remove("tight"); });
+        if (!flat) window.CostCharts.squares(list.map((s, i) => ({ i, value: Math.max(s.level, 1) })), { x: 0, y: 0, w, h }).forEach(({ item, x, y, w: wide, h: tall }) => {
+          const t = tiles[item.i];
+          t.style.cssText = `left:${x / w * 100}%;top:${y / h * 100}%;width:calc(${wide / w * 100}% - 4px);height:calc(${tall / h * 100}% - 4px)`;
+          t.classList.toggle("tight", wide < 190 || tall < 120);
+        });
+      };
+      new ResizeObserver(() => requestAnimationFrame(lay)).observe(box);
+      return box;
+    }
+
+    root.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "What if you changed something?" }), el("p", { class: "muted", text: "See the saving and the risk first. Nothing changes in AWS." })), top, note, holder);
     function begin() {
       head("");
       holder.replaceChildren(waiting("Reading what is still running from your bill…"));

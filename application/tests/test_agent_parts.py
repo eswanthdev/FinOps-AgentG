@@ -121,6 +121,7 @@ def open_page(page, db, parts):
     whole = a.report(a.local_facts(db, 30, DAY), 30)
     page.route("**/api/ai-costs?*", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps({**whole, "parts": parts})))
     page.locator('[data-tab="aicost"]').click()
+    page.locator('#aicostPage [data-topic="parts"]').click()
     box = page.locator('#aicostPage [data-section="parts"]')
     box.wait_for()
     return box
@@ -129,7 +130,9 @@ def open_page(page, db, parts):
 @needs_browser
 def test_parts_and_agents_open_on_the_page(page, db):
     box = open_page(page, db, made())
-    assert "76% of it was Runtime" in box.inner_text() and "AWS does not charge for it" in box.inner_text()
+    assert "76% of it was Runtime" in box.inner_text() and "AWS does not charge for it" not in box.inner_text()
+    box.get_by_text("How this is worked out").click()
+    assert "AWS does not charge for it" in box.inner_text()
     assert box.locator(".ai-search").count() == 0 and box.locator("button.ai-line").count() == 3  # two agents and what is shared: no search needed
     assert not box.get_by_text("4,000 GB-hours").first.is_visible() and not box.locator(".ai-picked").is_visible()
     box.locator(".ai-part summary").first.click()

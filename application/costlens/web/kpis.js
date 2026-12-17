@@ -6,7 +6,7 @@
   const el = (...a) => U().h(...a);
   const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const monthName = m => MONTHS[+m.slice(5) - 1];
-  const STATUS = { met: ["On target", "st-on_track"], missed: ["Off target", "st-failed"], no_target: ["No target", "st-dismissed"], no_data: ["Not enough data", "st-dismissed"] };
+  const STATUS = { met: ["On target", "st-on_track"], missed: ["Off target", "st-failed"], no_target: ["", ""], no_data: ["Not enough data", "st-dismissed"] };
 
   function trend(k) {
     const known = k.trend.filter(t => t.display !== null);
@@ -23,7 +23,7 @@
     const [text, cls] = STATUS[k.status];
     const goal = el("div", { class: "kc-goal" });
     function showGoal() {
-      goal.replaceChildren(el("span", { text: k.target_display ? `Target: ${k.better === "min" ? "at least" : "at most"} ${k.target_display}` : k.better ? "No target set" : "For information" }));
+      goal.replaceChildren(k.target_display ? el("span", { text: `Target: ${k.better === "min" ? "at least" : "at most"} ${k.target_display}` }) : "");
       if (k.better && r.can_edit) goal.appendChild(el("button", { class: "kc-edit", type: "button", text: k.target_display ? "Change" : "Set target", "aria-label": `${k.target_display ? "Change" : "Set"} the target for ${k.title}`, onclick: edit }));
     }
     function edit() {
@@ -39,16 +39,16 @@
     const behind = () => window.CostLens.ask(k.title + ": what is behind it", { asked: k.behind.asked, query: { start: r.month + "-01", end: U().addDays(r.data_through, 1),
       metric: "unblended", granularity: "daily", group_by: k.behind.group_by, filters: k.behind.filters, top_n: 8, credits: "exclude" } });
     return el("article", { class: "card kpi-card", "data-kpi": k.id, "data-status": k.status },
-      el("div", { class: "kc-head" }, el("h3", { text: k.title }), k.better || k.status === "no_data" ? el("span", { class: "status-pill " + cls, text }) : null),
+      el("div", { class: "kc-head" }, el("h3", { text: k.title }), text ? el("span", { class: "status-pill " + cls, text }) : null),
       el("div", { class: "kc-value" + (k.display ? "" : " none"), text: k.display || "—" }),
       k.reason ? el("p", { class: "kc-note", text: k.reason }) : null,
       goal, k.display ? trend(k) : null,
-      el("details", { class: "kc-how" }, el("summary", { text: "How it is calculated" }), el("p", { text: k.formula }), el("p", { class: "muted", text: `Source: AWS billing data (CUR 2.0), ${U().fmtDate(r.start)} to ${U().fmtDate(r.data_through)}.` })),
+      U().how("How it is worked out", k.formula, `From your AWS bill, ${U().fmtDate(r.start)} to ${U().fmtDate(r.data_through)}.`),
       k.display ? el("button", { class: "followup", type: "button", text: k.id === "ai_cost" ? "Open AI costs" : "See what is behind it", onclick: k.id === "ai_cost" ? () => U().showView("aicost") : behind }) : null);
   }
 
   // ---------------------------------------------------------------- the AWS KPI list: tracker and goals
-  let tab = "tracker", data = null;
+  let tab = "score", data = null;
   const goalText = s => s.goal === null ? "–" : (s.better === "min" ? "≥ " : "≤ ") + s.goal + "%";
   const sayGoal = s => s.goal === null ? "no goal" : `${s.better === "min" ? "at least" : "at most"} ${s.goal}%`;
 
@@ -93,19 +93,58 @@
     return el("label", { class: "kt-pick" }, "Group by ", pick);
   }
 
+  // ---------------------------------------------------------------- the scorecard: what applies, against its goal, in one look
+  const part = text => { const n = parseFloat(String(text).replace(/[^0-9.]/g, "")); return text.startsWith("<") ? n / 2 : text.startsWith(">") ? (n + 100) / 2 : n; }; // only for the length of a bar
+
+  function ring(met, all) {
+    const NS = "http://www.w3.org/2000/svg", svg = document.createElementNS(NS, "svg"), round = 2 * Math.PI * 42;
+    svg.setAttribute("viewBox", "0 0 100 100"); svg.setAttribute("class", "kr"); svg.setAttribute("aria-hidden", "true");
+    [["kr-all", round], ["kr-met", all ? round * met / all : 0]].forEach(([cls, length]) => {
+      const c = document.createElementNS(NS, "circle");
+      for (const [k, v] of Object.entries({ cx: 50, cy: 50, r: 42, class: cls, "stroke-dasharray": `${length} ${round}` })) c.setAttribute(k, v);
+      if (length) svg.append(c);
+    });
+    return el("div", { class: "kr-box" }, svg, el("strong", { text: `${met}` }), el("span", { text: `of ${all}` }));
+  }
+
+  function meter(s, cell) {
+    const fill = el("i", { class: "km-fill" }), mark = el("i", { class: "km-goal" });
+    fill.style.width = Math.min(100, Math.max(part(cell.value), 0.8)) + "%";
+    if (s.goal !== null) mark.style.left = s.goal + "%";
+    return el("span", { class: "km", role: "img", "aria-label": `${cell.value}, goal ${sayGoal(s)}` }, fill, s.goal === null ? null : mark);
+  }
+
+  function score(r) {
+    const t = r.tracker, out = [];
+    const own = r.kpis.length ? [el("h3", { class: "kc-group", text: "This month" }), el("div", { class: "kc-grid" }, r.kpis.map(k => card(k, r)))] : [];
+    if (t.status !== "ok" || !t.groups.length) return [el("div", { class: "notice neutral", text: t.reason || "There is nothing to score yet." }), ...own];
+    const at = t.summary ? t.months.findIndex(m => m.month === t.summary.month) : t.months.length - 1, month = monthName(t.months[at].month);
+    const all = t.specs.map(s => ({ s, cells: t.groups[0].kpis.find(k => k.id === s.id).cells })).map(x => ({ ...x, cell: x.cells[at] }));
+    const used = all.filter(x => x.cell.value !== null && x.cell.met !== null).sort((a, b) => a.cell.met - b.cell.met), rest = all.filter(x => !used.includes(x)), met = used.filter(x => x.cell.met).length;
+    out.push(el("section", { class: "kr-head" }, ring(met, used.length),
+      el("div", {}, el("h3", { text: used.length ? `${met} of ${used.length} goals met in ${month}` : `No goal applies to ${month}` }), el("p", { text: rest.length ? `${rest.length} more goals do not apply to what you run.` : "" })),
+      el("div", { class: "kr-save" }, el("strong", { text: t.groups[0].savings[at] }), el("span", { text: `could have been saved in ${month}` }))));
+    out.push(el("div", { class: "km-list" }, used.map(({ s, cell }) => el("details", { class: "km-row", "data-score": s.id, "data-met": String(cell.met) },
+      el("summary", {}, el("span", { class: "km-mark", text: cell.met ? "✓" : "!" }), el("b", { text: s.name }), meter(s, cell), el("strong", { text: cell.value }), el("span", { class: "km-aim", text: s.goal === null ? "no goal" : `Goal ${goalText(s)}` })),
+      el("div", { class: "km-more" }, el("p", { text: s.formula }), cell.met ? null : el("p", { text: `Meeting the goal would have saved ${cell.saving} in ${month}. Saving rate: ${s.saving}` }),
+        el("div", {}, el("button", { class: "followup", type: "button", text: "See what is behind it", onclick: () => behind(s, r) }), el("button", { class: "followup", type: "button", text: "Change the goal", onclick: () => open("goals", s.id) })))))));
+    if (rest.length) out.push(U().how("Goals that do not apply", rest.map(x => x.s.name).join(", ") + "."));
+    return out.concat(own);
+  }
+
   function tracker(r) {
     const t = r.tracker, out = [];
     if (t.status !== "ok") out.push(el("div", { class: "notice neutral", text: t.reason }));
     else {
       const s = t.summary;
       out.push(el("div", { class: "kc-summary" }, s ? [el("strong", { text: `${s.met} goal${s.met === 1 ? "" : "s"} met` }), el("strong", { class: s.missed ? "bad" : "", text: `${s.missed} not met` }),
-        el("span", { class: "muted", text: `in ${monthName(s.month)}, the last full month. ${s.unused} do not apply.` })] : el("span", { class: "muted", text: `${t.groups.length} groups with the most spending, largest first.` }), groupPicker(r)));
+        el("span", { class: "muted", text: `in ${monthName(s.month)}. ${s.unused} do not apply.` })] : el("span", { class: "muted", text: `${t.groups.length} groups with the most spending, largest first.` }), groupPicker(r)));
       const save = g => [el("h3", { class: "kc-group", text: "Extra savings if the goals are met" }), savingsTable(g, r)];
       if (!r.group) out.push(trackerTable(t.groups[0], r), ...save(t.groups[0]));
-      else t.groups.forEach((g, i) => { const d = el("details", { class: "kt-one" }, el("summary", null, el("b", { text: g.name }), el("span", { class: "muted", text: `${g.spend[g.spend.length - 1]} in ${t.months.length} months · ${g.savings[g.savings.length - 1]} less if the goals were met` })), trackerTable(g, r), ...save(g)); d.open = i === 0; out.push(d); });
-      out.push(el("p", { class: "kt-note muted", text: "Green means the goal is met. A dash means not used, or less than 1 cent. Select a KPI for its formula. Spend is before credits. KPIs, default goals and saving rates come from the AWS Cloud Intelligence KPI Dashboard. AWS counts only the gap to the goal, so the savings are careful estimates. Several KPIs look at the same cost, so the total takes the largest one of each." }));
+      else t.groups.forEach((g, i) => { const d = el("details", { class: "kt-one" }, el("summary", null, el("b", { text: g.name }), el("span", { class: "muted", text: `${g.spend[g.spend.length - 1]} in ${t.months.length} months, ${g.savings[g.savings.length - 1]} less if the goals were met` })), trackerTable(g, r), ...save(g)); d.open = i === 0; out.push(d); });
+      out.push(U().how("How to read this table", "A tick means the goal is met. A dash means not used, or less than 1 cent. Select a KPI for its formula. Spend is before credits.",
+        "KPIs, default goals and saving rates come from the AWS Cloud Intelligence KPI Dashboard. AWS counts only the gap to the goal, so the savings are careful estimates.", "Several KPIs look at the same cost, so the total takes the largest one of each."));
     }
-    if (!r.group && r.kpis.length) out.push(el("h3", { class: "kc-group", text: "More KPIs for this month" }), el("div", { class: "kc-grid" }, r.kpis.map(k => card(k, r))));
     return out;
   }
 
@@ -138,22 +177,22 @@
 
   function draw(focus) {
     const page = document.getElementById("kpiPage"), r = data;
-    const tabs = el("div", { class: "kt-tabs", role: "tablist", "aria-label": "KPI dashboard" }, [["tracker", "KPI tracker"], ["goals", "Set KPI goals"]].map(([id, text]) =>
+    const tabs = el("div", { class: "kt-tabs", role: "tablist", "aria-label": "KPI dashboard" }, [["score", "Scorecard"], ["tracker", "Month by month"], ["goals", "Goals"]].map(([id, text]) =>
       el("button", { class: "kt-tab" + (tab === id ? " active" : ""), type: "button", role: "tab", "aria-selected": String(tab === id), text, onclick: () => open(id) })));
-    page.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "KPI dashboard" }), el("p", { class: "muted", text: tab === "goals" ? "Set the goals that the KPI tracker checks." : "Are you using AWS in a cost-efficient way? Four months against your goals." })), tabs, ...(tab === "goals" ? goals(r) : tracker(r)));
+page.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "Is your spending efficient?" }), tabs), ...({ goals, tracker, score })[tab](r));
     const at = focus && page.querySelector(`[data-goal="${focus}"]`);
     if (at) { at.scrollIntoView({ block: "center" }); at.querySelector("input").focus({ preventScroll: true }); }
   }
 
   async function open(id, focus) {
     tab = id;
-    if (data && data.stale) return load(data.group);
+    if (data && (data.stale || id === "score" && data.group)) return load(id === "score" ? "" : data.group); // the scorecard is for the whole bill
     draw(focus);
   }
 
   async function load(group) {
     const page = document.getElementById("kpiPage");
-    page.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "KPI dashboard" })), el("p", { class: "thinking", text: "Reading four months of your bill…" }));
+    page.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "Is your spending efficient?" })), el("p", { class: "thinking", text: "Reading four months of your bill…" }));
     try { data = await U().api("/api/kpis" + (group ? "?group=" + encodeURIComponent(group) : "")); }
     catch (e) { page.lastChild.replaceWith(el("div", { class: "notice error", text: e.message })); return; }
     draw();

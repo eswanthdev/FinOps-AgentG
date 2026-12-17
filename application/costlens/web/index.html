@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="/static/onboarding.css">
 <link rel="stylesheet" href="/static/design.css">
 <link rel="stylesheet" href="/static/module-design.css">
+<link rel="stylesheet" href="/static/visualize.css">
 <script src="/static/charts.js" defer></script>
 <script src="/static/app.js" defer></script>
 <script src="/static/dashboard.js" defer></script>
@@ -77,27 +78,24 @@
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h14M3 10h14M3 14h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
       </button>
       <div class="topbar-location"><span class="topbar-kicker" id="topbarKicker">Workspace</span><span class="topbar-separator" aria-hidden="true">/</span><div class="topbar-title" id="topbarTitle">Visualize</div></div>
+      <nav class="section-tabs" id="visualizeTabs" aria-label="Visualize">
+        <button class="section-tab active" data-tab="chat" type="button" aria-current="page">Ask</button>
+        <button class="section-tab" data-tab="whatif" type="button">What-if</button>
+        <button class="section-tab" data-tab="aicost" type="button">AI costs</button>
+        <button class="section-tab" data-tab="kpis" type="button">KPI dashboard</button>
+        <button class="section-tab" data-tab="virtual" type="button">Business groups</button>
+      </nav>
       <div class="topbar-right">
         <span class="mode-pill" id="modePill" tabindex="0">Deterministic mode</span>
         <a class="btn" id="signOut" href="/oauth2/logout" hidden>Sign out</a>
       </div>
     </header>
 
-    <nav class="section-tabs" id="visualizeTabs" aria-label="Visualize">
-      <button class="section-tab active" data-tab="chat" type="button" aria-current="page">Ask</button>
-      <button class="section-tab" data-tab="whatif" type="button">What-if</button>
-      <button class="section-tab" data-tab="aicost" type="button">AI costs</button>
-      <button class="section-tab" data-tab="kpis" type="button">KPI dashboard</button>
-      <button class="section-tab" data-tab="virtual" type="button">Business groups</button>
-    </nav>
-
     <section class="view view-chat" id="view-chat">
       <div class="thread" id="thread" aria-live="polite">
         <div class="empty" id="emptyState">
-          <h1 class="greeting">Your cloud costs, in focus.</h1>
-          <p class="sub">Ask in your own words. The dashboard builds live from your bill, and every bar can be opened.</p>
           <div class="glance" id="glance" hidden></div>
-          <div class="role-tabs" id="roleTabs" role="group" aria-label="Show questions for"></div>
+          <div class="ask-head"><h1 class="greeting">Ask anything about your bill</h1><div class="role-tabs" id="roleTabs" role="group" aria-label="Show questions for"></div></div>
           <div class="suggestions" id="starterSuggestions"></div>
         </div>
       </div>
@@ -112,9 +110,9 @@
             <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4M5 9l5-5 5 5" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
         </div>
-        <p class="composer-note" id="voicePrivacy">Voice input uses your browser's speech service, which may send audio to its provider. Review the transcript before sending.</p>
         <p class="composer-note voice-status" id="voiceStatus" role="status" aria-live="polite"></p>
-        <p class="composer-note" id="composerNote">Numbers are computed by code from CUR line items. No AI model is used in this mode.</p>
+        <p class="composer-note" id="voicePrivacy">Voice input uses your browser's speech service, which may send audio to its provider. Check the text before you send it.</p>
+        <details class="how composer-how"><summary>How answers are made</summary><p id="composerNote">Numbers are computed by code from CUR line items. No AI model is used in this mode.</p></details>
       </form>
     </section>
 

@@ -171,12 +171,19 @@ def test_tracker_and_goals_pages(page):
     page.route("**/api/kpis", answer)
     page.route("**/api/kpis?*", answer)
     page.locator('[data-tab="kpis"]').click()
+    page.get_by_text("goals met in Nov").wait_for()
+    rows = page.locator(".km-row")
+    states = [rows.nth(i).get_attribute("data-met") for i in range(rows.count())]
+    assert states == sorted(states) and {"true", "false"} == set(states)  # what misses its goal comes first
+    page.locator('[data-score="spot"] summary').click()
+    assert "Saving rate: 55%" in page.locator('[data-score="spot"]').inner_text()
+    page.get_by_role("tab", name="Month by month").click()
     spot = page.locator('[data-kpi="spot"]')
     spot.get_by_role("button", name="EC2 Spot").click()
     page.get_by_text("55% of cost not on Spot").wait_for()
     assert spot.locator(".kt-goal").inner_text() == "≥ 10%" and page.locator('[data-kpi="s3_standard"] td.met').count() == 4
     assert page.locator(".kt-save tr").last.inner_text().split("\t")[-1] == "$25.80"
-    page.get_by_role("tab", name="Set KPI goals").click()
+    page.get_by_role("tab", name="Goals").click()
     assert page.locator("[data-goal]").count() == 19
     with page.expect_response("**/api/kpis/spot") as sent:
         page.get_by_label("EC2 Spot goal in percent").fill("0")
@@ -185,13 +192,13 @@ def test_tracker_and_goals_pages(page):
     saved["spot"] = "0"
     page.set_viewport_size({"width": 390, "height": 844})
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
-    page.get_by_role("tab", name="KPI tracker").click()
+    page.get_by_role("tab", name="Month by month").click()
     page.locator('[data-kpi="spot"] td.met').first.wait_for()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
     page.get_by_label("Group by").select_option("account")
     page.locator(".kt-one").wait_for()
     assert asked[-1] == "kpis?group=account"
-    page.get_by_role("tab", name="Set KPI goals").click()
+    page.get_by_role("tab", name="Goals").click()
     page.get_by_role("button", name="Back to AWS defaults").click()
     with page.expect_response(lambda x: x.url.endswith("/api/kpis") and x.request.method == "POST"):
         page.get_by_role("button", name="Reset all goals for everybody?").click()

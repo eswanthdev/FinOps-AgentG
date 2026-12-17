@@ -233,7 +233,7 @@
     $("visualizeTabs").hidden = !VISUALIZE.includes(v);
     $("visualizeTabs").querySelectorAll("[data-tab]").forEach(b => {
       b.classList.toggle("active", b.dataset.tab === v);
-      if (b.dataset.tab === v) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+      if (b.dataset.tab === v) { b.setAttribute("aria-current", "page"); b.parentNode.scrollLeft = b.offsetLeft - b.parentNode.offsetLeft - 40; } else b.removeAttribute("aria-current");
     });
     $("topbarKicker").textContent = v !== "chat" && VISUALIZE.includes(v) ? "Visualize" : "Workspace";
     $("topbarTitle").textContent = { chat: "Visualize", whatif: "What-if", aicost: "AI costs", kpis: "KPI dashboard", virtual: "Business groups", dashboards: "Saved dashboards", data: "Data & coverage",
@@ -270,14 +270,14 @@
     ["Engineering", ["EC2 cost by account last month", "What if I stop EC2 at night and on weekends?", "NAT gateway cost by account and region month over month", "Daily Bedrock cost by account", "Top 10 S3 buckets by cost", "RDS cost by usage type last month", "Top 20 EBS volumes by cost"]],
   ];
   const STARTERS = [
-    ["Breakdown", "Show cost by service for last month"],
-    ["What if", "What if I stop EC2 at night and on weekends?"],
-    ["Who did it", "Who changed something in the last 7 days?"],
-    ["Investigate", "Why did cost increase last month?"],
-    ["Trend", "Daily EC2 cost by account for the last 30 days"],
-    ["Optimize", "How can I reduce EC2 cost?"],
-    ["Anomalies", "Any cost anomalies in the last 90 days?"],
-    ["Compare", "Which services went up compared to last month?"],
+    "Show cost by service for last month",
+    "What if I stop EC2 at night and on weekends?",
+    "Who changed something in the last 7 days?",
+    "Why did cost increase last month?",
+    "Daily EC2 cost by account for the last 30 days",
+    "How can I reduce EC2 cost?",
+    "Any cost anomalies in the last 90 days?",
+    "Which services went up compared to last month?",
   ];
   // A new account has no earlier months yet: ask about this month, and leave out questions that need a month to compare with.
   function fitPeriod(questions) {
@@ -296,17 +296,39 @@
       try { localStorage.setItem("costlens-role", state.role); } catch (e) { /* storage is optional */ }
       renderStarters();
     } })));
+    const tile = (q, run, cls) => h("button", { class: "suggestion" + (cls || ""), type: "button", onclick: run }, picture(q), h("span", { text: q }));
     const chosen = ROLE_QUESTIONS.find(([name]) => name === role);
     if (chosen) {
-      box.appendChild(h("button", { class: "suggestion", type: "button", onclick: () => openBoard(BOARD_FOR[chosen[0]]) }, h("small", { text: "Ready-made" }), `Open the ${chosen[0]} dashboard`));
-      fitPeriod(chosen[1]).forEach(q => box.appendChild(h("button", { class: "suggestion", type: "button", onclick: () => ask(q) }, q)));
+      box.appendChild(tile(`Open the ${chosen[0]} dashboard`, () => openBoard(BOARD_FOR[chosen[0]]), " ready"));
+      fitPeriod(chosen[1]).slice(0, 5).forEach(q => box.appendChild(tile(q, () => ask(q))));
       return;
     }
-    const starters = (state.status && state.status.backend === "cloud" ? STARTERS.slice(0,5).concat([["Commitments","Show Savings Plans recommendations without adding them to rightsizing savings"],["Storage","Show available storage metrics"]]) : STARTERS)
-      .flatMap(([k, q]) => fitPeriod([q]).map(x => [k, x]));
-    starters.forEach(([k, q]) => box.appendChild(h("button", { class: "suggestion", type: "button", onclick: () => ask(q) },
-      h("small", { text: k }), q)));
+    const starters = state.status && state.status.backend === "cloud" ? STARTERS.slice(0, 5).concat(["Show available storage metrics"]) : STARTERS.slice(0, 6);
+    fitPeriod(starters).forEach(q => box.appendChild(tile(q, () => ask(q))));
   }
+  // A small picture of the kind of answer a question gives: [shape, x, y, width, height, colour].
+  const PICTURES = [
+    [/dashboard$/i, [[2, 2, 11, 14, 1], [15, 2, 11, 7, 2], [15, 11, 11, 15, 3], [2, 18, 11, 8, 4]]],
+    [/^what if/i, [[3, 4, 9, 22, 1], [16, 14, 9, 12, 5]]],
+    [/^who/i, [[9, 3, 10, 10, 3, 5], [4, 16, 20, 10, 3, 5]]],
+    [/^why|compared|went up|anomal/i, [[2, 15, 5, 11, 1], [9, 10, 5, 8, 2], [16, 5, 5, 8, 2], [23, 5, 4, 21, 1]]],
+    [/daily|month over month|in the last/i, [[2, 17, 4, 9, 1], [8, 13, 4, 13, 1], [14, 15, 4, 11, 1], [20, 5, 4, 21, 1], [2, 13, 4, 4, 2], [8, 8, 4, 5, 2], [14, 11, 4, 4, 2]]],
+    [/^top \d+|reduce/i, [[2, 4, 24, 5, 1], [2, 12, 16, 5, 1], [2, 20, 9, 5, 1]]],
+    [/tagged|owner/i, [[2, 10, 7, 9, 1], [10, 10, 16, 9, 0]]],
+    [/./, [[2, 3, 13, 23, 1], [17, 3, 9, 13, 2], [17, 18, 9, 8, 4]]],
+  ];
+  function picture(q) {
+    const NS = "http://www.w3.org/2000/svg", svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("viewBox", "0 0 28 28"); svg.setAttribute("aria-hidden", "true"); svg.setAttribute("class", "picture");
+    PICTURES.find(([match]) => match.test(q))[1].forEach(([x, y, width, height, colour, rx]) => {
+      const r = document.createElementNS(NS, "rect");
+      for (const [k, v] of Object.entries({ x, y, width, height, rx: rx || 1.5, class: "p" + colour })) r.setAttribute(k, v);
+      svg.append(r);
+    });
+    return svg;
+  }
+  // Explanations stay one click away, so that a page starts with what it shows.
+  const how = (title, ...lines) => h("details", { class: "how" }, h("summary", { text: title }), lines.flat().filter(Boolean).map(x => typeof x === "string" ? h("p", { text: x }) : x));
   function newConversation() {
     cancelVoice();
     state.previous = null; state.seen = null; state.whatif = null; state.activity = null; state.history = []; state.conversationId = null;
@@ -1004,5 +1026,5 @@
   document.addEventListener("DOMContentLoaded", boot);
   window.CostLens = { ask, showView };
   window.CostLensUI = { presets, groupOptions, downloadCsv, pin, saveDashboard, observeResize, h, api, toast, kpi, statusPill, fmtDate, fmtTs, localTimes, addDays, mountCard, showView, ask, openQuery, openConversation,
-                        state, icon, loadStatus, loadDims };
+                        state, icon, how, loadStatus, loadDims };
 })();

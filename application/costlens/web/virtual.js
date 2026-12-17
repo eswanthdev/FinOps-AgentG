@@ -83,7 +83,7 @@
     box.replaceChildren(el("section", { class: "card vt-editor" },
       el("div", { class: "vt-name" }, el("label", {}, "Name ", el("input", { type: "text", value: draft.name, maxlength: "40", placeholder: "for example Team", "aria-label": "Business group name", ...(draft.existing ? { disabled: true } : {}), oninput: e => { draft.name = e.target.value; } })),
         el("label", {}, "Everything else is ", el("input", { type: "text", value: draft.default, maxlength: "128", "aria-label": "Name for everything else", oninput: e => { draft.default = e.target.value; stale(); } }))),
-      el("p", { class: "muted", text: "Rules run from top to bottom, and the first one that matches wins. Upper and lower case are the same." }),
+      el("p", { class: "muted", text: "The first rule that matches wins." }),
       draft.rules.map(ruleCard),
       el("div", { class: "vt-buttons" }, button("+ Add rule", () => { draft.rules.push(blankRule()); drawEditor(); }), button("Preview", preview, "btn"), button("Save", save, "btn primary"), button("Cancel", () => { draft = null; render(); }))), result);
     stale();
@@ -98,20 +98,38 @@
   function tagCard(t) {
     const name = named(t.key);
     return el("article", { class: "card saved-card", "data-tag": t.key },
-      el("div", { class: "saved-main" }, el("h3", { text: name }), el("p", { class: "muted", text: `${t.rules.length} rule${t.rules.length === 1 ? "" : "s"} · version ${t.version} · changed ${U().fmtDate(t.updated_at.slice(0, 10))}` }),
+      el("div", { class: "saved-main" }, el("h3", { text: name }), el("p", { class: "muted", text: `${t.rules.length} rule${t.rules.length === 1 ? "" : "s"}, changed ${U().fmtDate(t.updated_at.slice(0, 10))}` }),
         el("div", { class: "filters-row" }, t.values.slice(0, 8).map(v => el("span", { class: "chip", text: v })), t.values.length > 8 ? el("span", { class: "chip", text: `${t.values.length - 8} more` }) : null)),
       el("div", { class: "card-actions" }, button("Show cost", () => window.CostLens.ask(`Cost by ${t.key.replace(/_/g, " ")} this month`)),
         meta.can_edit ? button("Edit", () => edit(t), "btn-ghost", `Edit ${name}`) : null,
         meta.can_edit ? button("Remove", async () => { try { await U().api("/api/virtual-tags/" + t.key, { method: "DELETE", body: {} }); U().toast("Removed"); await U().loadDims(); render(); } catch (e) { U().toast(e.message); } }, "btn-ghost", `Remove ${name}`) : null));
   }
   async function render() {
-    page().replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "Business groups" }),
-      el("p", { class: "muted", text: "Group cost by team, product or anything else with your own rules, even when AWS tags are missing. Nothing changes in AWS, and past costs are grouped too." })), el("p", { class: "thinking", text: "Loading…" }));
+    page().replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "Who is spending what?" }),
+      el("p", { class: "muted", text: "Sort your bill into teams, products or anything else. Nothing changes in AWS." })), el("p", { class: "thinking", text: "Loading…" }));
     try { meta = await U().api("/api/virtual-tags"); }
     catch (e) { page().lastChild.replaceWith(el("div", { class: "notice error", text: e.message })); return; }
     page().lastChild.remove();
-    page().append(meta.can_edit ? button("New business group", () => edit(null), "btn primary") : el("p", { class: "muted", text: "Your role can use business groups but not change them." }), el("div", { id: "vtEditor" }),
-      ...(meta.tags.length ? meta.tags.map(tagCard) : [el("div", { class: "empty-pins" }, el("p", { text: "No business groups yet." }), el("p", { class: "muted", text: "Start with one called Team: put each service, account or resource with the people who own it." }))]));
+    const owned = el("section", { class: "vt-owned", hidden: true });
+    page().append(owned, meta.can_edit ? button("New business group", () => edit(null), "btn primary") : el("p", { class: "muted", text: "Your role can use business groups but not change them." }), el("div", { id: "vtEditor" }),
+      ...(meta.tags.length ? meta.tags.map(tagCard) : [empty()]));
+    owner(owned);
+  }
+  // How much of this month already has an owner. The page is complete without it.
+  async function owner(box) {
+    let k;
+    try { k = (await U().api("/api/kpis")).kpis.find(x => x.id === "tagged"); } catch (e) { return; }
+    if (!k || !k.display) return;
+    const fill = el("i"); fill.style.width = Math.max(parseFloat(k.display) || 0, 0.6) + "%";
+    box.replaceChildren(el("strong", { text: k.display }), el("span", { text: "of this month's cost has an owner" }), el("span", { class: "vt-bar", "aria-hidden": "true" }, fill));
+    box.hidden = false;
+  }
+  // A first look: mixed charges on the left, the same charges sorted into groups on the right.
+  function empty() {
+    const mixed = [1, 3, 2, 5, 2, 1, 3, 5, 1, 2, 5, 3], cell = n => el("i", { class: "p" + n });
+    const group = (name, n) => el("span", { class: "vt-sorted" }, mixed.filter(x => x === n).map(cell), el("b", { text: name }));
+    return el("div", { class: "vt-empty" }, el("div", { class: "vt-picture", "aria-hidden": "true" }, el("span", { class: "vt-mixed" }, mixed.map(cell)), el("span", { class: "vt-groups" }, group("Payments", 1), group("Website", 2), group("Data", 3), group("Shared", 5))),
+      el("div", {}, el("h3", { text: "No business groups yet." }), el("p", { class: "muted", text: "Start with one called Team: say which services or resources belong to whom. Every dashboard can then be split by team, past months too." })));
   }
   window.CostLensVirtual = { render };
 })();
