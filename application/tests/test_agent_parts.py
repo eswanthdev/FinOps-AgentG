@@ -48,7 +48,8 @@ def test_model_calls_tools_and_logs_are_tied_to_their_agent_by_name():
     agents = {x["name"]: x for x in made()["agents"]}
     support = agents["shop_support"]
     assert (support["cost"], support["where"]) == ("$91.50", "Main · us-east-1") and [x["id"] for x in support["parts"]] == ["runtime", "model", "memory", "gateway", "observability"]
-    assert "runtime memory" in support["finding"] and support["parts"][0]["subs"][0] == {"name": "Memory", "cost": "$70.00", "share": "92%", "level": 921, "why": "Charged for as long as a session is open, also while it waits.", "used": "4,000 GB-hours"}
+    assert "runtime memory" in support["finding"] and support["parts"][0]["subs"][0] == {"name": "Memory", "cost": "$70.00", "share": "92%", "level": 921, "used": "4,000 GB-hours"}
+    assert made()["texts"]["runtime"]["Memory"] == "Charged for as long as a session is open, also while it waits."
     assert support["parts"][1]["subs"][0]["used"] == "2,000,000 tokens"
     assert agents["reports-WebRole"]["kind"] == "app" and "Only its model cost is known" in agents["reports-WebRole"]["note"]
     assert agents["Not tied to one agent"]["cost"] == "$7.50"  # the common gateway, the shared browser, the unknown charge and the shared traces
@@ -89,19 +90,79 @@ def test_the_local_bill_gives_the_same_parts(db):
     assert {x["id"]: x["cost"] for x in r["parts"]} == {"runtime": "$16.00", "model": "$7.00", "gateway": "$1.00"}
 
 
-@needs_browser
-def test_parts_and_agents_open_on_the_page(page, db):
+def fleet(count):
+    """count agents, the first the dearest, each with a runtime, a gateway and a model role."""
+    rows = []
+    for n in range(count):
+        mark, dollars = f"{n:04d}", count - n
+        rows += [row("core", f"runtime/shop_bot{mark}-Ab12Cd34Ef", "Runtime:Consumption-based:Memory", dollars, 10, "GB-Hours"), row("core", f"gateway/shop-bot{mark}-aa11bb22cc", "Gateway:Consumption-based:API-Invocations", 1, 5, "Invocations"),
+                 row("model", f"shop-agent-bot{mark}", "output", 1, 5, "1K tokens")]
+    return rows
+
+
+def test_hundreds_of_agents_have_a_top_five_and_one_sum_for_the_others():
+    r = made([*fleet(700), row("logs", "aws/spans", "Application-Signals-Bytes", 5000)])
+    assert len(r["agents"]) == 701 and r["agents"][-1]["kind"] == "shared" and [x["name"] for x in r["agents"][:2]] == ["shop_bot0000", "shop_bot0001"]  # shared cost is dearer, and still no agent
+    assert (r["top"], r["others"]["count"], r["more"]) == (5, 695, 0)
+    whole = lambda text: int(text.replace("$", "").replace(",", "").split(".")[0])
+    assert sum(whole(x["cost"]) for x in r["agents"][:5]) + whole(r["others"]["cost"]) + 5000 == whole(r["total"]) == 700 * 701 // 2 + 1400 + 5000
+    assert all([x["id"] for x in g["parts"]][0] in ("runtime", "model", "gateway") and len(g["parts"]) == 3 for g in r["agents"][:-1])
+    assert len(json.dumps(r)) < 700_000 and made()["others"] is None
+
+
+def test_thousands_of_charges_fit_in_one_result():
+    rows = fleet(1500)
+    text = lambda r: "\t".join(str(r[k]) for k in ("part", "who", "account", "region", "usage", "unit", "n", "q"))
+    packed = [{"part": "lines", "lines": "\n".join(text(r) for r in rows[i:i + p.PACK])} for i in range(0, len(rows), p.PACK)] + [{"part": "rest", "lines": "7"}]
+    assert p.unpack(packed)[:-1] == rows and p.unpack(packed)[-1]["n"] == 7 and p.LISTED / p.PACK + 1 <= 500
+
+
+def open_page(page, db, parts):
     whole = a.report(a.local_facts(db, 30, DAY), 30)
-    page.route("**/api/ai-costs?*", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps({**whole, "parts": made()})))
+    page.route("**/api/ai-costs?*", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps({**whole, "parts": parts})))
     page.locator('[data-tab="aicost"]').click()
     box = page.locator('#aicostPage [data-section="parts"]')
-    box.get_by_text("76% of it was Runtime").wait_for()
-    assert not box.get_by_text("4,000 GB-hours").first.is_visible()
+    box.wait_for()
+    return box
+
+
+@needs_browser
+def test_parts_and_agents_open_on_the_page(page, db):
+    box = open_page(page, db, made())
+    assert "76% of it was Runtime" in box.inner_text() and "AWS does not charge for it" in box.inner_text()
+    assert box.locator(".ai-search").count() == 0 and box.locator("button.ai-line").count() == 3  # two agents and what is shared: no search needed
+    assert not box.get_by_text("4,000 GB-hours").first.is_visible() and not box.locator(".ai-picked").is_visible()
     box.locator(".ai-part summary").first.click()
     assert box.locator(".ai-part").first.get_by_text("4,000 GB-hours").is_visible()
-    box.locator(".ai-agent summary").first.click()
-    assert "runtime memory" in box.locator(".ai-agent").first.locator(".ai-finding").inner_text() and "AWS does not charge for it" in box.inner_text()
+    line = box.locator("button.ai-line").first
+    line.click()
+    assert "runtime memory" in box.locator(".ai-picked .ai-finding").inner_text() and "null" not in box.inner_text()
+    line.click()
+    assert not box.locator(".ai-picked").is_visible() and not page.errors
+
+
+@needs_browser
+def test_any_of_hundreds_of_agents_can_be_found(page, db):
+    box = open_page(page, db, made(fleet(300)))
+    assert "Top 5 of 300 agents" in box.inner_text() and box.locator("button.ai-line").count() == 5 and "295 other agents" in box.locator(".ai-rest").inner_text()
+    find = box.locator(".ai-search")
+    find.fill("bot0123")
+    assert box.locator(".ai-found [role=option]").count() == 1
+    find.press("Enter")
+    assert "shop_bot0123" in box.locator(".ai-picked h4").inner_text() and box.locator(".ai-picked .ai-inner").count() == 3 and not box.locator(".ai-found").is_visible()
+    find.fill("bot02")
+    find.press("ArrowDown")
+    find.press("ArrowDown")
+    find.press("Enter")
+    assert box.locator(".ai-picked h4").inner_text() == "shop_bot0201"
+    find.fill("nothing like this")
+    assert "No agent has this name" in box.locator(".ai-found").inner_text()
+    find.press("Escape")
+    page.locator("#aicostPage").get_by_role("button", name="90 days").click()
+    page.locator(".ai-period.active").get_by_text("90 days").wait_for()
+    assert page.locator(".ai-picked h4").inner_text() == "shop_bot0201"  # still open after another period
     for width in (390, 820, 1300):
         page.set_viewport_size({"width": width, "height": 900})
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
-    assert not page.errors
+    page.locator(".ai-picked").get_by_role("button", name="Close details").click()
+    assert not page.locator(".ai-picked").is_visible() and not page.errors

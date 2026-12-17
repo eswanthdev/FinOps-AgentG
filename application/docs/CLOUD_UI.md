@@ -211,6 +211,8 @@ The AI costs tab of Visualize reads the bill only (`query/aicost.py`, operation 
   Gateway, Memory, Browser, Code interpreter, Knowledge base, Policy, Identity, Observability, Evaluations) and a sub-part. A charge with an unknown name is kept under "Other AgentCore charges".
   A charge belongs to an agent when the names are equal apart from generic words and generated endings; with no match or two, it is shown as not tied to one agent. AWS has no charge for the harness.
   Observability is charged by CloudWatch, so it is in this section and not in the AI total.
+  The page lists the five dearest agents, one line for all others, and a search for any agent; details open for one agent at a time. The query reads the 5,000 largest charges, packed 25 to a
+  result row; what is smaller stays in the total as one sum. The page gets up to 2,000 agents.
 - **Paid while idle:** cost of agent runtimes on days when the account was billed for no model call. The newest billed day is never counted. It does not prove that an agent did no other work.
 - **Prompt cache:** cost of all prompt text compared with the same text at the uncached price in the same bill. Without that price the result is "not enough data".
 - **Around your AI apps:** other cost whose app tag appears in the name of an AI caller or agent. It is a match by name, shown apart and never added to the AI total.

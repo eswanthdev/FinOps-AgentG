@@ -12,7 +12,8 @@ from decimal import ROUND_HALF_EVEN, Decimal
 
 from .model import NO_CALLER
 
-LISTED, SHOWN = 400, 25
+LISTED, PACK, SHOWN = 5000, 25, 2000  # charges read, charges in one result row, agents sent to the page
+TOP = 5
 PLACE = r"^(?:[A-Z]{2,5}\d?-)?"
 LOGS = r"log-group:(aws/spans|/aws/(vendedlogs/)?bedrock-agentcore/)"
 # part -> (name, what it is)
@@ -80,14 +81,28 @@ def sql(backend, where: str, used: str, ai: str, money: str) -> str:
     token = f"({ai} AND NOT {core} AND regexp_like({usage}, '(?i)token'))"
     kind = (f"CASE WHEN regexp_like({usage}, '(?i)cache-?read') THEN 'cacheread' WHEN regexp_like({usage}, '(?i)cache-?write') THEN 'cachewrite' "
             f"WHEN regexp_like({usage}, '(?i)output|response') THEN 'output' ELSE 'input' END")
+    line = ", chr(9), ".join(["part", "who", "account", "region", "usage", "unit", "CAST(n AS VARCHAR)", "CAST(q AS VARCHAR)"])
     return (f"WITH p AS (SELECT CASE WHEN {core} THEN 'core' WHEN {logs} THEN 'logs' ELSE 'model' END AS part, "
             f"CASE WHEN {core} THEN coalesce(regexp_extract({resource}, ':([a-z-]+/[^/]+)', 1), '') WHEN {logs} THEN coalesce(regexp_extract({resource}, 'log-group:(.*)$', 1), '') ELSE {backend._dimension('caller')} END AS who, "
             f"line_item_usage_account_id AS account, CASE WHEN {core} OR {logs} THEN split_part({resource}, ':', 4) ELSE '' END AS region, "
             f"CASE WHEN {core} OR {logs} THEN regexp_replace({usage}, '{PLACE}', '') ELSE {kind} END AS usage, coalesce(pricing_unit, '') AS unit, "
             f"SUM({money}) AS n, SUM(CAST(line_item_usage_amount AS DECIMAL(28,10))) AS q FROM {backend._table('cur')} WHERE {where} AND {used} AND ({core} OR {logs} OR {token}) GROUP BY 1,2,3,4,5,6), "
             "r AS (SELECT p.*, row_number() OVER (ORDER BY n DESC, part, who, account, region, usage, unit) AS place FROM p WHERE n <> 0) "
-            f"SELECT part, who, account, region, usage, unit, CAST(n AS VARCHAR) AS n, CAST(q AS VARCHAR) AS q FROM r WHERE place <= {LISTED} "
-            f"UNION ALL SELECT 'rest', '', '', '', '', '', CAST(coalesce(SUM(n), 0) AS VARCHAR), '0' FROM r WHERE place > {LISTED}")
+            f"SELECT 'lines' AS part, array_join(array_agg(concat({line})), chr(10)) AS lines FROM r WHERE place <= {LISTED} GROUP BY (place - 1) / {PACK} "
+            f"UNION ALL SELECT 'rest', CAST(coalesce(SUM(n), 0) AS VARCHAR) FROM r WHERE place > {LISTED}")
+
+
+def unpack(rows: list[dict]) -> list[dict]:
+    """Charges from the packed result. Hundreds of agents have thousands of charges, more than a result may have rows."""
+    out = []
+    for r in rows:
+        if r["part"] == "rest":
+            out.append({"part": "rest", "who": "", "account": "", "region": "", "usage": "", "unit": "", "n": int(r["lines"]), "q": "0"})
+            continue
+        for text in r["lines"].split("\n"):
+            values = dict(zip(("part", "who", "account", "region", "usage", "unit", "n", "q"), text.split("\t"), strict=True))
+            out.append({**values, "n": int(values["n"])})
+    return out
 
 
 def local(rows) -> list[dict]:
@@ -173,7 +188,7 @@ def amount(q: Decimal, unit: str, part: str, usage: str) -> str | None:
     label = {"gb-hours": "GB-hours", "vcpu-hours": "processor hours", "invocations": "calls", "tokens": "tokens", "gb": "GB", "gigabytes": "GB", "hours": "hours", "queries": "searches", "memory-retrieved": "look-ups", "evaluations": "checks"}.get(unit.lower())
     if not label or q <= 0:
         return None
-    shown = q.quantize(Decimal(1) if q >= 10 else Decimal("0.1"), rounding=ROUND_HALF_EVEN)
+    shown = q.quantize(Decimal(1) if q >= 10 or q == q.to_integral_value() else Decimal("0.1"), rounding=ROUND_HALF_EVEN)
     return f"{shown:,} {label}" if shown > 0 else f"under 0.1 {label}"
 
 
@@ -222,16 +237,24 @@ def report(rows: list[dict], accounts: dict, money, percent, level) -> dict | No
         parts = split(of, n)
         title = {"agent": name, "app": role_name(name), "shared": "Not tied to one agent"}[kind]
         where = " · ".join(x for x in (accounts.get(account, account), region) if x)
-        agents.append({"kind": kind, "name": title, "id": name, "where": where, "n": n, "cost": money(n), "share": percent(n, total) or "0%", "level": level(n, total), "parts": parts, "finding": finding(parts, n),
+        agents.append({"kind": kind, "name": title, "id": name, "where": where, "n": n, "cost": money(n), "share": percent(n, total) or "0%", "parts": parts, "finding": finding(parts, n),
                        "note": {"agent": None, "app": "AWS recorded no caller for these calls." if name == NO_CALLER else "Runs outside AgentCore, or under a name that fits no agent. Only its model cost is known.",
                                 "shared": "Used by more than one agent, or with a name that fits no agent."}[kind]})
-    agents.sort(key=lambda a: -a["n"])
+    agents.sort(key=lambda a: (a["kind"] == "shared", -a["n"], a["name"]))  # what belongs to nobody is never among the dearest agents
     whole = split(rows, total)
     logs = next((p["n"] for p in whole if p["id"] == "observability"), 0)
+    texts: dict = {}  # each explanation is sent once, not again for every agent
     for a in agents:
-        a["parts"] = [{k: v for k, v in p.items() if k != "n"} for p in a["parts"]]
+        for p in a["parts"]:
+            texts.setdefault(p["id"], {}).update({s["name"]: s.pop("why") for s in p["subs"]})
+        a["parts"] = [{k: v for k, v in p.items() if k not in ("n", "about", "level")} for p in a["parts"]]
+    own = [a for a in agents if a["kind"] != "shared"]
+    dear, others = own[:TOP], own[TOP:]
+    for a in agents:  # bars compare agents with the dearest one; against the total, hundreds of agents would all look empty
+        a["level"] = level(a["n"], max(x["n"] for x in agents))
     top = whole[0]
     return {"lead": f"AI agents and apps cost {money(total)}. {top['share']} of it was {top['name']}" + (f", mostly {top['subs'][0]['name'].lower()}." if len(top["subs"]) > 1 else "."),
             "total": money(total), "parts": [{k: v for k, v in p.items() if k != "n"} for p in whole], "unused": [PARTS[p][0] for p in PARTS if p != "other" and p not in {w["id"] for w in whole}],
             "agents": [{k: v for k, v in a.items() if k != "n"} for a in agents[:SHOWN]], "more": max(0, len(agents) - SHOWN), "more_cost": money(sum(a["n"] for a in agents[SHOWN:])) if len(agents) > SHOWN else None,
+            "texts": texts, "top": len(dear), "others": None if not others else {"count": len(others), "cost": money(sum(a["n"] for a in others)), "share": percent(sum(a["n"] for a in others), total) or "0%"},
             "rest": money(rest) if rest else None, "logs": money(logs) if logs else None}

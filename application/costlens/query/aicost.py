@@ -110,7 +110,7 @@ def athena_facts(backend, days: int, today: date) -> dict:
         "usage": [{"usage": r["k1"], "unit": r["k2"] or "", "model": r["k3"] or "", "n": int(r["n"]), "q": r["m"],
                    "series": [[d, int(n), q] for d, n, q in (p.split("|") for p in r["series"].split(","))]} for r in part("usage")],
         "apps": [{"app": r["app"], "service": r["service"], "n": int(r["n"])} for r in found], "owner_key": owner_key, "app_key": key,
-        "parts": [{**{k: r[k] or "" for k in ("part", "who", "account", "region", "usage", "unit")}, "n": int(r["n"]), "q": r["q"]} for r in pieces], "evidence": [evidence, *([more] if more else []), last]}
+        "parts": agent_parts.unpack(pieces), "evidence": [evidence, *([more] if more else []), last]}
     return facts
 
 

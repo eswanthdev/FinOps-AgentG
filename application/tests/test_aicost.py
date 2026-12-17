@@ -107,12 +107,12 @@ def test_the_athena_query_is_scoped():
     backend._table = lambda source: '"db"."cur"'
     rows = [{"part": "check", "n": "0"}, {"part": "day", "k1": "2026-12-10", "series": "memory|1|5,tokens|0|2"}, {"part": "agent", "k1": "bot-Ab12Cd34Ef", "k2": "1", "k3": "2026-12-10", "n": "5", "m": "5", "c": "1", "i": "1"},
             {"part": "who", "k1": "role", "k2": "1", "k3": "tokens", "k4": "", "n": "2", "series": "2026-12-10|2"}, {"part": "usage", "k1": "USE1-demo-input-tokens", "k2": "1K tokens", "k3": "", "n": "2", "m": "1.0", "series": "2026-12-10|2|1.0"}]
-    pieces = [{"part": "core", "who": "runtime/bot-Ab12Cd34Ef", "account": "1", "region": "us-east-1", "usage": "Runtime:Consumption-based:Memory", "unit": None, "n": "5", "q": "2.0"}, {"part": "rest", "who": "", "account": "", "region": "", "usage": "", "unit": "", "n": "0", "q": "0"}]
+    pieces = [{"part": "lines", "lines": "core\truntime/bot-Ab12Cd34Ef\t1\tus-east-1\tRuntime:Consumption-based:Memory\t\t5\t2.0\nmodel\tbot-role\t1\t\tinput\t1K tokens\t2\t1.0"}, {"part": "rest", "lines": "0"}]
     backend._execute = lambda source, sql, params: (sent.append((sql, params)), (rows if sql.startswith("WITH a") else pieces if sql.startswith("WITH p") else [{"app": "bot", "service": "AmazonEC2", "n": "9"}], {}))[1]
     facts = a.athena_facts(backend, 90, DAY)
     assert all("'123456789012'" in p and "'2026-09-17'" in p and len(re.findall(r"(?<=[ (,])\?(?=[ ),])", s)) == len(p) for s, p in sent) and len(sent) == 3
     assert sum(d["n"] for d in facts["days"]) == 7 and facts["agents"][0]["idle"] == 5 and facts["apps"][0]["n"] == 9 and facts["app_key"] == "tag:user_app"
-    assert a.report(facts, 90)["tiles"][2]["value"] == "<$0.01"
+    assert a.report(facts, 90)["tiles"][2]["value"] == "<$0.01" and [(r["part"], r["n"]) for r in facts["parts"]] == [("core", 5), ("model", 2), ("rest", 0)]
     rows[0]["n"] = "1"
     sent.clear()
     with pytest.raises(ValueError, match="US dollars"):

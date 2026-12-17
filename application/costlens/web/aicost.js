@@ -23,23 +23,100 @@
         near.length ? el("ul", { class: "ai-apps" }, near.map(a => el("li", {}, el("b", { text: a.app }), el("b", { class: "ai-num", text: a.cost }), el("small", { text: a.services.map(s => `${s.name} ${s.cost}`).join(" · ") }), el("small", { text: "Called by " + a.callers.join(", ") })))) : null));
   }
 
-  // One line that opens: a part with its sub-parts, or an agent with its parts.
-  const opens = (cls, name, about, x, more, tint) => el("details", { class: "ai-open " + cls }, el("summary", {}, el("span", { class: "ai-row" }, el("span", { class: "ai-name" }, el("b", { text: name }), about ? el("small", { text: about }) : null), bar(x.level, tint), el("b", { class: "ai-num", text: x.cost }), el("span", { class: "ai-num muted", text: x.share }))), more);
-  const subparts = p => el("ul", { class: "ai-subs" }, p.subs.map(s => el("li", {}, el("div", { class: "ai-name" }, el("b", { text: s.name }), s.why ? el("small", { text: s.why }) : null), el("span", { class: "ai-used", text: s.used || "" }), el("b", { class: "ai-num", text: s.cost }), el("span", { class: "ai-num muted", text: s.share }))));
-  const tint = p => p.id === "model" ? "tokens" : "";
+  const FEW = 5; // long tables start with this many lines
+  const keyOf = a => [a.kind, a.id, a.where].join("|");
+  let picked = null, count = 0; // the agent whose details are open; kept when another period is chosen
+
+  const subparts = (p, texts) => el("ul", { class: "ai-subs" }, p.subs.map(s => { const why = s.why || (texts[p.id] || {})[s.name]; return el("li", {}, el("div", { class: "ai-name" }, el("b", { text: s.name }), why ? el("small", { text: why }) : null), el("span", { class: "ai-used", text: s.used || "" }), el("b", { class: "ai-num", text: s.cost }), el("span", { class: "ai-num muted", text: s.share })); }));
+
+  // The first lines of a table, and a button for the rest.
+  function fold(rows, word) {
+    if (rows.length <= FEW + 1) return [rows, null];
+    rows.slice(FEW).forEach(r => { r.hidden = true; });
+    const all = `Show all ${rows.length} ${word}`;
+    const button = el("button", { class: "btn-ghost ai-more", type: "button", "aria-expanded": "false", text: all, onclick: () => {
+      const open = button.getAttribute("aria-expanded") !== "true";
+      rows.slice(FEW).forEach(r => { r.hidden = !open; });
+      button.setAttribute("aria-expanded", String(open));
+      button.textContent = open ? "Show fewer" : all;
+    } });
+    return [rows, button];
+  }
+
+  // A search field for any agent: type, then use the mouse or the arrow keys.
+  function finder(agents, choose) {
+    const id = "aiFind" + ++count;
+    let at = -1, shown = [];
+    const list = el("ul", { class: "ai-found", id, role: "listbox", "aria-label": "Agents" });
+    const input = el("input", { type: "search", class: "ai-search", role: "combobox", "aria-autocomplete": "list", "aria-expanded": "false", "aria-controls": id, "aria-label": "Find an agent", autocomplete: "off", placeholder: `Find any of ${agents.length} agents` });
+    const close = () => { list.hidden = true; at = -1; input.setAttribute("aria-expanded", "false"); input.removeAttribute("aria-activedescendant"); };
+    const take = a => { input.value = ""; close(); choose(a); };
+    const mark = n => {
+      at = n;
+      [...list.children].forEach((li, i) => li.setAttribute("aria-selected", String(i === at)));
+      if (at >= 0) { input.setAttribute("aria-activedescendant", list.children[at].id); list.children[at].scrollIntoView({ block: "nearest" }); }
+    };
+    const open = () => {
+      const typed = input.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const fits = agents.filter(a => { const text = `${a.name} ${a.where}`.toLowerCase(); return typed.every(w => text.includes(w)); });
+      shown = fits.slice(0, 50);
+      list.replaceChildren(...(shown.length ? shown.map((a, i) => el("li", { id: `${id}-${i}`, role: "option", "aria-selected": "false", onmousedown: e => { e.preventDefault(); take(a); } }, el("span", { class: "ai-name" }, el("b", { text: a.name }), a.where ? el("small", { text: a.where }) : null), el("b", { class: "ai-num", text: a.cost }))) : [el("li", { class: "ai-none", text: "No agent has this name." })]),
+        ...(fits.length > shown.length ? [el("li", { class: "ai-none", text: `${fits.length - shown.length} more. Type more of the name.` })] : []));
+      list.hidden = false; at = -1; input.setAttribute("aria-expanded", "true"); input.removeAttribute("aria-activedescendant");
+    };
+    input.addEventListener("focus", open);
+    input.addEventListener("input", open);
+    input.addEventListener("blur", close);
+    input.addEventListener("keydown", e => {
+      if (e.key === "Escape") { close(); return; }
+      if (e.key === "Enter") { e.preventDefault(); if (!list.hidden && shown.length) take(shown[Math.max(at, 0)]); return; }
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      e.preventDefault();
+      if (list.hidden) open();
+      if (shown.length) mark(e.key === "ArrowDown" ? (at + 1) % shown.length : (at <= 0 ? shown.length : at) - 1);
+    });
+    close();
+    return el("div", { class: "ai-finder" }, input, list);
+  }
 
   function parts(r) {
-    const p = r.parts;
-    if (!p) return section("parts", "Where the money goes in each agent", "No agent and no app that calls an AI model was billed in this period.");
-    return section("parts", "Where the money goes in each agent", p.lead,
-      el("div", { class: "ai-group" }, el("h4", { text: "By part" }), p.parts.map(x => opens("ai-part", x.name, x.about, x, subparts(x), tint(x))),
-        p.unused.length ? el("p", { class: "ai-sub", text: "Not charged in this period: " + p.unused.join(", ") + "." }) : null),
-      el("div", { class: "notice neutral ai-harness" }, el("div", {}, el("b", { text: "And the harness? " }), "AWS does not charge for it. It runs the loop: think, use a tool, think again. Each loop is paid for in the parts above, most of all in Model and Runtime.")),
-      el("div", { class: "ai-group" }, el("h4", { text: "By agent" }), p.agents.map(a => opens("ai-agent", a.name, [a.where, a.parts.slice(0, 3).map(x => `${x.name} ${x.cost}`).join(", ")].filter(Boolean).join(" · "), a,
-        el("div", { class: "ai-inside" }, a.finding ? el("p", { class: "ai-sub ai-finding", text: a.finding }) : null, a.note ? el("p", { class: "ai-sub", text: a.note }) : null, a.parts.map(x => el("div", { class: "ai-inner" }, el("h5", {}, el("span", { text: x.name }), el("span", { text: `${x.cost} · ${x.share}` })), subparts(x)))))),
-        p.more ? el("p", { class: "ai-note", text: `And ${plural(p.more, "smaller agent or app")}: ${p.more_cost}.` }) : null,
+    const p = r.parts, title = "Where the money goes in each agent";
+    if (!p) return section("parts", title, "No agent and no app that calls an AI model was billed in this period.");
+    const own = p.agents.filter(a => a.kind !== "shared"), shared = p.agents.find(a => a.kind === "shared"), top = own.slice(0, p.top);
+    const details = el("div", { class: "ai-picked", hidden: true, "aria-live": "polite" });
+    const lines = new Map();
+
+    function show(a, move) {
+      picked = a ? keyOf(a) : null;
+      lines.forEach((line, key) => line.setAttribute("aria-expanded", String(key === picked)));
+      details.hidden = !a;
+      if (!a) { details.replaceChildren(); return; }
+      details.replaceChildren(...[el("div", { class: "ai-picked-head" }, el("div", { class: "ai-name" }, el("h4", { text: a.name }), el("small", { text: [a.where, `${a.cost}, ${a.share} of all agents`].filter(Boolean).join(" · ") })), el("button", { class: "btn-ghost", type: "button", "aria-label": "Close details of " + a.name, text: "Close", onclick: () => { const line = lines.get(picked); show(null); if (line) line.focus(); } })),
+        a.finding ? el("p", { class: "ai-sub ai-finding", text: a.finding }) : null, a.note ? el("p", { class: "ai-sub", text: a.note }) : null,
+        ...a.parts.map(x => el("div", { class: "ai-inner" }, el("h5", {}, el("span", { text: x.name }), el("span", { text: `${x.cost} · ${x.share}` })), subparts(x, p.texts)))].filter(Boolean));
+      if (move) details.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+    const line = (a, n) => {
+      const button = el("button", { class: "ai-line", type: "button", "aria-expanded": "false", onclick: () => show(picked === keyOf(a) ? null : a, true) },
+        el("span", { class: "ai-rank", text: n ? String(n) : "" }), el("span", { class: "ai-name" }, el("b", { text: a.name }), el("small", { text: [a.kind === "app" ? "Outside AgentCore" : "", a.where, a.parts[0] ? `mostly ${a.parts[0].name}` : ""].filter(Boolean).join(" · ") })), bar(a.level, ""), el("b", { class: "ai-num", text: a.cost }), el("span", { class: "ai-num muted", text: a.share }));
+      lines.set(keyOf(a), button);
+      return button;
+    };
+    const box = section("parts", title, p.lead,
+      el("div", { class: "ai-group" }, el("h4", { text: "By part" }), p.parts.map(x => el("details", { class: "ai-open ai-part" }, el("summary", {}, el("span", { class: "ai-row" }, el("span", { class: "ai-name" }, el("b", { text: x.name }), el("small", { text: x.about })), bar(x.level, x.id === "model" ? "tokens" : ""), el("b", { class: "ai-num", text: x.cost }), el("span", { class: "ai-num muted", text: x.share }))), subparts(x, p.texts))),
+        p.unused.length ? el("p", { class: "ai-sub", text: "Not charged in this period: " + p.unused.join(", ") + "." }) : null,
+        el("p", { class: "ai-sub" }, el("b", { text: "And the harness? " }), "AWS does not charge for it. It runs the loop: think, use a tool, think again. Each loop is paid for in the parts above.")),
+      el("div", { class: "ai-group" },
+        el("div", { class: "ai-agents-head" }, el("h4", { text: own.length > p.top ? `Top ${p.top} of ${own.length + p.more} agents` : "By agent" }), own.length > p.top ? finder(p.agents, a => show(a, true)) : null),
+        el("div", { class: "ai-lines" }, top.map((a, i) => line(a, i + 1)),
+          p.others ? el("p", { class: "ai-line ai-rest" }, el("span", { class: "ai-rank" }), el("span", { class: "ai-name", text: `${plural(p.others.count, "other agent")}. Use the search to open one.` }), el("b", { class: "ai-num", text: p.others.cost }), el("span", { class: "ai-num muted", text: p.others.share })) : null,
+          shared ? line(shared) : null),
+        details,
         p.rest ? el("p", { class: "ai-note", text: `${p.rest} more is spread over many very small charges that are not listed.` }) : null),
       el("p", { class: "ai-note", text: "A model call or tool belongs to an agent when their names match. " + (p.logs ? `Observability (${p.logs}) is charged by CloudWatch, so it is not in the AI cost at the top. ` : "") + "Servers and databases around an agent are not included here." }));
+    const before = picked && p.agents.find(a => keyOf(a) === picked);
+    show(before || null);
+    return box;
   }
 
   function chart(r) {
@@ -57,11 +134,13 @@
   function idle(r) {
     const i = r.idle;
     if (!i.has_agents) return section("idle", "Paid while idle", "No agent runtime was billed in this period. Model calls cost nothing while nobody uses them.");
+    const [lines, more] = fold(i.agents.map(a => el("tr", {}, el("td", {}, el("b", { text: a.name, title: a.id }), el("small", { text: `${a.account} · last charged ${U().fmtDate(a.last)}${a.stopped ? ", not billed since" : ""}` })),
+          el("td", { class: "num", text: a.cost }), el("td", { class: "num" + (a.idle_days ? " up" : ""), text: a.idle_days ? a.idle : "–" }), el("td", { class: "num", text: `${a.idle_days} of ${a.days}` }))), "agents");
     return section("idle", "Paid while idle", i.days ? `${i.cost} of ${i.running} (${i.share}) was paid on ${plural(i.days, "day")} when agents were running and no model was called.` : `Agents cost ${i.running}. On every full day that they ran, a model was called too.`,
       chart(r),
       el("div", { class: "tbl-wrap" }, el("table", { class: "tbl ai-table" }, el("thead", {}, el("tr", {}, el("th", { text: "Agent" }), el("th", { class: "num", text: "Cost" }), el("th", { class: "num", text: "While idle" }), el("th", { class: "num", text: "Idle days" }))),
-        el("tbody", {}, i.agents.map(a => el("tr", {}, el("td", {}, el("b", { text: a.name, title: a.id }), el("small", { text: `${a.account} · last charged ${U().fmtDate(a.last)}${a.stopped ? ", not billed since" : ""}` })),
-          el("td", { class: "num", text: a.cost }), el("td", { class: "num" + (a.idle_days ? " up" : ""), text: a.idle_days ? a.idle : "–" }), el("td", { class: "num", text: `${a.idle_days} of ${a.days}` })))))),
+        el("tbody", {}, lines))),
+      more,
       el("p", { class: "ai-note", text: "A day is idle when the account was billed for no model call at all. An agent can still do other work on such a day, so check before you switch it off. The newest day is never counted, because AWS is still adding to it." }));
   }
 
@@ -104,12 +183,14 @@
 
   function owners(r) {
     const o = r.owners;
+    const [lines, more] = fold(o.rows.map(w => el("tr", {}, el("td", {}, el("b", { text: w.name, title: w.id }), el("small", { text: `${w.what} · ${w.account}` })), el("td", { class: w.owner ? "" : "muted", text: w.owner || "No owner" }), el("td", { class: "num", text: w.cost }), el("td", { class: "num", text: w.share }))), "callers and agents");
     return section("owners", "Who owns it?", `${o.unowned} (${o.unowned_share}) of AI cost has no owner.`,
       o.teams.length ? el("ul", { class: "ai-teams" }, o.teams.map(t => el("li", {}, el("b", { text: t.name }), el("span", { text: `${t.cost} · ${t.share}` })))) : null,
       o.unowned_share !== "0%" ? el("div", { class: "notice neutral ai-fix" }, el("div", { text: o.tag ? `The owner comes from the ${o.tag}. Most AI charges carry no AWS tag, so use a virtual tag with the field AI caller or Resource ID.` : "Make a virtual tag called Team, with the field AI caller or Resource ID, to give each AI app an owner." }),
         el("button", { class: "btn-ghost", type: "button", text: "Open Virtual tags", onclick: () => U().showView("virtual") })) : null,
       el("div", { class: "tbl-wrap" }, el("table", { class: "tbl ai-table" }, el("thead", {}, el("tr", {}, el("th", { text: "Caller or agent" }), el("th", { text: "Owner" }), el("th", { class: "num", text: "Cost" }), el("th", { class: "num", text: "Share" }))),
-        el("tbody", {}, o.rows.map(w => el("tr", {}, el("td", {}, el("b", { text: w.name, title: w.id }), el("small", { text: `${w.what} · ${w.account}` })), el("td", { class: w.owner ? "" : "muted", text: w.owner || "No owner" }), el("td", { class: "num", text: w.cost }), el("td", { class: "num", text: w.share })))))),
+        el("tbody", {}, lines))),
+      more,
       o.more ? el("p", { class: "ai-note", text: `And ${plural(o.more, "smaller caller")}.` }) : null);
   }
 
