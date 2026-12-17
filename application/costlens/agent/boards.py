@@ -38,7 +38,7 @@ def board(key: str, vocab: Vocabulary, today: date) -> dict:
         if found and found not in dims:
             dims.append(found)
         elif not found:
-            notes.append(f"There is no {split[0]} grouping yet. Make a virtual tag called {split[0].capitalize()} and it appears here.")
+            notes.append(f"There is no {split[0]} group yet. Make a business group called {split[0].capitalize()} and it appears here.")
     if key == "ai":
         services = dashboard_plan._values(vocab, "service", AI)
         if not services:

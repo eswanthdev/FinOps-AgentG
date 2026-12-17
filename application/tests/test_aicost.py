@@ -96,7 +96,7 @@ def test_a_virtual_tag_can_name_the_owner_by_caller(db):
         r = a.report(a.local_facts(db, 30, DAY), 30)
     finally:
         vt.CURRENT.reset(token)
-    assert r["owners"]["teams"] == [{"name": "Care", "cost": "$16.00", "share": "67%"}] and r["owners"]["unowned"] == "$8.00" and r["owners"]["tag"] == "virtual tag Team"
+    assert r["owners"]["teams"] == [{"name": "Care", "cost": "$16.00", "share": "67%"}] and r["owners"]["unowned"] == "$8.00" and r["owners"]["tag"] == "business group Team"
 
 
 def test_the_athena_query_is_scoped():
@@ -156,7 +156,7 @@ def test_the_page_the_ask_tab_and_the_periods(page, db):
     page.locator('[data-tab="aicost"]').click()
     root = page.locator("#aicostPage")
     root.locator('[data-tile="idle"]').get_by_text("$7.00").wait_for()
-    assert [t.strip() for t in page.locator("#visualizeTabs .section-tab").all_inner_texts()] == ["Ask", "What-if", "AI costs", "KPI dashboard", "Virtual tags"]
+    assert [t.strip() for t in page.locator("#visualizeTabs .section-tab").all_inner_texts()] == ["Ask", "What-if", "AI costs", "KPI dashboard", "Business groups"]
     assert page.locator("#topbarTitle").inner_text() == "AI costs" and root.locator(".ai-section").count() == 6 and root.locator(".ai-col").count() == 3
     assert "Saving money" in root.locator('[data-section="cache"]').inner_text()
     root.get_by_role("button", name="90 days").click()

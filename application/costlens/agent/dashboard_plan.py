@@ -394,7 +394,7 @@ def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | No
         return _nothing("clarify", "Ask a question about your AWS cost, in up to 500 characters.")
 
     if _has(r"\bcost categor(?:y|ies)\b", text) and not _has(r"cost cent", text):
-        return _nothing("unavailable", "CostLens does not read AWS Cost Categories, so I did not show another split in its place. A virtual tag groups cost the same way: make one under Virtual tags, then ask for it by name.",
+        return _nothing("unavailable", "CostLens does not read AWS Cost Categories, so I did not show another split in its place. A business group groups cost the same way: make one under Business groups, then ask for it by name.",
                         suggestions=_ideas(days, today, "Show cost by service for last month", "Show cost by account for last month"))
     for pattern, what, fix in _UNAVAILABLE:
         if _has(pattern, text):

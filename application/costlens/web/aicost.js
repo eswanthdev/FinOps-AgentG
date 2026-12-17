@@ -19,7 +19,7 @@
       el("div", { class: "ai-rows" }, r.bill.rows.map(x => el("div", { class: "ai-row" }, el("div", { class: "ai-name" }, el("b", { text: x.name }), el("small", { text: x.about })), bar(x.level, x.id === "tokens" ? "tokens" : ""), el("b", { class: "ai-num", text: x.cost }), el("span", { class: "ai-num muted", text: x.share })))),
       el("div", { class: "ai-near" }, el("h4", { text: "Other AWS cost around your AI apps" }),
         near.length ? el("p", { class: "ai-sub", text: `${r.bill.around_total} more. These are not AI charges, so they are not in the total above. They are linked by name: the value of the ${r.bill.app_tag} appears in the name of the app that calls the AI.` })
-          : el("p", { class: "ai-sub", text: r.bill.app_tag ? `No value of the ${r.bill.app_tag} appears in the name of an app that calls AI, so nothing can be linked yet.` : "Tag your resources with app, or make a virtual tag called App, to see the servers, databases and storage around each AI app." }),
+          : el("p", { class: "ai-sub", text: r.bill.app_tag ? `No value of the ${r.bill.app_tag} appears in the name of an app that calls AI, so nothing can be linked yet.` : "Tag your resources with app, or make a business group called App, to see the servers, databases and storage around each AI app." }),
         near.length ? el("ul", { class: "ai-apps" }, near.map(a => el("li", {}, el("b", { text: a.app }), el("b", { class: "ai-num", text: a.cost }), el("small", { text: a.services.map(s => `${s.name} ${s.cost}`).join(" · ") }), el("small", { text: "Called by " + a.callers.join(", ") })))) : null));
   }
 
@@ -186,8 +186,8 @@
     const [lines, more] = fold(o.rows.map(w => el("tr", {}, el("td", {}, el("b", { text: w.name, title: w.id }), el("small", { text: `${w.what} · ${w.account}` })), el("td", { class: w.owner ? "" : "muted", text: w.owner || "No owner" }), el("td", { class: "num", text: w.cost }), el("td", { class: "num", text: w.share }))), "callers and agents");
     return section("owners", "Who owns it?", `${o.unowned} (${o.unowned_share}) of AI cost has no owner.`,
       o.teams.length ? el("ul", { class: "ai-teams" }, o.teams.map(t => el("li", {}, el("b", { text: t.name }), el("span", { text: `${t.cost} · ${t.share}` })))) : null,
-      o.unowned_share !== "0%" ? el("div", { class: "notice neutral ai-fix" }, el("div", { text: o.tag ? `The owner comes from the ${o.tag}. Most AI charges carry no AWS tag, so use a virtual tag with the field AI caller or Resource ID.` : "Make a virtual tag called Team, with the field AI caller or Resource ID, to give each AI app an owner." }),
-        el("button", { class: "btn-ghost", type: "button", text: "Open Virtual tags", onclick: () => U().showView("virtual") })) : null,
+      o.unowned_share !== "0%" ? el("div", { class: "notice neutral ai-fix" }, el("div", { text: o.tag ? `The owner comes from the ${o.tag}. Most AI charges carry no AWS tag, so use a business group with the field AI caller or Resource ID.` : "Make a business group called Team, with the field AI caller or Resource ID, to give each AI app an owner." }),
+        el("button", { class: "btn-ghost", type: "button", text: "Open Business groups", onclick: () => U().showView("virtual") })) : null,
       el("div", { class: "tbl-wrap" }, el("table", { class: "tbl ai-table" }, el("thead", {}, el("tr", {}, el("th", { text: "Caller or agent" }), el("th", { text: "Owner" }), el("th", { class: "num", text: "Cost" }), el("th", { class: "num", text: "Share" }))),
         el("tbody", {}, lines))),
       more,

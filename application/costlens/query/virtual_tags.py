@@ -1,4 +1,4 @@
-"""Virtual tags: business groupings made of ordered rules, applied to the bill when a query runs.
+"""Business groups, called virtual tags in the code: groupings made of ordered rules, applied to the bill when a query runs.
 
 The first rule that matches a line gives it its value; everything else gets the default, so each line has exactly one value and
 totals never change. Rules hold fixed fields, fixed comparisons and plain text. Nothing a person types becomes SQL: text is only
@@ -99,7 +99,7 @@ def wanted(query: CostQuery, known: dict) -> dict:
     """The definitions a query uses."""
     keys = [d[5:] for d in (query.group_by or "", *query.filters) if d.startswith("vtag:")]
     if any(k not in known for k in keys):
-        raise QueryError("This virtual tag no longer exists.")
+        raise QueryError("This business group no longer exists.")
     return {k: known[k] for k in keys}
 
 
@@ -152,9 +152,9 @@ def save(conn, user: str, name: str, raw, now: str, replace: bool) -> dict:
     key, definition = key_for(name), validate(raw)
     row = conn.execute("SELECT version FROM virtual_tags WHERE key=?", (key,)).fetchone()
     if row and not replace:
-        raise QueryError(f"There is already a virtual tag called {key}. Open it to change it, or choose another name.")
+        raise QueryError(f"There is already a business group called {key}. Open it to change it, or choose another name.")
     if not row and conn.execute("SELECT count(*) FROM virtual_tags").fetchone()[0] >= MAX_TAGS:
-        raise QueryError(f"There can be {MAX_TAGS} virtual tags. Remove one first.")
+        raise QueryError(f"There can be {MAX_TAGS} business groups. Remove one first.")
     last = conn.execute("SELECT max(version) FROM virtual_tag_versions WHERE key=?", (key,)).fetchone()[0] or 0
     spec = json.dumps(definition)
     conn.execute("INSERT INTO virtual_tag_versions(key, version, spec_json, updated_by, updated_at) VALUES (?,?,?,?,?)", (key, last + 1, spec, user, now))
@@ -166,6 +166,6 @@ def save(conn, user: str, name: str, raw, now: str, replace: bool) -> dict:
 def remove(conn, key: str) -> None:
     used = [r["title"] for r in conn.execute("SELECT title, spec_json FROM dashboards") if f'"vtag:{key}"' in r["spec_json"]]
     if used:
-        raise QueryError(f"{len(used)} saved dashboard{'s use' if len(used) > 1 else ' uses'} this virtual tag. Remove {'them' if len(used) > 1 else 'it'} first.")
+        raise QueryError(f"{len(used)} saved dashboard{'s use' if len(used) > 1 else ' uses'} this business group. Remove {'them' if len(used) > 1 else 'it'} first.")
     if conn.execute("DELETE FROM virtual_tags WHERE key=?", (key,)).rowcount == 0:
-        raise QueryError("This virtual tag no longer exists.")
+        raise QueryError("This business group no longer exists.")

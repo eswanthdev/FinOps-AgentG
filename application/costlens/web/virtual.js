@@ -1,4 +1,4 @@
-/* Virtual tags: make business groups from rules, see what they match, save. All text is inserted with textContent. */
+/* Business groups, called virtual tags in the code: group cost by rules, see what they match, save. All text is inserted with textContent. */
 (function () {
   "use strict";
   const U = () => window.CostLensUI;
@@ -61,10 +61,10 @@
     const share = x => x.share === null ? "—" : x.share + "%";
     const row = (n, name, x, note) => el("tr", {}, el("td", { text: n }), el("td", {}, name, note ? el("div", { class: "muted", text: note }) : null), el("td", { class: "num", text: x.display }), el("td", { class: "num", text: share(x) }));
     box.replaceChildren(el("h3", { text: "What these rules match, last 30 days" }),
-      el("div", { class: "tbl-wrap" }, el("table", { class: "tbl" }, el("thead", {}, el("tr", {}, ["Rule", "Group", "Cost", "Share"].map((t, i) => el("th", { class: i > 1 ? "num" : "", text: t })))),
+      el("div", { class: "tbl-wrap" }, el("table", { class: "tbl" }, el("thead", {}, el("tr", {}, ["Rule", "Goes to", "Cost", "Share"].map((t, i) => el("th", { class: i > 1 ? "num" : "", text: t })))),
         el("tbody", {}, r.rules.map((x, i) => row(String(i + 1), x.value, x, x.earlier ? `${x.earlier} more matches, but an earlier rule took it` : x.display === "$0.00" ? "Nothing matches this rule yet" : "")), row("", r.default, r.rest, "Everything no rule matches")),
         el("tfoot", {}, el("tr", {}, el("td", { text: "" }), el("td", { text: "Total" }), el("td", { class: "num", text: r.total }), el("td", { class: "num", text: "" }))))),
-      el("p", { class: r.adds_up ? "vt-ok" : "notice error", text: r.adds_up ? "✓ The groups add up to the total cost before credits." : "The groups do not add up to the total. Do not use these rules yet." }));
+      el("p", { class: r.adds_up ? "vt-ok" : "notice error", text: r.adds_up ? "✓ Everything adds up to the total cost before credits." : "This does not add up to the total. Do not use these rules yet." }));
   }
   async function save() {
     try {
@@ -81,7 +81,7 @@
     const shown = document.getElementById("vtPreview");
     const result = shown || el("div", { id: "vtPreview", "aria-live": "polite" });
     box.replaceChildren(el("section", { class: "card vt-editor" },
-      el("div", { class: "vt-name" }, el("label", {}, "Name ", el("input", { type: "text", value: draft.name, maxlength: "40", placeholder: "for example Team", "aria-label": "Virtual tag name", ...(draft.existing ? { disabled: true } : {}), oninput: e => { draft.name = e.target.value; } })),
+      el("div", { class: "vt-name" }, el("label", {}, "Name ", el("input", { type: "text", value: draft.name, maxlength: "40", placeholder: "for example Team", "aria-label": "Business group name", ...(draft.existing ? { disabled: true } : {}), oninput: e => { draft.name = e.target.value; } })),
         el("label", {}, "Everything else is ", el("input", { type: "text", value: draft.default, maxlength: "128", "aria-label": "Name for everything else", oninput: e => { draft.default = e.target.value; stale(); } }))),
       el("p", { class: "muted", text: "Rules run from top to bottom, and the first one that matches wins. Upper and lower case are the same." }),
       draft.rules.map(ruleCard),
@@ -105,13 +105,13 @@
         meta.can_edit ? button("Remove", async () => { try { await U().api("/api/virtual-tags/" + t.key, { method: "DELETE", body: {} }); U().toast("Removed"); await U().loadDims(); render(); } catch (e) { U().toast(e.message); } }, "btn-ghost", `Remove ${name}`) : null));
   }
   async function render() {
-    page().replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "Virtual tags" }),
+    page().replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "Business groups" }),
       el("p", { class: "muted", text: "Group cost by team, product or anything else with your own rules, even when AWS tags are missing. Nothing changes in AWS, and past costs are grouped too." })), el("p", { class: "thinking", text: "Loading…" }));
     try { meta = await U().api("/api/virtual-tags"); }
     catch (e) { page().lastChild.replaceWith(el("div", { class: "notice error", text: e.message })); return; }
     page().lastChild.remove();
-    page().append(meta.can_edit ? button("New virtual tag", () => edit(null), "btn primary") : el("p", { class: "muted", text: "Your role can use virtual tags but not change them." }), el("div", { id: "vtEditor" }),
-      ...(meta.tags.length ? meta.tags.map(tagCard) : [el("div", { class: "empty-pins" }, el("p", { text: "No virtual tags yet." }), el("p", { class: "muted", text: "Start with one called Team: put each service, account or resource with the people who own it." }))]));
+    page().append(meta.can_edit ? button("New business group", () => edit(null), "btn primary") : el("p", { class: "muted", text: "Your role can use business groups but not change them." }), el("div", { id: "vtEditor" }),
+      ...(meta.tags.length ? meta.tags.map(tagCard) : [el("div", { class: "empty-pins" }, el("p", { text: "No business groups yet." }), el("p", { class: "muted", text: "Start with one called Team: put each service, account or resource with the people who own it." }))]));
   }
   window.CostLensVirtual = { render };
 })();

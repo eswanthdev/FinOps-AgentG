@@ -236,7 +236,7 @@
       if (b.dataset.tab === v) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
     });
     $("topbarKicker").textContent = v !== "chat" && VISUALIZE.includes(v) ? "Visualize" : "Workspace";
-    $("topbarTitle").textContent = { chat: "Visualize", whatif: "What-if", aicost: "AI costs", kpis: "KPI dashboard", virtual: "Virtual tags", dashboards: "Saved dashboards", data: "Data & coverage",
+    $("topbarTitle").textContent = { chat: "Visualize", whatif: "What-if", aicost: "AI costs", kpis: "KPI dashboard", virtual: "Business groups", dashboards: "Saved dashboards", data: "Data & coverage",
                                      conversations: "Conversations", reports: "Reports", memory: "Memory", runs: "Agent runs", actions:"Actions",workflow:"Workspace tools",
                                      optimize: "Optimize", commitments: "Commitments", govern: "Govern", anomalies: "Anomalies", budgets: "Budgets & forecasting" }[v];
     $("app").classList.remove("nav-open");
@@ -419,7 +419,7 @@
           state.previous = q; state.seen = seen;
         } });
         userMsg.scrollIntoView({ behavior: "smooth", block: "start" });
-        // The model cannot query virtual tags yet: the dashboard answers from the bill on its own.
+        // The model cannot query business groups yet: the dashboard answers from the bill on its own.
         if (!live || JSON.stringify(plan.query).includes('"vtag:')) return;
         payload.previous = plan.query; // the written answer explains the dashboard above it
         delete payload.seen;
@@ -566,7 +566,7 @@
     const o = [["service", "Service"], ["account", "Account"], ["region", "Region"], ["usage_type", "Usage type"], ["line_item_type", "Charge type"], ["instance_type", "Instance type"], ["model", "AI model"], ["caller", "AI caller"], ["operation", "Operation"], ["resource", "Resource"]];
     const tags = (state.dims && state.dims.tags) ? Object.keys(state.dims.tags) : [];
     tags.forEach(t => o.push(["tag:" + t, "Tag: " + t.replace(/^user[:_]/, "")]));
-    Object.keys((state.dims && state.dims.virtual) || {}).forEach(t => o.push(["vtag:" + t, "Virtual tag: " + t.replace(/_/g, " ")]));
+    Object.keys((state.dims && state.dims.virtual) || {}).forEach(t => o.push(["vtag:" + t, "Business group: " + t.replace(/_/g, " ")]));
     if (includeNone) o.unshift(["none", "No grouping"]);
     return o;
   }

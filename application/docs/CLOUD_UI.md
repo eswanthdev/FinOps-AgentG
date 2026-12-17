@@ -16,7 +16,7 @@ the UI on your own machine, use `infrastructure/agentcore/run_local_ui.ps1`; see
 
 ## Visualize
 
-Visualize is one menu entry with the tabs Ask, What-if, AI costs, KPI dashboard and Virtual tags (`#visualizeTabs`, `VISUALIZE` in `app.js`).
+Visualize is one menu entry with the tabs Ask, What-if, AI costs, KPI dashboard and Business groups (`#visualizeTabs`, `VISUALIZE` in `app.js`).
 
 ## KPI dashboard
 
@@ -80,25 +80,27 @@ that started it. What-if checks use the same records to say who created a resour
 - Only users with access to the whole workspace can use it. `COSTLENS_AUDIT_LOCATION` names the bucket; without it the feature is off.
 - The root user is a shared login, so the records cannot say which person used it. Data events, such as reading one S3 file, are not recorded.
 
-## Virtual tags
+## Business groups
+
+Until 17 December 2026 the page called them virtual tags. The code, the API paths (`/api/virtual-tags`) and the key `vtag:` keep that name, so saved dashboards still work.
 
 `costlens/query/virtual_tags.py` holds business groupings made of ordered rules. The first matching rule gives a bill line its group and the
 rest goes to a default, so every line has one group and totals never change. Rules use fixed fields and comparisons; typed text only
 becomes quoted literals, and there is no SQL or regular expression to write.
 
-- A virtual tag is the dimension `vtag:<key>`. Split, filter, drill-down, saved dashboards and questions all accept it. It is applied when a query
+- A business group is the dimension `vtag:<key>`. Split, filter, drill-down, saved dashboards and questions all accept it. It is applied when a query
   runs, so a changed rule also regroups past cost.
 - The definitions live in the application database (`virtual_tags`, with every version in `virtual_tag_versions`). The server sends those a query
   needs along with it, and the cloud tools check them again.
 - The preview covers the last 30 days before credits. It shows the cost per rule, what an earlier rule already took, and whether the groups add up.
-- A virtual tag called Team, Owner or Cost centre counts as the owner in the KPI dashboard, before an AWS tag.
+- A business group called Team, Owner or Cost centre counts as the owner in the KPI dashboard, before an AWS tag.
 - Changing one needs the operator role or higher. One that a saved dashboard uses cannot be removed.
-- The AI explanation does not know virtual tags yet, so those dashboards show figures without it.
+- The AI explanation does not know business groups yet, so those dashboards show figures without it.
 
 ## Ready-made dashboards and chart types
 
 - `costlens/agent/boards.py` defines one dashboard per role plus one for AI. The server plans them for today's data with `POST /api/dashboard/plan`
-  `{"board": "<id>"}`. They are normal dashboards: change them and save them. A board uses a virtual tag for teams, applications and environments
+  `{"board": "<id>"}`. They are normal dashboards: change them and save them. A board uses a business group for teams, applications and environments
   before an AWS tag, and says which one is missing.
 - A board can hold up to four added splits ("Add a split"). Each one is one billing query; the other tiles share the trend result.
 - Each tile can change its chart type without a new query: bars, treemap or table; columns or heatmap; bars or waterfall. Heatmap rows are shaded
@@ -216,6 +218,6 @@ The AI costs tab of Visualize reads the bill only (`query/aicost.py`, operation 
 - **Paid while idle:** cost of agent runtimes on days when the account was billed for no model call. The newest billed day is never counted. It does not prove that an agent did no other work.
 - **Prompt cache:** cost of all prompt text compared with the same text at the uncached price in the same bill. Without that price the result is "not enough data".
 - **Around your AI apps:** other cost whose app tag appears in the name of an AI caller or agent. It is a match by name, shown apart and never added to the AI total.
-- **Owner:** a virtual tag such as Team, or else an AWS tag. Virtual tags can use the field AI caller.
+- **Owner:** a business group such as Team, or else an AWS tag. Business groups can use the field AI caller.
 - **What one answer costs** (`query/answers.py`): the recorded tokens of each AI answer of CostLens, at the token prices in the bill. Failed tries are part of the cost. The result is compared
   with the model charges of CostLens's own role on days that the bill has in full. Questions of other people are never shown.

@@ -1,4 +1,4 @@
-"""Virtual tags: every line has one group, totals never change, and typed text never becomes SQL."""
+"""Business groups: every line has one group, totals never change, and typed text never becomes SQL."""
 import copy
 from datetime import date
 from decimal import Decimal
@@ -145,8 +145,8 @@ def test_a_fraction_of_a_cent_meets_a_zero_target():
 @needs_browser
 def test_make_a_virtual_tag_and_use_it(page):
     page.locator('[data-tab="virtual"]').click()
-    page.get_by_role("button", name="New virtual tag").click()
-    page.get_by_label("Virtual tag name").fill("Squad")
+    page.get_by_role("button", name="New business group").click()
+    page.get_by_label("Business group name").fill("Squad")
     page.get_by_label("Rule 1 group").fill("Servers")
     page.get_by_label("Rule 1 values").fill("AmazonEC2")
     page.get_by_role("button", name="+ Add rule").click()
@@ -154,7 +154,7 @@ def test_make_a_virtual_tag_and_use_it(page):
     page.get_by_label("Rule 2 comparison").select_option("contains")
     page.get_by_label("Rule 2 values").fill("s3, backup")
     page.get_by_role("button", name="Preview").click()
-    page.get_by_text("The groups add up to the total cost").wait_for()
+    page.get_by_text("Everything adds up to the total cost").wait_for()
     assert page.locator("#vtPreview tbody tr").count() == 3
     page.set_viewport_size({"width": 390, "height": 844})
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
@@ -167,5 +167,5 @@ def test_make_a_virtual_tag_and_use_it(page):
     assert planned.value.json()["query"]["group_by"] == "vtag:squad"
     page.locator('[data-tab="virtual"]').click()
     card.get_by_role("button", name="Remove Squad").click()
-    page.get_by_text("No virtual tags yet.").wait_for()
+    page.get_by_text("No business groups yet.").wait_for()
     assert not page.errors

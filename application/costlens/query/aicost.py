@@ -177,8 +177,8 @@ def _level(part: int, whole: int) -> int:
 
 
 def _tag(key: str | None) -> str | None:
-    """How a sentence names the tag: the app tag, or the virtual tag Team."""
-    return None if not key else f"virtual tag {dimension_label(key)}" if key.startswith("vtag:") else f"{tag_name(key.removeprefix('tag:'))} tag"
+    """How a sentence names the tag: the app tag, or the business group Team."""
+    return None if not key else f"business group {dimension_label(key)}" if key.startswith("vtag:") else f"{tag_name(key.removeprefix('tag:'))} tag"
 
 
 def agent_name(raw: str) -> str:

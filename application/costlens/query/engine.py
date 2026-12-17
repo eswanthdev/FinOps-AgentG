@@ -55,7 +55,7 @@ def _dim_expr(dim: str) -> tuple[str, list]:
         from . import virtual_tags
         known = virtual_tags.CURRENT.get()
         if dim[5:] not in known:
-            raise QueryError("This virtual tag no longer exists.")
+            raise QueryError("This business group no longer exists.")
         return virtual_tags.case(known[dim[5:]], virtual_tags.local_column, sqlite=True), []
     key = dim[4:]
     return "json_extract(resource_tags, ?)", ['$."' + key + '"']
