@@ -50,6 +50,30 @@ def _where(backend, start, end, filters):
     return backend._where(CostQuery.from_dict({"start": start.isoformat(), "end": end.isoformat(), "group_by": None, "filters": filters}))
 
 
+def billed_names(account: str, region: str, resource: str) -> list[str]:
+    """The names one resource can have in the bill. Servers and disks are billed under their plain ID, buckets under their name,
+    snapshots and most other things under the full ARN, while a recommendation may hold either."""
+    names, short = [resource], resource.split(":")[-1].split("/")[-1]
+    if re.fullmatch(r"arn:aws[\w-]*:ec2:[^/]*(instance|volume)/(i|vol)-[0-9a-f]+", resource) or resource.startswith("arn:aws:s3:::"):
+        names.append(short)
+    elif re.fullmatch(r"(i|vol|snap|nat|eipalloc)-[0-9a-f]+", resource) and region:
+        kind = {"i": "instance", "vol": "volume", "snap": "snapshot", "nat": "natgateway", "eipalloc": "elastic-ip"}[resource.split("-")[0]]
+        names.append(f"arn:aws:ec2:{region}:{account}:{kind}/{resource}")
+    return names
+
+
+def last_server_type(backend, account: str, region: str, resource: str, days: int = 60) -> dict:
+    """The size a server was billed with last, and until when. For servers that no longer exist."""
+    _scope(backend, account, region)
+    if not _RESOURCE.fullmatch(resource):
+        raise ValueError("invalid resource identifier")
+    through = _through(backend) + timedelta(days=1)
+    where, params = _where(backend, through - timedelta(days=days), through + timedelta(days=1), {"account": [account], "resource": billed_names(account, region, resource)} | ({"region": [region]} if region else {}))
+    rows, _ = backend._execute("cur", f"SELECT line_item_usage_type AS usage_type, CAST(max(line_item_usage_end_date) AS VARCHAR) AS until FROM {backend._table('cur')} "
+                                      f"WHERE {where} AND line_item_usage_type LIKE '%BoxUsage:%' GROUP BY 1 ORDER BY 2 DESC LIMIT 1", params)
+    return {"type": rows[0]["usage_type"].split(":")[-1], "until": rows[0]["until"][:16] + " UTC"} if rows else {}
+
+
 def resource_usage(backend, account: str, region: str, resource: str, days: int = 30, hourly_days: int = 14) -> dict:
     """Daily cost and usage per usage type for one resource, an hourly activity profile, and its billing tags."""
     _scope(backend, account, region)
@@ -59,7 +83,7 @@ def resource_usage(backend, account: str, region: str, resource: str, days: int 
         raise ValueError("days must be 7-90 and hourly_days 0-14")
     through = _through(backend)
     start, end = through - timedelta(days=days - 1), through + timedelta(days=1)
-    filters = {"account": [account], "resource": [resource]} | ({"region": [region]} if region else {})
+    filters = {"account": [account], "resource": billed_names(account, region, resource)} | ({"region": [region]} if region else {})
     where, params = _where(backend, start, end, filters)
     table = backend._table("cur")
     sql = (f"SELECT line_item_usage_type AS usage_type, max(coalesce(pricing_unit, '')) AS unit, "

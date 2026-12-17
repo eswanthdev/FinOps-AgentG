@@ -269,63 +269,7 @@
   function investigationBlock(r) {
     if (!v2.reviews || v2.reviews.service !== r.service)
       return el("p", { class: "muted", text: "Open this service's tab to investigate this recommendation or record an outcome." });
-    const box = el("div", { class: "inv-box" });
-    const draw = () => {
-      box.textContent = "";
-      const rv = reviewOf(r), inv = rv.investigation, done = rv.outcome, info = v2.reviews || {};
-      box.appendChild(el("h4", { text: "Investigation" }));
-      if (inv) {
-        box.appendChild(el("div", { class: "inv-head" },
-          el("span", { class: "opt-level inv-" + slug(inv.verdict || "none"), text: inv.verdict || (inv.status === "ok" ? "Verdict not stated" : "Did not finish") }),
-          inv.confidence ? el("span", { class: "muted", text: "confidence " + inv.confidence }) : null,
-          el("span", { class: "muted", text: `${U().fmtTs(inv.created_at)}${inv.model ? " · " + inv.model : ""}${inv.user_id ? " · by " + inv.user_id : ""}` })));
-        box.appendChild(el("div", { class: "inv-answer", text: inv.answer }));
-        if ((inv.trace || []).length) box.appendChild(el("details", { class: "muted" }, el("summary", { text: `Evidence the agent used (${inv.trace.length} tool calls)` }),
-          list(inv.trace.map(t => `${t.tool} · ${t.status}${t.input ? " · " + t.input : ""}`))));
-      } else {
-        box.appendChild(el("p", { class: "muted", text: "Not investigated yet. The agent reads this recommendation and its rule, the resource's daily and hourly billing, and comparable resources in the account, then states a verdict and what the owner should check. Read-only; every amount in the answer is checked against tool results." }));
-      }
-      const actions = el("div", { class: "inv-actions" });
-      if (info.investigation_available) {
-        const btn = el("button", { class: "btn", type: "button", text: inv ? "Re-run investigation" : "Investigate with agent" });
-        btn.addEventListener("click", async () => {
-          btn.disabled = true; btn.textContent = "Investigating… (up to 2 minutes)";
-          try {
-            const res = await U().api("/api/recommendations/investigate", { method: "POST", body: { recommendation_id: r.id } });
-            setReview(r, { investigation: res });
-            if (res.status !== "ok") U().toast(res.note || "The investigation did not finish.");
-            refreshBadges(r);
-          } catch (e) { U().toast(e.message); }
-          draw();
-        });
-        actions.appendChild(btn);
-      } else if (info.error) {
-        actions.appendChild(el("span", { class: "muted", text: "Investigations unavailable: " + info.error }));
-      }
-      box.appendChild(actions);
-      const select = el("select", { "aria-label": "Outcome" }, el("option", { value: "", text: "No outcome recorded" }),
-        Object.entries(info.outcomes || {}).map(([k, label]) => el("option", { value: k, text: label })));
-      select.value = done ? done.outcome : "";
-      const note = el("textarea", { rows: "2", maxlength: "1000", "aria-label": "Outcome note", placeholder: "Note: why, owner, ticket…" });
-      note.value = done ? done.note : "";
-      const save = el("button", { class: "btn", type: "button", text: "Save outcome" });
-      save.addEventListener("click", async () => {
-        save.disabled = true;
-        try {
-          const res = await U().api("/api/recommendations/outcome", { method: "POST", body: { recommendation_id: r.id, outcome: select.value || null,
-            note: note.value, service: r.service, investigation_id: inv && inv.id ? inv.id : null } });
-          setReview(r, { outcome: res.outcome });
-          U().toast(res.outcome ? "Outcome saved" : "Outcome cleared");
-          refreshBadges(r);
-        } catch (e) { U().toast(e.message); }
-        draw();
-      });
-      box.appendChild(el("div", { class: "inv-outcome" }, el("label", { class: "muted", text: "Review outcome (recorded in CostLens only; nothing changes in AWS)" }),
-        select, note, el("div", { class: "inv-actions" }, save,
-          done ? el("span", { class: "muted", text: `Recorded by ${done.user_id} · ${U().fmtTs(done.updated_at)}` }) : null)));
-    };
-    draw();
-    return box;
+    return window.CostLensInvestigation.block(r, { info: v2.reviews, review: () => reviewOf(r), set: part => setReview(r, part), changed: () => refreshBadges(r), slug });
   }
   function refreshBadges(r) {
     document.querySelectorAll(`#view-optimize .opt-row[data-rec="${CSS.escape(r.id)}"] .opt-review`).forEach(span => {

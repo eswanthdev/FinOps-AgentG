@@ -320,6 +320,22 @@ CREATE TABLE IF NOT EXISTS rec_investigations (
     run_id INTEGER
 );
 CREATE INDEX IF NOT EXISTS rec_investigations_rec ON rec_investigations(recommendation_id, id);
+CREATE TABLE IF NOT EXISTS rec_facts (
+    investigation_id INTEGER PRIMARY KEY,
+    facts_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rec_questions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    recommendation_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    status TEXT NOT NULL,
+    question TEXT NOT NULL,
+    answer TEXT NOT NULL DEFAULT '',
+    trace_json TEXT NOT NULL DEFAULT '[]',
+    run_id INTEGER
+);
+CREATE INDEX IF NOT EXISTS rec_questions_rec ON rec_questions(recommendation_id, id);
 CREATE TABLE IF NOT EXISTS rec_outcomes (
     recommendation_id TEXT PRIMARY KEY,
     service TEXT NOT NULL DEFAULT '',

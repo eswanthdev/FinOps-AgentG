@@ -45,10 +45,10 @@ def role_clients(role: str, session=None):
 class Look:
     """One resource being checked: AWS calls, what they showed, and what could not be read."""
 
-    def __init__(self, clients, item: dict, action: str, off=None, zone=0, together=(), lines=(), now=None):
+    def __init__(self, clients, item: dict, action: str, off=None, zone=0, together=(), lines=(), now=None, days=DAYS):
         self.clients, self.item, self.action, self.off, self.zone, self.together = clients, item, action, off, zone, set(together)
         self.account, self.region, self.resource, self.lines = item["account"], item["region"] or "us-east-1", item["resource"], lines
-        self.now = now or datetime.now(timezone.utc)
+        self.now, self.days = now or datetime.now(timezone.utc), days
         self.facts, self.steps, self.unknown, self.chain = [], [], [], []
 
     def call(self, service, operation, key=None, default=None, what="", **arguments):
@@ -69,11 +69,11 @@ class Look:
             return default
 
     def metrics(self, *wanted) -> dict:
-        """label -> [(time, value)] per hour over 14 days. A series without any data is an empty list; None means it could not be read."""
+        """label -> [(time, value)] per hour over the period looked at. A series without any data is an empty list; None means it could not be read."""
         queries = [{"Id": f"m{n}", "MetricStat": {"Metric": {"Namespace": space, "MetricName": name, "Dimensions": [{"Name": k, "Value": v} for k, v in dims.items()]}, "Period": 3600, "Stat": stat}}
                    for n, (_, space, name, dims, stat) in enumerate(wanted)]
         found = self.call("cloudwatch", "get_metric_data", "MetricDataResults", None, "usage figures", MetricDataQueries=queries,
-                          StartTime=self.now - timedelta(days=DAYS), EndTime=self.now)
+                          StartTime=self.now - timedelta(days=self.days), EndTime=self.now)
         if found is None:
             return {label: None for label, *_ in wanted}
         by = {r["Id"]: list(zip(r.get("Timestamps", []), r.get("Values", []))) for r in found}

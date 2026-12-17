@@ -68,7 +68,7 @@ MAX_SECONDS = 150
 MAX_RESULT_CHARS = 12_000
 MAX_LIST_ITEMS = 12
 _DROP_KEYS = {"coverage", "sql", "sql_template", "params", "calculation", "buckets", "context", "values_cents", "series_cents",
-              "method", "workers", "action_plan", "document", "evidence_query", "before_query", "after_query", "query"}
+              "method", "workers", "action_plan", "document", "evidence_query", "before_query", "after_query", "query", "daily_cpu"}
 _MONEY_RE = re.compile(r"(?<![\w.])-?\$\s?\d[\d,]*(?:\.\d+)?")
 _WORD_MONEY_RE = re.compile(r"\b(?:USD|EUR|GBP|INR|dollars?|rupees?|euros?)\b|[€£₹]", re.I)
 _PERCENT_RE = re.compile(r"(?<![\w.])-?\d+(?:\.\d+)?\s?%")

@@ -65,6 +65,12 @@ INVESTIGATION_SPECS = [
          "resource": {"type": "string", "description": "CUR resource ID, usually the full ARN"},
          "days": {"type": "integer", "description": "Daily window, 7 to 90"},
          "hourly_days": {"type": "integer", "description": "Hourly profile window, 0 to 14"}}, "required": ["account", "region", "resource", "days", "hourly_days"]}},
+    {"name": "resource_facts", "description": "Live facts of one AWS resource: whether it still exists, its size, processor, memory, network and disk load over the last 30 days from CloudWatch, what uses it, who created, changed or deleted it, and whether the measured load fits on another size. Use compare_to for any question about performance after a change.",
+     "input_schema": {"type": "object", "additionalProperties": False, "properties": {
+         "account": {"type": "string", "description": "12-digit account ID of the resource"},
+         "region": {"type": "string", "description": "Region code of the resource, for example eu-west-1"},
+         "resource": {"type": "string", "description": "Resource ID or ARN exactly as a tool returned it"},
+         "compare_to": {"type": "string", "description": "Server size such as t4g.small or disk type such as gp3 to compare with, or empty"}}, "required": ["account", "region", "resource", "compare_to"]}},
     {"name": "peer_resources", "description": "Other billed resources of the same billing product in one account and Region, with usage per usage type and the last day with usage.",
      "input_schema": {"type": "object", "additionalProperties": False, "properties": {
          "account": {"type": "string"}, "region": {"type": "string"},
@@ -187,6 +193,42 @@ def _list_prices(backend):
         _PRICES["value"] = Prices(boto3.client("pricing", region_name="us-east-1"),
                                   ce.S3Store(boto3.client("s3", region_name=scope.region), bucket, prefix + "price-cache/", scope.account_id))
     return _PRICES["value"]
+
+
+def _resource_facts(backend, account, region, resource, compare_to):
+    """Live facts and the activity records of one resource, read side by side."""
+    from concurrent.futures import ThreadPoolExecutor
+    from decimal import Decimal
+    from ..query import audit, resource_evidence, resource_facts
+    resource_evidence._scope(backend, account, region)
+    if not resource_evidence._RESOURCE.fullmatch(resource) or not resource_facts.COMPARE.fullmatch(compare_to):
+        raise ValueError("invalid resource or size")
+    clients, place, name = _read_clients(), os.environ.get("COSTLENS_AUDIT_LOCATION", "").strip(), resource_facts.short_id(resource)
+
+    def price(size):
+        found = _list_prices(backend).unit_price("AmazonEC2", {"instanceType": size, "regionCode": region, "operatingSystem": "Linux", "tenancy": "Shared", "preInstalledSw": "NA", "capacitystatus": "Used", "marketoption": "OnDemand"})
+        return None if found is None else Decimal(str(found))
+
+    def who():
+        if not place or not audit.WORD.fullmatch(name.lower()):
+            return {}
+        try:
+            found = audit.search(audit.AuditBackend(backend, place), audit.validate({"kind": "changed", "names": [name], "accounts": [account]}, date.fromisoformat(backend.scope.reference_date)))
+            return resource_facts.history(found, name)
+        except Exception as exc:  # noqa: BLE001 - the other facts stay useful without the records
+            log.warning("activity of %s: %s", name[:80], type(exc).__name__)
+            return {"created_by": "The activity records could not be read."}
+    with ThreadPoolExecutor(1) as side:
+        records = side.submit(who)
+        try:
+            facts = resource_facts.read(clients, account, region or "us-east-1", resource, compare_to=compare_to, price=price,
+                                        billed=lambda: resource_evidence.last_server_type(backend, account, region, resource)) if clients else {"status": "unavailable", "reason": "No read-only role is configured"}
+        except (ValueError, PermissionError):
+            raise
+        except Exception as exc:  # noqa: BLE001 - an account that cannot be read still has its bill and its records
+            log.warning("live facts of %s: %s", name[:80], type(exc).__name__)
+            facts = {"status": "ok", "resource": name, "exists": None, "not_known": [f"AWS did not let CostLens read this resource ({type(exc).__name__})."]}
+        return {**facts, **records.result()}
 
 
 def _governance(backend):
@@ -422,6 +464,8 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
         return backend.coverage(**arguments)
     if name == "recommendation_detail":
         return recommendation_detail(backend, arguments["recommendation_id"])
+    if name == "resource_facts":
+        return _resource_facts(backend, **arguments)
     if name in ("resource_usage", "peer_resources", "bucket_profile"):
         from ..query import resource_evidence
         return getattr(resource_evidence, name)(backend, **arguments)

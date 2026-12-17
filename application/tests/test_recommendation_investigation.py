@@ -118,6 +118,8 @@ class Tools:
         self.calls.append((name, arguments))
         if name == "recommendation_detail":
             return {"status": "ok", "recommendation": {**REPORT["recommendations"][0], "monthly_savings_display": "$18.14"}}
+        if name == "resource_facts":
+            return {"status": "ok", "kind": "other", "exists": True, "uses": []}
         if name == "resource_usage":
             return {"status": "ok", "projected_monthly_display": "$18.14", "usage_types": [{"usage_type": "LCUUsage", "days_with_usage": 0}]}
         if name == "peer_resources":
@@ -134,7 +136,7 @@ def test_runtime_investigation_preloads_evidence_checks_numbers_and_parses_verdi
         model = "test-model"
 
         def create(self, system, messages, tools):
-            assert {t["name"] for t in tools} == {"recommendation_detail", "resource_usage", "peer_resources", "bucket_profile", "query_costs", "data_coverage"}
+            assert {t["name"] for t in tools} == {"recommendation_detail", "resource_facts", "resource_usage", "peer_resources", "bucket_profile", "query_costs", "data_coverage"}
             assert "recommendation investigator" in system and REC_ID in messages[0]["content"]
             return next(answers)
 
@@ -144,7 +146,7 @@ def test_runtime_investigation_preloads_evidence_checks_numbers_and_parses_verdi
     usage = next(a for n, a in tools.calls if n == "resource_usage")
     assert usage == {"account": ACCOUNT, "region": REGION, "resource": ARN, "days": 30, "hourly_days": 14}
     assert ("peer_resources", {"account": ACCOUNT, "region": REGION, "product_code": "AWSELB", "days": 14}) in tools.calls
-    assert result["recommendation"]["service"] == "elb" and [s["tool"] for s in result["trace"]][:3] == ["recommendation_detail", "resource_usage", "peer_resources"]
+    assert result["recommendation"]["service"] == "elb" and [s["tool"] for s in result["trace"]][:4] == ["recommendation_detail", "resource_facts", "resource_usage", "peer_resources"]
 
 
 def test_runtime_investigation_rejects_unchecked_numbers_and_tools_outside_the_contract(monkeypatch):

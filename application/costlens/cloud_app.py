@@ -120,14 +120,14 @@ def local_backend():
 
 
 # Operations whose whole response (status, trace, usage) is returned, including a finished but failed agent run.
-WHOLE_RESULT = {"ask", "investigate_recommendation", "whatif_ask", "audit_ask"}
+WHOLE_RESULT = {"ask", "investigate_recommendation", "recommendation_ask", "whatif_ask", "audit_ask"}
 
 
 def _accepted(operation, result):
     status = result.get("status")
     if status == "ok":
         return True
-    return (operation == "ask" and status == "partial") or (operation in ("investigate_recommendation", "whatif_ask", "audit_ask") and status == "failed")
+    return (operation == "ask" and status == "partial") or (operation in ("investigate_recommendation", "recommendation_ask", "whatif_ask", "audit_ask") and status == "failed")
 
 
 class Client:
@@ -473,6 +473,23 @@ def investigate_recommendation(conn, recommendation_id, user_id):
     saved = reviews.save_investigation(conn, user_id, recommendation_id, result, run_id)
     return {**saved, "estimated_cost": session.estimate(result.get("input_tokens", 0), result.get("output_tokens", 0), result.get("trace", [])),
             "playbook": result.get("playbook"), "tier": result.get("tier"), "note": None if result.get("status") == "ok" else result.get("note")}
+
+
+def ask_recommendation(conn, recommendation_id, question, user_id):
+    """A question about one recommendation, answered from evidence and kept with the investigation."""
+    from .agent import session
+    from . import recommendation_reviews as reviews
+    reviews.valid_id(recommendation_id)
+    if not isinstance(question, str) or not 0 < len(question.strip()) <= 1000:
+        raise ValueError("Ask a question of at most 1000 characters.")
+    if session.tokens_this_month(conn) >= session.monthly_token_cap():
+        raise CloudUnavailable("The monthly model limit has been reached. No model request was made.")
+    question, started, latest = question.strip(), time.monotonic(), reviews.latest(conn, recommendation_id)
+    past = [m for q in reviews.questions(conn, recommendation_id)[-3:] for m in ({"role": "user", "content": q["question"]}, {"role": "assistant", "content": q["answer"]}) if q["status"] == "ok"]
+    result = Client().invoke("recommendation_ask", recommendation_id=recommendation_id, question=question, investigation=(latest or {}).get("answer", ""), history=past)
+    run_id = session.record_run(conn, user_id, None, "Recommendation question · " + (result.get("model") or "model"), question,
+                                {**result, "answer": result.get("message", ""), "turns": result.get("turns", 0)}, int((time.monotonic() - started) * 1000))
+    return reviews.save_question(conn, user_id, recommendation_id, question, result, run_id)
 
 
 def ask(conn,question,previous,user_id,conversation,past,on_event=None):
