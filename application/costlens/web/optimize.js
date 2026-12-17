@@ -177,7 +177,7 @@
   }
 
   // ------------------------------------------------------------ v2: AWS-native + CostLens rules (cloud data lake)
-  const v2 = { view: "overview", commit: "sp", source: "all", component: "all", open: new Set(), cache: new Map() };
+  const v2 = { view: "overview", source: "all", component: "all", open: new Set(), cache: new Map() };
   const CACHE_MS = 5 * 60 * 1000;
 
   function usd(n, digits) {
@@ -191,9 +191,6 @@
     return typeof url === "string" && /^https:\/\/(docs\.aws\.amazon\.com|aws\.amazon\.com)\/[^\s]*$/.test(url)
       ? el("a", { href: url, target: "_blank", rel: "noopener noreferrer", text: text || url }) : (url ? String(url) : null);
   }
-  const ENUMS = { COMPUTE_SP: "Compute Savings Plan", EC2_INSTANCE_SP: "EC2 Instance Savings Plan", SAGEMAKER_SP: "SageMaker Savings Plan",
-                  ONE_YEAR: "1 year", THREE_YEARS: "3 years", NO_UPFRONT: "no upfront", PARTIAL_UPFRONT: "partial upfront", ALL_UPFRONT: "all upfront" };
-  function human(v) { return ENUMS[v] || v || "—"; }
   function srcBadge(type) {
     return type === "aws_native" ? el("span", { class: "opt-src opt-src-aws", text: "AWS-native" }) : el("span", { class: "opt-src opt-src-rule", text: "CostLens rule" });
   }
@@ -212,7 +209,6 @@
 
   function nav(s) {
     const select = el("select", { id: "opt-service-select", onchange: e => go(e.target.value) },
-      v2.view === "commitments" ? el("option", { value: "commitments", disabled: true, text: "Choose a service" }) : null,
       el("option", { value: "overview", text: "All services" }),
       (s.tabs || []).map(t => el("option", {
         value: "service:" + t.key,
@@ -221,11 +217,7 @@
     select.value = v2.view;
     return el("nav", { class: "opt-nav", "aria-label": "Optimize views" },
       el("div", { class: "opt-nav-service" },
-        el("label", { for: "opt-service-select", text: "Services" }), select),
-      el("button", { type: "button", class: "opt-nav-commitments" + (v2.view === "commitments" ? " on" : ""),
-        "aria-pressed": String(v2.view === "commitments"), onclick: () => go("commitments") },
-        el("span", { class: "opt-nav-commitments-title", text: "Commitments" }),
-        el("span", { class: "opt-nav-commitments-sub", text: "Savings Plans & reservations" })));
+        el("label", { for: "opt-service-select", text: "Services" }), select));
   }
 
   function savingsCell(r) {
@@ -432,96 +424,6 @@
       chatBox()];
   }
 
-  function spView(c, ce) {
-    const sp = c.savings_plans || {}, cur = sp.current;
-    const opts = sp.purchase_options || [];
-    const body = el("tbody");
-    opts.forEach((o, i) => {
-      const id = "sp-" + i, isOpen = v2.open.has(id);
-      const row = el("tr", { class: "opt-row", tabindex: "0" },
-        el("td", { text: human(o.plan_type) }), el("td", { text: `${human(o.term)} · ${human(o.payment_option)}` }),
-        el("td", { class: "num", text: usd(o.hourly_commitment_usd, 3) + "/h" }), el("td", { class: "num", text: usd(o.estimated_monthly_savings_usd) }),
-        el("td", { class: "num", text: pct(o.estimated_savings_pct) }), el("td", { class: "num", text: pct(o.estimated_roi_pct) }));
-      const open = el("tr", { hidden: !isOpen }, el("td", { colspan: "6" }, el("div", { class: "opt-section" }, dl([
-        ["recommendationSource", o.recommendation_source], ["evidenceSource", o.evidence_source], ["Logic", o.logic],
-        ["Current on-demand spend", usd(o.current_on_demand_spend_usd)], ["Fetched", o.fetched ? U().fmtTs(o.fetched) : null]]),
-        (o.details || []).length ? el("div", { class: "tbl-wrap" }, el("table", { class: "tbl" },
-          el("thead", {}, el("tr", {}, ["Account", "Family / region", "Hourly", "Monthly savings", "Savings %", "Est. utilization"].map((x, j) => el("th", { class: j > 1 ? "num" : "", text: x })))),
-          el("tbody", {}, o.details.slice(0, 25).map(d => el("tr", {}, el("td", { text: d.account_id || "—" }), el("td", { text: [d.instance_family, d.region].filter(Boolean).join(" · ") || "all" }),
-            el("td", { class: "num", text: usd(d.hourly_commitment_usd, 3) }), el("td", { class: "num", text: usd(d.estimated_monthly_savings_usd) }),
-            el("td", { class: "num", text: pct(d.estimated_savings_pct) }), el("td", { class: "num", text: pct(d.estimated_utilization_pct) })))))) : null)));
-      row.addEventListener("click", () => { v2.open.has(id) ? v2.open.delete(id) : v2.open.add(id); open.hidden = !open.hidden; });
-      body.append(row, open);
-    });
-    const policy = sp.policy;
-    return [
-      el("div", { class: "card" }, el("div", { class: "card-head" }, el("div", {}, el("div", { class: "card-title", text: "Current Savings Plans" }),
-          el("div", { class: "card-range", text: "AWS Cost Explorer: GetSavingsPlansUtilization and GetSavingsPlansCoverage, last 30 days" }))),
-        cur ? el("div", { class: "kpis" },
-          U().kpi("Utilization", pct(cur.utilization_pct), `${usd(cur.used_usd)} used of ${usd(cur.commitment_usd)}`),
-          U().kpi("Coverage", pct(cur.coverage_pct), `${usd(cur.covered_spend_usd)} covered · ${usd(cur.on_demand_spend_usd)} on demand`),
-          U().kpi("Net savings", usd(cur.net_savings_usd), "vs on-demand", "down"),
-          U().kpi("Unused commitment", usd(cur.unused_usd), "30 days")) : el("p", { class: "muted", text: "No Savings Plans utilization returned." })),
-      el("div", { class: "card" }, el("div", { class: "card-head" }, el("div", {}, el("div", { class: "card-title", text: "AWS purchase recommendations" }),
-          el("div", { class: "card-range", text: "GetSavingsPlansPurchaseRecommendation. Options overlap: choose one plan per workload, never add them." }))),
-        opts.length ? el("div", { class: "tbl-wrap" }, el("table", { class: "tbl opt-table" },
-          el("thead", {}, el("tr", {}, ["Plan type", "Term · payment", "Commitment", "Monthly savings", "Savings %", "ROI"].map((x, i) => el("th", { class: i > 1 ? "num" : "", text: x })))), body))
-          : el("p", { class: "muted", text: "AWS returned no Savings Plans purchase recommendation." })),
-      policy ? el("div", { class: "card" }, el("div", { class: "card-head" }, el("div", {}, el("div", { class: "card-title" }, "Catalogue policy: 40/60 split ", srcBadge("costlens_rule")),
-          el("div", { class: "card-range", text: policy.recommendation_source }))),
-        el("div", { class: "opt-section opt-pad" }, dl([["Statement", policy.statement], ["Logic", policy.logic],
-          ["AWS EC2 Instance SP", policy.aws_ec2_instance_sp_hourly_usd !== null && policy.aws_ec2_instance_sp_hourly_usd !== undefined ? usd(policy.aws_ec2_instance_sp_hourly_usd, 3) + "/h" : null],
-          ["AWS Compute SP", policy.aws_compute_sp_hourly_usd !== null && policy.aws_compute_sp_hourly_usd !== undefined ? usd(policy.aws_compute_sp_hourly_usd, 3) + "/h" : null]]))) : null];
-  }
-
-  function riView(s) {
-    const ri = (s.commitments || {}).reservations || {}, cur = ri.current;
-    const services = ri.services || [];
-    const body = el("tbody");
-    services.forEach(r => {
-      const id = "ri-" + r.service_key, isOpen = v2.open.has(id);
-      const row = el("tr", { class: "opt-row", tabindex: "0" }, el("td", { text: r.service }),
-        el("td", { class: "num", text: pct(r.coverage_pct) }), el("td", { class: "num", text: usd(r.on_demand_cost_usd) }),
-        el("td", { class: "num", text: String(r.recommendation_count || 0) }), el("td", { class: "num", text: usd(r.estimated_monthly_savings_usd) }),
-        el("td", { class: "num", text: pct(r.estimated_savings_pct) }));
-      const open = el("tr", { hidden: !isOpen }, el("td", { colspan: "6" }, el("div", { class: "opt-section" },
-        dl([["recommendationSource", r.recommendation_source], ["Coverage source", r.coverage_source], ["Fetched", r.fetched ? U().fmtTs(r.fetched) : null]]),
-        (r.recommendations || []).length ? el("div", { class: "tbl-wrap" }, el("table", { class: "tbl" },
-          el("thead", {}, el("tr", {}, ["Account", "Type", "Region", "Platform", "Qty", "Monthly savings", "Upfront", "Avg. utilization"].map((x, j) => el("th", { class: j > 3 ? "num" : "", text: x })))),
-          el("tbody", {}, r.recommendations.map(d => el("tr", {}, el("td", { text: d.account_id || "—" }), el("td", { text: d.instance_type || "—" }), el("td", { text: d.region || "—" }),
-            el("td", { text: d.platform || "—" }), el("td", { class: "num", text: d.quantity === null ? "—" : String(d.quantity) }),
-            el("td", { class: "num", text: usd(d.estimated_monthly_savings_usd) }), el("td", { class: "num", text: usd(d.upfront_cost_usd) }),
-            el("td", { class: "num", text: pct(d.average_utilization_pct) })))))) : el("p", { class: "muted", text: "No purchase recommendation from AWS." }))));
-      row.addEventListener("click", () => { v2.open.has(id) ? v2.open.delete(id) : v2.open.add(id); open.hidden = !open.hidden; });
-      body.append(row, open);
-    });
-    return [
-      el("div", { class: "card" }, el("div", { class: "card-head" }, el("div", {}, el("div", { class: "card-title", text: "Current reservations" }),
-          el("div", { class: "card-range", text: "AWS Cost Explorer: GetReservationUtilization, last 30 days" }))),
-        cur && cur.purchased_hours ? el("div", { class: "kpis" }, U().kpi("Utilization", pct(cur.utilization_pct), `${(cur.purchased_hours || 0).toLocaleString()} purchased hours`),
-          U().kpi("Unused hours", (cur.unused_hours || 0).toLocaleString(), "30 days"), U().kpi("Net savings", usd(cur.net_savings_usd), "vs on-demand", "down"))
-          : el("p", { class: "muted opt-pad", text: "No active reservations returned by Cost Explorer." })),
-      el("div", { class: "card" }, el("div", { class: "card-head" }, el("div", {}, el("div", { class: "card-title", text: "Coverage and AWS purchase recommendations by service" }),
-          el("div", { class: "card-range", text: "Only services billed in CUR are queried. 1 year, no upfront, 30-day lookback." }))),
-        services.length ? el("div", { class: "tbl-wrap" }, el("table", { class: "tbl opt-table" },
-          el("thead", {}, el("tr", {}, ["Service", "Coverage", "On-demand cost", "Recommendations", "Monthly savings", "Savings %"].map((x, i) => el("th", { class: i ? "num" : "", text: x })))), body))
-          : el("p", { class: "muted opt-pad", text: "No reservable services billed." })),
-      (s.rules || []).length ? el("div", { class: "card" }, el("div", { class: "card-head" }, el("div", {}, el("div", { class: "card-title", text: "Catalogue rules on reservations" }))), recTable(s.rules)) : null];
-  }
-
-  function commitmentsView(s) {
-    const c = s.commitments;
-    if (!c) return [el("div", { class: "empty-pins" }, el("p", { text: "Cost Explorer commitment data is not available." }), (s.notes || []).length ? list(s.notes) : null)];
-    const ce = c.cost_explorer || {};
-    const sub = el("div", { class: "tabs", role: "tablist", "aria-label": "Commitment type" }, [["sp", "Savings Plans"], ["ri", "Reservations"]].map(([k, label]) =>
-      el("button", { type: "button", role: "tab", class: v2.commit === k ? "on" : "", "aria-selected": String(v2.commit === k), text: label, onclick: () => { v2.commit = k; render(); } })));
-    return [el("div", { class: "summary-row" }, sub),
-      ...(v2.commit === "sp" ? spView(c, ce) : riView(s)),
-      el("div", { class: "notice neutral", text: `Commitments come from AWS Cost Explorer and are never added to resource savings. CostLens buys nothing. ` +
-        `Cost Explorer API calls this month: ${ce.calls_this_month ?? "?"} of ${ce.monthly_call_cap ?? "?"} (cap ${usd(ce.monthly_cap_usd)}), responses cached ${ce.cache_hours ?? "?"} h.` +
-        (s.hub_commitment_options && s.hub_commitment_options.count ? ` Cost Optimization Hub also lists ${s.hub_commitment_options.count} commitment options (not shown separately).` : "") })];
-  }
-
   function serviceView(s) {
     const r = s.service, items = s.recommendations || [];
     // The plain-English text is sent once per rule; attach it to each finding.
@@ -589,7 +491,7 @@
       el("p", { class: "muted", text: "Two sources: AWS-native recommendations (Cost Optimization Hub, Compute Optimizer, Cost Explorer) and CostLens rules from the optimization catalogue, evaluated only on connected AWS evidence. Read-only: CostLens changes nothing in AWS." })));
     page.appendChild(nav(s));
     if ((s.notes || []).length) page.appendChild(el("details", { class: "notice neutral opt-notes" }, el("summary", { text: `Data notes (${s.notes.length})` }), list(s.notes)));
-    const content = s.view === "commitments" ? commitmentsView(s) : s.view === "service" ? serviceView(s) : overview(s);
+    const content = s.view === "service" ? serviceView(s) : overview(s);
     page.appendChild(el("div", { class: "stack" }, content,
       el("details", { class: "calc panel" }, el("summary", { text: "Sources and method" }),
         el("div", { class: "calc-body" }, dl([...Object.entries(s.method || {}),

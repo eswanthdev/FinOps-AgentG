@@ -32,7 +32,7 @@ test("service selector includes the overview and every service with its count", 
   assert.equal(selector.children[2].attrs.text, "S3");
 });
 
-test("choosing a service resets filters and keeps commitments separate", () => {
+test("choosing a service resets filters", () => {
   const { nav, v2 } = setup();
   v2.source = "aws_native";
   v2.component = "storage";
@@ -45,18 +45,5 @@ test("choosing a service resets filters and keeps commitments separate", () => {
   assert.equal(v2.component, "all");
   assert.equal(v2.open.size, 0);
   assert.equal(nav(data).children[0].children[1].value, "service:ec2");
-  assert.equal(navigation.children[1].attrs["aria-pressed"], "false");
-});
-
-test("commitments remains reachable and the overview can be selected afterwards", () => {
-  const { nav, v2 } = setup();
-  nav(data).children[1].attrs.onclick();
-  assert.equal(v2.view, "commitments");
-  const navigation = nav(data);
-  const selector = navigation.children[0].children[1];
-  assert.equal(navigation.children[1].attrs["aria-pressed"], "true");
-  assert.equal(selector.value, "commitments");
-  assert.equal(selector.children[0].attrs.disabled, true);
-  selector.attrs.onchange({ target: { value: "overview" } });
-  assert.equal(v2.view, "overview");
+  assert.equal(navigation.children.length, 1);  // commitments have their own page in the sidebar
 });

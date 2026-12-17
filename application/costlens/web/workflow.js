@@ -149,11 +149,10 @@
   function setup(){
     active=U().state.status?.workflow_enabled===true;
     document.getElementById("actionsNav").hidden=!active||!available("actions");if(!active)return;
-    const oldOptimize=window.CostLensOptimize.render,oldGovern=window.CostLensGovern.render,oldRuns=window.CostLensAgent.renderRuns;
+    const oldGovern=window.CostLensGovern.render,oldRuns=window.CostLensAgent.renderRuns;
     if(setup.done)return;setup.done=true;
-    window.CostLensOptimize.render=async()=>{await oldOptimize();document.getElementById("optimizePage").prepend(links([["Commitments","commitments"]]));};
     window.CostLensGovern.render=async()=>{await oldGovern();document.getElementById("governPage").prepend(links([["Continuous policies","policies"],["Change previews","previews"]]));};
     window.CostLensAgent.renderRuns=async()=>{await oldRuns();document.getElementById("runsPage").prepend(links([["Agent efficiency","efficiency"]]));};
   }
-  window.CostLensWorkflow={setup,renderActions,open};
+  window.CostLensWorkflow={setup,renderActions,open,planning:()=>active&&available("commitments")?links([["Plan a commitment","commitments"]]):null};
 })();

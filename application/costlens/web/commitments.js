@@ -168,6 +168,8 @@
     page.textContent = "";
     page.appendChild(el("div", { class: "page-head" }, el("h2", { text: "Commitments" }),
       el("p", { class: "muted", text: "Savings Plans and Reservations as in the AWS Billing and Cost Management console, from the same Cost Explorer APIs at payer level. Read-only: purchases are made in the AWS console." })));
+    const planning = window.CostLensWorkflow && window.CostLensWorkflow.planning();
+    if (planning) page.appendChild(planning);
     page.appendChild(el("div", { class: "summary-row" },
       el("div", { class: "tabs", role: "tablist", "aria-label": "Commitment type" }, [["sp", "Savings Plans"], ["ri", "Reservations"]].map(([k, l]) =>
         el("button", { type: "button", role: "tab", class: st.tab === k ? "on" : "", "aria-selected": String(st.tab === k), text: l, onclick: () => go(k) })))));

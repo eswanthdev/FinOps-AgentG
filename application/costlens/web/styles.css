@@ -490,12 +490,6 @@ details.calc summary::-webkit-details-marker { display: none; }
 .opt-nav-service label { font-size: 11px; font-weight: 650; color: var(--ink-2); letter-spacing: .06em; }
 .opt-nav-service select { width: 100%; min-width: 0; min-height: 44px; padding: 8px 36px 8px 12px; color: var(--ink); background: var(--surface-2); border: 1px solid var(--line); border-radius: 9px; font-weight: 600; cursor: pointer; }
 .opt-nav-service select:hover { border-color: var(--ink-3); }
-.opt-nav-commitments { display: flex; flex-direction: column; justify-content: center; align-items: flex-start; min-height: 44px; padding: 5px 16px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); text-align: left; }
-.opt-nav-commitments:hover { border-color: var(--accent); }
-.opt-nav-commitments.on { border-color: var(--accent); background: var(--accent-soft); }
-.opt-nav-commitments-title { color: var(--ink); font-size: 13px; font-weight: 650; }
-.opt-nav-commitments.on .opt-nav-commitments-title { color: var(--accent); }
-.opt-nav-commitments-sub { color: var(--ink-3); font-size: 11px; }
 #optimizePage .stack > * { min-width: 0; }
 #optimizePage .opt-totals .card-head { padding: 18px 20px 10px; }
 #optimizePage .opt-totals .kpi { padding: 16px 20px; min-width: 0; }
@@ -579,7 +573,6 @@ details.calc summary::-webkit-details-marker { display: none; }
 @media (max-width: 480px) {
   .opt-nav { flex-direction: column; align-items: stretch; }
   .opt-nav-service { flex: auto; max-width: none; }
-  .opt-nav-commitments { width: 100%; }
   #optimizePage .opt-totals .kpi { padding: 12px; }
 }
 /* ---------------- Commitments module */
