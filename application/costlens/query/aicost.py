@@ -330,7 +330,7 @@ def report(facts: dict, days: int, accounts: dict | None = None) -> dict:
                  "ratio": f"For each $1 of model tokens, you paid {display(int(ratio * 1_000_000_000))} to keep agents running." if ratio and ratio >= 2 else None,
                  "around": [{**{k: v for k, v in a.items() if k != "n"}, "cost": money(a["n"])} for a in near], "around_total": money(sum(a["n"] for a in near)) if near else None,
                  "app_tag": _tag(facts["app_key"])},
-        "parts": agent_parts.report(facts["parts"], accounts, money, percent, _level),
+        "parts": agent_parts.report(facts.get("parts") or [], accounts, money, percent, _level),
         "idle": {"cost": money(idle), "running": money(running), "days": len(idle_days), "run_days": len(run_days), "share": share["idle"] or "0%", "chart": chart, "has_agents": running > 0,
                  "agents": [{"name": agent_name(a["name"]), "id": a["name"], "account": accounts.get(a["account"], a["account"]), "cost": money(a["n"]), "idle": money(a["idle"]), "days": a["days"], "idle_days": a["idle_days"],
                              "last": a["last"], "stopped": (last - date.fromisoformat(a["last"])).days >= 2, "level": _level(a["idle"], a["n"])} for a in facts["agents"] if a["n"] > 0]},
