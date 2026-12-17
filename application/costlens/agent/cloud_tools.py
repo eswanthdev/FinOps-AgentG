@@ -34,7 +34,7 @@ SPECS += [
 MODEL_SPECS = list(SPECS)
 SPECS += [
     {"name":"dashboard_optimization","description":"Optimize report from the data lake: AWS-native recommendations (Cost Optimization Hub, Compute Optimizer, Cost Explorer commitments) and CostLens catalogue rules. view: overview (services, totals, top items), commitments, or service:<key> such as service:ec2.","input_schema":{"type":"object","additionalProperties":False,"properties":{
-        "view":{"type":"string","description":"overview | commitments | service:<key> (for example service:ec2, service:rds, service:s3)"}},"required":[]}},
+        "view":{"type":"string","description":"overview | commitments | section:<id> (compute, storage, network, databases, ai, monitoring, security, analytics, other) | service:<key> (for example service:ec2, service:rds, service:s3)"}},"required":[]}},
     {"name":"dashboard_query","description":"Render a validated dashboard query for the application.","input_schema":{
         "type":"object","additionalProperties":False,"properties":{"query":{"type":"object","description":"CostQuery JSON object, validated by the service"},"virtual":{"type":"object","description":"Virtual tag definitions used by the query"}},"required":["query"]}},
     {"name":"dashboard_virtual","description":"Cost matched by each rule of a virtual tag over the last 30 days.","input_schema":{"type":"object","additionalProperties":False,"properties":{"definition":{"type":"object","description":"Virtual tag definition"}},"required":["definition"]}},
@@ -332,8 +332,8 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
         if name == "dashboard_optimization":
             from ..query import optimize_lake
             view = arguments.get("view") or "overview"
-            if not isinstance(view, str) or not re.fullmatch(r"overview|actions|commitments|governance|service:[a-z0-9_]{1,40}", view):
-                raise ValueError("view must be overview, actions, commitments, governance or service:<key>")
+            if not isinstance(view, str) or not re.fullmatch(r"overview|actions|commitments|governance|section:[a-z]{1,20}|service:[a-z0-9_]{1,40}", view):
+                raise ValueError("view must be overview, actions, commitments, governance, section:<id> or service:<key>")
             report = _optimization_report(backend)
             if report.get("state") != "ok":
                 return {"status": "unavailable", "reason": report.get("reason", "No optimization evidence")}

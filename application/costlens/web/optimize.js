@@ -172,12 +172,12 @@
     btn.addEventListener("click", () => go());
     ta.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); go(); } });
     return el("div", { class: "create-box opt-chat" }, el("h3", { text: "Ask the Cost Optimization Engineer" }),
-      el("div", { class: "muted", text: "Answers use the same evidence as the list below. Nothing is changed." }),
+      el("div", { class: "muted", text: "Answers use the same evidence as this page. Nothing is changed." }),
       ta, el("div", { class: "create-row" }, btn, STARTERS.map(s => el("button", { class: "followup", type: "button", text: s, onclick: () => go(s) }))), out);
   }
 
   // ------------------------------------------------------------ v2: AWS-native + CostLens rules (cloud data lake)
-  const v2 = { view: "overview", source: "all", component: "all", open: new Set(), cache: new Map() };
+  const v2 = { view: "overview", section: "", source: "all", component: "all", open: new Set(), cache: new Map() };
   const CACHE_MS = 5 * 60 * 1000;
 
   function usd(n, digits) {
@@ -205,19 +205,30 @@
     v2.cache.set(name, { at: Date.now(), data });
     return data;
   }
-  function go(view) { v2.view = view; v2.source = "all"; v2.component = "all"; v2.open.clear(); render(); }
+  function go(view, component, section) { v2.view = view; v2.source = "all"; v2.component = component || "all"; v2.section = section || ""; v2.open.clear(); render(); }
+
+  // The kinds of service, with the colours that What-if uses.
+  const HUES = { compute: "--c1", storage: "--c2", ai: "--c3", databases: "--c4", network: "--c5", monitoring: "--c6", analytics: "--c7", security: "--c8", other: "--c-other" };
+  const hue = id => `var(${HUES[id] || "--c-other"})`;
+  function swatch(id) { const i = el("i", { class: "swatch" }); i.style.background = hue(id); return i; }
+  const same = (a, key, component) => a.key === key && (a.component || "all") === component;
+  // Where the reader is: the section, and the service in it.
+  function here(s) {
+    if (s.view === "section") return { section: s.section, row: null };
+    if (s.view !== "service") return { section: null, row: null };
+    const all = s.sections || [], of = x => x.services.find(r => same(r, s.service.key, v2.component)) || x.services.find(r => r.key === s.service.key && v2.component === "all");
+    const section = all.find(x => x.id === v2.section && of(x)) || all.find(of) || null;
+    return { section, row: section && section.services.find(r => same(r, s.service.key, v2.component)) || null };
+  }
 
   function nav(s) {
-    const select = el("select", { id: "opt-service-select", onchange: e => go(e.target.value) },
-      el("option", { value: "overview", text: "All services" }),
-      (s.tabs || []).map(t => el("option", {
-        value: "service:" + t.key,
-        text: t.recommendation_count ? `${t.label} (${t.recommendation_count})` : t.label,
-      })));
-    select.value = v2.view;
+    const at = here(s), on = at.section ? at.section.id : "";
+    const pill = (text, active, run, dot) => el("button", { type: "button", class: "opt-pick" + (active ? " on" : ""), "aria-pressed": String(active), onclick: run }, dot || null, text);
     return el("nav", { class: "opt-nav", "aria-label": "Optimize views" },
-      el("div", { class: "opt-nav-service" },
-        el("label", { for: "opt-service-select", text: "Services" }), select));
+      el("div", { class: "opt-picks", role: "group", "aria-label": "Kind of service" }, pill("All", s.view === "overview", () => go("overview")),
+        (s.sections || []).map(x => pill(x.name, on === x.id, () => go("section:" + x.id), swatch(x.id)))),
+      at.section ? el("div", { class: "opt-picks opt-inner", role: "group", "aria-label": "Service in " + at.section.name }, pill("All " + at.section.name.toLowerCase().replace(/^ai$/, "AI"), s.view === "section", () => go("section:" + at.section.id)),
+        at.section.services.map(r => pill(r.name, at.row === r, () => go("service:" + r.key, r.component, at.section.id)))) : null);
   }
 
   function savingsCell(r) {
@@ -368,7 +379,7 @@
       const row = el("tr", { class: "opt-row" + (isOpen ? " open" : ""), tabindex: "0", "aria-expanded": String(isOpen), dataset: { rec: r.id } },
         el("td", { "data-label": "Recommendation" }, el("div", { class: "opt-title" }, r.title, r.classification ? el("span", { class: "opt-level opt-conf-medium opt-policy", text: r.classification.replace(/_/g, " ").toLowerCase() }) : null,
           ...(r.policy || []).map(x => el("span", { class: "opt-level opt-risk-medium opt-policy", text: x.label })), el("span", { class: "opt-review" }, reviewBadges(r))),
-          el("div", { class: "muted", text: `${showService ? (r.service || "").toUpperCase() + " · " : ""}${r.component ? r.component + " · " : ""}${r.resource_id || ""} · ${r.account || ""}${r.region ? " · " + r.region : ""}` })),
+          el("div", { class: "muted", text: `${showService && !r.component ? (r.service || "").toUpperCase() + " · " : ""}${r.component ? r.component + " · " : ""}${r.resource_id || ""} · ${r.account || ""}${r.region ? " · " + r.region : ""}` })),
         el("td", { "data-label": "Source" }, srcBadge(r.source_type)),
         el("td", { class: "num", "data-label": "Monthly savings" }, savingsCell(r)),
         el("td", { "data-label": "Confidence" }, level("conf", r.confidence)),
@@ -387,53 +398,67 @@
       body));
   }
 
+  const money = n => n ? usd(n) : "";
+  const FEW = 5;
+  // The services of one section. Long sections start with the five that cost the most.
+  function serviceRows(x, all) {
+    const rows = x.services.map(r => el("button", { type: "button", class: "opt-service", onclick: () => go("service:" + r.key, r.component, x.id) },
+      el("span", { class: "opt-service-name" }, el("b", { text: r.name }), r.checked ? null : el("small", { text: "No check for this yet" })),
+      el("span", { class: "opt-service-cost", text: money(r.monthly_cost_usd) }),
+      el("span", { class: "opt-service-recs", text: r.recommendation_count ? `${r.recommendation_count} recommendation${r.recommendation_count === 1 ? "" : "s"}` : "" }),
+      el("strong", { text: r.potential_monthly_savings_usd ? "Save " + usd(r.potential_monthly_savings_usd) : "" })));
+    if (all || rows.length <= FEW + 1) return rows;
+    rows.slice(FEW).forEach(r => { r.hidden = true; });
+    const more = el("button", { type: "button", class: "btn-ghost", text: `Show all ${rows.length}`, onclick: () => { rows.forEach(r => { r.hidden = false; }); more.remove(); } });
+    return [...rows, more];
+  }
+
   function overview(s) {
-    const t = s.totals, c = t.commitments;
-    const rows = s.services || [];
-    const svcBody = el("tbody", {}, rows.map(r => {
-      const tab = (s.tabs || []).some(x => x.key === r.key);
-      const unit = r.resource_unit ? " " + r.resource_unit : "";
-      return el("tr", { class: tab ? "opt-row" : "", tabindex: tab ? "0" : null, onclick: tab ? () => go("service:" + r.key) : null,
-                        onkeydown: tab ? e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go("service:" + r.key); } } : null },
-        el("td", { "data-label": "Service" }, el("div", { class: "opt-title", text: r.label }), r.has_logic ? null : el("div", { class: "muted",
-          text: r.catalogue_rules ? `${r.catalogue_rules} rules in the table; no check can measure them with connected data` : "No AWS recommendation feed or CostLens rule connected" })),
-        el("td", { class: "num", "data-label": "Monthly cost", text: usd(r.monthly_cost_usd) }),
-        el("td", { class: "num", "data-label": "Resources evaluated", text: r.has_logic ? `${(r.resources_evaluated || 0).toLocaleString()} of ${(r.resources_total || 0).toLocaleString()}${unit}` : "—" }),
-        el("td", { class: "num", "data-label": "Recommendations", text: r.has_logic ? String(r.recommendation_count) : "—" }),
-        el("td", { class: "num", "data-label": "Potential monthly savings", text: r.has_logic ? usd(r.potential_monthly_savings_usd) : "—" }),
-        el("td", { class: "num", "data-label": "Optimization coverage", text: r.coverage_pct === null || r.coverage_pct === undefined ? "—" : pct(r.coverage_pct) }),
-        el("td", { "data-label": "Last evaluated", text: r.last_evaluated ? U().fmtDate(r.last_evaluated) : "—" }));
-    }));
+    const t = s.totals, c = t.commitments, sections = s.sections || [];
+    const strip = el("div", { class: "opt-strip", "aria-hidden": "true" }, sections.filter(x => x.monthly_cost_usd > 0).map(x => { const i = el("i", { title: `${x.name}: ${usd(x.monthly_cost_usd)}` }); i.style.flexGrow = x.monthly_cost_usd; i.style.background = hue(x.id); return i; }));
     return [
-      el("div", { class: "card opt-totals" },
-        el("div", { class: "card-head" }, el("div", {}, el("div", { class: "card-title", text: "Optimization overview" }),
-          el("div", { class: "card-range", text: `CUR window ${U().fmtDate(s.window.start)} – ${U().fmtDate(s.window.end)} · generated ${U().fmtDate(s.generated)}` }))),
-        el("div", { class: "kpis" },
-          U().kpi("Potential monthly savings", usd(t.potential_monthly_savings_usd), "each resource counted once", "down"),
-          U().kpi("Recommendations", String(t.recommendation_count), `${t.aws_native} AWS-native · ${t.costlens_rules} CostLens rules`),
-          U().kpi("Best single Savings Plan", c ? usd(c.best_single_savings_plan_usd) : "—", "Cost Explorer, shown apart"),
-          U().kpi("Reservations", c ? usd(c.reservations_usd) : "—", "Cost Explorer, shown apart"))),
-      el("div", { class: "card" }, el("div", { class: "card-head" }, el("div", {}, el("div", { class: "card-title", text: "All services" }),
-          el("div", { class: "card-range", text: `${rows.length} services billed in CUR (monthly cost > $1). Select a service to see its recommendations.` }))),
-        el("div", { class: "tbl-wrap" }, el("table", { class: "tbl opt-table opt-services" },
-          el("thead", {}, el("tr", {}, ["Service", "Monthly cost", "Resources evaluated", "Recommendations", "Potential monthly savings", "Optimization coverage", "Last evaluated"]
-            .map((x, i) => el("th", { class: i > 0 && i < 6 ? "num" : "", text: x })))), svcBody))),
+      el("div", { class: "opt-hero" },
+        el("div", {}, el("span", { text: "You could save" }), el("strong", { text: usd(t.potential_monthly_savings_usd) }), el("small", { text: `a month, from ${t.recommendation_count} recommendations` })),
+        c ? el("div", {}, el("span", { text: "With one Savings Plan" }), el("b", { text: usd(c.best_single_savings_plan_usd) }), el("small", { text: "not in the total" })) : null,
+        c ? el("div", {}, el("span", { text: "With reservations" }), el("b", { text: usd(c.reservations_usd) }), el("small", { text: "not in the total" })) : null),
+      el("div", {}, strip, el("div", { class: "opt-sections" }, sections.map(x => el("section", { class: "opt-section-card", dataset: { section: x.id }, "aria-label": x.name },
+        el("button", { type: "button", class: "opt-section-head", onclick: () => go("section:" + x.id) }, swatch(x.id), el("h3", { text: x.name }), el("span", { text: money(x.monthly_cost_usd) })),
+        serviceRows(x)))),
+        U().how("What is counted here", `Cost is for the 30 days to ${U().fmtDate(s.window.end)}. Services that cost less than 1 cent are left out, unless there is a recommendation for them.`,
+          "Each resource counts once, with its largest saving. Savings Plans and reservations cover the same servers, so they are never added to the total.",
+          "AWS bills disks, public IP addresses and data transfer together as EC2-Other. Here each of them is under the kind of service it belongs to.")),
       (s.top_recommendations || []).length ? el("div", { class: "card" },
-        el("div", { class: "card-head" }, el("div", {}, el("div", { class: "card-title", text: "Largest counted recommendations" }))),
+        el("div", { class: "card-head" }, el("div", {}, el("div", { class: "card-title", text: "Largest savings" }))),
         recTable(s.top_recommendations, true)) : null,
       chatBox()];
   }
 
+  function sectionView(s) {
+    const x = s.section, items = s.recommendations || [];
+    return [
+      el("div", { class: "opt-hero" },
+        el("div", {}, el("span", { text: `You could save in ${x.name}` }), el("strong", { text: usd(x.potential_monthly_savings_usd) }), el("small", { text: x.monthly_cost_usd ? `a month. ${usd(x.monthly_cost_usd)} was spent in the last 30 days` : "a month" }))),
+      el("div", { class: "opt-sections one" }, el("section", { class: "opt-section-card", dataset: { section: x.id }, "aria-label": x.name }, serviceRows(x, true))),
+      items.length ? el("div", { class: "card" }, el("div", { class: "card-head" }, el("div", {}, el("div", { class: "card-title", text: "Recommendations" }),
+          s.total_recommendations > items.length ? el("div", { class: "card-range", text: `The ${items.length} largest of ${s.total_recommendations}` }) : null)), recTable(items, true))
+        : el("div", { class: "empty-pins" }, el("p", { text: `Nothing to improve in ${x.name} right now.` })),
+      chatBox()];
+  }
+
   function serviceView(s) {
-    const r = s.service, items = s.recommendations || [];
+    const part = here(s).row && here(s).row.component ? here(s).row : null; // one part of EC2-Other, such as Disks
+    const r = part ? Object.assign({}, s.service, { label: part.name, monthly_cost_usd: part.monthly_cost_usd, recommendation_count: part.recommendation_count, potential_monthly_savings_usd: part.potential_monthly_savings_usd }) : s.service;
+    const items = (s.recommendations || []).filter(x => !part || (x.component || "Other EC2 features") === part.component);
+    const about = c => !part || !c.component || c.component === part.component;
+    const evaluated = (s.rules_evaluated || []).filter(about), missing = (s.rules_not_evaluated || []).filter(about);
     // The plain-English text is sent once per rule; attach it to each finding.
     items.forEach(x => { if (!x.plain && x.rule_id && s.rule_plain) x.plain = s.rule_plain[x.rule_id]; });
     const comps = r.components || [];
-    const inComp = x => v2.component === "all" || x.component === v2.component;
+    const inComp = x => part || v2.component === "all" || x.component === v2.component;
     const shown = items.filter(x => (v2.source === "all" || x.source_type === v2.source) && inComp(x));
     const n = k => items.filter(x => x.source_type === k && inComp(x)).length;
     // EC2-Other groups several billed features (EBS, snapshots, public IPv4, NAT, data transfer, CPU credits).
-    const compBar = comps.length ? el("div", { class: "gov-tabs opt-comp", role: "tablist", "aria-label": "Component" },
+    const compBar = comps.length && r.key !== "ec2_other" ? el("div", { class: "gov-tabs opt-comp", role: "tablist", "aria-label": "Component" },
       [{ label: "All components", recommendation_count: r.recommendation_count, monthly_cost_usd: r.monthly_cost_usd, all: true }, ...comps].map(c => {
         const key = c.all ? "all" : c.label;
         return el("button", { type: "button", role: "tab", class: v2.component === key ? "on" : "", "aria-selected": String(v2.component === key),
@@ -469,7 +494,7 @@
           el("div", { class: "card-range", text: `CUR window ${U().fmtDate(s.window.start)} – ${U().fmtDate(s.window.end)}${r.last_evaluated ? " · last evaluated " + U().fmtDate(r.last_evaluated) : ""}` }))),
         el("div", { class: "kpis" },
           U().kpi("Monthly cost", usd(r.monthly_cost_usd), `${r.accounts || 0} accounts`),
-          U().kpi("Resources evaluated", `${(r.resources_evaluated || 0).toLocaleString()} of ${(r.resources_total || 0).toLocaleString()}${unit}`, r.coverage_pct === null || r.coverage_pct === undefined ? "coverage —" : `coverage ${pct(r.coverage_pct)}`),
+          part ? null : U().kpi("Resources evaluated", `${(r.resources_evaluated || 0).toLocaleString()} of ${(r.resources_total || 0).toLocaleString()}${unit}`, r.coverage_pct === null || r.coverage_pct === undefined ? "coverage —" : `coverage ${pct(r.coverage_pct)}`),
           U().kpi("Recommendations", String(r.recommendation_count), `${items.filter(x => x.source_type === "aws_native").length} AWS-native · ${items.filter(x => x.source_type === "costlens_rule").length} rules`),
           U().kpi("Potential monthly savings", usd(r.potential_monthly_savings_usd), "each resource counted once", "down"))),
       compBar,
@@ -478,23 +503,23 @@
         : el("div", { class: "empty-pins" }, el("p", { text: s.message || "No optimization opportunities currently identified." }),
             r.resources_evaluated ? null : el("p", { class: "muted", text: "No connected evidence evaluates these resources yet. The catalogue rules below list what each check would need." })),
       s.truncated ? el("div", { class: "notice neutral", text: `Showing the first ${items.length} of ${s.total_recommendations || items.length} recommendations, sorted by counted savings.` }) : null,
-      el("details", { class: "calc panel" }, el("summary", { text: `CostLens rules evaluated for ${r.label} (${(s.rules_evaluated || []).length})` }),
+      el("details", { class: "calc panel" }, el("summary", { text: `CostLens rules evaluated for ${r.label} (${evaluated.length})` }),
         el("div", { class: "calc-body opt-section" }, el("p", { class: "muted", text: rulesFrom }),
-          (s.rules_evaluated || []).length ? ruleList(s.rules_evaluated) : el("p", { class: "muted", text: "No enabled rule for this service has a CostLens check." }))),
-      (s.rules_not_evaluated || []).length ? el("details", { class: "calc panel" }, el("summary", { text: `Catalogue rules not evaluated (${s.rules_not_evaluated.length})` }),
+          evaluated.length ? ruleList(evaluated) : el("p", { class: "muted", text: "No enabled rule for this service has a CostLens check." }))),
+      missing.length ? el("details", { class: "calc panel" }, el("summary", { text: `Catalogue rules not evaluated (${missing.length})` }),
         el("div", { class: "calc-body opt-section" }, el("p", { class: "muted", text: "No CostLens check runs for these rules, so nothing is recommended for them. Checks run only on connected evidence (CUR, Storage Lens, Compute Optimizer exports, Cost Explorer, Price List); CloudWatch, Describe/List APIs and AWS Config in the member accounts are not connected." }),
-          ruleList(s.rules_not_evaluated))) : null];
+          ruleList(missing))) : null];
   }
 
   function renderV2(page, s) {
     page.appendChild(el("div", { class: "page-head" }, el("h2", { text: "Optimize" }),
-      el("p", { class: "muted", text: "Two sources: AWS-native recommendations (Cost Optimization Hub, Compute Optimizer, Cost Explorer) and CostLens rules from the optimization catalogue, evaluated only on connected AWS evidence. Read-only: CostLens changes nothing in AWS." })));
+      el("p", { class: "muted", text: "Where you can spend less. CostLens changes nothing in AWS." })));
     page.appendChild(nav(s));
     if ((s.notes || []).length) page.appendChild(el("details", { class: "notice neutral opt-notes" }, el("summary", { text: `Data notes (${s.notes.length})` }), list(s.notes)));
-    const content = s.view === "service" ? serviceView(s) : overview(s);
+    const content = s.view === "service" ? serviceView(s) : s.view === "section" ? sectionView(s) : overview(s);
     page.appendChild(el("div", { class: "stack" }, content,
       el("details", { class: "calc panel" }, el("summary", { text: "Sources and method" }),
-        el("div", { class: "calc-body" }, dl([...Object.entries(s.method || {}),
+        el("div", { class: "calc-body" }, el("p", { class: "muted", text: "Recommendations come from AWS (Cost Optimization Hub, Compute Optimizer, Cost Explorer) and from CostLens rules, checked only against connected AWS evidence." }), dl([...Object.entries(s.method || {}),
           ["CUR through", U().fmtDate((s.sources || {}).cur_through)], ["Cost Optimization Hub export", U().fmtDate((s.sources || {}).cost_optimization_hub)],
           ["Compute Optimizer export", U().fmtDate((s.sources || {}).compute_optimizer)], ["S3 Storage Lens export", U().fmtDate((s.sources || {}).storage_lens)]])))));
   }

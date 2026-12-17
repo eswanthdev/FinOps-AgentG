@@ -542,3 +542,42 @@ button.ai-line:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .ai-facts span { font-size: 13px; color: var(--ink-2); }
 .ai-facts strong { font-size: 20px; font-weight: 650; }
 .ai-facts small { font-size: 12.5px; color: var(--ink-2); }
+
+/* Optimize by kind of service. The colours are those of What-if. */
+.opt-nav { display: grid; gap: 8px; margin-bottom: 24px; }
+.opt-picks { display: flex; flex-wrap: wrap; gap: 6px; }
+.opt-pick { display: inline-flex; align-items: center; gap: 8px; min-height: 38px; padding: 0 14px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); color: var(--ink-2); font: inherit; font-size: 14px; cursor: pointer; }
+.opt-pick:hover { border-color: var(--ink-3); color: var(--ink); }
+.opt-pick.on { border-color: var(--strong); background: var(--strong); color: var(--strong-ink); font-weight: 600; }
+.opt-inner .opt-pick { min-height: 34px; padding: 0 12px; border-color: transparent; background: none; font-size: 13.5px; }
+.opt-inner .opt-pick:hover { background: var(--bg-side); }
+.opt-inner .opt-pick.on { background: var(--accent-soft); color: var(--accent); }
+.opt-hero { display: flex; flex-wrap: wrap; align-items: end; gap: 18px 56px; }
+.opt-hero > div { display: grid; gap: 3px; }
+.opt-hero span { font-size: 14.5px; font-weight: 500; color: var(--ink-2); }
+.opt-hero strong { font-size: clamp(46px, 5.4vw, 66px); font-weight: 700; letter-spacing: -.045em; line-height: 1; }
+.opt-hero b { font-size: 28px; font-weight: 700; letter-spacing: -.03em; line-height: 1.1; }
+.opt-hero small { font-size: 13.5px; color: var(--ink-3); }
+.opt-strip { display: flex; gap: 3px; height: 44px; margin-bottom: 18px; }
+.opt-strip i { flex: 0 1 0; min-width: 4px; }
+.opt-strip i:first-child { border-radius: 10px 0 0 10px; } .opt-strip i:last-child { border-radius: 0 10px 10px 0; } .opt-strip i:only-child { border-radius: 10px; }
+.opt-sections { columns: 2; column-gap: 14px; }
+.opt-sections.one { columns: 1; }
+.opt-section-card { break-inside: avoid; margin: 0 0 14px; padding: 8px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
+.opt-section-head { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 12px; border: 0; border-radius: 10px; background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.opt-section-head h3 { flex: 1; margin: 0; font-size: 16px; font-weight: 650; }
+.opt-section-head span { font-size: 18px; font-weight: 700; letter-spacing: -.02em; }
+.opt-service { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 2px 16px; width: 100%; padding: 9px 12px 9px 33px; border: 0; border-radius: 10px; background: none; color: var(--ink); font: inherit; font-size: 14.5px; text-align: left; cursor: pointer; }
+.opt-service[hidden] { display: none; }
+.opt-sections.one .opt-service { padding-left: 14px; }
+:is(.opt-service, .opt-section-head):hover { background: var(--surface-2); }
+:is(.opt-service, .opt-section-head, .opt-pick):focus-visible { outline-offset: -2px; }
+.opt-service-name { min-width: 0; overflow-wrap: anywhere; }
+.opt-service b { font-weight: 500; }
+.opt-service-cost { text-align: right; }
+.opt-service small { margin-left: 8px; font-size: 13px; color: var(--ink-3); }
+.opt-service-recs { font-size: 13px; color: var(--ink-2); }
+.opt-service-recs:empty, .opt-service strong:empty { display: none; }
+.opt-service strong { font-size: 13.5px; font-weight: 650; color: var(--accent); text-align: right; }
+.opt-section-card > .btn-ghost { margin: 4px 0 4px 24px; }
+@media (max-width: 900px) { .opt-sections { columns: 1; } }

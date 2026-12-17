@@ -21,6 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from decimal import Decimal
 
+from . import optimize_sections
 from .athena import CO_TYPES, _literal
 from .optimization_rules import CHECKS, DEFINITIONS, SOURCE, Rules, category
 
@@ -167,7 +168,7 @@ class Report:
                f"THEN nullif(line_item_resource_id, '') END) AS resources, "
                f"count(DISTINCT line_item_usage_account_id) AS accounts FROM {t} WHERE {where} "
                f"AND line_item_line_item_type IN ('Usage', 'SavingsPlanCoveredUsage', 'DiscountedUsage') GROUP BY 1 "
-               f"HAVING sum(line_item_unblended_cost) > 0.5 ORDER BY sum(line_item_unblended_cost) DESC LIMIT 200")
+               f"HAVING sum(line_item_unblended_cost) >= 0.005 ORDER BY sum(line_item_unblended_cost) DESC LIMIT 200")
         rows, _ = self.b._execute("cur", sql, params)
         return {r["service"]: {"key": r["service"], "label": LABELS.get(r["service"]) or r["product_name"] or r["product"],
                                "monthly_cost_usd": _usd(r["cost"]), "resources_total": int(r["resources"]),
@@ -408,7 +409,8 @@ class Report:
                 jobs["engine:" + group] = ("cur", eo.build_sql(group, t, where, through, nonprod, _literal, max_rows, None), params)
         jobs["volumes"] = ("cur", eo.volumes_sql(t, where, through, max_rows), params)
         jobs["nat_targets"] = ("cur", eo.nat_targets_sql(t, where, through, _literal), params)
-        jobs["components"] = ("cur", eo.components_sql(t, where, through, _literal), params)
+        month_where, month_params = self._cur_where(window)  # the same 30 days as inventory(), so that the parts add up to the service
+        jobs["components"] = ("cur", eo.components_sql(t, month_where, window["through"], _literal), month_params)
         history = (through.replace(day=1) - timedelta(days=366)).isoformat()[:7]
         jobs["snapshots"] = ("cur", eo.snapshots_sql(t, where, through, history, accounts_sql, _literal), params)
         for kind in ("ebs", "idle"):
@@ -1228,7 +1230,7 @@ class Report:
         commitments = None
         if self.commitments_client is not None:
             try:
-                commitments = self.commitments_client.build(set(inventory), self.today)
+                commitments = self.commitments_client.build({k for k, s in inventory.items() if (s["monthly_cost_usd"] or 0) > 0.5}, self.today)  # every service asked about is a paid request
             except Exception as exc:  # noqa: BLE001
                 self.notes.append(f"Cost Explorer unavailable: {type(exc).__name__}")
         hub = self.from_hub(hub_rows)
@@ -1319,7 +1321,8 @@ class Report:
     def assemble(self, window, inventory, recs, co_evaluated, rule_evaluated, hub_rows, commitments, hub_commitments, lens_count):
         services = dict(inventory)
         for r in recs:
-            services.setdefault(r["service"], {"key": r["service"], "label": LABELS.get(r["service"], r["service"]),
+            name = r["service"]
+            services.setdefault(name, {"key": name, "label": LABELS.get(name) or (name.upper() if len(name) <= 3 else name.capitalize()),
                                               "monthly_cost_usd": None, "resources_total": 0, "accounts": 0})
         hub_by_service = {}
         for r in recs:
@@ -1442,6 +1445,15 @@ def view(report, name="overview"):
     if report.get("state") != "ok":
         return report
     base = {k: report[k] for k in ("state", "version", "generated", "window", "tabs", "totals", "sources", "notes", "method")}
+    if name in ("overview", "all", "") or name.startswith(("section:", "service:")):
+        base["sections"] = optimize_sections.build(report)
+    if name.startswith("section:"):
+        section = next((s for s in base["sections"] if s["id"] == name[8:]), None)
+        if section is None:
+            raise ValueError("unknown optimization view")
+        items = sorted((r for r in report["recommendations"] if optimize_sections.place(r["service"], r.get("component")) == section["id"]),
+                       key=lambda r: (not r["counted"], -(r.get("monthly_savings_usd") or 0), -(r.get("current_monthly_cost_usd") or 0), r["id"]))
+        return _bounded({**base, "view": "section", "section": section, "recommendations": items[:200], "total_recommendations": len(items)}, "recommendations")
     if name in ("overview", "all", ""):
         top = sorted((r for r in report["recommendations"] if r["counted"]), key=lambda r: -(r["monthly_savings_usd"] or 0))[:15]
         commitments = report.get("commitments") or {}
