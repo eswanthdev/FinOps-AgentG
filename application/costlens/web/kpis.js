@@ -43,8 +43,8 @@
       el("div", { class: "kc-value" + (k.display ? "" : " none"), text: k.display || "—" }),
       k.reason ? el("p", { class: "kc-note", text: k.reason }) : null,
       goal, k.display ? trend(k) : null,
-      U().how("How it is worked out", k.formula, `From your AWS bill, ${U().fmtDate(r.start)} to ${U().fmtDate(r.data_through)}.`),
-      k.display ? el("button", { class: "followup", type: "button", text: k.id === "ai_cost" ? "Open AI costs" : "See what is behind it", onclick: k.id === "ai_cost" ? () => U().showView("aicost") : behind }) : null);
+      el("div", { class: "kc-foot" }, U().how("How", k.formula, `From your AWS bill, ${U().fmtDate(r.start)} to ${U().fmtDate(r.data_through)}.`),
+      k.display ? el("button", { class: "followup", type: "button", text: k.id === "ai_cost" ? "Open AI costs" : "See why", onclick: k.id === "ai_cost" ? () => U().showView("aicost") : behind }) : null));
   }
 
   // ---------------------------------------------------------------- the AWS KPI list: tracker and goals
@@ -192,7 +192,7 @@ page.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "Is your
 
   async function load(group) {
     const page = document.getElementById("kpiPage");
-    page.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "Is your spending efficient?" })), el("p", { class: "thinking", text: "Reading four months of your bill…" }));
+    page.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "Is your spending efficient?" })), el("p", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), "Reading four months of your bill…"));
     try { data = await U().api("/api/kpis" + (group ? "?group=" + encodeURIComponent(group) : "")); }
     catch (e) { page.lastChild.replaceWith(el("div", { class: "notice error", text: e.message })); return; }
     draw();
