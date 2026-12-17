@@ -128,6 +128,28 @@ def test_model_errors_name_the_cause_without_the_raw_message():
     assert model_error(TimeoutError()) == "TimeoutError"
 
 
+def test_an_account_blocked_by_aws_is_named_plainly():
+    from types import SimpleNamespace
+    from costlens.agent.coordinator import coordinate
+    from costlens.agent.investigator import BLOCKED, ConverseModelClient
+
+    class Blocked(Exception):
+        response = {"Error": {"Code": "ValidationException", "Message": "Operation not allowed"}}
+
+    class Other(Exception):
+        response = {"Error": {"Code": "ValidationException", "Message": "temperature is not supported: secret"}}
+
+    def refuse(**_):
+        raise Blocked()
+    assert model_error(Blocked()) == BLOCKED and "rejected the request" in model_error(Other()) and "secret" not in model_error(Other())
+    client = ConverseModelClient.__new__(ConverseModelClient)
+    client.client, client.model, client.prompt_cache, client.reasoning_effort = SimpleNamespace(converse=refuse), "us.amazon.ergo-1.0", False, "low"
+    with pytest.raises(Exception, match="AWS has blocked AI models"):
+        client.create("system", [{"role": "user", "content": "q"}], [])
+    told = coordinate("What did we spend on EC2 last month?", lambda contract: {"status": "model_error", "note": BLOCKED})
+    assert told["status"] == "failed" and told["message"] == BLOCKED
+
+
 def test_ergo_requests_leave_out_fields_it_rejects():
     from costlens.agent.investigator import ConverseModelClient
     sent = {}

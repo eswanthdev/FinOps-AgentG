@@ -236,7 +236,9 @@ def coordinate(question: str, execute, *, clock=time.monotonic, timeout_seconds=
     state = "ok" if successful == len(agents) else "partial" if successful else "failed"
     text = "\n\n".join(f"{name.title()}:\n{answer}" for name, answer in messages)
     if state != "ok":
-        text += ("\n\n" if text else "") + "Some requested work could not be completed. No result was inferred for unavailable specialists."
+        from .investigator import BLOCKED
+        blocked = any(o.get("note") == BLOCKED for o in outputs)
+        text += ("\n\n" if text else "") + (BLOCKED if blocked else "Some requested work could not be completed. No result was inferred for unavailable specialists.")
     return {"status": state, "kind": "investigation", "worker": "coordinator", "task_id": task_id,
             "message": text, "trace": trace, "evidence_queries": evidence[:6], "suggestions": [],
             "repaired": False, "agents": outputs, "seconds": round(last - started, 1),

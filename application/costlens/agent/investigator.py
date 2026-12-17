@@ -115,10 +115,17 @@ _MODEL_ERRORS = {
 }
 
 
+# Bedrock's fixed answer when AWS has restricted the whole account. No setting, model or permission here changes it.
+BLOCKED = ("AWS has blocked AI models for this AWS account, so questions cannot be answered right now. Charts, costs and recommendations "
+           "still work. The account owner has to ask AWS Support to lift the block (Bedrock error: Operation not allowed).")
+
+
 def model_error(exc: Exception) -> str:
     """The AWS error code in plain words. Never the raw message: it can repeat request content."""
     response = getattr(exc, "response", None)
     code = (response.get("Error") or {}).get("Code") if isinstance(response, dict) else None
+    if code == "ValidationException" and str((response.get("Error") or {}).get("Message")).strip(" .") == "Operation not allowed":
+        return BLOCKED
     code = code if isinstance(code, str) and re.fullmatch(r"[A-Za-z]{3,60}", code) else None
     return _MODEL_ERRORS.get(code, code or type(exc).__name__)
 
@@ -498,7 +505,7 @@ def investigate(conn, client: ModelClient, question: str, previous: dict | None 
         except BudgetExceeded as exc:
             return fail(str(exc), "budget_exhausted")
         except ModelUnavailable as exc:
-            return fail(f"The model is not available ({exc}).", "model_error")
+            return fail(BLOCKED if str(exc) == BLOCKED else f"The model is not available ({exc}).", "model_error")
         turns += 1
         input_tokens += turn.input_tokens
         output_tokens += turn.output_tokens
