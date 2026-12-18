@@ -169,13 +169,14 @@ def status(backend):
               "storage-lens": ("storage_lens", "S3 Storage Lens", "Storage usage evidence"),
               "trusted-advisor": ("trusted_advisor", "Trusted Advisor", "Best-practice checks"),
               "savings-plans": ("savings_plans", "Savings Plans", "Commitment recommendations"),
-              "opportunities": ("opportunities", "Common opportunities", "Deduplicated opportunity table")}
+              "opportunities": ("opportunities", "Common opportunities", "Deduplicated opportunity table"),
+              "azure": ("azure", "Azure cost export", "Azure billing, shown only in the Azure workspace")}
     for source in backend.scope.tables:
         if source.startswith("compute-optimizer-"):
             kind = source.rsplit("-", 1)[1]
             labels[source] = ("compute_optimizer_" + kind, f"Compute Optimizer ({kind.upper() if len(kind) <= 3 else kind.title()})", "Rightsizing recommendations")
     sources = [{"key":labels[source][0],"name":labels[source][1],"purpose":labels[source][2],"state":"connected",
-                "detail":"Registered Athena source: "+backend.scope.tables[source]} for source in backend.scope.tables]
+                "detail":"Registered Athena source: "+backend.scope.tables[source]} for source in backend.scope.tables if source in labels]  # a source added later must not take status down
     if "storage-lens" not in backend.scope.tables:
         sources.append({"key":"storage_lens","name":"S3 Storage Lens","purpose":"Storage usage evidence","state":"not_connected","detail":"Storage Lens export is not registered"})
     return {"backend":"cloud","data_mode":"cloud",

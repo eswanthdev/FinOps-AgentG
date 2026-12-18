@@ -310,3 +310,16 @@ def test_scope_check_is_kept_and_athena_reuses_recent_results(backend):
     backend.glue.location_override = "s3://elsewhere/"
     with pytest.raises(PermissionError):
         backend.query(QUERY)
+
+
+def test_status_names_every_registered_source_and_survives_new_ones(backend, monkeypatch):
+    """The Azure export is a registered source: status lists it, and a source it does not know is skipped, not a failure."""
+    from costlens.query import cloud_dashboard
+    monkeypatch.setattr(cloud_dashboard, "account_names", lambda b: {"210987654321": "Main"})
+    import dataclasses
+    backend.scope = dataclasses.replace(backend.scope, tables={**backend.scope.tables, "azure": "azure_cost", "something-new": "x"})
+    backend.coverage = lambda start, end: {"periods": [{"period": "2026-10", "first_day": "2026-10-01", "data_through": "2026-10-31", "rows": "5"}],
+                                           "evidence": [{"query_execution_id": "q"}]}
+    found = cloud_dashboard.status(backend)
+    names = [s["name"] for s in found["sources"]]
+    assert "Azure cost export" in names and not any("something" in n for n in names)
