@@ -1,7 +1,7 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
-  CostLens data lake for real billing data: one private bucket each for CUR 2.0, Cost Optimization Hub, Compute Optimizer and
-  S3 Storage Lens, one for Athena results, the AWS exports that fill them, a Glue database, a limited Athena workgroup, a
+  CostLens data lake for real billing data: one private bucket each for CUR 2.0, Cost Optimization Hub, Compute Optimizer,
+  S3 Storage Lens and the Azure cost export, one for Athena results, the AWS exports that fill them, a Glue database, a limited Athena workgroup, a
   read-only role and one daily job. Deploy in us-east-1 (AWS only offers Data Exports there), after turning on Compute
   Optimizer and Cost Optimization Hub for the account and creating the service-linked role for bcm-data-exports.amazonaws.com.
 Metadata:
@@ -122,6 +122,57 @@ Resources:
             Action: "s3:PutObject"
             Resource: !Sub "${StorageLensBucket.Arn}/lens/StorageLens/${AWS::AccountId}/*"
             Condition: {StringEquals: {"s3:x-amz-acl": bucket-owner-full-control, "aws:SourceAccount": !Ref "AWS::AccountId", "aws:SourceArn": !Sub "arn:${AWS::Partition}:s3:${AWS::Region}:${AWS::AccountId}:storage-lens/${Prefix}"}}
+  AzureBucket:  # the Azure cost export, copied here by the CostLens jobs function (one Parquet file per month)
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub "${Prefix}-azure-${AWS::AccountId}"
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      BucketEncryption: {ServerSideEncryptionConfiguration: [{ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}}]}
+      VersioningConfiguration: {Status: Enabled}
+      LifecycleConfiguration: {Rules: [{Id: old-versions, Status: Enabled, NoncurrentVersionExpiration: {NoncurrentDays: 14}, AbortIncompleteMultipartUpload: {DaysAfterInitiation: 7}}]}
+  AzurePolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref AzureBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Sid: HttpsOnly, Effect: Deny, Principal: "*", Action: "s3:*", Resource: [!GetAtt AzureBucket.Arn, !Sub "${AzureBucket.Arn}/*"], Condition: {Bool: {"aws:SecureTransport": "false"}}}
+  AzureTable:  # the columns CostLens writes (all text; amounts as exact decimals in the billing currency)
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref GlueDatabase
+      TableInput:
+        Name: azure_cost
+        TableType: EXTERNAL_TABLE
+        Parameters: {classification: parquet, costlens.source: azure}
+        StorageDescriptor:
+          Location: !Sub "s3://${AzureBucket}/azure/cost/"
+          InputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat
+          SerdeInfo: {SerializationLibrary: org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe}
+          Columns:
+            - {Name: day, Type: string}
+            - {Name: billing_period, Type: string}
+            - {Name: subscription_id, Type: string}
+            - {Name: subscription_name, Type: string}
+            - {Name: resource_group, Type: string}
+            - {Name: location, Type: string}
+            - {Name: service, Type: string}
+            - {Name: service_detail, Type: string}
+            - {Name: meter, Type: string}
+            - {Name: resource_id, Type: string}
+            - {Name: resource_name, Type: string}
+            - {Name: charge_type, Type: string}
+            - {Name: publisher_type, Type: string}
+            - {Name: cost, Type: string}
+            - {Name: currency, Type: string}
+            - {Name: quantity, Type: string}
+            - {Name: unit, Type: string}
+            - {Name: tags, Type: string}
   AthenaPolicy:
     Type: AWS::S3::BucketPolicy
     Properties:
@@ -241,8 +292,8 @@ Resources:
             Statement:
               - {Effect: Allow, Action: ["athena:StartQueryExecution", "athena:StopQueryExecution", "athena:GetQueryExecution", "athena:GetQueryResults", "athena:GetWorkGroup"], Resource: !Sub "arn:${AWS::Partition}:athena:${AWS::Region}:${AWS::AccountId}:workgroup/${Workgroup}"}
               - {Effect: Allow, Action: ["glue:GetDatabase", "glue:GetTable", "glue:GetTables", "glue:GetPartition", "glue:GetPartitions", "glue:BatchGetPartition"], Resource: [!Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:catalog", !Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:database/${Database}", !Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:table/${Database}/*"]}
-              - {Effect: Allow, Action: ["s3:ListBucket", "s3:GetBucketLocation"], Resource: [!GetAtt CurBucket.Arn, !GetAtt CohBucket.Arn, !GetAtt ComputeOptimizerBucket.Arn, !GetAtt StorageLensBucket.Arn, !GetAtt AthenaBucket.Arn]}
-              - {Effect: Allow, Action: "s3:GetObject", Resource: [!Sub "${CurBucket.Arn}/*", !Sub "${CohBucket.Arn}/*", !Sub "${ComputeOptimizerBucket.Arn}/*", !Sub "${StorageLensBucket.Arn}/*"]}
+              - {Effect: Allow, Action: ["s3:ListBucket", "s3:GetBucketLocation"], Resource: [!GetAtt CurBucket.Arn, !GetAtt CohBucket.Arn, !GetAtt ComputeOptimizerBucket.Arn, !GetAtt StorageLensBucket.Arn, !GetAtt AzureBucket.Arn, !GetAtt AthenaBucket.Arn]}
+              - {Effect: Allow, Action: "s3:GetObject", Resource: [!Sub "${CurBucket.Arn}/*", !Sub "${CohBucket.Arn}/*", !Sub "${ComputeOptimizerBucket.Arn}/*", !Sub "${StorageLensBucket.Arn}/*", !Sub "${AzureBucket.Arn}/azure/cost/*"]}
               - {Effect: Allow, Action: ["s3:GetObject", "s3:PutObject", "s3:AbortMultipartUpload"], Resource: !Sub "${AthenaBucket.Arn}/costlens/*"}
   RefreshRole:
     Type: AWS::IAM::Role
@@ -394,3 +445,4 @@ Outputs:
   ReaderRoleArn: {Description: Read-only role for CostLens, Value: !GetAtt ReaderRole.Arn}
   CurExportArn: {Description: CUR 2.0 export, Value: !GetAtt CurExport.ExportArn}
   CohExportArn: {Description: Cost Optimization Hub export, Value: !GetAtt CohExport.ExportArn}
+  AzureBucketName: {Description: Where the jobs function copies the Azure cost export, Value: !Ref AzureBucket}

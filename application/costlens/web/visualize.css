@@ -24,9 +24,9 @@
 }
 @media print { .section-tabs { display: none; } }
 
-:is(#whatifPage, #aicostPage, #kpiPage, #virtualPage) { font-size: 14.5px; }
-:is(#whatifPage, #aicostPage, #kpiPage, #virtualPage) .page-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 24px; margin-bottom: 22px; }
-:is(#whatifPage, #aicostPage, #kpiPage, #virtualPage) .page-head h2 { margin: 0; font-size: 30px; letter-spacing: -.8px; text-wrap: balance; }
+:is(#whatifPage, #aicostPage, #kpiPage, #virtualPage, #azurePage) { font-size: 14.5px; }
+:is(#whatifPage, #aicostPage, #kpiPage, #virtualPage, #azurePage) .page-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 24px; margin-bottom: 22px; }
+:is(#whatifPage, #aicostPage, #kpiPage, #virtualPage, #azurePage) .page-head h2 { margin: 0; font-size: 30px; letter-spacing: -.8px; text-wrap: balance; }
 :is(#whatifPage, #virtualPage) .page-head { display: block; }
 :is(#whatifPage, #virtualPage) .page-head p { margin-top: 6px; font-size: 15px; }
 
@@ -289,3 +289,9 @@
 .vt-sorted { display: flex; align-items: center; gap: 5px; } .vt-sorted b { margin-left: 8px; font-size: 14px; font-weight: 600; }
 .vt-editor, #virtualPage .saved-card { border-radius: 18px; box-shadow: none; }
 @media (max-width: 760px) { .vt-empty { grid-template-columns: 1fr; padding: 22px; } .vt-mixed { justify-content: start; } }
+
+/* ---------------- Azure */
+.azure-kpis { margin: 0; }
+.azure-chart { min-height: 220px; }
+.azure-notes { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 13px; color: var(--ink-2); max-width: 90ch; }
+#azurePage .ai-periods { flex-wrap: wrap; max-width: 100%; }

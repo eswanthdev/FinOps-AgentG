@@ -397,6 +397,13 @@ def ai_cost_facts(days):
     return result["facts"]
 
 
+
+def azure_facts(period):
+    result = Client().invoke("azure", period=period)
+    if result.get("status") != "ok":
+        raise CloudUnavailable("Azure costs could not be read from the data lake")
+    return result["facts"]
+
 _ROLE = {}
 
 

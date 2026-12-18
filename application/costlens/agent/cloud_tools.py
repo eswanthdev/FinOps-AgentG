@@ -48,6 +48,7 @@ SPECS += [
     {"name":"dashboard_dimensions","description":"Scoped dimension values for application filters.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
     {"name":"dashboard_status","description":"Live source coverage for the application.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
     {"name":"dashboard_kpis","description":"Billing sums behind the KPI dashboard: the AWS KPI list by month, and daily sums.","input_schema":{"type":"object","additionalProperties":False,"properties":{"group":{"type":"string","description":"Empty, or the dimension to show the KPIs for"},"virtual":{"type":"object","description":"The virtual tag that names an owner"}},"required":[]}},
+    {"name":"dashboard_azure","description":"Sums behind the Azure page from the Azure cost export in the lake: total, previous period, daily cost by service, breakdowns and top resources. Azure only; never AWS.","input_schema":{"type":"object","additionalProperties":False,"properties":{"period":{"type":"string","description":"mtd, last_month, 30d or 90d"}},"required":["period"]}},
     {"name":"dashboard_aicost","description":"Sums behind the AI costs page: each AI charge per day, agent runtimes on days without a model call, prompt cache use, callers and owners.","input_schema":{"type":"object","additionalProperties":False,"properties":{"days":{"type":"integer","description":"30, 60 or 90"},"virtual":{"type":"object","description":"Virtual tags that name an owner or an app"}},"required":["days"]}},
     {"name":"dashboard_commitments","description":"Commitments console (read-only, payer level): Savings Plans and Reservations overview, inventory, recommendations, utilization and coverage from AWS Cost Explorer, cached and capped.","input_schema":{"type":"object","additionalProperties":False,"properties":{
         "page":{"type":"string","description":"sp_overview | sp_inventory | sp_recs | sp_util | sp_cov | ri_overview | ri_inventory | ri_util | ri_cov | ri_recs"},
@@ -404,6 +405,10 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
                 own = side.submit(_cached, backend, name + tags, lambda: {"status": "ok", "facts": kpis.athena_facts(made, today)})
                 tracker = _cached(backend, name + "tracker" + json.dumps(group) + tags, lambda: {"status": "ok", "facts": kpi_tracker.athena_facts(made, group, today)})
                 return {"status": "ok", "facts": own.result()["facts"], "tracker": tracker["facts"]}
+        if name == "dashboard_azure":
+            from ..query import azure_costs
+            period = azure_costs.check_period(arguments["period"])
+            return _cached(backend, name + period, lambda: {"status": "ok", "facts": azure_costs.athena_facts(backend, period, date.fromisoformat(backend.scope.reference_date))})
         if name == "dashboard_aicost":
             from ..query import aicost
             made = backend.with_virtual(arguments.get("virtual") or {})

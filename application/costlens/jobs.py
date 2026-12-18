@@ -30,12 +30,17 @@ def run(db: str) -> dict:
                 conn, int(os.environ.get("COSTLENS_CHAT_RETENTION_DAYS", session.DEFAULT_RETENTION_DAYS)))
         finally:
             conn.close()
-    for name, step in (("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("purge", purge)):
+    from .ingest import azure_export
+    steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("purge", purge)]
+    if azure_export.enabled():  # copies the Azure cost export into the lake when it changed; nothing is written to Azure
+        steps.insert(0, ("azure", azure_export.run))
+    for name, step in steps:
         try:
             done[name] = step()
         except Exception as exc:  # noqa: BLE001 - one broken step must not stop the others
-            log.error("job %s failed: %s", name, type(exc).__name__)
-            failed[name] = type(exc).__name__
+            safe = str(exc)[:300] if isinstance(exc, azure_export.AzureExportError) else ""  # its messages hold no secret or data
+            log.error("job %s failed: %s %s", name, type(exc).__name__, safe)
+            failed[name] = (type(exc).__name__ + ": " + safe) if safe else type(exc).__name__
     print(json.dumps({"event": "jobs", "done": done, "failed": failed}, default=str), flush=True)
     return {"done": done, "failed": failed}
 
