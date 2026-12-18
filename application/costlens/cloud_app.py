@@ -5,6 +5,7 @@ AWS endpoint choices are accepted from browser requests.
 """
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
@@ -267,11 +268,19 @@ def vocabulary():
                       names("region"), names("usage_type"), values.get("tags") or {}, virtual_values())
 
 
+_STATUS, _STATUS_LOCK = {}, threading.Lock()
+STATUS_SECONDS = 300
+
+
 def status():
-    result = Client().invoke("status")
-    if result.get("status")!="ok":
-        raise CloudUnavailable("Cloud data status is unavailable")
-    return result["data_status"]
+    """What data is loaded and up to when. Every page asks on load; it changes once a day, so it is kept for five minutes."""
+    with _STATUS_LOCK:
+        if _STATUS.get("until", 0) < time.monotonic():
+            result = Client().invoke("status")
+            if result.get("status") != "ok":
+                raise CloudUnavailable("Cloud data status is unavailable")
+            _STATUS.update(value=result["data_status"], until=time.monotonic() + STATUS_SECONDS)
+        return copy.deepcopy(_STATUS["value"])
 
 
 def virtual_preview(definition):

@@ -128,6 +128,7 @@ class AthenaBackend:
         self.scope, self.athena, self.glue = scope, athena, glue
         self.clock, self.sleep = clock, sleep
         self._tables = {}
+        self._checked = {}  # source -> when its scope check expires; the check costs three or more AWS calls
 
     def _parts(self, source):
         value = self.scope.tables[source]
@@ -216,7 +217,16 @@ class AthenaBackend:
             return {"status": "insufficient_data", "reason": "Commitment charges cannot be fully amortized."}
         return {"status": "ok", "unused_nanos": sum(int(r["nanos"] or 0) for r in rows), "evidence": [evidence]}
 
+    CHECK_SECONDS = 600
+    REUSE_MINUTES = 30  # identical queries within this time are answered from Athena's stored result; the bill changes once a day
+
     def _check(self, source: str):
+        if self._checked.get(source, 0) > time.monotonic():
+            return
+        self._check_now(source)
+        self._checked[source] = time.monotonic() + self.CHECK_SECONDS
+
+    def _check_now(self, source: str):
         config = self.athena.get_work_group(WorkGroup=self.scope.workgroup)["WorkGroup"]["Configuration"]
         result = config.get("ResultConfiguration", {})
         if (not config.get("EnforceWorkGroupConfiguration") or not config.get("BytesScannedCutoffPerQuery")
@@ -256,11 +266,11 @@ class AthenaBackend:
                        QueryExecutionContext={"Catalog": self.scope.catalog, "Database": self.scope.database},
                        ResultConfiguration={"OutputLocation": self.scope.results_uri, "ExpectedBucketOwner": self.scope.account_id,
                                             "EncryptionConfiguration": {"EncryptionOption": "SSE_S3"}},
-                       ResultReuseConfiguration={"ResultReuseByAgeConfiguration": {"Enabled": False}})
+                       ResultReuseConfiguration={"ResultReuseByAgeConfiguration": {"Enabled": True, "MaxAgeInMinutes": self.REUSE_MINUTES}})
         if parameters:
             request["ExecutionParameters"] = parameters
         query_id = self.athena.start_query_execution(**request)["QueryExecutionId"]
-        started = self.clock()
+        started, polls = self.clock(), 0
         while True:
             execution = self.athena.get_query_execution(QueryExecutionId=query_id)["QueryExecution"]
             state = execution["Status"]["State"]
@@ -272,7 +282,8 @@ class AthenaBackend:
                 break
             if state in ("FAILED", "CANCELLED"):
                 raise RuntimeError("Athena query failed; execution " + query_id)
-            self.sleep(0.25)
+            polls += 1
+            self.sleep(0.1 if polls <= 20 else 0.25)  # most answers come in the first two seconds
         rows, token, first = [], None, True
         while True:
             request = {"QueryExecutionId": query_id, "MaxResults": min(self.scope.max_rows + 2, 1000)}

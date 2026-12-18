@@ -295,3 +295,18 @@ def test_a_repeated_dashboard_query_is_answered_from_memory(monkeypatch):
     raw = {"start": "2026-06-01", "end": "2026-06-30", "group_by": "service"}
     assert [cloud_app.query(raw)["status"] for _ in range(3)] == ["insufficient_data", "ok", "ok"]
     assert len(calls) == 2  # an incomplete answer is asked again, a complete one is not
+
+
+def test_scope_check_is_kept_and_athena_reuses_recent_results(backend):
+    """The workgroup, table and partition check runs once per source for ten minutes; identical queries reuse Athena's result."""
+    calls = []
+    original = backend.athena.get_work_group
+    backend.athena.get_work_group = lambda **kw: calls.append(kw) or original(**kw)
+    for _ in range(3):
+        backend.query(QUERY)
+    assert len(calls) == 1 and len(backend.athena.requests) == 3
+    assert backend.athena.requests[0]["ResultReuseConfiguration"] == {"ResultReuseByAgeConfiguration": {"Enabled": True, "MaxAgeInMinutes": 30}}
+    backend._checked.clear()  # once it lapses, a changed table is caught again
+    backend.glue.location_override = "s3://elsewhere/"
+    with pytest.raises(PermissionError):
+        backend.query(QUERY)
