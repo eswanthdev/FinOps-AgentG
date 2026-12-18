@@ -20,16 +20,22 @@
     const pal = palette();
     return key === "Other" ? pal.other : pal.p[i % pal.p.length];
   }
+  // The currency charts are drawn in. AWS is always USD; the Azure workspace sets its billing currency (often INR).
+  const CURRENCIES = { USD: ["$", "en-US"], INR: ["₹", "en-IN"], EUR: ["€", "en-IE"], GBP: ["£", "en-GB"], JPY: ["¥", "ja-JP"] };
+  let unit = CURRENCIES.USD;
+  function setCurrency(code) { unit = CURRENCIES[code] || [(code || "USD") + " ", "en-US"]; }
   function money(cents, compact) {
     const v = cents / 100;
     const sign = v < 0 ? "-" : "";
-    const a = Math.abs(v);
+    const a = Math.abs(v), sym = unit[0];
     if (compact) {
-      if (a >= 1e6) return sign + "$" + (a / 1e6).toFixed(a >= 1e7 ? 0 : 1) + "M";
-      if (a >= 1e3) return sign + "$" + (a / 1e3).toFixed(a >= 1e4 ? 0 : 1) + "k";
-      return sign + "$" + (a === 0 ? "0" : a.toFixed(a >= 10 ? 0 : 2));
+      if (unit === CURRENCIES.INR && a >= 1e7) return sign + sym + (a / 1e7).toFixed(a >= 1e8 ? 0 : 1) + "Cr";
+      if (unit === CURRENCIES.INR && a >= 1e5) return sign + sym + (a / 1e5).toFixed(a >= 1e6 ? 0 : 1) + "L";
+      if (a >= 1e6) return sign + sym + (a / 1e6).toFixed(a >= 1e7 ? 0 : 1) + "M";
+      if (a >= 1e3) return sign + sym + (a / 1e3).toFixed(a >= 1e4 ? 0 : 1) + "k";
+      return sign + sym + (a === 0 ? "0" : a.toFixed(a >= 10 ? 0 : 2));
     }
-    return sign + "$" + a.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return sign + sym + a.toLocaleString(unit[1], { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   }
   function bucketLabel(b, long) {
     if (b === "total") return "Total";
@@ -441,5 +447,5 @@
     if (type !== "bar") legend(container, out.series, out.colors);
   }
 
-  window.CostCharts = { render, pace, squares, fold, money, bucketLabel, colorFor, hideTip };
+  window.CostCharts = { render, pace, squares, fold, money, setCurrency, bucketLabel, colorFor, hideTip };
 })();

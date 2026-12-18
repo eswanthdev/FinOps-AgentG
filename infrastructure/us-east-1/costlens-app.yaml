@@ -14,6 +14,12 @@ Parameters:
   LakePrefix: {Type: String, Default: costlens-lake, Description: Prefix parameter of costlens-lake.yaml}
   Database: {Type: String, Default: costlens_lake, Description: Database parameter of costlens-lake.yaml}
   MonthlyBudgetUsd: {Type: Number, Default: 60, MinValue: 1, MaxValue: 500, Description: Monthly account cost that triggers an email at 80%}
+  AzureStorageAccount: {Type: String, Default: "", AllowedPattern: "^([a-z0-9]{3,24})?$", Description: "Storage account that holds the Azure cost export. Empty turns Azure off"}
+  AzureContainer: {Type: String, Default: "", AllowedPattern: "^([a-z0-9][a-z0-9-]{1,61}[a-z0-9])?$", Description: Container of the Azure cost export}
+  AzurePrefix: {Type: String, Default: "", AllowedPattern: "^[A-Za-z0-9_.=/-]{0,200}$", Description: "Folder of the export inside the container, for example costlensstrg/CUR-costlens"}
+  AzureSecretName: {Type: String, Default: costlens/azure-reader, AllowedPattern: "^[A-Za-z0-9/_+=.@-]{1,200}$", Description: "Secrets Manager secret with tenant_id, client_id and client_secret of the read-only Azure identity"}
+Conditions:
+  HasAzure: !Not [!Equals [!Ref AzureStorageAccount, ""]]
 Resources:
   StateBucket:  # conversations, saved dashboards, reports and actions (one SQLite file), and the current data scope
     Type: AWS::S3::Bucket
@@ -147,7 +153,20 @@ Resources:
           COSTLENS_WORKFLOW_ENABLED: "true"
           COSTLENS_WORKER_CONFIG: !Sub '{"sources": [], "publication": {"uri": "s3://${LakePrefix}-athena-${AWS::AccountId}/costlens/workflow/current.json", "region": "${AWS::Region}", "account_id": "${AWS::AccountId}"}}'
           COSTLENS_COLLECTOR_CONFIG: !Sub '{"accounts":["${AWS::AccountId}"],"regions":["${AWS::Region}"]}'
+          COSTLENS_AZURE: !If [HasAzure, !Sub '{"storage_account": "${AzureStorageAccount}", "container": "${AzureContainer}", "prefix": "${AzurePrefix}", "bucket": "${LakePrefix}-azure-${AWS::AccountId}", "key_prefix": "azure/cost"}', ""]
+          COSTLENS_AZURE_SECRET: !If [HasAzure, !Ref AzureSecretName, ""]
           COSTLENS_LOG_LEVEL: INFO
+  AzureCopy:  # only with Azure turned on: read the one secret, write only the Azure copy in the lake
+    Type: AWS::IAM::Policy
+    Condition: HasAzure
+    Properties:
+      PolicyName: azure-copy
+      Roles: [!Ref JobsRole]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Effect: Allow, Action: "secretsmanager:GetSecretValue", Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${AzureSecretName}-??????"}
+          - {Effect: Allow, Action: "s3:PutObject", Resource: [!Sub "arn:aws:s3:::${LakePrefix}-azure-${AWS::AccountId}/azure/cost/*", !Sub "arn:aws:s3:::${LakePrefix}-azure-${AWS::AccountId}/azure/state.json"]}
   ScheduleRole:
     Type: AWS::IAM::Role
     Properties:

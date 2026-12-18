@@ -256,6 +256,7 @@
     C.hideTip();
     if (v === "dashboards") { if (id === "board") setLink(null); else if (id) openDashboard(id); else renderDashboards(); } else setLink(null);
     if (v === "azure") { window.CostLensAzure.render(); return; }
+    window.CostCharts.setCurrency("USD");  // the Azure workspace may have drawn in its billing currency
     if (v === "whatif") window.CostLensWhatIf.page();
     if (v === "aicost") window.CostLensAiCost.page();
     if (v === "kpis") window.CostLensKpis.render();

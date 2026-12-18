@@ -27,7 +27,7 @@ from . import anomalies, budgets, dashboards, hosting, login, notify, cloud_app,
 from .agent import govern, optimize, session, verify
 from .agent.orchestrator import ACTIVE_WORKERS, Orchestrator, PLANNED_WORKERS, model_mode
 from .agent import boards
-from .query import aicost, answers, engine, kpi_tracker, kpis, virtual_tags
+from .query import aicost, answers, azure_costs, engine, kpi_tracker, kpis, virtual_tags
 from .query.athena import display
 from .query.model import CostQuery, QueryError
 from .status import data_status
@@ -430,6 +430,14 @@ def make_handler(db_path: str, source_label: str):
                     targets = {r["kpi"]: r["target"] for r in conn.execute("SELECT kpi, target FROM kpi_targets")}
                     context = workflow_access.CURRENT.get()
                     return self._json(200, {**kpis.report(facts, targets, today), "tracker": kpi_tracker.report(tracked, targets, today, names), "group": group, "can_edit": context is None or "write" in workflow_access.ROLES[context.role]})
+                if path == "/api/azure":
+                    self._user()
+                    try:
+                        period = azure_costs.check_period(parse_qs(urlparse(self.path).query).get("period", ["mtd"])[0])
+                    except ValueError as exc:
+                        raise ApiError(400, "Choose this month, last month, 30 days or 90 days.") from exc
+                    facts = cloud_app.azure_facts(period) if cloud_app.enabled() else azure_costs.local_facts()
+                    return self._json(200, azure_costs.report(facts, period, date.today()))
                 if path == "/api/ai-costs":
                     user = self._user()
                     try:

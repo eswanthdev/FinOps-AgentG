@@ -1,23 +1,107 @@
 /* The Azure workspace. Kept apart from every AWS page: nothing here reads or shows AWS data.
-   Azure modules are added here as they are built. */
+   The server reads the Azure cost export from the data lake and does all the arithmetic; this file shows it.
+   All text is inserted with textContent. */
 (() => {
   "use strict";
   const U = () => window.CostLensUI;
   const el = (tag, attrs, ...kids) => U().h(tag, attrs, ...kids);
+  const FEW = 5;  // long lists start with this many lines
+  const TOPICS = ["service", "resource_group", "location", "subscription", "resource", "charge_type"];
+  let period = "mtd", topic = "service";
 
-  function render() {
-    const page = document.getElementById("azurePage");
-    page.replaceChildren(
-      el("div", { class: "page-head" }, el("h2", { text: "Azure" })),
-      el("div", { class: "azure-empty" },
-        el("p", { class: "azure-state", text: "Not connected yet" }),
-        el("p", { text: "Azure costs will show here once an Azure cost export is connected. AWS figures are never mixed in." }),
-        el("div", { class: "azure-actions" },
-          el("button", { class: "btn", type: "button", text: "Back to AWS", onclick: () => window.CostLensCloud.set("aws") }),
-          el("button", { class: "btn-ghost", type: "button", text: "How Azure will connect", onclick: () => U().how("How Azure will connect",
-            "An Azure Cost Management export, in the FOCUS format, written daily to a storage account.",
-            "Read-only access for CostLens to that storage account.",
-            "Azure data is stored and shown separately from AWS data.") }))));
+  const waiting = text => el("div", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), text);
+  const section = (id, title, sub, ...rest) => el("section", { class: "card ai-section", "data-section": id, "aria-label": title },
+    el("h3", { text: title }), sub ? el("p", { class: "ai-sub", text: sub }) : null, ...rest);
+
+  function notConnected() {
+    return el("div", { class: "azure-empty" },
+      el("p", { class: "azure-state", text: "Not connected yet" }),
+      el("p", { text: "Azure costs will show here once an Azure cost export is connected. AWS figures are never mixed in." }),
+      el("div", { class: "azure-actions" },
+        el("button", { class: "btn", type: "button", text: "Back to AWS", onclick: () => window.CostLensCloud.set("aws") })),
+      U().how("How Azure connects",
+        "An Azure Cost Management export of actual costs, written daily to a storage account.",
+        "A read-only identity for CostLens on that storage account. Its secret is kept in AWS Secrets Manager.",
+        "Every hour CostLens copies a new export into its data lake. Azure data is stored and shown separately from AWS data."));
   }
+
+  // The first lines of a table, and a button for the rest.
+  function fold(rows, word) {
+    if (rows.length <= FEW + 1) return null;
+    rows.slice(FEW).forEach(r => { r.hidden = true; });
+    const all = `Show all ${rows.length} ${word}`;
+    const button = el("button", { class: "btn-ghost ai-more", type: "button", "aria-expanded": "false", text: all, onclick: () => {
+      const open = button.getAttribute("aria-expanded") !== "true";
+      rows.slice(FEW).forEach(r => { r.hidden = !open; });
+      button.setAttribute("aria-expanded", String(open));
+      button.textContent = open ? "Show fewer" : all;
+    } });
+    return button;
+  }
+
+  function breakdown(r) {
+    const chart = el("div", { class: "azure-chart" }), body = el("div");
+    const tabs = el("div", { class: "ai-topics", role: "group", "aria-label": "Split by" }, TOPICS.filter(t => r.breakdowns[t]).map(t =>
+      el("button", { class: "ai-topic", type: "button", "data-topic": t, "aria-pressed": String(t === topic), text: r.breakdowns[t].label, onclick: () => pick(t) })));
+    function pick(t) {
+      topic = t;
+      [...tabs.children].forEach(b => b.setAttribute("aria-pressed", String(b.dataset.topic === t)));
+      const b = r.breakdowns[t];
+      if (!b.rows.length) { chart.replaceChildren(); body.replaceChildren(el("p", { class: "ai-sub", text: "Nothing was billed in this period." })); return; }
+      window.CostCharts.render(chart, b.chart, "hbar");
+      const lines = b.rows.map(x => el("tr", {}, el("td", { text: x.name }), el("td", { class: "ai-num", text: x.cost }), el("td", { class: "ai-num muted", text: x.share_pct ? x.share_pct + "%" : "" }),
+        el("td", { class: "ai-num muted", text: x.before }), el("td", { class: "ai-num", text: x.change_pct === null ? "new" : (Number(x.change_pct) > 0 ? "+" : "") + x.change_pct + "%" })));
+      body.replaceChildren(el("table", { class: "tbl ai-table" },
+        el("thead", {}, el("tr", {}, el("th", { text: b.label }), el("th", { class: "ai-num", text: "Cost" }), el("th", { class: "ai-num", text: "Share" }),
+          el("th", { class: "ai-num", text: "Before" }), el("th", { class: "ai-num", text: "Change" }))),
+        el("tbody", {}, lines)), fold(lines, b.label.toLowerCase() + "s"));
+    }
+    const box = section("split", "Where the money goes", `${r.period.label}, compared with ${r.period.compare}.`, tabs, chart, body);
+    box._pick = () => pick(r.breakdowns[topic] ? topic : "service");
+    return box;
+  }
+
+  function resources(r) {
+    if (!r.resources.length) return section("resources", "Largest resources", "No charge in this period names a resource.");
+    const lines = r.resources.map(x => el("tr", {}, el("td", {}, el("b", { text: x.name }), el("small", { text: [x.service, x.resource_group, x.location].filter(Boolean).join(" · ") })),
+      el("td", { class: "ai-num", text: x.cost }), el("td", { class: "ai-num muted", text: x.share_pct ? x.share_pct + "%" : "" })));
+    return section("resources", "Largest resources", null,
+      el("table", { class: "tbl ai-table" }, el("thead", {}, el("tr", {}, el("th", { text: "Resource" }), el("th", { class: "ai-num", text: "Cost" }), el("th", { class: "ai-num", text: "Share" }))),
+        el("tbody", {}, lines)), fold(lines, "resources"));
+  }
+
+  async function render() {
+    const page = document.getElementById("azurePage");
+    const holder = el("div", { class: "ai-page azure-page" });
+    page.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "Azure" })), holder);
+    const token = page._azure = {};
+    holder.replaceChildren(waiting("Reading Azure costs…"));
+    let r;
+    try { r = await U().api("/api/azure?period=" + encodeURIComponent(period)); }
+    catch (e) {
+      if (page._azure !== token) return;
+      holder.replaceChildren(el("div", { class: "notice error" }, el("div", { text: e.message }), el("button", { class: "btn-ghost", type: "button", text: "Retry", onclick: render })));
+      return;
+    }
+    if (page._azure !== token) return;  // another period was chosen meanwhile
+    if (r.status === "not_connected") { holder.replaceChildren(notConnected()); return; }
+    const periods = el("div", { class: "ai-periods", role: "group", "aria-label": "Period" }, r.period.periods.map(p =>
+      el("button", { class: "ai-period" + (p.key === period ? " active" : ""), type: "button", "aria-pressed": String(p.key === period), text: p.label, onclick: () => { period = p.key; render(); } })));
+    if (r.status !== "ok") { holder.replaceChildren(periods, el("div", { class: "notice neutral", text: r.reason })); return; }
+
+    window.CostCharts.setCurrency(r.currency);
+    const daily = el("div", { class: "azure-chart" });
+    const split = breakdown(r);
+    holder.replaceChildren(periods,
+      el("div", { class: "kpis azure-kpis" }, r.kpis.map(k => U().kpi(k.label, k.value, k.sub))),
+      section("daily", r.daily.title, null, daily),
+      split, resources(r),
+      r.notes.length ? el("ul", { class: "azure-notes" }, r.notes.map(n => el("li", { text: n }))) : null,
+      U().how("How these numbers are made", ...r.how),
+      el("p", { class: "dash-foot", text: `From the Azure cost export, ${U().fmtDate(r.period.start)} to ${U().fmtDate(r.through)}, in ${r.currency}.` }));
+    window.CostCharts.render(daily, r.daily, "stacked");
+    split._pick();
+  }
+
   window.CostLensAzure = { render };
 })();
