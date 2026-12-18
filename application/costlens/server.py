@@ -23,7 +23,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from urllib.parse import quote, urlparse, parse_qs
 
-from . import anomalies, budgets, dashboards, hosting, login, notify, cloud_app, aws_anomalies, aws_budgets, recommendation_reviews
+from . import anomalies, budgets, dashboards, hosting, login, notify, cloud_app, aws_anomalies, aws_budgets, recommendation_reviews, clouds
 from .agent import govern, optimize, session, verify
 from .agent.orchestrator import ACTIVE_WORKERS, Orchestrator, PLANNED_WORKERS, model_mode
 from .agent import boards
@@ -216,10 +216,17 @@ def make_handler(db_path: str, source_label: str):
         def _dispatch(self, fn):
             conn = None
             access_token = None
+            cloud_token = None
             self.conn = None
             try:
                 self._check_host()
                 path = urlparse(self.path).path
+                try:  # the workspace the browser is in: AWS, or Azure from its own cost export
+                    cloud_token = clouds.CLOUD.set(clouds.parse(self.headers.get(clouds.HEADER)))
+                except ValueError as exc:
+                    raise ApiError(400, str(exc)) from exc
+                if clouds.is_azure() and path.startswith("/api/") and not cloud_app.enabled() and path != "/api/azure":
+                    raise cloud_app.CloudUnavailable("Azure is not connected to this CostLens server. It needs the cloud backend.")
                 if login.enabled() and login.claims(self.headers) is None:
                     raise ApiError(401, "Your session ended. Sign in again.")
                 if workflow_enabled() and path.startswith("/api/"):
@@ -270,6 +277,8 @@ def make_handler(db_path: str, source_label: str):
                 log.error("unhandled error: %s", traceback.format_exc(limit=3))
                 self._json(500, {"error": "Internal error. Check the server log."})
             finally:
+                if cloud_token is not None:
+                    clouds.CLOUD.reset(cloud_token)
                 if access_token is not None:
                     workflow_access.CURRENT.reset(access_token)
                 if conn is not None:
@@ -410,7 +419,7 @@ def make_handler(db_path: str, source_label: str):
                     return self._json(200, {"pins": pins})
                 if path == "/api/virtual-tags":
                     context = workflow_access.CURRENT.get()
-                    return self._json(200, {"tags": virtual_tags.listing(conn), "fields": virtual_tags.FIELDS, "operators": virtual_tags.OPERATORS,
+                    return self._json(200, {"tags": virtual_tags.listing(conn), "fields": virtual_tags.fields(), "operators": virtual_tags.OPERATORS,
                                             "can_edit": context is None or "write" in workflow_access.ROLES[context.role]})
                 if path == "/api/whatif/sections":
                     self._user()
@@ -454,7 +463,7 @@ def make_handler(db_path: str, source_label: str):
                         found["answers"] = answers.report(conn, facts, days, date.today() if cloud_app.enabled() else reference_day(conn), user, cloud_app.own_role() if cloud_app.enabled() else None)
                     return self._json(200, found)
                 if path == "/api/dashboards":
-                    return self._json(200, {"dashboards": dashboards.listing(conn, self._user(), reference_day(conn)), "boards": boards.listing()})
+                    return self._json(200, {"dashboards": dashboards.listing(conn, self._user(), reference_day(conn)), "boards": boards.listing(clouds.current())})
                 opened = re.match(r"^/api/dashboards/(\d+)$", path)
                 if opened:
                     return self._json(200, dashboards.open_(conn, self._user(), int(opened.group(1)), reference_day(conn)))

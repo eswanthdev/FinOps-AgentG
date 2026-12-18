@@ -11,7 +11,8 @@
 
   function fields() {
     const tags = Object.keys((U().state.dims && U().state.dims.tags) || {});
-    return Object.entries(meta.fields).concat(tags.map(t => ["tag:" + t, "AWS tag: " + t.replace(/^user[:_]/, "")]));
+    const cloud = window.CostLensCloud ? window.CostLensCloud.name() : "AWS";
+    return Object.entries(meta.fields).concat(tags.map(t => ["tag:" + t, `${cloud} tag: ` + t.replace(/^user[:_]/, "")]));
   }
   // Values seen in the bill, offered while typing.
   function known(field) {
@@ -106,7 +107,7 @@
   }
   async function render() {
     page().replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "Who is spending what?" }),
-      el("p", { class: "muted", text: "Sort your bill into teams, products or anything else. Nothing changes in AWS." })), el("p", { class: "thinking", text: "Loading…" }));
+      el("p", { class: "muted", text: `Sort your bill into teams, products or anything else. Nothing changes in ${window.CostLensCloud ? window.CostLensCloud.name() : "AWS"}.` })), el("p", { class: "thinking", text: "Loading…" }));
     try { meta = await U().api("/api/virtual-tags"); }
     catch (e) { page().lastChild.replaceWith(el("div", { class: "notice error", text: e.message })); return; }
     page().lastChild.remove();

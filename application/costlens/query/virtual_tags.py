@@ -18,7 +18,15 @@ MAX_TAGS, MAX_RULES, MAX_CONDITIONS, MAX_VALUES, MAX_CHARS = 20, 50, 5, 20, 20_0
 DEFAULT = "Unallocated"
 FIELDS = {"account": "Account ID", "service": "Service code", "region": "Region", "usage_type": "Usage type", "operation": "Operation",
           "line_item_type": "Charge type", "resource": "Resource ID", "caller": "AI caller"}
+# The same fields in an Azure bill (they keep their query names: account is the subscription, region the location).
+AZURE_FIELDS = {"account": "Subscription ID", "service": "Service", "region": "Location", "resource_group": "Resource group",
+                "usage_type": "Meter", "operation": "Meter subcategory", "line_item_type": "Charge type", "resource": "Resource ID"}
 OPERATORS = {"is": "is", "starts": "starts with", "ends": "ends with", "contains": "contains", "empty": "is empty"}
+
+
+def fields() -> dict:
+    from ..clouds import is_azure
+    return AZURE_FIELDS if is_azure() else FIELDS
 
 
 def literal(text: str) -> str:
@@ -49,7 +57,7 @@ def validate(raw) -> dict:
         when = []
         for c in rule["when"]:
             field, op, typed = (c.get("field"), c.get("op"), c.get("values") or []) if isinstance(c, dict) else (None, None, [])
-            if not isinstance(field, str) or not isinstance(op, str) or field not in FIELDS and not re.fullmatch(r"tag:[A-Za-z0-9_:/.-]{1,128}", field) or op not in OPERATORS:
+            if not isinstance(field, str) or not isinstance(op, str) or field not in fields() and not re.fullmatch(r"tag:[A-Za-z0-9_:/.-]{1,128}", field) or op not in OPERATORS:
                 raise QueryError(f"Rule {number} has an unknown field or comparison.")
             if op == "empty":
                 typed = []
@@ -121,8 +129,9 @@ def _preview(definition: dict, row: dict) -> dict:
 
 def athena_preview(backend, definition: dict, start: date, end: date) -> dict:
     definition = validate(definition)
-    where, params = backend._where(CostQuery(start=start, end=end, group_by=None, credits="exclude"))
-    rows, _ = backend._execute("cur", _preview_sql(definition, backend._dimension, backend._nanos("line_item_unblended_cost"), backend._table("cur"), where, False), params)
+    q = CostQuery(start=start, end=end, group_by=None, credits="exclude")
+    where, params = backend._where(q)
+    rows, _ = backend._execute(backend.source, _preview_sql(definition, backend._dimension, backend._nanos(backend._cost(q)), backend._table(backend.source), where, False), params)
     return _preview(definition, rows[0])
 
 
@@ -138,19 +147,28 @@ def local_preview(conn, definition: dict, start: date, end: date) -> dict:
 
 
 # ------------------------------------------------------------------ storage
+# AWS and Azure keep their own business groups; the ones made in the Azure workspace are named in cloud_items.
 def load(conn) -> dict:
-    return {r["key"]: json.loads(r["spec_json"]) for r in conn.execute("SELECT key, spec_json FROM virtual_tags ORDER BY key")}
+    from ..clouds import keep
+    rows = keep(conn, "vtag", conn.execute("SELECT key, spec_json FROM virtual_tags ORDER BY key").fetchall(), key="key")
+    return {r["key"]: json.loads(r["spec_json"]) for r in rows}
 
 
 def listing(conn) -> list[dict]:
+    from ..clouds import keep
+    rows = keep(conn, "vtag", conn.execute("SELECT * FROM virtual_tags ORDER BY key").fetchall(), key="key")
     return [{"key": r["key"], "version": r["version"], "updated_at": r["updated_at"], "values": values(json.loads(r["spec_json"])), **json.loads(r["spec_json"])}
-            for r in conn.execute("SELECT * FROM virtual_tags ORDER BY key")]
+            for r in rows]
 
 
 def save(conn, user: str, name: str, raw, now: str, replace: bool) -> dict:
     """Every version is kept, so a change can be traced and undone."""
+    from ..clouds import current, mark, owner
     key, definition = key_for(name), validate(raw)
     row = conn.execute("SELECT version FROM virtual_tags WHERE key=?", (key,)).fetchone()
+    if row and owner(conn, "vtag", key) != current():
+        other = "AWS" if current() == "azure" else "Azure"
+        raise QueryError(f"The {other} workspace already has a business group called {key}. Choose another name.")
     if row and not replace:
         raise QueryError(f"There is already a business group called {key}. Open it to change it, or choose another name.")
     if not row and conn.execute("SELECT count(*) FROM virtual_tags").fetchone()[0] >= MAX_TAGS:
@@ -160,6 +178,7 @@ def save(conn, user: str, name: str, raw, now: str, replace: bool) -> dict:
     conn.execute("INSERT INTO virtual_tag_versions(key, version, spec_json, updated_by, updated_at) VALUES (?,?,?,?,?)", (key, last + 1, spec, user, now))
     conn.execute("INSERT INTO virtual_tags(key, spec_json, version, updated_by, updated_at) VALUES (?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET "
                  "spec_json=excluded.spec_json, version=excluded.version, updated_by=excluded.updated_by, updated_at=excluded.updated_at", (key, spec, last + 1, user, now))
+    mark(conn, "vtag", key)
     return {"key": key, "version": last + 1}
 
 
@@ -167,5 +186,7 @@ def remove(conn, key: str) -> None:
     used = [r["title"] for r in conn.execute("SELECT title, spec_json FROM dashboards") if f'"vtag:{key}"' in r["spec_json"]]
     if used:
         raise QueryError(f"{len(used)} saved dashboard{'s use' if len(used) > 1 else ' uses'} this business group. Remove {'them' if len(used) > 1 else 'it'} first.")
-    if conn.execute("DELETE FROM virtual_tags WHERE key=?", (key,)).rowcount == 0:
+    from ..clouds import current, forget, owner
+    if owner(conn, "vtag", key) != current() or conn.execute("DELETE FROM virtual_tags WHERE key=?", (key,)).rowcount == 0:
         raise QueryError("This business group no longer exists.")
+    forget(conn, "vtag", key)

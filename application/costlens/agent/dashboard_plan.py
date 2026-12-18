@@ -129,6 +129,9 @@ _DIMS = [
     ("instance_type", r"instance (?:famil(?:y|ies)|types?|sizes?|class(?:es)?)"), ("operation", r"(?:api )?operations?"),
     ("model", r"(?:ai |bedrock |foundation |llm )?models?"), ("caller", r"(?:ai |bedrock )?callers?|iam (?:principals?|roles?|users?|identit(?:y|ies))"),
 ]
+# The same splits in Azure words, read only in the Azure workspace (account is the subscription, region the location).
+_AZURE_DIMS = [("resource_group", r"resource ?groups?"), ("account", r"subscriptions?(?: names?)?"), ("region", r"(?:azure )?locations?"),
+               ("operation", r"meter sub ?categor(?:y|ies)"), ("service", r"meter categor(?:y|ies)"), ("usage_type", r"meters?(?: names?)?")]
 _TAGS = [(r"environments?|envs?", ("env", "environment", "stage"), "environment"), (r"teams?|owners?|business owners?", ("team", "owner"), "team or owner"),
          (r"products?", ("product", "app", "application"), "product"), (r"projects?", ("project",), "project"),
          (r"applications?|apps?", ("app", "application"), "application"),
@@ -178,8 +181,9 @@ def _tag_key(vocab: Vocabulary, names: tuple[str, ...]) -> str | None:
 
 
 def _dimensions(text: str, vocab: Vocabulary, notes: list[str]) -> list[str]:
+    from ..clouds import is_azure
     found = []
-    for dimension, words in _DIMS:
+    for dimension, words in (_AZURE_DIMS + _DIMS if is_azure() else _DIMS):
         m = re.search((_PER + _SPLIT_COST).format(words), text)
         if m:
             found.append((m.start(), dimension))
@@ -204,7 +208,7 @@ def _dimensions(text: str, vocab: Vocabulary, notes: list[str]) -> list[str]:
         if m:
             found.append((m.start(), "vtag:" + key))
     m = re.search(_PER.format(_RESOURCE), text)
-    if m:
+    if m and (m.start(), "resource_group") not in found:  # "by resource group" is not "by resource"
         found.append((m.start(), "resource"))
     out = []
     for _, dimension in sorted(found):

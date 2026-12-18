@@ -124,6 +124,9 @@ class AthenaScope:
 
 
 class AthenaBackend:
+    source = "cur"  # the billing table this backend reads; the Azure backend reads "azure"
+    currency = "USD"
+
     def __init__(self, scope: AthenaScope, athena, glue, *, clock=time.monotonic, sleep=time.sleep):
         self.scope, self.athena, self.glue = scope, athena, glue
         self.clock, self.sleep = clock, sleep
@@ -341,6 +344,26 @@ class AthenaBackend:
             parameters.extend(map(_literal, values))
         return " AND ".join(clauses), parameters
 
+    def dimension_names(self) -> tuple[str, ...]:
+        """The fixed splits offered as filters, in order."""
+        return ("service", "account", "region", "usage_type", "line_item_type")
+
+    def sources(self) -> list[str]:
+        """The registered tables the data page lists. The AWS page names the Azure export too, as shown only in the Azure workspace."""
+        return list(self.scope.tables)
+
+    def show(self, nanos: int) -> str:
+        """An amount as people read it, in the bill's currency."""
+        return display(nanos)
+
+    def _cost(self, q):
+        """The cost expression of one billing row for the query's metric."""
+        return self._workflow_amortized() if q.metric == "amortized" else "line_item_unblended_cost"
+
+    def _invalid(self, money: str) -> str:
+        """Rows whose amount cannot be summed exactly in this bill's currency."""
+        return f"({money}) IS NULL OR line_item_currency_code IS NULL OR line_item_currency_code <> 'USD'"
+
     @staticmethod
     def _nanos(expression):
         # CUR has ten decimal places. Convert each row with half-even rounding,
@@ -353,9 +376,7 @@ class AthenaBackend:
         where, parameters = self._where(q)
         dimension = self._dimension(q.group_by) if q.group_by else "'Total'"
         bucket = (self._day(10) if q.granularity == "daily" else self._day(7) if q.granularity == "monthly" else "'Total'")
-        money = "line_item_unblended_cost"
-        if q.metric == "amortized":
-            money = self._workflow_amortized()
+        money = self._cost(q)
         if q.granularity == "daily":
             buckets = (q.end - q.start).days
         elif q.granularity == "monthly":
@@ -367,16 +388,16 @@ class AthenaBackend:
         cap = max(q.top_n, self.scope.max_rows // max(buckets, 1) - 1)
         sql = (f'WITH g AS (SELECT {bucket} AS bucket, coalesce({dimension}, \'(untagged)\') AS group_key, '
                f'SUM({self._nanos(money)}) AS nanos, '
-               f'count_if(({money}) IS NULL OR line_item_currency_code IS NULL OR line_item_currency_code <> \'USD\') AS invalid_rows, '
+               f'count_if({self._invalid(money)}) AS invalid_rows, '
                f'array_agg(DISTINCT {self._day()}) AS days '
-               f'FROM {self._table("cur")} WHERE {where} GROUP BY 1,2), '
+               f'FROM {self._table(self.source)} WHERE {where} GROUP BY 1,2), '
                f'r AS (SELECT group_key, rank() OVER (ORDER BY SUM(nanos) DESC, group_key) AS rk FROM g GROUP BY group_key) '
                f"SELECT g.bucket AS bucket, CASE WHEN r.rk <= {cap} THEN g.group_key ELSE 'Other' END AS group_key, "
                f'CAST(SUM(g.nanos) AS VARCHAR) AS nanos, SUM(g.invalid_rows) AS invalid_rows, '
                f"array_join(array_sort(array_distinct(flatten(array_agg(g.days)))), ',') AS observed_days "
                f'FROM g JOIN r ON g.group_key = r.group_key '
                f'GROUP BY 1,2 ORDER BY 1,2 LIMIT {self.scope.max_rows + 1}')
-        rows, evidence = self._execute("cur", sql, parameters)
+        rows, evidence = self._execute(self.source, sql, parameters)
         if any(int(r["invalid_rows"]) for r in rows):
             raise QueryError("currency or amortization evidence is unsupported")
         return [{"bucket": r["bucket"], "key": r["group_key"], "nanos": int(r["nanos"] or 0),
@@ -399,12 +420,12 @@ class AthenaBackend:
                 index = row["bucket"], key
                 collapsed[index] = collapsed.get(index, 0) + row["nanos"]
             result = {"status": "ok", "kind": q.kind, "query": q.to_dict(),
-                      "total_display": display(total), "total_nanos": str(total), "metric": q.metric, "currency": "USD",
-                      "rows": [{"bucket": bucket, "group": key, "cost_display": display(nanos)}
+                      "total_display": self.show(total), "total_nanos": str(total), "metric": q.metric, "currency": self.currency,
+                      "rows": [{"bucket": bucket, "group": key, "cost_display": self.show(nanos)}
                                for (bucket, key), nanos in sorted(collapsed.items())], "evidence": [evidence],
                       "evidence_query": q.to_dict(),
                       "warnings": ["Billing finality is unknown. Missing days are not assumed to be zero."]}
-            result["summary"] = f"{q.metric_label} for {q.start} to {q.end} (exclusive): {display(total)}."
+            result["summary"] = f"{q.metric_label} for {q.start} to {q.end} (exclusive): {self.show(total)}."
             if q.kind == "variance":
                 previous = CostQuery.from_dict({**q.to_dict(), "kind": "explore", "start": q.compare_start.isoformat(),
                                                "end": q.compare_end.isoformat()})
@@ -412,7 +433,7 @@ class AthenaBackend:
                 if not baseline:
                     return {"status": "insufficient_data", "reason": "No comparison-period evidence", "evidence": [evidence, before_evidence]}
                 before = sum(r["nanos"] for r in baseline)
-                result.update(baseline_display=display(before), change_display=display(total-before),
+                result.update(baseline_display=self.show(before), change_display=self.show(total-before),
                               change_pct=pct_change(total, before))
                 result["evidence"].append(before_evidence)
                 if (q.end-q.start).days != (q.compare_end-q.compare_start).days:
@@ -426,8 +447,8 @@ class AthenaBackend:
         where, parameters = self._where(q)
         sql = (f'SELECT {self._day(7)} AS period, min({self._day()}) AS first_day, '
                f'max({self._day()}) AS data_through, count(*) AS rows '
-               f'FROM {self._table("cur")} WHERE {where} GROUP BY 1 ORDER BY 1 LIMIT 40')
-        rows, evidence = self._execute("cur", sql, parameters)
+               f'FROM {self._table(self.source)} WHERE {where} GROUP BY 1 ORDER BY 1 LIMIT 40')
+        rows, evidence = self._execute(self.source, sql, parameters)
         return {"status": "ok" if rows else "insufficient_data", "periods": rows, "evidence": [evidence],
                 "note": "Presence is not final billing or proof of complete coverage."}
 

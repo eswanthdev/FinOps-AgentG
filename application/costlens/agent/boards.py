@@ -22,14 +22,35 @@ BOARDS = {
 }
 
 
-def listing() -> list[dict]:
-    return [{"id": key, "title": b[0], "for": b[1], "text": b[2]} for key, b in BOARDS.items()]
+# The same boards for an Azure bill: account is the subscription, usage_type the meter, region the location.
+AZURE_AI = r"Cognitive Services|OpenAI|Machine Learning|AI Services|Foundry|Bot Service"
+AZURE_BOARDS = {
+    "executive": ("Executive overview", "Executives", "Where the month is heading, what changed and who spends it", None, ("service", TEAM, "resource_group", "region"), {"ranked": "treemap"}),
+    "finance": ("Finance view", "Finance and procurement", "Cost by subscription and charge type, with the month-end figure", None, ("account", "line_item_type", "service"), {"change": "waterfall"}),
+    "product": ("Product and team view", "Business and product owners", "Cost per team, application, environment and resource group", None, (TEAM, APP, ENV, "resource_group"), {}),
+    "finops": ("FinOps working view", "FinOps practitioners", "Daily pattern per service, what moved, and the split behind it", None, ("service", "usage_type", "resource_group", TEAM, "region"),
+               {"trend": "heatmap", "change": "waterfall"}),
+    "engineering": ("Engineering view", "Engineering, DevOps and platform", "The last 14 days by meter, resource group and resource", 14, ("usage_type", "resource_group", "resource", "region"), {"trend": "heatmap"}),
+    "ai": ("AI services", "Everybody who pays for AI", "Azure AI and machine learning cost by meter and resource", None, ("service", "usage_type", "resource", "resource_group"), {}),
+}
+
+
+def _boards():
+    from ..clouds import is_azure
+    return AZURE_BOARDS if is_azure() else BOARDS
+
+
+def listing(cloud: str = "aws") -> list[dict]:
+    boards = AZURE_BOARDS if cloud == "azure" else BOARDS
+    return [{"id": key, "title": b[0], "for": b[1], "text": b[2]} for key, b in boards.items()]
 
 
 def board(key: str, vocab: Vocabulary, today: date) -> dict:
-    if not isinstance(key, str) or key not in BOARDS:
+    from ..clouds import is_azure
+    boards = _boards()
+    if not isinstance(key, str) or key not in boards:
         raise ValueError("This ready-made dashboard does not exist.")
-    title, _, _, length, splits, looks = BOARDS[key]
+    title, _, _, length, splits, looks = boards[key]
     first = _month_start(today)
     start, end = (today - timedelta(days=length), today) if length else (first, today) if today > first else (dashboard_plan._add_months(first, -1), first)
     notes, dims, filters = [], [], {}
@@ -40,7 +61,7 @@ def board(key: str, vocab: Vocabulary, today: date) -> dict:
         elif not found:
             notes.append(f"There is no {split[0]} group yet. Make a business group called {split[0].capitalize()} and it appears here.")
     if key == "ai":
-        services = dashboard_plan._values(vocab, "service", AI)
+        services = dashboard_plan._values(vocab, "service", AZURE_AI if is_azure() else AI)
         if not services:
             return dashboard_plan._nothing("not_in_bill", "I found no AI service charges in your recent bills, so there is nothing to chart.")
         filters = {"service": services}

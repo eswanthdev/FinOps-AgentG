@@ -144,7 +144,7 @@ if (Confirm-Step "create container '$Container'") {
 
 # ------------------------------------------------------------------ 3. actual cost export
 # Pay-as-you-go subscriptions do not support FOCUS exports, so this is the daily "Actual cost" export.
-function New-CostExport($format, $compression, [switch]$ShowError) {
+function New-CostExport($type, $format, $compression, [switch]$ShowError) {
     $from = (Get-Date).ToUniversalTime().AddMinutes(10).ToString("yyyy-MM-ddTHH:mm:ssZ")
     $to   = (Get-Date).ToUniversalTime().AddYears(5).ToString("yyyy-MM-ddTHH:mm:ssZ")
     $body = @{
@@ -155,7 +155,7 @@ function New-CostExport($format, $compression, [switch]$ShowError) {
             partitionData         = $true
             exportDescription     = "CostLens: daily actual cost and usage, month to date"
             definition            = @{
-                type      = "ActualCost"
+                type      = $type
                 timeframe = "MonthToDate"
                 dataSet   = @{ granularity = "Daily" }
             }
@@ -176,19 +176,23 @@ function New-CostExport($format, $compression, [switch]$ShowError) {
     } finally { Remove-Item $bodyFile -Force -ErrorAction SilentlyContinue }
 }
 
-if (Confirm-Step "create the daily Actual cost export '$ExportName' (month to date) and run it once now") {
-    if (New-CostExport "Parquet" "snappy") {
-        Write-Host "  Export created (Parquet)."
-    } elseif (New-CostExport "Csv" "gzip") {
-        Write-Host "  Export created (CSV, gzip). Parquet is not offered for this subscription."
-    } else {
-        Write-Host "  The export could not be created. Azure's message follows; send it to Claude." -ForegroundColor Yellow
-        New-CostExport "Csv" "gzip" -ShowError | Out-Null
+if (Confirm-Step "create the daily Actual cost export '$ExportName' (month to date) and run it once now. Answer N if an export to this storage account already exists") {
+    # Pay-as-you-go ("WebDirect") subscriptions refuse ActualCost through the API; their "usage only" export is type Usage.
+    $created = $null
+    foreach ($try in @(@("ActualCost", "Parquet", "snappy"), @("Usage", "Parquet", "snappy"), @("Usage", "Csv", "gzip"))) {
+        if (New-CostExport $try[0] $try[1] $try[2]) { $created = $try; break }
     }
-    $runUrl = "https://management.azure.com$Scope/providers/Microsoft.CostManagement/exports/$($ExportName)/run?api-version=$ApiVersion"
-    AzTry rest --method post --url $runUrl --output none | Out-Null
-    if ($script:AzExit -eq 0) { Write-Host "  First run started. Files usually appear within a few hours." }
-    else { Write-Host "  The first run could not start now; the daily schedule will run it." -ForegroundColor Yellow }
+    if ($created) {
+        Write-Host "  Export created ($($created[0]), $($created[1]))."
+        $runUrl = "https://management.azure.com$Scope/providers/Microsoft.CostManagement/exports/$($ExportName)/run?api-version=$ApiVersion"
+        AzTry rest --method post --url $runUrl --output none | Out-Null
+        if ($script:AzExit -eq 0) { Write-Host "  First run started. Files usually appear within a few hours." }
+        else { Write-Host "  The first run could not start now; the daily schedule will run it." -ForegroundColor Yellow }
+    } else {
+        Write-Host "  The export could not be created. Azure's message follows; the next steps still run." -ForegroundColor Yellow
+        try { New-CostExport "Usage" "Csv" "gzip" -ShowError | Out-Null } catch { Write-Host "  $($_.Exception.Message)" -ForegroundColor Yellow }
+        Write-Host "  You can create the export in the portal instead: Cost Management > Exports > Create." -ForegroundColor Yellow
+    }
 }
 
 # ------------------------------------------------------------------ 4. read-only identity

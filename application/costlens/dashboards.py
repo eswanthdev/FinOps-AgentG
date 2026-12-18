@@ -56,7 +56,10 @@ def _title(value) -> str:
 
 
 def _row(conn, user: str, identity: int):
+    from . import clouds
     row = conn.execute("SELECT * FROM dashboards WHERE id=?", (identity,)).fetchone()
+    if row is not None and clouds.owner(conn, "dashboard", identity) != clouds.current():  # each cloud keeps its own dashboards
+        row = None
     if row is None or not (row["shared"] or row["owner"] == user):
         raise ValueError("This dashboard was removed, or its owner has not shared it.")
     return row
@@ -78,7 +81,8 @@ def _view(row, user: str, today: date) -> dict:
 
 
 def listing(conn, user: str, today: date) -> list[dict]:
-    return [_view(r, user, today) for r in conn.execute("SELECT * FROM dashboards WHERE shared=1 OR owner=? ORDER BY title COLLATE NOCASE, id", (user,))]
+    from .clouds import keep
+    return [_view(r, user, today) for r in keep(conn, "dashboard", conn.execute("SELECT * FROM dashboards WHERE shared=1 OR owner=? ORDER BY title COLLATE NOCASE, id", (user,)).fetchall())]
 
 
 def save(conn, user: str, data: dict, today: date) -> dict:
@@ -93,6 +97,8 @@ def save(conn, user: str, data: dict, today: date) -> dict:
     now = utc_now()
     cur = conn.execute("INSERT INTO dashboards(owner, title, spec_json, shared, created_at, updated_at) VALUES (?,?,?,?,?,?)",
                        (user, title, json.dumps(spec), 0, now, now))
+    from . import clouds
+    clouds.mark(conn, "dashboard", cur.lastrowid)
     return _view(_row(conn, user, cur.lastrowid), user, today)
 
 
@@ -122,5 +128,7 @@ def change(conn, user: str, identity: int, data: dict, today: date, admin: bool 
 
 
 def remove(conn, user: str, identity: int, admin: bool = False) -> None:
+    from . import clouds
     _own(conn, user, identity, admin)
     conn.execute("DELETE FROM dashboards WHERE id=?", (identity,))
+    clouds.forget(conn, "dashboard", identity)

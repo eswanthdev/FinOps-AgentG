@@ -167,8 +167,9 @@ class Orchestrator:
         """Plan a live dashboard for a question, or for an adjusted query. Runs no billing query and no model."""
         from . import dashboard_plan
         from . import aicost, boards, whatif
-        from .. import cloud_app
+        from .. import cloud_app, clouds
         live = cloud_app.enabled()
+        azure = clouds.is_azure()  # the activity log, AI costs and what-if read AWS sources only
         today = date.today() if live else engine.reference_date(self.conn)
         if data.get("query") is not None:
             plan = dashboard_plan.from_query(data["query"], str(data.get("title") or ""), data.get("asked"), str(data.get("subject") or ""), data.get("second"),
@@ -185,13 +186,13 @@ class Orchestrator:
                     previous = None
             question = str(data.get("question") or "")[:2000]
             seen = dashboard_plan.Seen.from_dict(data.get("seen"))
-            if live:
+            if live and not azure:
                 from . import audit
                 known = audit.read(question, vocabulary, today, vocabulary.accounts, data.get("activity") if isinstance(data.get("activity"), dict) else None)
                 if known:
                     self.audit.record("dashboard.planned", {"status": "activity", "widgets": 0})
                     return {"status": "activity"}
-            wanted = aicost.read(question)
+            wanted = None if azure else aicost.read(question)
             if wanted:
                 from . import session
                 names = {"idle": "what was paid while no model was called", "cache": "whether prompt caching pays", "owners": "who owns the AI cost", "answers": "what one AI answer costs", "bill": "the full AI bill", "parts": "what each part of each agent costs"}
@@ -200,7 +201,7 @@ class Orchestrator:
                 session.add_message(self.conn, conversation, "assistant", f"Showed AI costs of the last {wanted['days']} days: {names[wanted['section']]}.")
                 self.audit.record("dashboard.planned", {"status": "aicost", "widgets": 0})
                 return {"status": "aicost", **wanted, "conversation_id": conversation}
-            scenario = whatif.read(question, vocabulary, previous, seen, data.get("whatif") if isinstance(data.get("whatif"), dict) else None, data.get("page") == "whatif")
+            scenario = None if azure else whatif.read(question, vocabulary, previous, seen, data.get("whatif") if isinstance(data.get("whatif"), dict) else None, data.get("page") == "whatif")
             if scenario:
                 self.audit.record("dashboard.planned", {"status": "whatif", "widgets": 0})
                 return {"status": "whatif", "scenario": scenario}

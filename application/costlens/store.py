@@ -7,6 +7,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS cloud_items (
+    kind TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    cloud TEXT NOT NULL,
+    PRIMARY KEY (kind, item_id)
+);
+
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL

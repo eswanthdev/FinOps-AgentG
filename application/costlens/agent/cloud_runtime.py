@@ -12,7 +12,7 @@ from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from ..store import connect
-from .cloud_tools import MODEL_SPECS as SPECS
+from .cloud_tools import MODEL_SPECS as SPECS, azure_specs
 from .coordinator import CONTRACTS, AgentContract, ScopedTools, assigned_question, coordinate, explicit_bill_query, plan
 from .orchestrator import AuditLog
 from .investigator import SYSTEM_PROMPT, investigate, make_client
@@ -133,8 +133,12 @@ def _invoke(payload: dict, *, tools=None, client=None):
         or sum(len(m["content"]) for m in history)>12_000 or not isinstance(notes,list) or len(notes)>50
         or any(not isinstance(note,str) or len(note)>300 for note in notes)):
         raise ValueError("invalid bounded conversation context")
+    from .. import clouds
+    azure = clouds.is_azure()
+    if azure and role == "coordinator":
+        raise PermissionError("Azure questions are answered by the local runtime; the remote specialists read AWS only.")
     from . import cloud_governance
-    if cloud_governance.REQUEST.search(question) and (role == "operate" or plan(question) == ("operate",)):
+    if not azure and cloud_governance.REQUEST.search(question) and (role == "operate" or plan(question) == ("operate",)):
         if role == "coordinator":
             result = remote.direct("governance", {"operation": "governance"})["result"]
         elif role in {"operate", "combined"}:
@@ -159,7 +163,7 @@ def _invoke(payload: dict, *, tools=None, client=None):
         deadline = time.monotonic() + (90 if role in CONTRACTS else 150)
         def execute(contract):
             assigned = question if role in CONTRACTS else assigned_question(question, contract.name)
-            query = explicit_bill_query(assigned) if contract.name == "visualize" else None
+            query = explicit_bill_query(assigned) if contract.name == "visualize" and not azure else None
             if query:
                 result = ScopedTools(tools, contract, assigned).call("query_costs", **query)
                 AuditLog(conn).record("tool.call", {"worker": "visualize", "tool": "query_costs", "status": result.get("status")})
@@ -180,6 +184,13 @@ def _invoke(payload: dict, *, tools=None, client=None):
                 return {**base, "status": "ok", "answer": answer,
                         "evidence_queries": [{"title": "Verified bill", "query": evidence_query}]}
             def attempt(model_client):
+                if azure:  # the Azure specialist: the Azure bill only, described in Azure words
+                    return investigate(conn, model_client, assigned, payload.get("previous"),
+                                       tool_backend=ScopedTools(tools, contract, assigned), history=history, notes=notes,
+                                       tool_specs=[{**spec, "strict": True} for spec in azure_specs()],
+                                       max_seconds=max(0, deadline-time.monotonic()), initial_tools=None,
+                                       reference_date=date.fromisoformat(os.environ.get("COSTLENS_REFERENCE_DATE") or date.today().isoformat()),
+                                       system_prompt=azure_prompt(contract))
                 return investigate(conn, model_client, assigned, payload.get("previous"),
                              tool_backend=ScopedTools(tools, contract, assigned),history=history,notes=notes,
                              tool_specs=[{**spec, "strict": True} for spec in SPECS if spec["name"] in contract.tools],
@@ -212,6 +223,9 @@ def _invoke(payload: dict, *, tools=None, client=None):
                           model_usage=[{"model": model, "tier": "configured", "status": result.get("status"),
                                         **{k: result.get(k, 0) for k in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")}}])
             return result
+        if azure:
+            result = coordinate(question, lambda _contract: execute(AZURE), agents=("visualize",))
+            return {**result, "mode": {"mode": "model", "label": "AI-assisted mode · Azure", "detail": "Azure specialist with scoped Athena tools over the Azure cost export"}}
         if role in CONTRACTS:
             return execute(CONTRACTS[role])
         result = coordinate(question, execute)
@@ -220,6 +234,27 @@ def _invoke(payload: dict, *, tools=None, client=None):
                 "tokens": result["tokens"], "input_tokens": result["input_tokens"], "output_tokens": result["output_tokens"]}
     finally:
         conn.close()
+
+
+AZURE = AgentContract("visualize", frozenset({"query_costs", "data_coverage"}),
+    "Analyze Azure spend and coverage. Return evidence-backed explanations. Savings recommendations are not connected for Azure yet.")
+AZURE_PROMPT = """
+
+This workspace is Microsoft Azure, never AWS. The data is the Azure cost export: actual cost per day in {currency}.
+- Copy amounts exactly as tools give them, with the same symbol and digit grouping (for rupees, like ₹1,23,456.78).
+- In query_costs, account is the subscription, region the Azure location, usage_type the meter, line_item_type the charge type, operation \
+the meter subcategory and resource_group the resource group. In the answer, use the Azure words: subscription, location, meter, resource group.
+- The export has no amortized cost and no credits. Do not mention AWS, CUR, Savings Plans or Reserved Instances unless the user asks.
+- Savings recommendations, budgets, anomalies and governance are not connected for Azure yet. If asked, say so and give the cost evidence you have.
+- Dates use an inclusive start and EXCLUSIVE end. A full month ends on the first day of the next month. For total bills call query_costs with \
+granularity total and group_by service, then copy total_display. top_n must be between 1 and 20; use 8 for total bills. For explore set \
+compare_start and compare_end to empty strings. If a tool rejects your input, correct it and retry."""
+
+
+def azure_prompt(contract) -> str:
+    from ..clouds import CURRENCY
+    return (SYSTEM_PROMPT.replace("a FinOps tool for AWS", "a FinOps tool; here you answer about Microsoft Azure")
+            + "\nYou are the Azure specialist. " + contract.instruction + AZURE_PROMPT.format(currency=CURRENCY.get()))
 
 
 _REGION_CODE = re.compile(r"[a-z]{2}(?:-[a-z]+)+-\d")

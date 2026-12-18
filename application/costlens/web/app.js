@@ -28,6 +28,8 @@
   class Busy extends Error {}
   const lane = { active: 0, waiting: [] };
   async function request(path, o) {
+    // Every call names the workspace, including the streamed answer: AWS and Azure never share data.
+    if (path.startsWith("/api/")) o = Object.assign({}, o, { headers: Object.assign({}, o.headers, { "X-CostLens-Cloud": state.cloud || "aws" }) });
     if (lane.active >= 4) await new Promise(go => lane.waiting.push(go)); else lane.active++;
     try {
       for (let attempt = 0; ; attempt++) {
@@ -197,12 +199,12 @@
     card.textContent = "";
     if (!s) { card.appendChild(h("div", { class: "muted", text: "Data status unavailable." })); return; }
     const head = h("div", { class: "dc-head" }, "Data");
-    const cur = s.sources.find(x => x.key === "cur2");
+    const azure = state.cloud === "azure", cur = s.sources.find(x => x.key === (azure ? "azure_cost" : "cur2"));
     const missing = s.coverage.periods.filter(p => p.status === "missing").map(p => p.period);
     card.append(...[head,
       h("div", { class: "row" }, "Data through", h("b", { text: fmtDate(s.data_through) })),
-      h("div", { class: "row" }, "Accounts", h("b", { text: String(s.accounts.length) })),
-      h("div", { class: "row" }, "CUR 2.0", h("b", { text: cur && cur.state === "connected" ? "Loaded" : "No data" })),
+      h("div", { class: "row" }, azure ? "Subscriptions" : "Accounts", h("b", { text: String(s.accounts.length) })),
+      h("div", { class: "row" }, azure ? "Cost export" : "CUR 2.0", h("b", { text: cur && cur.state === "connected" ? "Loaded" : "No data" })),
       h("div", { class: "row" }, "Other sources", h("b", { text: `${s.sources.filter(x => x.state === "not_connected").length} not connected` })),
       missing.length ? h("div", { class: "row" }, "Missing months", h("b", { class: "up", text: missing.join(", ") })) : null,
       s.delivery_issues.length ? h("div", { class: "row" }, "Rejected deliveries", h("b", { class: "up", text: String(s.delivery_issues.length) })) : null,
@@ -215,8 +217,12 @@
       : "Numbers are computed by code from CUR line items. No AI model is used in this mode.";
   }
   async function loadStatus() {
-    try { state.status = await api("/api/status"); $("signOut").hidden = !state.status.sign_out; }
-    catch (e) { state.status = null; $("dataCard").textContent = ""; $("dataCard").appendChild(h("div", { class: "notice error", text: e.message })); return; }
+    try { state.status = await api("/api/status"); state.azureDown = null; $("signOut").hidden = !state.status.sign_out; }
+    catch (e) {
+      state.status = null; $("dataCard").textContent = ""; $("dataCard").appendChild(h("div", { class: "notice error", text: e.message }));
+      if (state.cloud === "azure") state.azureDown = e.message;  // the Azure workspace shows how to connect instead
+      return;
+    }
     renderDataCard();
   }
   async function refreshPinCount() {
@@ -224,7 +230,11 @@
   }
 
   // ------------------------------------------------------------ views
-  const VISUALIZE = ["chat", "whatif", "aicost", "kpis", "virtual"];  // the tabs of the Visualize section
+  const VISUALIZE = ["chat", "whatif", "aicost", "kpis", "virtual", "azure"];  // the tabs of the Visualize section
+  // The pages that work on Azure data. The Azure workspace shows the same menu as AWS, with only these.
+  const AZURE_VIEWS = ["chat", "virtual", "azure", "dashboards", "data", "conversations", "reports", "memory"];
+  const AZURE_LABELS = { account: "Subscription", region: "Location", usage_type: "Meter", line_item_type: "Charge type", operation: "Meter subcategory", resource_group: "Resource group" };
+  const cloudName = () => state.cloud === "azure" ? "Azure" : "AWS";
   // AWS and Azure are separate workspaces: Azure has its own pages, and no AWS page opens while Azure is chosen.
   const CLOUDS = ["aws", "azure"];
   function readCloud() { try { const c = localStorage.getItem("costlens-cloud"); return CLOUDS.includes(c) ? c : "aws"; } catch (e) { return "aws"; } }
@@ -234,11 +244,15 @@
     try { localStorage.setItem("costlens-cloud", c); } catch (e) { /* storage is optional */ }
     $("app").dataset.cloud = c;
     document.querySelectorAll("#cloudSwitch [data-cloud]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.cloud === c)));
-    if (!quiet) showView(c === "azure" ? "azure" : "chat");
+    $("question").placeholder = `Ask about your ${cloudName()} costs…`;
+    document.querySelector('label[for="question"]').textContent = `Ask about your ${cloudName()} costs`;
+    // Each cloud is its own workspace: its own data, conversations, dashboards and business groups. Start it fresh.
+    if (!quiet) { try { sessionStorage.removeItem("costlens-thread"); } catch (e) { /* optional */ } location.replace(location.pathname); }
   }
   function showView(v, id) {
-    if (state.cloud === "azure") v = "azure";
-    else if (v === "azure") v = "chat";
+    if (state.cloud === "azure" && !AZURE_VIEWS.includes(v)) v = "chat";
+    else if (state.cloud !== "azure" && v === "azure") v = "chat";
+    if (state.cloud === "azure" && state.azureDown && v !== "azure") v = "azure";  // nothing to show until the Azure export is connected
     if (v !== "chat") cancelVoice();
     state.view = v;
     ["chat", "whatif", "aicost", "kpis", "virtual", "dashboards", "data", "optimize", "commitments", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workflow", "azure"].forEach(x => { $("view-" + x).hidden = x !== v; });
@@ -248,15 +262,15 @@
       b.classList.toggle("active", b.dataset.tab === v);
       if (b.dataset.tab === v) { b.setAttribute("aria-current", "page"); b.parentNode.scrollLeft = b.offsetLeft - b.parentNode.offsetLeft - 40; } else b.removeAttribute("aria-current");
     });
-    $("topbarKicker").textContent = v === "azure" ? "Azure" : v !== "chat" && VISUALIZE.includes(v) ? "Visualize" : "Workspace";
+    $("topbarKicker").textContent = state.cloud === "azure" && state.azureDown ? "Azure" : v !== "chat" && VISUALIZE.includes(v) ? "Visualize" : "Workspace";
     $("topbarTitle").textContent = { chat: "Visualize", whatif: "What-if", aicost: "AI costs", kpis: "KPI dashboard", virtual: "Business groups", dashboards: "Saved dashboards", data: "Data & coverage",
                                      conversations: "Conversations", reports: "Reports", memory: "Memory", runs: "Agent runs", actions:"Actions",workflow:"Workspace tools",
                                      azure: "Overview", optimize: "Optimize", commitments: "Commitments", govern: "Govern", anomalies: "Anomalies", budgets: "Budgets & forecasting" }[v];
     $("app").classList.remove("nav-open");
     C.hideTip();
     if (v === "dashboards") { if (id === "board") setLink(null); else if (id) openDashboard(id); else renderDashboards(); } else setLink(null);
+    window.CostCharts.setCurrency(state.cloud === "azure" ? (state.status && state.status.currency) || "INR" : "USD");
     if (v === "azure") { window.CostLensAzure.render(); return; }
-    window.CostCharts.setCurrency("USD");  // the Azure workspace may have drawn in its billing currency
     if (v === "whatif") window.CostLensWhatIf.page();
     if (v === "aicost") window.CostLensAiCost.page();
     if (v === "kpis") window.CostLensKpis.render();
@@ -284,6 +298,17 @@
     ["FinOps", ["Cost by pricing model last month", "Top 10 resources by daily spend", "Compute cost last month", "Cost by usage type last month", "Top 20 untagged resources with the highest cost", "Why did cost increase last month?"]],
     ["Engineering", ["EC2 cost by account last month", "What if I stop EC2 at night and on weekends?", "NAT gateway cost by account and region month over month", "Daily Bedrock cost by account", "Top 10 S3 buckets by cost", "RDS cost by usage type last month", "Top 20 EBS volumes by cost"]],
   ];
+  // The same questions for an Azure bill.
+  const AZURE_ROLE_QUESTIONS = [
+    ["Executives", ["Top 10 subscriptions by cost last month", "Which services went up compared to last month?", "Total spend month over month", "Cost by resource group last month", "Cost by location last month", "Top 10 resources by cost last month"]],
+    ["Finance", ["Cost split by charge type last month", "Cost by subscription month over month", "Cost by service last month", "Daily cost for the last 30 days", "Cost by resource group month over month"]],
+    ["Product owners", ["Cost by resource group last month", "Cost by team month over month", "Tagged vs untagged spend last month", "Cost by environment last month", "Top 20 untagged resources with the highest cost"]],
+    ["FinOps", ["Cost by meter last month", "Top 10 resources by daily spend", "Cost by service last month", "Cost by location last month", "Top 20 untagged resources with the highest cost", "Why did cost increase last month?"]],
+    ["Engineering", ["Virtual machines cost by resource group last month", "Storage cost by meter last month", "Top 20 resources by cost", "Daily cost by service for the last 30 days", "Bandwidth cost by location month over month"]],
+  ];
+  const AZURE_STARTERS = ["Show cost by service for last month", "Cost by resource group last month", "Why did cost increase last month?",
+                          "Daily cost by service for the last 30 days", "Top 10 resources by cost", "Which services went up compared to last month?"];
+  const roleQuestions = () => state.cloud === "azure" ? AZURE_ROLE_QUESTIONS : ROLE_QUESTIONS;
   const STARTERS = [
     "Show cost by service for last month",
     "What if I stop EC2 at night and on weekends?",
@@ -306,19 +331,19 @@
     try { role = role || localStorage.getItem("costlens-role"); } catch (e) { /* storage is optional */ }
     box.textContent = "";
     tabs.textContent = "";
-    ROLE_QUESTIONS.forEach(([name]) => tabs.appendChild(h("button", { class: "role-tab", type: "button", "aria-pressed": String(name === role), text: name, onclick: () => {
+    roleQuestions().forEach(([name]) => tabs.appendChild(h("button", { class: "role-tab", type: "button", "aria-pressed": String(name === role), text: name, onclick: () => {
       state.role = name === role ? "" : name;
       try { localStorage.setItem("costlens-role", state.role); } catch (e) { /* storage is optional */ }
       renderStarters();
     } })));
     const tile = (q, run, cls) => h("button", { class: "suggestion" + (cls || ""), type: "button", onclick: run }, picture(q), h("span", { text: q }));
-    const chosen = ROLE_QUESTIONS.find(([name]) => name === role);
+    const chosen = roleQuestions().find(([name]) => name === role);
     if (chosen) {
       box.appendChild(tile(`Open the ${chosen[0]} dashboard`, () => openBoard(BOARD_FOR[chosen[0]]), " ready"));
       fitPeriod(chosen[1]).slice(0, 5).forEach(q => box.appendChild(tile(q, () => ask(q))));
       return;
     }
-    const starters = state.status && state.status.backend === "cloud" ? STARTERS.slice(0, 5).concat(["Show available storage metrics"]) : STARTERS.slice(0, 6);
+    const starters = state.cloud === "azure" ? AZURE_STARTERS : state.status && state.status.backend === "cloud" ? STARTERS.slice(0, 5).concat(["Show available storage metrics"]) : STARTERS.slice(0, 6);
     fitPeriod(starters).forEach(q => box.appendChild(tile(q, () => ask(q))));
   }
   // A small picture of the kind of answer a question gives: [shape, x, y, width, height, colour].
@@ -600,7 +625,9 @@
     return h("div", { class: "ctl" }, h("label", { for: id, text: label }), sel);
   }
   function groupOptions(includeNone) {
-    const o = [["service", "Service"], ["account", "Account"], ["region", "Region"], ["usage_type", "Usage type"], ["line_item_type", "Charge type"], ["instance_type", "Instance type"], ["model", "AI model"], ["caller", "AI caller"], ["operation", "Operation"], ["resource", "Resource"]];
+    const o = state.cloud === "azure"
+      ? [["service", "Service"], ["account", "Subscription"], ["region", "Location"], ["resource_group", "Resource group"], ["usage_type", "Meter"], ["line_item_type", "Charge type"], ["operation", "Meter subcategory"], ["resource", "Resource"]]
+      : [["service", "Service"], ["account", "Account"], ["region", "Region"], ["usage_type", "Usage type"], ["line_item_type", "Charge type"], ["instance_type", "Instance type"], ["model", "AI model"], ["caller", "AI caller"], ["operation", "Operation"], ["resource", "Resource"]];
     const tags = (state.dims && state.dims.tags) ? Object.keys(state.dims.tags) : [];
     tags.forEach(t => o.push(["tag:" + t, "Tag: " + t.replace(/^user[:_]/, "")]));
     Object.keys((state.dims && state.dims.virtual) || {}).forEach(t => o.push(["vtag:" + t, "Business group: " + t.replace(/_/g, " ")]));
@@ -614,7 +641,7 @@
     const names = {};
     if (state.status) state.status.accounts.forEach(a => { names[a.id] = a.name; });
     return h("div", { class: "filters-row" }, "Filters:", keys.flatMap(k => f[k].map(v => h("span", { class: "chip removable" },
-      `${k.replace(/^v?tag:(user[:_])?/, "")}: ${k === "account" && names[v] ? names[v] : v}`,
+      `${state.cloud === "azure" && AZURE_LABELS[k] ? AZURE_LABELS[k].toLowerCase() : k.replace(/^v?tag:(user[:_])?/, "")}: ${k === "account" && names[v] ? names[v] : v}`,
       h("button", { type: "button", "aria-label": `Remove filter ${k} ${v}`, text: "×", onclick: () => {
         const q = JSON.parse(JSON.stringify(r.query));
         q.filters[k] = q.filters[k].filter(x => x !== v);
@@ -853,7 +880,7 @@
     else grid.appendChild(h("div", { class: "empty-pins" }, h("p", { text: "No saved dashboards yet." }),
       h("p", { class: "muted", text: "Ask a question in Visualize and press Save on the dashboard, or start from one of these." })));
     grid.appendChild(h("section", { class: "saved-start", "aria-label": "Start from a role" }, h("h3", { text: "Start from a role" }),
-      ...ROLE_QUESTIONS.map(([role, questions]) => h("div", { class: "saved-role" }, h("h4", { text: role }),
+      ...roleQuestions().map(([role, questions]) => h("div", { class: "saved-role" }, h("h4", { text: role }),
         ...fitPeriod(questions).slice(0, 4).map(q => h("button", { class: "followup", type: "button", text: q, onclick: () => { showView("chat"); ask(q); } }))))));
   }
 
@@ -1009,10 +1036,11 @@
   async function boot() {
     wire();
     setCloud(readCloud(), true);
-    if (state.cloud === "azure") showView("azure");
     renderStarters();
     window.CostLensDashboard.waiting($("glance"));
     await loadStatus();
+    if (state.cloud === "azure" && state.azureDown) { $("app").dataset.azureDown = "1"; showView("azure"); return; }
+    if (state.cloud === "azure") window.CostCharts.setCurrency(state.status.currency || "INR");
     window.CostLensWorkflow.setup();
     renderStarters();
     const linked = /^\?d=(\d{1,12})$/.exec(location.search);
@@ -1020,6 +1048,7 @@
     window.CostLensDashboard.glance($("glance"), ask);
     await loadDims();
     refreshPinCount();
+    if (state.cloud === "azure") { if (state.view === "chat") $("question").focus(); return; }  // the counts below come from AWS modules
     if (!(state.status && state.status.backend === "cloud")) window.CostLensFeatures.refreshCounts();
     window.CostLensOptimize.refreshCount();
     if (!(state.status && state.status.backend === "cloud")) window.CostLensGovern.refreshCount();
@@ -1044,7 +1073,7 @@
 
   document.addEventListener("DOMContentLoaded", boot);
   window.CostLens = { ask, showView };
-  window.CostLensCloud = { get: () => state.cloud, set: setCloud };
+  window.CostLensCloud = { get: () => state.cloud, set: setCloud, name: cloudName, label: (dim, fallback) => state.cloud === "azure" && AZURE_LABELS[dim] || fallback };
   window.CostLensUI = { presets, groupOptions, downloadCsv, pin, saveDashboard, observeResize, h, api, toast, kpi, statusPill, fmtDate, fmtTs, localTimes, addDays, mountCard, showView, ask, openQuery, openConversation,
                         state, icon, how, loadStatus, loadDims };
 })();

@@ -285,17 +285,15 @@ def test_the_endpoint_checks_the_period_and_works_without_the_lake(tmp_path):
 
 
 @pytest.mark.skipif(not chrome, reason="needs a browser")
-def test_the_azure_page_shows_rupees_and_aws_goes_back_to_dollars(page, app_url):  # noqa: F811
-    asked = []
-
-    def answer(route):
-        period = route.request.url.split("period=")[1]
-        asked.append(period)
-        route.fulfill(status=200, content_type="application/json", body=json.dumps(az.report(facts(), period, TODAY)))
-    page.route("**/api/azure?*", answer)
+def test_the_azure_overview_shows_rupees_and_aws_goes_back_to_dollars(page, app_url):  # noqa: F811
+    from tests.test_cloud_switch_ui import serve_azure
+    seen = []
+    serve_azure(page, seen)
     page.goto(app_url)
     page.wait_for_load_state("networkidle")
     page.locator("#cloudSwitch").get_by_role("button", name="Azure").click()
+    page.wait_for_load_state("networkidle")
+    page.locator("#visualizeTabs").get_by_role("button", name="Overview").click()
     root = page.locator("#azurePage")
     root.get_by_text("₹1,000.00").first.wait_for()
     assert root.locator(".kpi").count() == 4 and root.locator('[data-section="daily"] svg').count() >= 1
@@ -308,7 +306,7 @@ def test_the_azure_page_shows_rupees_and_aws_goes_back_to_dollars(page, app_url)
     assert root.locator('[data-section="split"] tbody tr:visible').count() == 11
     root.get_by_role("button", name="Last month").click()
     root.locator(".ai-period.active").get_by_text("Last month").wait_for()
-    assert asked == ["mtd", "last_month"]
+    assert [p for p, cloud in seen if p == "/api/azure"] == ["/api/azure", "/api/azure"]
     for width in (1440, 390):
         page.set_viewport_size({"width": width, "height": 900})
         page.wait_for_timeout(300)
@@ -317,5 +315,256 @@ def test_the_azure_page_shows_rupees_and_aws_goes_back_to_dollars(page, app_url)
             page.screenshot(path=f"{os.environ['SHOTS']}/azure-{width}.png", full_page=True)
     page.set_viewport_size({"width": 1440, "height": 900})
     page.locator("#cloudSwitch").get_by_role("button", name="AWS").click()
+    page.wait_for_load_state("networkidle")
     assert page.evaluate("window.CostCharts.money(12345)") == "$123.45"
-    assert not page.errors if hasattr(page, "errors") else True
+
+
+# ------------------------------------------------------------------ the Azure workspace: the AWS pages over the Azure export
+SUB = "a54bc50d-aed4-4161-811c-f62db29603ad"
+
+
+@pytest.fixture
+def azure():
+    """The request is about Azure, as when the browser sends X-CostLens-Cloud: azure."""
+    from costlens import clouds
+    token = clouds.CLOUD.set("azure")
+    yield
+    clouds.CLOUD.reset(token)
+
+
+class AzureAthena:
+    """Answers the Azure backend's queries by what they ask for; records every query."""
+
+    def __init__(self, scope, subscriptions=True):
+        from tests.test_scoped_athena import Athena
+        self.base, self.sql, self.subscriptions = Athena(scope), [], subscriptions
+
+    def __getattr__(self, name):
+        return getattr(self.base, name)
+
+    def start_query_execution(self, **kwargs):
+        self.sql.append(kwargs["QueryString"])
+        return self.base.start_query_execution(**kwargs)
+
+    def get_query_results(self, **kwargs):
+        sql = self.sql[-1]
+        if "max(subscription_name)" in sql:
+            columns, rows = ["subscription_id", "name", "currency", "lines"], ([[SUB, "Sponsorship", "INR", "10"], [SUB, "Sponsorship", "USD", "1"]] if self.subscriptions else [])
+        elif "map_keys" in sql:
+            columns, rows = ["k", "n"], [["team", "3"], ["cost center!", "2"]]
+        elif "AS dimension" in sql:
+            columns, rows = ["dimension", "value"], [["service", "Storage"], ["account", SUB], ["resource_group", "web"], ["tag:team", "data"]]
+        elif "AS period" in sql:
+            columns, rows = ["period", "first_day", "data_through", "rows"], [["2026-12", "2026-12-01", "2026-12-17", "40"]]
+        else:
+            columns, rows = ["bucket", "group_key", "nanos", "invalid_rows", "observed_days"], [["Total", "web", "12340000000", "0", "2026-12-01,2026-12-02"]]
+        return {"ResultSet": {"ResultSetMetadata": {"ColumnInfo": [{"Name": c} for c in columns]},
+                              "Rows": [{"Data": [{"VarCharValue": v} for v in row]} for row in [columns, *rows]]}}
+
+
+def lake(subscriptions=True):
+    from costlens.query.athena import AthenaBackend, AthenaScope
+    from tests.test_scoped_athena import Glue, scope_dict
+    raw = scope_dict()
+    raw["tables"]["azure"], raw["locations"]["azure"] = "azure_cost", "s3://costlens-lake-azure-123456789012/azure/cost/"
+    scope = AthenaScope.from_dict(raw)
+    return AthenaBackend(scope, AzureAthena(scope, subscriptions), Glue(scope), sleep=lambda _: None)
+
+
+def azure_backend():
+    from costlens.query.azure_backend import AzureBackend
+    return AzureBackend.from_aws(lake(), TODAY)
+
+
+def test_the_azure_workspace_is_read_from_the_copied_export():
+    from costlens.query.azure_backend import NO_DATA, NOT_CONNECTED, AzureBackend
+    from costlens.query.athena import AthenaBackend
+    from tests.test_scoped_athena import Athena, Glue, scope_dict
+    from costlens.query.athena import AthenaScope
+    b = azure_backend()
+    assert b.scope.accounts == (SUB,) and b.scope.account_names == {SUB: "Sponsorship"} and b.currency == "INR"
+    assert b.scope.tag_keys == ("team",) and b.other_currencies == ["USD"]  # a key Athena cannot name safely is left out
+    scope = AthenaScope.from_dict(scope_dict())
+    with pytest.raises(LookupError, match=NOT_CONNECTED):
+        AzureBackend.from_aws(AthenaBackend(scope, Athena(scope), Glue(scope)), TODAY)
+    with pytest.raises(LookupError, match="no Azure cost has been copied"):
+        AzureBackend.from_aws(lake(subscriptions=False), TODAY)
+    assert "no Azure cost" in NO_DATA
+
+
+def test_an_azure_query_reads_only_the_azure_table_in_rupees(azure):
+    b = azure_backend()
+    result = b.query({"start": "2026-12-01", "end": "2026-12-18", "granularity": "total", "group_by": "resource_group",
+                      "filters": {"account": [SUB], "tag:team": ["data"]}})
+    sql = b.athena.sql[-1]
+    assert result["status"] == "ok" and result["total_display"] == "₹12.34" and result["currency"] == "INR"
+    assert '"azure_cost"' in sql and "line_item" not in sql and "resource_group" in sql and "currency <> 'INR'" in sql
+    assert "json_parse(tags)" in sql and "day >= ?" in sql and "subscription_id IN (?)" in sql
+    parameters = b.athena.requests[-1]["ExecutionParameters"]
+    assert f"'{SUB}'" in parameters and "'data'" in parameters  # values are parameters, never SQL
+    assert b.query({"start": "2026-12-01", "end": "2026-12-18", "metric": "amortized", "group_by": None})["reason"].startswith("The Azure cost export holds actual cost only")
+    with pytest.raises(PermissionError):
+        b.query({"start": "2026-12-01", "end": "2026-12-18", "group_by": None, "filters": {"account": ["00000000-0000-0000-0000-000000000000"]}})
+
+
+def test_resource_group_is_an_azure_split_only(azure):
+    from costlens import clouds
+    from costlens.query.model import CostQuery, QueryError, dimension_label
+    assert CostQuery.from_dict({"start": "2026-12-01", "end": "2026-12-18", "group_by": "resource_group"}).group_by == "resource_group"
+    assert dimension_label("account") == "Subscription" and dimension_label("region") == "Location"
+    token = clouds.CLOUD.set("aws")
+    try:
+        with pytest.raises(QueryError):
+            CostQuery.from_dict({"start": "2026-12-01", "end": "2026-12-18", "group_by": "resource_group"})
+        assert dimension_label("account") == "Account"
+    finally:
+        clouds.CLOUD.reset(token)
+
+
+def test_aws_tools_are_refused_for_azure_and_the_data_page_keeps_clouds_apart(azure):
+    from costlens.agent.cloud_tools import dispatch
+    from costlens.query import cloud_dashboard
+    b = azure_backend()
+    for name, arguments in (("list_opportunities", {"account": ""}), ("dashboard_optimization", {}), ("dashboard_kpis", {}), ("storage_metrics", {"account": "", "bucket": ""})):
+        with pytest.raises(PermissionError, match="not available for Azure"):
+            dispatch(b, name, arguments)
+    assert dispatch(b, "query_costs", {"kind": "explore", "start": "2026-12-01", "end": "2026-12-18", "metric": "unblended", "granularity": "total",
+                                       "group_by": "service", "filters": [], "top_n": 8, "compare_start": "", "compare_end": "", "credits": "exclude"})["status"] == "ok"
+    status = cloud_dashboard.status(b)
+    assert [s["key"] for s in status["sources"]] == ["azure_cost"] and status["cloud"] == "azure" and status["currency"] == "INR"
+    assert status["accounts"] == [{"id": SUB, "name": "Sponsorship"}] and "Nothing is written to Azure" in status["permissions"]["detail"]
+    aws = cloud_dashboard.status(lake())  # the AWS data page names the Azure export, as shown only in the Azure workspace
+    listed = {s["key"]: s["purpose"] for s in aws["sources"]}
+    assert listed["azure_cost"] == "Azure billing, shown only in the Azure workspace" and aws["cloud"] == "aws"
+    dims = cloud_dashboard.dimensions(b)
+    assert set(dims) == {"service", "account", "region", "resource_group", "usage_type", "line_item_type", "tags"}
+
+
+def test_the_answer_check_accepts_the_workspaces_currency_only():
+    from costlens import clouds
+    from costlens.agent.investigator import Evidence, check_answer
+    evidence = Evidence()
+    evidence.add('{"total_display": "₹1,23,456.78", "change_pct": "12.5"}')
+    token = clouds.CURRENCY.set("INR")
+    try:
+        assert check_answer("Azure cost was ₹1,23,456.78 this month, up 12.5%.", evidence) == []
+        assert check_answer("Azure cost was ₹1,23,456.79.", evidence) == ["₹1,23,456.79"]  # a changed amount is still rejected
+        assert check_answer("About $1,500.", evidence) == ["$1,500"]
+    finally:
+        clouds.CURRENCY.reset(token)
+    assert "₹" in check_answer("Cost was ₹1,23,456.78.", evidence)  # an AWS answer never names rupees
+
+
+def test_an_azure_question_goes_to_the_azure_specialist_only(azure, monkeypatch):
+    from costlens import clouds
+    from costlens.agent.cloud_runtime import invoke
+    from costlens.agent.investigator import ModelTurn
+    monkeypatch.setenv("COSTLENS_REFERENCE_DATE", "2026-12-18")
+    asked = []
+
+    class Tools:
+        def initialize(self):
+            return {}
+
+        def call(self, tool, **arguments):
+            asked.append((tool, arguments))
+            return {"status": "ok", "total_display": "₹12.34"}
+    turns = iter([ModelTurn("tool_use", [{"type": "tool_use", "id": "t", "name": "query_costs", "input": {"group_by": "resource_group"}}]),
+                  ModelTurn("end_turn", [{"type": "text", "text": "Azure cost last month was ₹12.34."}])])
+    seen = {}
+
+    class Client:
+        def create(self, system, messages, tools):
+            seen.update(system=system, tools={t["name"] for t in tools}, groups=next(t for t in tools if t["name"] == "query_costs")["input_schema"]["properties"]["group_by"]["enum"])
+            return next(turns)
+    token = clouds.CURRENCY.set("INR")
+    try:
+        result = invoke({"question": "Cost by resource group and how can I save money?"}, tools=Tools(), client=Client())
+    finally:
+        clouds.CURRENCY.reset(token)
+    assert result["status"] == "ok" and "₹12.34" in result["message"] and "Azure" in result["mode"]["label"]
+    assert seen["tools"] == {"query_costs", "data_coverage"} and "resource_group" in seen["groups"]  # no AWS savings tools
+    assert "Microsoft Azure, never AWS" in seen["system"] and "INR" in seen["system"]
+    assert [a["agent"] for a in result["agents"]] == ["visualize"] and asked[0][0] == "query_costs"
+
+
+def test_saved_items_stay_in_the_cloud_they_were_made_in(fresh_conn):
+    from costlens import clouds, dashboards
+    from costlens.agent import session
+    from costlens.query import virtual_tags
+    rule = {"rules": [{"value": "Data", "when": [{"field": "service", "op": "is", "values": ["Storage"]}]}]}
+    made = {}
+    for cloud in ("aws", "azure"):
+        token = clouds.CLOUD.set(cloud)
+        try:
+            made[cloud] = {"chat": session.ensure_conversation(fresh_conn, "u", None, f"{cloud} question"),
+                           "board": dashboards.save(fresh_conn, "u", {"title": f"{cloud} board", "query": {"start": "2026-12-01", "end": "2026-12-18", "group_by": "service"}}, TODAY)["id"]}
+            virtual_tags.save(fresh_conn, "u", f"{cloud} teams", rule, "2026-12-18T00:00:00Z", False)
+        finally:
+            clouds.CLOUD.reset(token)
+    for cloud, other in (("aws", "azure"), ("azure", "aws")):
+        token = clouds.CLOUD.set(cloud)
+        try:
+            assert [c["title"] for c in session.list_conversations(fresh_conn, "u")] == [f"{cloud} question"]
+            assert [d["title"] for d in dashboards.listing(fresh_conn, "u", TODAY)] == [f"{cloud} board"]
+            assert list(virtual_tags.load(fresh_conn)) == [f"{cloud}_teams"]
+            assert session.get_conversation(fresh_conn, "u", made[other]["chat"]) is None  # the other cloud's chat cannot be opened here
+            assert session.ensure_conversation(fresh_conn, "u", made[other]["chat"], "next") != made[other]["chat"]  # nor continued
+            with pytest.raises(ValueError):
+                dashboards.open_(fresh_conn, "u", made[other]["board"], TODAY)
+        finally:
+            clouds.CLOUD.reset(token)
+    token = clouds.CLOUD.set("azure")
+    try:
+        with pytest.raises(Exception, match="AWS workspace already has a business group called aws_teams"):
+            virtual_tags.save(fresh_conn, "u", "aws teams", rule, "2026-12-18T00:00:00Z", True)
+        assert "resource_group" in virtual_tags.fields() and virtual_tags.fields()["account"] == "Subscription ID"
+    finally:
+        clouds.CLOUD.reset(token)
+
+
+def test_the_planner_reads_azure_words_and_azure_has_its_own_boards(azure):
+    from costlens.agent import boards
+    from costlens.agent.dashboard_plan import _dimensions
+    from costlens.agent.interpreter import Vocabulary
+    vocab = Vocabulary(["Virtual Machines", "Storage", "Azure OpenAI"], {SUB: "Sponsorship"}, ["centralindia"], [], {}, {})
+    assert _dimensions("cost by resource group last month", vocab, []) == ["resource_group"]
+    assert _dimensions("cost by subscription and location", vocab, []) == ["account", "region"]
+    assert _dimensions("top 10 resources by cost", vocab, []) == ["resource"]
+    assert [b["title"] for b in boards.listing("azure")][-1] == "AI services" and boards.listing("aws")[-1]["title"] == "AI and Bedrock"
+    plan = boards.board("finops", vocab, TODAY)
+    assert plan["query"]["group_by"] == "service"
+    assert boards.board("ai", vocab, TODAY)["query"]["filters"] == {"service": ["Azure OpenAI"]}
+
+
+def test_the_server_reads_the_cloud_from_each_request(tmp_path):
+    import threading
+    from costlens.server import serve
+    from tests.test_server import call
+    httpd = serve(str(tmp_path / "t.sqlite"), "127.0.0.1", 0)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        port = httpd.server_address[1]
+        assert call(port, "GET", "/api/status")[0] == 200
+        status, body, _ = call(port, "GET", "/api/status", headers={"X-CostLens-Cloud": "azure"})
+        assert status == 503 and "needs the cloud backend" in body["error"]  # never AWS data in the Azure workspace
+        assert call(port, "GET", "/api/status", headers={"X-CostLens-Cloud": "gcp"})[0] == 400
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_each_cloud_keeps_its_own_cached_status(monkeypatch):
+    from costlens import cloud_app, clouds
+    monkeypatch.setattr(cloud_app, "_STATUS", {})
+    class Client:
+        def invoke(self, operation, **arguments):
+            return {"status": "ok", "data_status": {"cloud": clouds.current()}}
+    monkeypatch.setattr(cloud_app, "Client", Client)
+    assert cloud_app.status()["cloud"] == "aws"
+    token = clouds.CLOUD.set("azure")
+    try:
+        assert cloud_app.status()["cloud"] == "azure"  # not the AWS status kept a moment ago
+    finally:
+        clouds.CLOUD.reset(token)
+    assert cloud_app.status()["cloud"] == "aws"

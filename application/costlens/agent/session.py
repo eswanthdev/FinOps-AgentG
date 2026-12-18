@@ -42,14 +42,16 @@ class SessionError(ValueError):
 # ------------------------------------------------------------------ conversations
 
 def ensure_conversation(conn, user_id: str, conversation_id: str | None, first_text: str) -> str:
+    from .. import clouds
     if conversation_id:
         row = conn.execute("SELECT id FROM conversations WHERE id=? AND user_id=?", (conversation_id, user_id)).fetchone()
-        if row:
+        if row and clouds.owner(conn, "conversation", row["id"]) == clouds.current():  # a chat stays in its own cloud
             return row["id"]
     now = utc_now()
     new_id = hashlib.sha256(f"{user_id}|{now}|{os.urandom(8).hex()}".encode()).hexdigest()[:16]
     conn.execute("INSERT INTO conversations(id, user_id, title, created_at, updated_at) VALUES (?,?,?,?,?)",
                  (new_id, user_id, redact(first_text.strip())[:80] or "New conversation", now, now))
+    clouds.mark(conn, "conversation", new_id)
     return new_id
 
 
@@ -91,20 +93,26 @@ def history(conn, user_id: str, conversation_id: str | None) -> list[dict]:
 
 
 def list_conversations(conn, user_id: str) -> list[dict]:
-    return [dict(r) for r in conn.execute(
-        "SELECT id, title, created_at, updated_at FROM conversations WHERE user_id=? ORDER BY updated_at DESC, id LIMIT 100", (user_id,))]
+    from ..clouds import keep
+    return keep(conn, "conversation", [dict(r) for r in conn.execute(
+        "SELECT id, title, created_at, updated_at FROM conversations WHERE user_id=? ORDER BY updated_at DESC, id LIMIT 400", (user_id,))])[:100]
 
 
 def get_conversation(conn, user_id: str, conversation_id: str) -> dict | None:
+    from .. import clouds
     c = conn.execute("SELECT id, title, created_at, updated_at FROM conversations WHERE id=? AND user_id=?",
                      (conversation_id, user_id)).fetchone()
-    if not c:
+    if not c or clouds.owner(conn, "conversation", conversation_id) != clouds.current():
         return None
     rows = conn.execute("SELECT role, text, run_id, created_at FROM conversation_messages WHERE conversation_id=? ORDER BY id", (conversation_id,))
     return {**dict(c), "messages": [dict(r) for r in rows]}
 
 
 def delete_conversation(conn, user_id: str, conversation_id: str) -> bool:
+    from .. import clouds
+    if clouds.owner(conn, "conversation", conversation_id) != clouds.current():
+        return False
+    clouds.forget(conn, "conversation", conversation_id)
     return conn.execute("DELETE FROM conversations WHERE id=? AND user_id=?", (conversation_id, user_id)).rowcount > 0
 
 
@@ -300,18 +308,23 @@ def save_report(conn, user_id: str, run_id: int, title: str = "") -> int:
         raise SessionError("only a finished answer of yours can be saved as a report")
     if conn.execute("SELECT COUNT(*) FROM reports WHERE user_id=?", (user_id,)).fetchone()[0] >= MAX_REPORTS:
         raise SessionError(f"the limit is {MAX_REPORTS} reports")
+    from .. import clouds
     name = (title.strip() or run["question"])[:120]
-    return conn.execute("INSERT INTO reports(user_id, title, question, answer, trace_json, evidence_json, created_at) VALUES (?,?,?,?,?,?,?)",
+    made = conn.execute("INSERT INTO reports(user_id, title, question, answer, trace_json, evidence_json, created_at) VALUES (?,?,?,?,?,?,?)",
                         (user_id, name, run["question"], run["answer"], run["trace_json"], run["evidence_json"], utc_now())).lastrowid
+    clouds.mark(conn, "report", made)
+    return made
 
 
 def list_reports(conn, user_id: str) -> list[dict]:
-    return [dict(r) for r in conn.execute("SELECT id, title, question, created_at FROM reports WHERE user_id=? ORDER BY id DESC", (user_id,))]
+    from ..clouds import keep
+    return keep(conn, "report", [dict(r) for r in conn.execute("SELECT id, title, question, created_at FROM reports WHERE user_id=? ORDER BY id DESC", (user_id,))])
 
 
 def get_report(conn, user_id: str, report_id: int) -> dict | None:
+    from .. import clouds
     row = conn.execute("SELECT * FROM reports WHERE id=? AND user_id=?", (report_id, user_id)).fetchone()
-    if not row:
+    if not row or clouds.owner(conn, "report", report_id) != clouds.current():  # its queries run against its own cloud
         return None
     current = []
     for e in json.loads(row["evidence_json"]):
@@ -328,6 +341,10 @@ def get_report(conn, user_id: str, report_id: int) -> dict | None:
 
 
 def delete_report(conn, user_id: str, report_id: int) -> bool:
+    from .. import clouds
+    if clouds.owner(conn, "report", report_id) != clouds.current():
+        return False
+    clouds.forget(conn, "report", report_id)
     return conn.execute("DELETE FROM reports WHERE id=? AND user_id=?", (report_id, user_id)).rowcount > 0
 
 

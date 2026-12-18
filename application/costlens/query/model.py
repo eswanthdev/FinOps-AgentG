@@ -25,6 +25,7 @@ DIMENSIONS = {
     "model": ("CASE WHEN resource_id LIKE 'arn:aws%:bedrock:%' AND (instr(resource_id, 'model/') > 0 OR instr(resource_id, 'inference-profile/') > 0) THEN CASE "
               + " ".join(f"WHEN {_NAME} LIKE '{g}.%' THEN substr({_NAME}, {len(g) + 2})" for g in GEO) + f" ELSE {_NAME} END ELSE '{NO_MODEL}' END"),
     "caller": f"'{NO_CALLER}'",  # the local database does not keep who called
+    "resource_group": "'(no resource group)'",  # Azure only; the local AWS database has none
     "instance_type": ("CASE WHEN usage_type GLOB '*Usage:*.*' OR usage_type GLOB '*UsageIOOptimized:*.*' OR usage_type GLOB '*ESInstance:*.*' "
                       f"OR usage_type GLOB '*Node:*.*' THEN substr(usage_type, instr(usage_type, ':') + 1) ELSE '{NOT_INSTANCE}' END"),
 }
@@ -39,7 +40,12 @@ DIMENSION_LABELS = {
     "instance_type": "Instance type",
     "model": "AI model",
     "caller": "AI caller",
+    "resource_group": "Resource group",
 }
+# The same fields are called differently in an Azure bill.
+AZURE_LABELS = {"account": "Subscription", "region": "Location", "usage_type": "Meter", "line_item_type": "Charge type",
+                "operation": "Meter subcategory", "service": "Service", "resource": "Resource", "resource_group": "Resource group"}
+AZURE_ONLY = {"resource_group"}
 METRICS = ("unblended", "amortized")
 CREDITS = ("include", "exclude")  # exclude: cost before AWS credits are deducted
 GRANULARITIES = ("daily", "monthly", "total")
@@ -62,6 +68,9 @@ def tag_name(key: str) -> str:
 
 
 def is_dimension(name: str | None) -> bool:
+    from ..clouds import is_azure
+    if name in AZURE_ONLY and not is_azure():
+        return False
     return bool(name) and (name in DIMENSIONS or bool(TAG_RE.match(name) or VTAG_RE.match(name)))
 
 
@@ -70,6 +79,9 @@ def dimension_label(name: str) -> str:
         return name[5:].replace("_", " ").capitalize()
     if name.startswith("tag:"):
         return f"Tag {re.sub('^user[:_]', '', name[4:])}"
+    from ..clouds import is_azure
+    if is_azure() and name in AZURE_LABELS:
+        return AZURE_LABELS[name]
     return DIMENSION_LABELS.get(name, name)
 
 

@@ -53,7 +53,7 @@ def _strip_repair_preamble(answer: str) -> str:
         if not line or re.fullmatch(r"-{3,}|\*{3,}", line):
             lines.pop(0)
             continue
-        if len(line) <= 220 and _META_LINE_RE.search(line) and not re.search(r"\$|\d%", line):
+        if len(line) <= 220 and _META_LINE_RE.search(line) and not re.search(r"[$₹€£]|\d%", line):
             lines.pop(0)
             dropped += 1
             continue
@@ -69,7 +69,7 @@ MAX_RESULT_CHARS = 12_000
 MAX_LIST_ITEMS = 12
 _DROP_KEYS = {"coverage", "sql", "sql_template", "params", "calculation", "buckets", "context", "values_cents", "series_cents",
               "method", "workers", "action_plan", "document", "evidence_query", "before_query", "after_query", "query", "daily_cpu"}
-_MONEY_RE = re.compile(r"(?<![\w.])-?\$\s?\d[\d,]*(?:\.\d+)?")
+_MONEY_RE = re.compile(r"(?<![\w.])-?[$₹€£]\s?\d[\d,]*(?:\.\d+)?")  # ₹ amounts use Indian grouping, so any comma pattern
 _WORD_MONEY_RE = re.compile(r"\b(?:USD|EUR|GBP|INR|dollars?|rupees?|euros?)\b|[€£₹]", re.I)
 _PERCENT_RE = re.compile(r"(?<![\w.])-?\d+(?:\.\d+)?\s?%")
 _TOOL_PCT_RE = re.compile(r'"[a-z_]*pct[a-z_]*":\s*"?(-?\d+(?:\.\d+)?)')
@@ -398,9 +398,14 @@ class InvestigationTools(_Worker):
         return {"totals": v["totals"], "results": v["results"], "note": "Measured from CUR. Never add these to estimates."}
 
 
+def _symbol() -> str:
+    from ..clouds import symbol
+    return symbol().strip()
+
+
 def _decimal(text: str) -> Decimal | None:
     try:
-        return Decimal(re.sub(r"[$,\s%]", "", text))
+        return Decimal(re.sub(r"[$₹€£,\s%]", "", text))
     except InvalidOperation:
         return None
 
@@ -432,7 +437,10 @@ def check_answer(text: str, evidence: Evidence) -> list[str]:
         d = _decimal(m)
         if d is None or abs(d) not in evidence.percents:
             bad.append(m.strip())
-    bad += [m for m in _WORD_MONEY_RE.findall(text)]
+    from ..clouds import CURRENCY, WORDS
+    currency = CURRENCY.get()
+    allowed = set() if currency == "USD" else WORDS.get(currency, set())  # an Azure bill in rupees may say ₹ and INR
+    bad += [m for m in _WORD_MONEY_RE.findall(text) if m.lower() not in allowed]
     return bad
 
 
@@ -547,7 +555,7 @@ def investigate(conn, client: ModelClient, question: str, previous: dict | None 
                              "and do not mention this check."})
             continue
         messages.append({"role": "user", "content": f"These values are not in any tool result: {', '.join(sorted(set(bad)))}. "
-                         "Rewrite the answer using only amounts and percentages exactly as tools returned them, in $ form. "
+                         f"Rewrite the answer using only amounts and percentages exactly as tools returned them, in {_symbol()} form. "
                          "Do not calculate. If you need a figure you do not have, say so. "
                          "Reply with the corrected answer only, written for the user: do not mention this check, apologize, "
                          "or say that you are correcting anything."})
@@ -585,7 +593,8 @@ def _run_tool(tools: InvestigationTools, audit: AuditLog, use: dict, count: int,
     if scans:
         step["athena_queries"] = [{"query_execution_id": k, "bytes_scanned": v} for k,v in scans.items()][:100]
     body = compact(result)
-    text = json.dumps(body, sort_keys=True, default=str)
+    # ensure_ascii=False: the model and the number check both see ₹ amounts as written, not as \u20b9 escapes
+    text = json.dumps(body, sort_keys=True, default=str, ensure_ascii=False)
     if len(text) > MAX_RESULT_CHARS:
         text = text[:MAX_RESULT_CHARS] + " ...[cut: ask for less]"
     evidence.add(text)  # only what the model really saw counts as evidence

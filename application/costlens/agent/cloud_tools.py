@@ -95,6 +95,27 @@ for _spec in SPECS:
             "teams": {"type": "array", "items": {"type": "string"}}, "unrestricted": {"type": "boolean"}},
         "required": ["user_id", "workspace_id", "role", "accounts", "teams", "unrestricted"]}
 NAMES = frozenset(spec["name"] for spec in SPECS)
+# The tools that read the Azure cost export. Everything else reads an AWS source and is refused for Azure.
+AZURE_TOOLS = frozenset({"query_costs", "data_coverage", "dashboard_query", "dashboard_dimensions", "dashboard_status", "dashboard_virtual", "dashboard_azure"})
+
+
+def azure_specs() -> list[dict]:
+    """query_costs and data_coverage as the Azure specialist sees them: the same fields, described in Azure words."""
+    made = []
+    for spec in copy.deepcopy([s for s in MODEL_SPECS if s["name"] in ("query_costs", "data_coverage")]):
+        if spec["name"] == "query_costs":
+            spec["description"] = ("Cost data from the Azure cost export: actual cost per day in the billing currency. kind=explore shows cost in a date "
+                                   "range. kind=variance explains the change between the main range and the compare range. Use an empty string for "
+                                   "unused text fields. Fields keep their AWS names: account is the subscription, region the Azure location, "
+                                   "usage_type the meter, line_item_type the charge type, operation the meter subcategory and resource_group the resource group.")
+            properties = spec["input_schema"]["properties"]
+            properties["metric"] = {"type": "string", "enum": ["unblended"], "description": "Actual cost. Azure's export has no amortized cost."}
+            properties["group_by"] = {"type": "string", "enum": ["service", "account", "region", "resource_group", "usage_type", "line_item_type",
+                                                                 "resource", "operation", "tag:team", "tag:env", "tag:app", ""],
+                                      "description": "account is the subscription, region the location, usage_type the meter. The zero-length string means no grouping."}
+            properties["credits"] = {"type": "string", "enum": ["exclude", "include"], "description": "Azure's export has no credit lines; both give the same amount."}
+        made.append(spec)
+    return made
 INVESTIGATION_NAMES = frozenset(spec["name"] for spec in INVESTIGATION_SPECS)
 _REC_ID = re.compile(r"[\w:/.@+=,#%\-]{1,200}")
 _REC_FIELDS = ("id", "service", "kind", "source_type", "rule_id", "recommendation_source", "title", "action", "account_id", "account", "region",
@@ -375,6 +396,8 @@ def _only_alive(backend, result: dict, field: str) -> dict:
 def dispatch(backend: AthenaBackend, name: str, arguments: dict):
     from ..workflow import tools as workflow_tools
     arguments = dict(arguments)
+    if getattr(backend, "source", "cur") == "azure" and name not in AZURE_TOOLS:
+        raise PermissionError("This is not available for Azure yet.")
     access = arguments.pop("_access_context", None)
     context = workflow_tools.from_wire(access, backend.scope.workspace_id, backend.scope.accounts) if access else None
     if os.environ.get("COSTLENS_REQUIRE_ACCESS_CONTEXT") == "true" and context is None:

@@ -120,6 +120,35 @@ def local_backend():
         return backend
 
 
+_AZURE = {}
+AZURE_SECONDS = 1800
+
+
+def azure_backend():
+    """The Azure workspace over the same scoped Athena: subscriptions, currency and tag keys come from the copied export.
+    Rebuilt every half hour, so a new subscription or tag appears without a restart."""
+    from datetime import date
+    from .query.azure_backend import AzureBackend
+    aws = local_backend()
+    with _BACKEND_LOCK:
+        hit = _AZURE.get("value")
+        if hit is not None and _AZURE.get("aws") is aws and _AZURE.get("until", 0) > time.monotonic():
+            return hit
+    try:
+        made = AzureBackend.from_aws(aws, date.fromisoformat(aws.scope.reference_date))
+    except LookupError as exc:
+        raise CloudUnavailable(str(exc)) from exc
+    with _BACKEND_LOCK:
+        _AZURE.update(value=made, aws=aws, until=time.monotonic() + AZURE_SECONDS)
+    return made
+
+
+def backend():
+    """The scoped backend of the cloud this request is about."""
+    from . import clouds
+    return azure_backend() if clouds.is_azure() else local_backend()
+
+
 # Operations whose whole response (status, trace, usage) is returned, including a finished but failed agent run.
 WHOLE_RESULT = {"ask", "investigate_recommendation", "recommendation_ask", "whatif_ask", "audit_ask"}
 
@@ -156,9 +185,17 @@ class Client:
             context = CURRENT.get()
             if context is not None:
                 arguments["_access_context"] = context.to_dict()
+            from . import clouds
+            if clouds.is_azure() and not self.local:
+                raise CloudUnavailable("Azure needs the in-process runtime (COSTLENS_RUNTIME=local).")
             if self.local:
                 from .agent.cloud_runtime import invoke
-                result = json.loads(json.dumps(invoke({"operation": operation, **arguments}, tools=LocalTools(local_backend())), default=str))
+                made = backend()
+                currency = clouds.CURRENCY.set(made.currency)  # the answer check accepts this bill's currency only
+                try:
+                    result = json.loads(json.dumps(invoke({"operation": operation, **arguments}, tools=LocalTools(made)), default=str))
+                finally:
+                    clouds.CURRENCY.reset(currency)
                 if not _accepted(operation, result):
                     if operation == "ask":  # the reason is for the operator; the user gets the message
                         _log.warning("answer failed: %s", json.dumps([{k: a.get(k) for k in ("agent", "status", "note", "tools", "turns", "seconds")} for a in result.get("agents") or []], default=str)[:1500])
@@ -177,6 +214,12 @@ class Client:
             return result if operation in WHOLE_RESULT else result["result"]
         except CloudUnavailable:
             raise
+        except PermissionError as exc:
+            from . import clouds
+            if clouds.is_azure():  # "not available for Azure yet" is the whole answer, not an outage
+                raise CloudUnavailable(str(exc)) from exc
+            _log.warning("runtime %s failed: %s: %s", operation, type(exc).__name__, str(exc)[:300])
+            raise CloudUnavailable("Cloud backend is unavailable. No local data was substituted.") from exc
         except Exception as exc:
             _log.warning("runtime %s failed: %s: %s", operation, type(exc).__name__, str(exc)[:300])
             raise CloudUnavailable("Cloud backend is unavailable. No local data was substituted.") from exc
@@ -197,7 +240,8 @@ def query(raw):
     context = CURRENT.get()
     used = virtual_tags.wanted(validated, virtual_tags.CURRENT.get())
     access = {k: v for k, v in context.to_dict().items() if k != "user_id"} if context else None
-    key = json.dumps([validated.to_dict(), used, access, time.strftime("%Y-%m-%d", time.gmtime())], sort_keys=True)
+    from . import clouds
+    key = json.dumps([clouds.current(), validated.to_dict(), used, access, time.strftime("%Y-%m-%d", time.gmtime())], sort_keys=True)
     with _QUERIES_LOCK:
         hit = _QUERIES.get(key)
         if hit and hit[0] > time.monotonic():
@@ -231,10 +275,12 @@ DIMENSIONS_SECONDS = 1800
 
 def cached_dimensions():
     """Filter values for this workspace. They change once a day, so repeated questions do not repeat the Athena scan."""
+    from . import clouds
     with _DIMENSIONS_LOCK:
-        if _DIMENSIONS.get("until", 0) < time.monotonic():
-            _DIMENSIONS.update(value=dimensions(), until=time.monotonic() + DIMENSIONS_SECONDS)
-        return _DIMENSIONS["value"]
+        held = _DIMENSIONS.setdefault(clouds.current(), {})
+        if held.get("until", 0) < time.monotonic():
+            held.update(value=dimensions(), until=time.monotonic() + DIMENSIONS_SECONDS)
+        return held["value"]
 
 
 _DAYS = {}
@@ -243,16 +289,18 @@ _DAYS = {}
 def cached_days():
     """First and last day with billing data, re-read every half hour. None when unknown, which only removes a hint."""
     from datetime import date
+    from . import clouds
     with _DIMENSIONS_LOCK:
-        if _DAYS.get("until", 0) < time.monotonic():
+        held = _DAYS.setdefault(clouds.current(), {})
+        if held.get("until", 0) < time.monotonic():
             try:
                 found = status()
                 value = (date.fromisoformat(found["data_from"]), date.fromisoformat(found["data_through"])) if found.get("data_from") else None
             except (CloudUnavailable, ValueError, KeyError, TypeError) as exc:
                 _log.warning("billing days are unknown: %s", type(exc).__name__)
                 return None
-            _DAYS.update(value=value, until=time.monotonic() + DIMENSIONS_SECONDS)
-        return _DAYS["value"]
+            held.update(value=value, until=time.monotonic() + DIMENSIONS_SECONDS)
+        return held["value"]
 
 
 def virtual_values():
@@ -274,13 +322,15 @@ STATUS_SECONDS = 300
 
 def status():
     """What data is loaded and up to when. Every page asks on load; it changes once a day, so it is kept for five minutes."""
+    from . import clouds
     with _STATUS_LOCK:
-        if _STATUS.get("until", 0) < time.monotonic():
+        held = _STATUS.setdefault(clouds.current(), {})  # AWS and Azure each have their own status
+        if held.get("until", 0) < time.monotonic():
             result = Client().invoke("status")
             if result.get("status") != "ok":
                 raise CloudUnavailable("Cloud data status is unavailable")
-            _STATUS.update(value=result["data_status"], until=time.monotonic() + STATUS_SECONDS)
-        return copy.deepcopy(_STATUS["value"])
+            held.update(value=result["data_status"], until=time.monotonic() + STATUS_SECONDS)
+        return copy.deepcopy(held["value"])
 
 
 def virtual_preview(definition):
@@ -514,9 +564,13 @@ def ask(conn,question,previous,user_id,conversation,past,on_event=None):
         raise CloudUnavailable("The monthly model limit has been reached. No model request was made.")
     notes = [m["text"] for m in session.list_memories(conn,user_id)]
     if on_event:
+        from . import clouds
         from .agent.coordinator import plan
-        names = ", ".join(agent.title() for agent in plan(question))
-        on_event({"type":"step","text":f"Coordinator routed this to {names}. Investigating cloud evidence through AgentCore…"})
+        if clouds.is_azure():
+            on_event({"type":"step","text":"Investigating the Azure cost export…"})
+        else:
+            names = ", ".join(agent.title() for agent in plan(question))
+            on_event({"type":"step","text":f"Coordinator routed this to {names}. Investigating cloud evidence through AgentCore…"})
     started = time.monotonic()
     try:
         response = Client().invoke("ask",question=question,previous=previous,history=past,notes=notes)

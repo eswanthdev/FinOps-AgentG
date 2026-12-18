@@ -181,14 +181,14 @@ def assigned_question(question, agent):
 
 
 @traced("coordinator.run")
-def coordinate(question: str, execute, *, clock=time.monotonic, timeout_seconds=150) -> dict:
+def coordinate(question: str, execute, *, clock=time.monotonic, timeout_seconds=150, agents=None) -> dict:
     """Run bounded specialists and assemble checked text without new financial claims.
 
     execute receives a contract. It must return the existing checked investigator
     result. Previous answers are never forwarded to another specialist as evidence.
     The deadline prevents additional handoffs; each investigator also has a deadline.
     """
-    agents = plan(question)
+    agents = tuple(agents) if agents else plan(question)  # the Azure workspace has one specialist
     task_id = str(uuid4())
     started = clock()
     outputs = []

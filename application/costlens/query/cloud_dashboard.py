@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 
 from ..money import nanos_to_cents_str, pct_change, shares
-from .athena import _literal, display
+from .athena import _literal
 from .model import CostQuery, QueryError, dimension_label
 
 
@@ -50,7 +50,7 @@ def dashboard(backend, raw):
     group = dimension_label(q.group_by) if q.group_by else None
     title = metric + (" by " + group.lower() if group else "")
     total = sum(row["nanos"] for row in rows)
-    calculation = {"formula": "Athena sums exact row-level half-even nano-USD values. Groups outside top N are combined into Other.",
+    calculation = {"formula": f"Athena sums exact row-level half-even nano-{backend.currency} values. Groups outside top N are combined into Other.",
         "sql_template": "Typed, scoped Athena SELECT (no user SQL).", "parameters": [], "groups_found": len({r["key"] for r in rows}),
         "sources": [{"billing_period": "selected range", "execution_id": evidence["query_execution_id"],
                      "export_timestamp": None, "status": "observed", "data_through": max(days)}]}
@@ -76,16 +76,16 @@ def dashboard(backend, raw):
         shown = []
         for key, base, current in combined:
             shown.append({"key": key, "name": label(key), "base": nanos_to_cents_str(base), "current": nanos_to_cents_str(current),
-                          "base_display": display(base), "current_display": display(current), "delta_display": display(current-base),
+                          "base_display": backend.show(base), "current_display": backend.show(current), "delta_display": backend.show(current-base),
                           "base_cents": cents(base), "current_cents": cents(current), "delta_cents": cents(current-base),
                           "change_pct": pct_change(current,base), "other_count": len(keys)-q.top_n if key == "Other" else None})
         base = sum(r["nanos"] for r in before)
         period = lambda dates, value: {"label": dates[0]+" to "+dates[-1], "days": len(dates), "total": nanos_to_cents_str(value),
-                                       "total_display": display(value), "per_day_display": display(value//len(dates))}
+                                       "total_display": backend.show(value), "per_day_display": backend.show(value//len(dates))}
         result.update(kind="variance", chart="diverging", baseline=period(before_days,base), current=period(days,total),
-                      delta_display=("+" if total>=base else "")+display(total-base), delta_pct=pct_change(total,base), rows=shown,
+                      delta_display=("+" if total>=base else "")+backend.show(total-base), delta_pct=pct_change(total,base), rows=shown,
                       drivers={"groups":[],"increases":[],"decreases":[]}, baseline_coverage=coverage_from_days(before_q,before_days,before_evidence),
-                      summary=f"{metric} changed from {display(base)} to {display(total)}.")
+                      summary=f"{metric} changed from {backend.show(base)} to {backend.show(total)}.")
         result["warnings"].append("Resource-level variance drivers are not queried by this chart. Compare per-day values for unequal windows.")
         result["athena_evidence"].append(before_evidence)
         calculation.update(baseline_window=[before_q.start.isoformat(),before_q.end.isoformat()],current_window=[q.start.isoformat(),q.end.isoformat()])
@@ -106,17 +106,17 @@ def dashboard(backend, raw):
         values = [cells.get((bucket,key),0) for bucket in buckets]
         value = sum(values)
         series.append({"key":key,"name":label(key),"values_cents":[cents(v) for v in values],"total":nanos_to_cents_str(value),
-                       "total_display":display(value),"share_pct":None,"other_count":len(totals)-q.top_n if key=="Other" else None})
+                       "total_display":backend.show(value),"share_pct":None,"other_count":len(totals)-q.top_n if key=="Other" else None})
     for entry, share in zip(series, shares([sum(cells.get((bucket, entry["key"]), 0) for bucket in buckets) for entry in series], total)):
         entry["share_pct"] = share
     chart = q.chart if q.chart != "auto" else ("hbar" if q.granularity=="total" and q.group_by else "table" if q.granularity=="total" else "stacked" if q.group_by else "line")
     daily = [sum(cells.get((bucket, key), 0) for key in keep + (["Other"] if extra else [])) for bucket in buckets]
     result.update(kind="explore",chart=chart,buckets=buckets,series=series,
                   bucket_totals_cents=[cents(v) for v in daily], bucket_totals_nanos=[str(v) for v in daily],
-                  total=nanos_to_cents_str(total),total_display=display(total),days_with_data=len(days),daily_average_display=display(total//len(days)),
+                  total=nanos_to_cents_str(total),total_display=backend.show(total),days_with_data=len(days),daily_average_display=backend.show(total//len(days)),
                   effective_start=days[0],effective_end=(date.fromisoformat(days[-1])+timedelta(days=1)).isoformat(),
                   range_label=days[0]+" to "+days[-1],comparison=None,comparison_note="Previous-period comparison was not requested.",
-                  summary=f"{metric} for {days[0]} to {days[-1]}: {display(total)}.")
+                  summary=f"{metric} for {days[0]} to {days[-1]}: {backend.show(total)}.")
     return result
 
 
@@ -126,20 +126,22 @@ def dimensions(backend):
     start = (ref.replace(day=1) - timedelta(days=62)).replace(day=1)
     q = CostQuery.from_dict({"start": start.isoformat(), "end": (ref + timedelta(days=1)).isoformat(), "group_by": None})
     where, where_params = backend._where(q)
-    names_list = ("service","account","region","usage_type","line_item_type",*("tag:"+key for key in backend.scope.tag_keys))
+    base = backend.dimension_names()
+    names_list = (*base, *("tag:"+key for key in backend.scope.tag_keys))
     per_dimension = max(1, backend.scope.max_rows // len(names_list) - 1)
     selections = []
     params = []
+    cost = backend._cost(q)
     for dimension in names_list:
         expr = backend._dimension(dimension)
-        selections.append(f"SELECT {_literal(dimension)} AS dimension, {expr} AS value, sum(line_item_unblended_cost) AS cost "
-                          f"FROM {backend._table('cur')} WHERE {where} GROUP BY 2")
+        selections.append(f"SELECT {_literal(dimension)} AS dimension, {expr} AS value, sum({backend._nanos(cost)}) AS cost "
+                          f"FROM {backend._table(backend.source)} WHERE {where} GROUP BY 2")
         params.extend(where_params)
     sql = ("SELECT dimension, value FROM (SELECT dimension, value, row_number() OVER (PARTITION BY dimension ORDER BY cost DESC, value) AS rn "
            "FROM (" + " UNION ALL ".join(selections) + f")) WHERE rn <= {per_dimension} AND value IS NOT NULL AND value <> '' "
            f"ORDER BY 1,2 LIMIT {backend.scope.max_rows+1}")
-    rows,_ = backend._execute("cur",sql,params)
-    result = {key:[] for key in ("service","account","region","usage_type","line_item_type")}
+    rows,_ = backend._execute(backend.source,sql,params)
+    result = {key:[] for key in base}
     result["tags"] = {}
     names = account_names(backend)
     for row in rows:
@@ -170,16 +172,22 @@ def status(backend):
               "trusted-advisor": ("trusted_advisor", "Trusted Advisor", "Best-practice checks"),
               "savings-plans": ("savings_plans", "Savings Plans", "Commitment recommendations"),
               "opportunities": ("opportunities", "Common opportunities", "Deduplicated opportunity table"),
-              "azure": ("azure", "Azure cost export", "Azure billing, shown only in the Azure workspace")}
+              "azure": ("azure_cost", "Azure cost export", "Daily actual cost and usage from Azure Cost Management" if backend.source == "azure"
+                        else "Azure billing, shown only in the Azure workspace")}
     for source in backend.scope.tables:
         if source.startswith("compute-optimizer-"):
             kind = source.rsplit("-", 1)[1]
             labels[source] = ("compute_optimizer_" + kind, f"Compute Optimizer ({kind.upper() if len(kind) <= 3 else kind.title()})", "Rightsizing recommendations")
     sources = [{"key":labels[source][0],"name":labels[source][1],"purpose":labels[source][2],"state":"connected",
-                "detail":"Registered Athena source: "+backend.scope.tables[source]} for source in backend.scope.tables if source in labels]  # a source added later must not take status down
-    if "storage-lens" not in backend.scope.tables:
+                "detail":"Registered Athena source: "+backend.scope.tables[source]} for source in backend.sources() if source in labels]  # a source added later must not take status down
+    if backend.source == "cur" and "storage-lens" not in backend.scope.tables:
         sources.append({"key":"storage_lens","name":"S3 Storage Lens","purpose":"Storage usage evidence","state":"not_connected","detail":"Storage Lens export is not registered"})
+    if backend.source == "azure":
+        permissions = {"azure_access": "scoped_read", "detail": "CostLens copies the Azure cost export into its data lake with a read-only Azure identity. "
+                                                               "Charts and the agent read that copy through the scoped Athena workgroup. Nothing is written to Azure."}
+    else:
+        permissions = {"aws_access":"scoped_read","detail":"Charts and the agent query S3 only through the scoped Athena workgroup and registered Glue tables. The app cannot write source buckets."}
     return {"backend":"cloud","data_mode":"cloud",
             "reference_date":ref.isoformat(),"data_from":days[0] if days else None,"data_through":cov["data_through"],"lag_days":(ref-date.fromisoformat(cov["data_through"])).days if days else None,
             "freshness":"snapshot","accounts":[{"id":key,"name":value} for key,value in names.items()],"coverage":cov,"sources":sources,
-            "deliveries":deliveries,"delivery_issues":[],"permissions":{"aws_access":"scoped_read","detail":"Charts and the agent query S3 only through the scoped Athena workgroup and registered Glue tables. The app cannot write source buckets."}}
+            "deliveries":deliveries,"delivery_issues":[],"permissions":permissions,"cloud":"azure" if backend.source == "azure" else "aws","currency":backend.currency}

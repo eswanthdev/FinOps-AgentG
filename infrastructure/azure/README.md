@@ -42,7 +42,8 @@ Pay-as-you-go subscriptions cannot export FOCUS, so the export is Actual cost.
    Azure page then shows the costs. A failed copy is logged as `job azure failed: AzureExportError: <reason>`, without
    secrets or data.
 
-Amounts stay in the billing currency (₹ for INR, with Indian digit grouping) and are before credits.
+Amounts stay in the billing currency (₹ for INR, with Indian digit grouping). The usage export has actual cost only: no
+amortized cost and no credit lines.
 
 ## Past months
 
@@ -55,3 +56,33 @@ the jobs function copies each new month within an hour of its files appearing.
 The script changes no export setting and deletes nothing. It prints the folder it writes to; that must match `AzurePrefix`.
 Months before the subscription existed, or older than Azure keeps, are reported and skipped, and a month that failed can be
 run again by running the script again (the newest run of a month is the one copied).
+
+## The Azure workspace in CostLens
+
+The AWS / Azure switch at the top right changes the whole workspace. The browser sends `X-CostLens-Cloud: azure` with every
+request, and the server then answers from the Azure cost export only (`costlens/clouds.py`, `query/azure_backend.py`). The
+Azure workspace has the same menu as AWS, with only the pages that already work on Azure data:
+
+| Page | On Azure |
+|---|---|
+| Visualize: Ask | The same planner and dashboards; the AI agent is an Azure specialist with the cost query and coverage tools only |
+| Visualize: Business groups | Rules over Subscription, Location, Resource group, Meter, Service, Charge type, Resource and Azure tags |
+| Visualize: Overview | Totals, daily cost by service, breakdowns and the largest resources |
+| Saved dashboards | Saved Azure dashboards, and ready-made boards in Azure terms |
+| Data & coverage | The Azure export, its subscriptions and the months copied |
+| Conversations, Reports, Memory | As on AWS |
+
+Not built for Azure yet: What-if, AI costs, KPI dashboard, Optimize, Commitments, Govern, Anomalies, Budgets, Actions and
+Agent runs. They stay hidden in the Azure workspace, and the server refuses their tools for Azure.
+
+Queries keep the AWS field names: `account` is the subscription, `region` the location, `usage_type` the meter,
+`line_item_type` the charge type and `operation` the meter subcategory; `resource_group` exists only on Azure. Labels show
+the Azure words. Conversations, reports, saved dashboards and business groups made in the Azure workspace are listed only
+there (table `cloud_items`); nothing that existed before changes.
+
+## Releasing an update
+
+Put `feature-azure.bundle` (from Claude) in the FinOps-AgentG folder and run
+[`release-azure.ps1`](release-azure.ps1). It pushes only `feature/azure`, updates `costlens-lake`, builds the image of the
+newest commit and releases it, then copies the Azure export once. It prints the version that was live before, with the
+command to go back to it.

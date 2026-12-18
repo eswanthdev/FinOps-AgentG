@@ -32,7 +32,10 @@
     return r;
   }
   const filterLabel = (dim, v) => dim === "account" ? accountName(v) : shortName(dim, v, v);
-  const dimName = dim => ({ usage_type: "usage type", line_item_type: "charge type", instance_type: "instance type", model: "AI model", caller: "AI caller" }[dim] || dim.replace(/^v?tag:(user[:_])?/, "").replace(/_/g, " "));
+  const cloud = () => (window.CostLensCloud ? window.CostLensCloud.name() : "AWS");
+  const azure = () => cloud() === "Azure";
+  const AZURE_NAMES = { account: "subscription", region: "location", usage_type: "meter", operation: "meter subcategory", resource_group: "resource group" };
+  const dimName = dim => (azure() && AZURE_NAMES[dim]) || ({ usage_type: "usage type", line_item_type: "charge type", instance_type: "instance type", model: "AI model", caller: "AI caller" }[dim] || dim.replace(/^v?tag:(user[:_])?/, "").replace(/_/g, " "));
 
   // ------------------------------------------------------------ periods
   const day = (iso, year) => `${+iso.slice(8)} ${MONTHS[+iso.slice(5, 7) - 1].slice(0, 3)}${year ? " " + iso.slice(0, 4) : ""}`;
@@ -209,7 +212,7 @@
           const filters = clone(q.filters);
           filters[dim] = filters[dim].filter(x => x !== v);
           if (!filters[dim].length) delete filters[dim];
-          adjust({ filters }, Object.keys(filters).length ? plan.title : "AWS cost");
+          adjust({ filters }, Object.keys(filters).length ? plan.title : `${cloud()} cost`);
         } }))));
     const tool = (text, title, run) => el("button", { class: "btn-ghost", type: "button", text, title, onclick: run });
     const ready = run => () => results.trend && results.trend.status === "ok" ? run(results.trend) : U().toast("There is no billing data to use yet.");
@@ -226,7 +229,7 @@
       chips.length ? el("div", { class: "filters-row" }, "Only:", chips) : null,
       plan.notes && plan.notes.length ? el("div", { class: "notice neutral" }, el("ul", {}, plan.notes.map(n => el("li", { text: n })))) : null,
       kpis, reconcile, root, controls(), body, next,
-      el("div", { class: "dash-foot" }, progress, " Every number comes from your AWS billing data. No AI model is used to build this dashboard."));
+      el("div", { class: "dash-foot" }, progress, ` Every number comes from your ${azure() ? "Azure cost export" : "AWS billing data"}. No AI model is used to build this dashboard.`));
     holder.textContent = "";
     holder.appendChild(card);
     if (opts.onQuery) opts.onQuery(q, { subject: plan.subject || "" });
@@ -234,7 +237,7 @@
     function copy() {
       const a = answer(plan, results), b = bill(results.bill);
       const text = [plan.title, "", a.lead].concat(a.points.map(p => "- " + p), b ? [`- Credits: ${b.credit}. Billed after credits: ${b.billed}.`] : [],
-        ["", `Source: AWS billing data (CUR), ${q.metric} cost${q.credits === "exclude" ? " before credits" : ""}. CostLens.`]).join("\n");
+        ["", azure() ? "Source: Azure cost export, actual cost. CostLens." : `Source: AWS billing data (CUR), ${q.metric} cost${q.credits === "exclude" ? " before credits" : ""}. CostLens.`]).join("\n");
       navigator.clipboard.writeText(text).then(() => U().toast("Summary copied"), () => U().toast("The browser did not allow copying."));
     }
     function print() {
@@ -256,8 +259,9 @@
         pick("Split by", q.group_by, U().groupOptions(false), v => adjust({ group_by: v })),
         pick("Period", match ? match[0] : "asked", (match ? [] : [["asked", period(q.start, q.end)]]).concat(periods.map(p => [p[0], p[1]])),
           v => { const p = periods.find(x => x[0] === v); if (p) adjust({ start: p[2], end: p[3] }, plan.title.replace(/ on \d.*$/, "")); }),
-        pick("Cost", q.metric, [["unblended", "Unblended"], ["amortized", "Amortized"]], v => adjust({ metric: v })),
-        pick("AWS credits", q.credits || "include", [["exclude", "Not deducted"], ["include", "Deducted"]], v => adjust({ credits: v })),
+        // Azure's export holds actual cost only, without credits, so it has no cost or credits choice.
+        azure() ? null : pick("Cost", q.metric, [["unblended", "Unblended"], ["amortized", "Amortized"]], v => adjust({ metric: v })),
+        azure() ? null : pick("AWS credits", q.credits || "include", [["exclude", "Not deducted"], ["include", "Deducted"]], v => adjust({ credits: v })),
         more.length < 4 ? pick("More", "", [["", "Add a split…"]].concat(U().groupOptions(false).filter(([d]) => !plan.widgets.some(w => w.query && w.query.group_by === d))), v => { if (v) resplit(more.concat([v])); }) : null);
     }
     const resplit = list => adjust({}, undefined, undefined, undefined, { second: plan.second || (plan.widgets.find(w => w.id === "second") || { query: {} }).query.group_by, more: list });
@@ -268,13 +272,13 @@
       const ok = t && t.status === "ok", top = ok ? t.series.find(s => s.key !== "Other") : null, p = ok ? pace(t) : null;
       const moved = c && c.status === "ok" ? cents(c.current.total) - cents(c.baseline.total) : 0;
       kpis.append(...[
-        t === undefined ? wait("Total") : ok ? U().kpi(q.credits === "exclude" ? "Cost before credits" : "Total", t.total_display, `${t.days_with_data} day${t.days_with_data === 1 ? "" : "s"} of data`) : U().kpi("Total", "No data", ""),
+        t === undefined ? wait("Total") : ok ? U().kpi(q.credits === "exclude" && !azure() ? "Cost before credits" : "Total", t.total_display, `${t.days_with_data} day${t.days_with_data === 1 ? "" : "s"} of data`) : U().kpi("Total", "No data", ""),
         t === undefined ? wait("Daily average") : ok && t.days_with_data > 1 ? U().kpi("Daily average", t.daily_average_display) : null,
         c === undefined ? wait("Change") : c.status === "ok" ? U().kpi("Change", c.delta_display, `${c.delta_pct === null ? "" : (c.delta_pct.startsWith("-") ? "" : "+") + c.delta_pct + "% "}vs ${billed(c.query.compare_start, c.query.compare_end, c.baseline)}`, moved < 0 ? "down" : moved > 0 ? "up" : "") : U().kpi("Change", "—", "No earlier data to compare"),
         p ? U().kpi("Month at this pace", "≈ " + C().money(p.value), `Average full day × ${p.days} days`) : null,
         top ? U().kpi("Largest " + dimName(q.group_by), top.name.length > 24 ? top.name.slice(0, 23) + "…" : top.name, top.total_display + (top.share_pct === null ? "" : ` · ${top.share_pct}%`)) : null].filter(Boolean));
       const b = bill(results.bill);
-      reconcile.hidden = !(b && ok);
+      reconcile.hidden = azure() || !(b && ok);
       if (b && ok) {
         reconcile.textContent = "";
         reconcile.append(el("span", {}, "Before credits ", el("b", { text: t.total_display })), el("span", {}, "AWS credits ", el("b", { text: b.credit })), el("span", {}, "Billed ", el("b", { text: b.billed })));
@@ -504,7 +508,7 @@
     const open = (question, filters, asked) => ask(question, { query: Object.assign({}, query, { kind: "explore", compare_start: null, compare_end: null, granularity: "daily", filters, group_by: filters.service ? "usage_type" : "service" }), asked });
     holder.append(
       el("div", { class: "glance-top" },
-        el("button", { class: "glance-main", type: "button", onclick: () => open(`${name} AWS cost`, {}, "change") },
+        el("button", { class: "glance-main", type: "button", onclick: () => open(`${name} ${cloud()} cost`, {}, "change") },
           el("span", { class: "glance-label", text: early ? name : `${name} so far` }),
           el("span", { class: "glance-total", text: total.total_display }),
           el("span", { class: "glance-sub" }, change && change.delta_pct !== null ? el("b", { class: moved > 0 ? "up" : "down", text: `${moved > 0 ? "▲" : "▼"} ${abs(change.delta_pct)}%` }) : null,

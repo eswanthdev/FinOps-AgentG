@@ -13,10 +13,10 @@
   const section = (id, title, sub, ...rest) => el("section", { class: "card ai-section", "data-section": id, "aria-label": title },
     el("h3", { text: title }), sub ? el("p", { class: "ai-sub", text: sub }) : null, ...rest);
 
-  function notConnected() {
+  function notConnected(reason) {
     return el("div", { class: "azure-empty" },
       el("p", { class: "azure-state", text: "Not connected yet" }),
-      el("p", { text: "Azure costs will show here once an Azure cost export is connected. AWS figures are never mixed in." }),
+      el("p", { text: reason || "Azure costs will show here once an Azure cost export is connected. AWS figures are never mixed in." }),
       el("div", { class: "azure-actions" },
         el("button", { class: "btn", type: "button", text: "Back to AWS", onclick: () => window.CostLensCloud.set("aws") })),
       U().how("How Azure connects",
@@ -73,7 +73,9 @@
   async function render() {
     const page = document.getElementById("azurePage");
     const holder = el("div", { class: "ai-page azure-page" });
-    page.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "Azure" })), holder);
+    const down = U().state.azureDown;  // the Azure workspace could not be read at all
+    page.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: down ? "Azure" : "Overview" })), holder);
+    if (down) { holder.replaceChildren(notConnected(down)); return; }
     const token = page._azure = {};
     holder.replaceChildren(waiting("Reading Azure costs…"));
     let r;
