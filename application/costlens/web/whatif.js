@@ -5,14 +5,35 @@
   const U = () => window.CostLensUI;
   const el = (...a) => U().h(...a);
   const ROWS = 12;
-  const CHANGES = [["stop", "Stop it"], ["delete", "Delete it"], ["hours", "Switch it off for some hours"], ["percent", "Use less or more"], ["type", "Switch its type or size"], ["region", "Move it to another Region"]];
-  // Only the changes that can do something for the chosen items, named for what they are. The server says which fit, and for how many.
-  function fitting(r) {
-    const fit = r.fit, parts = r.parts || [], only = k => parts.length > 0 && parts.every(p => p === k);
-    const names = { stop: only("use") ? "Stop using it" : "Stop it", delete: only("storage") ? "Delete the data" : "Delete it",
-      percent: only("storage") ? "Store less or more" : "Use less or more", type: only("storage") ? "Move to a cheaper storage class" : only("pause") || only("fixed") ? "Change its size or type" : "Switch its type or size" };
-    return CHANGES.filter(([a]) => !fit || fit[a] > 0).filter(([a]) => !(a === "delete" && only("use")))
-      .map(([a, t]) => [a, (names[a] || t) + (fit && fit[a] < fit.of ? ` (${fit[a]} of ${fit.of})` : "")]);
+  // Questions to start from, for what is ticked (or, with nothing ticked, what is on screen). The person can write anything else.
+  function kindOf(i) {
+    const k = i.kind || "", sv = i.service || "";
+    return /S3|Glacier/i.test(sv) || k === "Stored files" ? "s3" : /ECR/i.test(sv) ? "ecr" : k === "Server" ? "server" : k === "Database" ? "db" : k === "Disk" ? "disk"
+      : /snapshot/i.test(k) ? "snap" : k === "NAT gateway" ? "nat" : k === "Load balancer" ? "lb" : /IP address/.test(k) ? "ip" : /CloudWatch/i.test(sv) ? "logs"
+      : /Bedrock/i.test(sv) ? "ai" : /Lambda/i.test(sv) ? "lambda" : k === "Container" ? "container" : "other";
+  }
+  const IDEAS = {
+    s3: x => [`Is it safe to move the objects in ${x} to Intelligent-Tiering?`, `Is it safe to move objects in ${x} older than 90 days to Glacier?`, `Is it safe to delete old object versions in ${x}?`, `Is it safe to delete the data in ${x}?`],
+    ecr: x => [`Is it safe to remove old Docker images from ${x}?`, `Is it safe to keep only the last 10 images in ${x}?`],
+    server: x => [`Is it safe to stop ${x}?`, `Is it safe to switch ${x} off at night and on weekends?`, `Is it safe to move ${x} to Graviton?`, `Is it safe to make ${x} smaller?`],
+    db: x => [`Is it safe to stop ${x} at night?`, `Is it safe to make ${x} smaller?`, `Is it safe to move ${x} to Graviton?`],
+    disk: x => [`Is it safe to delete ${x}?`, `Is it safe to move ${x} to gp3?`, `Is it safe to take a snapshot of ${x} and delete it?`],
+    snap: x => [`Is it safe to delete ${x}?`, `Is it safe to move ${x} to the archive tier?`],
+    nat: x => [`Is it safe to delete ${x}?`, `Is it safe to share one NAT gateway across the private subnets?`],
+    lb: x => [`Is it safe to delete ${x}?`, `Is anything still using ${x}?`],
+    ip: x => [`Is it safe to release ${x}?`, `Is anything still using ${x}?`],
+    logs: () => ["Is it safe to keep these logs for 30 days only?", "Is it safe to log less?"],
+    ai: () => ["Is it safe to switch to a cheaper model?", "Is it safe to cut use by 30%?"],
+    lambda: x => [`Is it safe to lower the memory of ${x}?`, `Is it safe to move ${x} to Graviton?`],
+    container: x => [`Is it safe to switch ${x} off at night?`, `Is it safe to move ${x} to Fargate Spot?`],
+    other: x => [`Is it safe to delete ${x}?`, `Is anything still using ${x}?`]
+  };
+  function ideas(items) {
+    const groups = new Map();
+    items.forEach(i => { const k = kindOf(i); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(i); }); // the most expensive kind first: items come sorted by cost
+    const out = [];
+    groups.forEach((list, k) => out.push(...IDEAS[k](list.length === 1 ? list[0].name : "them")));
+    return [...new Set(out)].slice(0, 5);
   }
   const VERDICT = { stop: ["In use or blocked", "st-failed"], care: ["Check first", "st-warn"], ok: ["Nothing uses it", "st-on_track"], gone: ["Already gone", "st-dismissed"], unknown: ["Not fully checked", "st-dismissed"] };
   const pill = v => el("span", { class: "status-pill " + VERDICT[v][1], text: VERDICT[v][0] });
@@ -62,14 +83,7 @@
       const change = patch => { const next = Object.assign({}, s, patch); ["off", "percent", "to"].forEach(k => { if (!({ hours: "off", percent: "percent", type: "to", region: "to" }[next.action] === k)) delete next[k]; }); load(clean(next)); };
       const start = action => change({ stop: { action }, delete: { action }, hours: { action, off }, percent: { action, percent: -30 },
         type: { action, to: r.choices && r.choices.length ? r.choices[0].to : "smaller" }, region: { action, to: r.regions.find(x => !r.regions_now.includes(x)) } }[action]);
-      const options = fitting(r);
-      if (r.state === "choose" && !options.some(([a]) => a === s.action)) s.action = ["stop", "delete"].find(a => options.some(([b]) => b === a)) || "none"; // nothing chosen yet: start with a change that fits
-      const first = ["stop", "delete"].find(a => options.some(([b]) => b === a));
-      if (r.state === "misfit" && before && before.state === "choose" && first) { start(first); return; } // items were just ticked: use a change that fits them
-      const placeholder = !options.some(([a]) => a === s.action);
-      const controls = el("div", { class: "controls" }, pick("Change", placeholder ? "none" : s.action, (placeholder ? [["none", "Choose a change…"]] : []).concat(options), a => { if (a !== "none") start(a); }));
-      const instead = r.state === "misfit" && options.length ? el("div", { class: "whatif-try" }, el("span", { text: "Try instead" }),
-        options.map(([a, t]) => el("button", { class: "btn-ghost", type: "button", text: t, onclick: () => start(a) }))) : null;
+      const controls = el("div", { class: "controls" }); // fine-tuning of a change that was asked for: hours, percent, type, Region
       if (s.action === "hours") {
         const mode = off.night && off.weekend ? "both" : off.weekend ? "weekend" : "night", hours = Array.from({ length: 24 }, (_, h) => [String(h), hour(h)]);
         controls.append(pick("Off", mode, [["night", "Every night"], ["weekend", "Weekends"], ["both", "Nights and weekends"]], v => change({ off: Object.assign({}, off, { night: v !== "weekend", weekend: v !== "night" }) })));
@@ -83,7 +97,7 @@
       if (s.action === "type") {
         const known = (r.choices || []).map(c => [c.to, c.name[0].toUpperCase() + c.name.slice(1)]);
         const list = known.some(([v]) => v === s.to) ? known : known.concat([[s.to, s.to]]);
-        controls.append(pick("Switch to", s.to, r.has_type ? list.concat([["", "Another type…"]]) : list, v => { if (v) change({ to: v }); else other(); }));
+        if (list.length) controls.append(pick("Switch to", s.to, r.has_type ? list.concat([["", "Another type…"]]) : list, v => { if (v) change({ to: v }); else other(); }));
         const other = () => {
           const field = el("input", { type: "text", placeholder: "for example t3.micro", "aria-label": "New type" });
           controls.append(el("form", { class: "ctl whatif-type", onsubmit: e => { e.preventDefault(); if (field.value.trim()) change({ to: field.value.trim().toLowerCase() }); } }, el("label", { text: "New type" }), el("span", {}, field, el("button", { class: "btn", type: "submit", text: "Apply" }))));
@@ -105,7 +119,7 @@
         el("div", { class: "card-head" }, el("div", {}, el("h3", { class: "dash-title", text: r.title }), el("p", { class: "dash-lead", "aria-live": "polite", text: r.lead })),
           el("div", { class: "card-actions" }, el("button", { class: "btn-ghost", type: "button", text: "Copy", onclick: copy }))),
         r.notes.length ? el("ul", { class: "dash-points whatif-notes" }, r.notes.map(n => el("li", { text: n }))) : null,
-        instead, r.items.length && !instead ? controls : null, kpis, bars,
+        r.items.length ? asking(r) : null, r.state === "ok" && controls.childElementCount ? controls : null, kpis, bars,
         el("div", { class: "whatif-safe" }), el("div", { class: "whatif-talk" }),
         r.checks.length ? el("div", { class: "whatif-checks" }, el("h4", { text: "Good to know" }), el("dl", {}, r.checks.map(c => el("div", {}, el("dt", { text: c.name }), el("dd", { text: c.text }))))) : null,
         r.items.length ? table(r, change, answered) : null,
@@ -116,13 +130,42 @@ el("div", { class: "dash-foot" }, "An estimate from the last 30 days", r.data_th
       inspect(r, card);
     }
 
+    // Is it safe? The person writes the change in their own words, or starts from a suggestion for what is ticked.
+    function asking(r) {
+      const picked = r.items.filter(i => i.picked), basis = picked.length ? picked : r.items, list = ideas(basis);
+      const field = el("textarea", { rows: "3", maxlength: "500", id: "whatifSafe", placeholder: list.length ? "For example: " + list[0] : "Say what you would change" });
+      const send = el("button", { class: "btn", type: "submit", text: "Check" });
+      const ask = q => { if (!q || send.disabled) return; send.disabled = true; field.value = q; safely(r, q); };
+      field.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(field.value.trim()); } });
+      return el("div", { class: "whatif-safety" },
+        el("label", { for: "whatifSafe", text: "Is it safe?" }),
+        el("p", { class: "muted", text: picked.length ? `About the ${picked.length === 1 ? "item" : picked.length + " items"} you ticked. Write any change, in your own words.` : "Tick items below, or ask about everything here. Write any change, in your own words." }),
+        el("form", { class: "whatif-safety-form", onsubmit: e => { e.preventDefault(); ask(field.value.trim()); } }, field, send),
+        list.length ? el("div", { class: "followups" }, list.map(q => el("button", { class: "followup", type: "button", text: q, onclick: () => ask(q) }))) : null);
+    }
+
+    // The question decides the change; what is ticked stays ticked. Then the figures, the live check and the agent's answer.
+    async function safely(r, q) {
+      const s = r.scenario, ticked = Array.isArray(s.items) && s.items.length > 0;
+      let next = Object.assign({}, s, { action: "none" });
+      ["off", "percent", "to"].forEach(k => delete next[k]);
+      try {
+        const plan = await U().api("/api/dashboard/plan", { method: "POST", body: { question: q, page: "whatif", whatif: clean(s) } });
+        const p = plan.status === "whatif" && plan.scenario;
+        if (p && !ticked) next = p; // nothing ticked: the question says what it is about, in this section if one is open
+        else if (p && p.action && p.action !== "none") { next.action = p.action; ["off", "percent", "to"].forEach(k => { if (p[k] !== null && p[k] !== undefined) next[k] = p[k]; }); }
+      } catch (e) { /* the agent can still answer it */ }
+      first = q;
+      load(clean(next), q);
+    }
+
     // After the figures: look at the live resources, then let the agent explain. Each change starts this again.
     async function inspect(r, card) {
       const turn = token.turn, old = () => holder._whatif !== token || token.turn !== turn;
       const safe = card.querySelector(".whatif-safe"), talk = card.querySelector(".whatif-talk");
-      if (r.state === "choose" && r.section && first) { safe.hidden = true; chat(r, talk, old); return; } // a question about the whole section
-      if (r.state === "choose" || r.state === "no_data" || r.state === "ended" || r.state === "misfit") { safe.hidden = talk.hidden = true; return; }
-      safe.append(el("h4", { text: "Is it safe?" }), waiting("Looking in AWS at what these are attached to and who uses them…"));
+      if (r.state === "no_data" || r.state === "ended") { safe.hidden = talk.hidden = true; return; }
+      if (r.state === "choose" || r.state === "misfit") { safe.hidden = true; chat(r, talk, old); return; } // a question with no figure to check: the agent answers it
+      safe.append(el("h4", { text: "What we found in AWS" }), waiting("Looking in AWS at what these are attached to and who uses them…"));
       let c;
       try { c = await U().api("/api/whatif/check", { method: "POST", body: { scenario: clean(r.scenario) } }); }
       catch (e) { c = { checks: [], summary: "The live check did not finish: " + e.message }; }
@@ -144,30 +187,24 @@ el("div", { class: "dash-foot" }, "An estimate from the last 30 days", r.data_th
         chain, el("div", { class: "whatif-why" }, list("What we found", x.facts), list("The safe way", x.steps), list("What we could not check", x.unknown)));
     }
 
-    function chat(r, talk, old) {
+    // The agent's answer to the question in the box, from the bill and the live checks.
+    async function chat(r, talk, old) {
       const live = U().state.status && U().state.status.model && U().state.status.model.mode === "model";
-      if (!live) { talk.hidden = true; return; }
-      const log = el("div", { class: "whatif-log", "aria-live": "polite" }), field = el("input", { type: "text", maxlength: "500", placeholder: "Ask anything about this, for example: what breaks if I do it?", "aria-label": "Ask about this change" });
-      const send = el("button", { class: "btn", type: "submit", text: "Ask" });
-      const ask = async (question, opening) => {
-        const spot = el("div", { class: "whatif-answer" }, opening ? null : el("p", { class: "whatif-q", text: question }), waiting("Checking…"));
-        log.append(spot);
-        send.disabled = true;
-        let text;
-        try {
-          const a = await U().api("/api/whatif/ask", { method: "POST", body: { scenario: clean(r.scenario), question, first: opening, conversation_id: U().state.conversationId } });
-          if (a.conversation_id) U().state.conversationId = a.conversation_id;
-          text = a.message;
-        } catch (e) { text = "The answer is not available: " + e.message; }
-        send.disabled = false;
-        if (old()) return;
-        spot.lastChild.remove();
-        spot.append(el("div", { class: "whatif-text" }, U().localTimes(text).split(/\n+/).map(line => el("p", { class: /^\s*[-•*]\s/.test(line) ? "point" : "", text: line.replace(/^\s*[-•*]\s+/, "").replace(/\*\*/g, "") }))));
-      };
-      talk.append(el("h4", { text: "Analysis" }), log,
-        el("form", { class: "whatif-ask", onsubmit: e => { e.preventDefault(); const q = field.value.trim(); if (q && !send.disabled) { field.value = ""; ask(q, false); } } }, field, send),
-        el("p", { class: "muted", text: "Written by AI from the bill and the live checks. It cannot change anything." }));
-      if (first) { const q = first; first = ""; ask(q, true); } else log.hidden = false;
+      const q = first;
+      first = "";
+      if (!q) { talk.hidden = true; return; }
+      talk.append(el("h4", { text: "Answer" }), el("p", { class: "whatif-q", text: q }));
+      if (!live) { talk.append(el("p", { class: "muted", text: "A written answer needs the AI model, which is not connected here. The figures and checks above come from the bill and AWS." })); return; }
+      const spot = el("div", { class: "whatif-answer", "aria-live": "polite" }, waiting("Checking…"));
+      talk.append(spot, el("p", { class: "muted", text: "Written by AI from the bill and the live checks. It cannot change anything." }));
+      let text;
+      try {
+        const a = await U().api("/api/whatif/ask", { method: "POST", body: { scenario: clean(r.scenario), question: q, first: true, conversation_id: U().state.conversationId } });
+        if (a.conversation_id) U().state.conversationId = a.conversation_id;
+        text = a.message;
+      } catch (e) { text = "The answer is not available: " + e.message; }
+      if (old()) return;
+      spot.replaceChildren(el("div", { class: "whatif-text" }, U().localTimes(text).split(/\n+/).map(line => el("p", { class: /^\s*[-•*]\s/.test(line) ? "point" : "", text: line.replace(/^\s*[-•*]\s+/, "").replace(/\*\*/g, "") }))));
     }
 
     function table(r, change, answered) {
@@ -200,15 +237,7 @@ el("div", { class: "dash-foot" }, "An estimate from the last 30 days", r.data_th
   }
 
   // The What-if tab: ask in words, or open a section (Compute, Storage, Network…) and ask about what is in it.
-  const ASK = {
-    "": ["What if I stop EC2 at night and on weekends?", "What if I delete the disks?", "Is anything using the public IP address?", "What if Bedrock usage doubles?"],
-    compute: ["What if I switch everything off at night and on weekends?", "What if I move the servers to Graviton?", "Which ones look unused?"],
-    storage: ["What if I delete the disk snapshots?", "What if I move the disks to gp3?", "Which disks are not attached to anything?"],
-    network: ["What if I delete the public IP addresses?", "Which ones does nothing use?"],
-    databases: ["What if I switch everything off at night?", "Which ones look unused?"],
-    ai: ["What if usage doubles?", "What if we use 30% less?", "Which one costs the most, and why?"],
-    other: ["What if I stop everything here?", "Which ones cost the most, and what are they for?"]
-  };
+  const ASK = { "": ["What if I stop EC2 at night and on weekends?", "What if I delete the disks?", "Is anything using the public IP address?", "What if Bedrock usage doubles?"] };
 
   function page() {
     const root = document.getElementById("whatifPage"), top = el("div"), note = el("div"), holder = el("div");
@@ -232,7 +261,7 @@ el("div", { class: "dash-foot" }, "An estimate from the last 30 days", r.data_th
       last = null;
       note.replaceChildren();
       head("");
-      render(holder, { action: "stop", items: [], ...here, filters: account ? { account: [account] } : {} }, { onScenario: keep });
+      render(holder, { action: "none", items: [], ...here, filters: account ? { account: [account] } : {} }, { onScenario: keep });
       if (section === "compute") note.replaceChildren(stopped() || "");
     };
 
@@ -258,8 +287,8 @@ el("div", { class: "dash-foot" }, "An estimate from the last 30 days", r.data_th
       const s = here && map && map.sections.find(x => x.id === here.section), name = s ? s.name : "";
       const field = el("input", { type: "text", maxlength: "300", placeholder: s ? `Ask about ${name}, or say what you would change…` : "What if I stop… switch off at night… move to…", "aria-label": "What if" });
       field.value = text || "";
-      const parts = [el("form", { class: "whatif-ask", onsubmit: e => { e.preventDefault(); if (field.value.trim()) go(field.value.trim()); } }, field, el("button", { class: "btn", type: "submit", text: s ? "Ask" : "Show me" })),
-        el("div", { class: "followups" }, (ASK[s ? s.id : ""] || ASK.other).map(q => el("button", { class: "followup", type: "button", text: q, onclick: () => { field.value = q; go(q); } })))];
+      const parts = s ? [] : [el("form", { class: "whatif-ask", onsubmit: e => { e.preventDefault(); if (field.value.trim()) go(field.value.trim()); } }, field, el("button", { class: "btn", type: "submit", text: "Show me" })),
+        el("div", { class: "followups" }, ASK[""].map(q => el("button", { class: "followup", type: "button", text: q, onclick: () => { field.value = q; go(q); } })))]; // inside a section, the card asks
       if (here) parts.unshift(el("nav", { class: "whatif-path", "aria-label": "Sections" }, el("button", { class: "btn-ghost", type: "button", text: "← All sections", onclick: home }), s ? el("h3", { text: name }) : null,
         s ? el("span", { class: "muted", text: `${many(s.items)} running · ${s.now} a month` }) : null));
       if (s) {

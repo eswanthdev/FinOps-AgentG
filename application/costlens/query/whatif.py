@@ -631,7 +631,7 @@ def assess(facts: dict, scenario: dict, now: datetime, prices: dict | None = Non
         for i in order:
             i["after"] = i["now"]
     elif s["action"] == "none":
-        lead, state = f"{s['label'] or 'The chosen items'} cost{'s' if s['label'] else ''} about {_money(total)} a month. Choose a change to see what it would do.", "ok"
+        lead, state = f"{s['label'] or 'The chosen items'} cost{'s' if s['label'] else ''} about {_money(total)} a month. Ask below whether a change is safe.", "ok"
     elif saving == 0:
         why = max(((w, n) for i in order if i["picked"] for w, n in i["why"].items()), key=lambda p: p[1], default=("", 0))[0]
         lead, state = f"This would not change your bill of about {_money(total)} a month." + (f" {why}" if why else ""), "ok"
