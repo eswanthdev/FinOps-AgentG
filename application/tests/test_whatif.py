@@ -33,7 +33,22 @@ def test_stopping_a_server_keeps_its_disk():
     assert r["totals"]["rest_of_month"] == "$384.00" and r["totals"]["year"] == "$8,760.00"  # 16 days left
     assert "$73.00 a month stays" in r["notes"][0] and r["checks"][0]["name"] == "Server"
     assert run([line(), disk], "delete")["totals"]["after"] == "$0.00"
-    assert run([disk])["totals"]["after"] == "$0.00"  # a disk alone cannot be paused: stopping means deleting
+    alone = run([disk])  # a disk cannot be paused, so stopping does not apply; deleting does
+    assert alone["state"] == "misfit" and alone["totals"]["saving"] == "$0.00" and "Stored data cannot be stopped" in alone["lead"]
+    assert alone["fit"] == {"stop": 0, "delete": 1, "hours": 0, "percent": 1, "type": 0, "region": 1, "of": 1} and alone["parts"] == ["storage"]
+
+
+def test_only_changes_that_fit_are_offered():
+    bucket = line("TimedStorage-ByteHrs", "AmazonS3", "logs-bucket", 30 * USD)
+    nat = line("NatGateway-Hours", "AmazonEC2", "nat-1", 32 * USD)
+    r = run([bucket], "hours", off={"night": True, "weekend": False, "start": 20, "end": 8})
+    assert r["state"] == "misfit" and r["lead"] == "Switching off for some hours does not apply to EC2. Stored data costs the same, day and night."
+    assert all(i["saving"] == "$0.00" for i in r["items"]) and r["fit"]["type"] == 1 and r["parts"] == ["storage"]
+    assert run([nat], "stop")["lead"].endswith("It cannot be paused, only deleted.") and run([nat], "percent", percent=-30)["state"] == "misfit"
+    assert run([nat], "delete")["totals"]["saving"] != "$0.00"
+    mixed = run([line(), nat], "hours", off={"night": True, "weekend": False, "start": 20, "end": 8})
+    assert mixed["state"] == "ok" and "This applies to 1 of 2 items. The others stay as they are." in mixed["notes"]
+    assert run([line("x-input-tokens", "AmazonBedrock", "", 9 * USD)], "stop")["totals"]["after"] == "$0.00"  # stop using it
 
 
 def test_hours_off():
@@ -382,3 +397,41 @@ def test_stopped_servers_accounts_and_pages(page):
     assert posted[-1]["page"] == 2 and not page.errors
     page.set_viewport_size({"width": 390, "height": 844})
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+
+
+def test_the_menu_offers_only_changes_that_fit(page):
+    """S3 alone: no stop or off-hours; a change that does not fit says why and offers the ones that do."""
+    import json
+    import os
+    sent = []
+
+    def answer(route):
+        scenario = json.loads(route.request.post_data)["scenario"]
+        sent.append(scenario)
+        lines = [line("TimedStorage-ByteHrs", "AmazonS3", "logs-bucket", 30 * USD)]
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(w.assess({"lines": lines, "latest": "2026-12-15 23", "seen": 1}, w.validate(scenario), NOW)))
+    page.route("**/api/whatif", answer)
+    page.route("**/api/whatif/check", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps({"status": "ok", "total": 0, "summary": "", "checks": []})))
+    page.goto(page.url)
+    page.locator("#question").fill("What if I switch S3 off at night?")
+    page.keyboard.press("Enter")
+    card = page.locator(".msg .whatif")
+    card.locator(".whatif-try").wait_for()
+    assert "does not apply" in card.locator(".dash-lead").inner_text() and card.locator(".whatif-bars").count() == 0
+    assert card.locator(".controls").count() == 0  # the menu would only repeat the buttons
+    names = card.locator(".whatif-try button").all_inner_texts()
+    assert names == ["Delete the data", "Store less or more", "Move to a cheaper storage class", "Move it to another Region"]
+    if os.environ.get("SHOTS"):
+        page.screenshot(path=f"{os.environ['SHOTS']}/whatif-misfit.png", full_page=True)
+    card.locator(".whatif-try").get_by_role("button", name="Delete the data").click()
+    card.get_by_text("You would save about $91.25 a month").wait_for()
+    assert sent[-1]["action"] == "delete"
+    names = card.locator(".controls select").first.locator("option").all_inner_texts()
+    assert names == ["Delete the data", "Store less or more", "Move to a cheaper storage class", "Move it to another Region"]
+    if os.environ.get("SHOTS"):
+        for width in (1440, 390):
+            page.set_viewport_size({"width": width, "height": 900})
+            for scheme in ("light", "dark"):
+                page.emulate_media(color_scheme=scheme)
+                page.wait_for_timeout(300)
+                page.screenshot(path=f"{os.environ['SHOTS']}/whatif-fit-{width}-{scheme}.png")

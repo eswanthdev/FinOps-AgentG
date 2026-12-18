@@ -378,6 +378,8 @@
 
 /* What-if */
 .whatif-notes { padding: 0 22px; margin: 0 0 14px; }
+.whatif-try { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 22px; margin: 0 0 16px; }
+.whatif-try > span { color: var(--ink-3); font-size: 13px; margin-right: 4px; }
 .whatif .kpis { margin-top: 0; }
 .whatif-bars { display: grid; gap: 8px; padding: 16px 22px; border-bottom: 1px solid var(--line-2); }
 .whatif-bar { display: grid; grid-template-columns: 44px minmax(0, 1fr) 110px; align-items: center; gap: 12px; font-size: 13px; }

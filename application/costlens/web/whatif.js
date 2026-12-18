@@ -6,6 +6,14 @@
   const el = (...a) => U().h(...a);
   const ROWS = 12;
   const CHANGES = [["stop", "Stop it"], ["delete", "Delete it"], ["hours", "Switch it off for some hours"], ["percent", "Use less or more"], ["type", "Switch its type or size"], ["region", "Move it to another Region"]];
+  // Only the changes that can do something for the chosen items, named for what they are. The server says which fit, and for how many.
+  function fitting(r) {
+    const fit = r.fit, parts = r.parts || [], only = k => parts.length > 0 && parts.every(p => p === k);
+    const names = { stop: only("use") ? "Stop using it" : "Stop it", delete: only("storage") ? "Delete the data" : "Delete it",
+      percent: only("storage") ? "Store less or more" : "Use less or more", type: only("storage") ? "Move to a cheaper storage class" : only("pause") || only("fixed") ? "Change its size or type" : "Switch its type or size" };
+    return CHANGES.filter(([a]) => !fit || fit[a] > 0).filter(([a]) => !(a === "delete" && only("use")))
+      .map(([a, t]) => [a, (names[a] || t) + (fit && fit[a] < fit.of ? ` (${fit[a]} of ${fit.of})` : "")]);
+  }
   const VERDICT = { stop: ["In use or blocked", "st-failed"], care: ["Check first", "st-warn"], ok: ["Nothing uses it", "st-on_track"], gone: ["Already gone", "st-dismissed"], unknown: ["Not fully checked", "st-dismissed"] };
   const pill = v => el("span", { class: "status-pill " + VERDICT[v][1], text: VERDICT[v][0] });
   const many = n => n.toLocaleString("en-US");
@@ -43,17 +51,25 @@
       }
       if (holder._whatif !== token || token.turn !== turn) return; // a newer change is on its way
       if (r.conversation_id) U().state.conversationId = r.conversation_id;
+      const before = token.last;
       token.last = r;
       if (opts.onScenario) opts.onScenario(r.scenario);
-      draw(r);
+      draw(r, before);
     }
 
-    function draw(r) {
+    function draw(r, before) {
       const s = r.scenario, t = r.totals, off = s.off || { night: true, weekend: false, start: 20, end: 8 };
       const change = patch => { const next = Object.assign({}, s, patch); ["off", "percent", "to"].forEach(k => { if (!({ hours: "off", percent: "percent", type: "to", region: "to" }[next.action] === k)) delete next[k]; }); load(clean(next)); };
       const start = action => change({ stop: { action }, delete: { action }, hours: { action, off }, percent: { action, percent: -30 },
         type: { action, to: r.choices && r.choices.length ? r.choices[0].to : "smaller" }, region: { action, to: r.regions.find(x => !r.regions_now.includes(x)) } }[action]);
-      const controls = el("div", { class: "controls" }, pick("Change", s.action, (s.action === "none" ? [["none", "Choose a change…"]] : []).concat(CHANGES), start));
+      const options = fitting(r);
+      if (r.state === "choose" && !options.some(([a]) => a === s.action)) s.action = ["stop", "delete"].find(a => options.some(([b]) => b === a)) || "none"; // nothing chosen yet: start with a change that fits
+      const first = ["stop", "delete"].find(a => options.some(([b]) => b === a));
+      if (r.state === "misfit" && before && before.state === "choose" && first) { start(first); return; } // items were just ticked: use a change that fits them
+      const placeholder = !options.some(([a]) => a === s.action);
+      const controls = el("div", { class: "controls" }, pick("Change", placeholder ? "none" : s.action, (placeholder ? [["none", "Choose a change…"]] : []).concat(options), a => { if (a !== "none") start(a); }));
+      const instead = r.state === "misfit" && options.length ? el("div", { class: "whatif-try" }, el("span", { text: "Try instead" }),
+        options.map(([a, t]) => el("button", { class: "btn-ghost", type: "button", text: t, onclick: () => start(a) }))) : null;
       if (s.action === "hours") {
         const mode = off.night && off.weekend ? "both" : off.weekend ? "weekend" : "night", hours = Array.from({ length: 24 }, (_, h) => [String(h), hour(h)]);
         controls.append(pick("Off", mode, [["night", "Every night"], ["weekend", "Weekends"], ["both", "Nights and weekends"]], v => change({ off: Object.assign({}, off, { night: v !== "weekend", weekend: v !== "night" }) })));
@@ -89,7 +105,7 @@
         el("div", { class: "card-head" }, el("div", {}, el("h3", { class: "dash-title", text: r.title }), el("p", { class: "dash-lead", "aria-live": "polite", text: r.lead })),
           el("div", { class: "card-actions" }, el("button", { class: "btn-ghost", type: "button", text: "Copy", onclick: copy }))),
         r.notes.length ? el("ul", { class: "dash-points whatif-notes" }, r.notes.map(n => el("li", { text: n }))) : null,
-        r.items.length ? controls : null, kpis, bars,
+        instead, r.items.length && !instead ? controls : null, kpis, bars,
         el("div", { class: "whatif-safe" }), el("div", { class: "whatif-talk" }),
         r.checks.length ? el("div", { class: "whatif-checks" }, el("h4", { text: "Good to know" }), el("dl", {}, r.checks.map(c => el("div", {}, el("dt", { text: c.name }), el("dd", { text: c.text }))))) : null,
         r.items.length ? table(r, change, answered) : null,
@@ -105,7 +121,7 @@ el("div", { class: "dash-foot" }, "An estimate from the last 30 days", r.data_th
       const turn = token.turn, old = () => holder._whatif !== token || token.turn !== turn;
       const safe = card.querySelector(".whatif-safe"), talk = card.querySelector(".whatif-talk");
       if (r.state === "choose" && r.section && first) { safe.hidden = true; chat(r, talk, old); return; } // a question about the whole section
-      if (r.state === "choose" || r.state === "no_data" || r.state === "ended") { safe.hidden = talk.hidden = true; return; }
+      if (r.state === "choose" || r.state === "no_data" || r.state === "ended" || r.state === "misfit") { safe.hidden = talk.hidden = true; return; }
       safe.append(el("h4", { text: "Is it safe?" }), waiting("Looking in AWS at what these are attached to and who uses them…"));
       let c;
       try { c = await U().api("/api/whatif/check", { method: "POST", body: { scenario: clean(r.scenario) } }); }

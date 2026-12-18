@@ -426,7 +426,7 @@ def list_prices(prices, wanted: list) -> list[dict]:
     return out
 
 
-def _after(line: dict, m: dict, scenario: dict, only_storage: bool, prices: dict) -> tuple[int, str]:
+def _after(line: dict, m: dict, scenario: dict, prices: dict) -> tuple[int, str]:
     """(monthly cost after the change, why, when it is not simply gone)."""
     now, action, behaves = m["now"], scenario["action"], kind(line)["behaves"]
     if line["covered"] and action not in ("none", "percent") :
@@ -436,9 +436,9 @@ def _after(line: dict, m: dict, scenario: dict, only_storage: bool, prices: dict
     if line["resource"] == REST and action != "percent":
         return now, "Many small items, not checked one by one."
     if action == "stop":
-        if behaves == "storage" and not only_storage:
-            return now, "Keeps costing money until the data is deleted."
-        return 0, "Cannot be paused, so this means deleting it." if behaves in ("fixed", "storage") else ""
+        if behaves in ("pause", "use"):
+            return 0, ""
+        return now, "Keeps costing money until the data is deleted." if behaves == "storage" else "It cannot be paused, only deleted."
     if action == "hours":
         if behaves != "pause":
             return now, {"fixed": "Runs until it is deleted. It has no off switch.", "storage": "Stored data costs the same, day and night."}.get(behaves, "Already costs nothing while nobody uses it.")
@@ -449,6 +449,8 @@ def _after(line: dict, m: dict, scenario: dict, only_storage: bool, prices: dict
         after = now - div(now * away, line["nanos"] * 60)
         return after, "Already off for most of these hours." if after * 20 > now * 19 else ""
     if action == "percent":
+        if behaves == "fixed":
+            return now, "It costs the same however much it is used. Only deleting it saves money."
         return div(now * (100 + scenario["percent"]), 100), ""
     if action in ("type", "region"):
         if action == "type":
@@ -468,6 +470,41 @@ def _after(line: dict, m: dict, scenario: dict, only_storage: bool, prices: dict
         top, bottom = (Decimal(target) / Decimal(before)).as_integer_ratio()
         return div(now * top, bottom), f"{new[0] if action == 'type' else region}: ${Decimal(target).normalize():f} instead of ${Decimal(before).normalize():f} per unit at list price."
     return now, ""
+
+
+TYPES = ("smaller", "bigger", "graviton", "gp3", "s3-ia", "s3-instant")
+# Why a change does nothing for a kind of item, when it fits none of the chosen ones.
+MISFIT = {("stop", "storage"): "Stored data cannot be stopped. It costs money until it is deleted.", ("stop", "fixed"): "It cannot be paused, only deleted.",
+          ("hours", "storage"): "Stored data costs the same, day and night.", ("hours", "fixed"): "It has no off switch. It runs until it is deleted.",
+          ("hours", "use"): "It already costs nothing while nobody uses it.", ("percent", "fixed"): "It costs the same however much it is used. Only deleting it saves money.",
+          ("type", ""): "There is no other type, size or storage class to switch to.", ("region", ""): "It is not tied to a Region."}
+DOING = {"stop": "Stopping", "hours": "Switching off for some hours", "percent": "Using less or more", "type": "Switching type or size", "region": "Moving to another Region"}
+
+
+def fits(line: dict, action: str) -> bool:
+    """Whether a change can do anything for this line. Deleting fits everything."""
+    behaves, rest = kind(line)["behaves"], line["resource"] == REST
+    if action in ("none", "delete"):
+        return True
+    if action == "percent":
+        return behaves != "fixed"
+    if rest:
+        return False
+    if action == "stop":
+        return behaves in ("pause", "use")
+    if action == "hours":
+        return behaves == "pause"
+    if action == "type":
+        return any(_with_type(line, t) for t in TYPES) or bool(_INSTANCE.search(line["usage_type"])) and behaves in ("pause", "fixed")
+    if action == "region":
+        return line["region"] in REGIONS
+    return False
+
+
+def _fit(lines: list[dict]) -> dict:
+    """For each change: how many of these items it can do something for."""
+    ids = {item_id(x) for x in lines}
+    return {a: len({item_id(x) for x in lines if fits(x, a)}) for a in ACTIONS if a != "none"} | {"of": len(ids)}
 
 
 def _clock(hour: int) -> str:
@@ -539,7 +576,8 @@ def assess(facts: dict, scenario: dict, now: datetime, prices: dict | None = Non
     measured = [(x, measure(x, latest)) for x in facts["lines"]]
     picked = lambda x: chosen is None or item_id(x) in chosen
     live = [(x, m) for x, m in measured if m["running"] and picked(x)]
-    only_storage = all(kind(x)["behaves"] == "storage" for x, _ in live)
+    usable = [x for x, _ in live] or [x for x, m in measured if m["running"]]
+    fit = _fit(usable)
     items, ended = {}, {}
     for x, m in measured:
         key = item_id(x)
@@ -551,7 +589,7 @@ def assess(facts: dict, scenario: dict, now: datetime, prices: dict | None = Non
         k = kind(x)
         item = items.setdefault(key, {"id": key, "name": item_name(x), "resource": x["resource"], "service": service_name(x["service"]), "code": x["service"], "region": x["region"], "account": names.get(x["account"], x["account"]), "account_id": x["account"],
                                       "kinds": {}, "now": 0, "after": 0, "why": {}, "picked": picked(x), "span": 0})
-        after, why = _after(x, m, s, only_storage, prices) if item["picked"] else (m["now"], "")
+        after, why = _after(x, m, s, prices) if item["picked"] else (m["now"], "")
         item["now"] += m["now"]
         item["after"] += after
         item["kinds"][k["name"]] = item["kinds"].get(k["name"], 0) + m["now"]
@@ -569,7 +607,7 @@ def assess(facts: dict, scenario: dict, now: datetime, prices: dict | None = Non
     checks = {}
     if s["action"] in ("stop", "delete", "hours"):
         for x, m in live:
-            if _after(x, m, s, only_storage, prices)[0] < m["now"]:
+            if _after(x, m, s, prices)[0] < m["now"]:
                 k = kind(x)
                 name = k["name"] if k["name"] != "Use" else service_name(x["service"])
                 checks[name] = [k["check"], checks.get(name, [0, 0])[1] + m["now"]]
@@ -585,6 +623,13 @@ def assess(facts: dict, scenario: dict, now: datetime, prices: dict | None = Non
             lead, state = f"Nothing left to save: {s['label'] or 'this'} looks stopped already. The last charge was on {_day(last)}, {last[11:13]}:00 UTC.", "ended"
         else:
             lead, state = "Choose one or more items below to see what a change would do.", "choose"
+    elif s["action"] != "none" and not fit[s["action"]]:
+        most = max(((kind(x)["behaves"], m["now"]) for x, m in live), key=lambda p: p[1], default=("", 0))[0]
+        why = MISFIT.get((s["action"], most)) or MISFIT.get((s["action"], ""), "")
+        lead, state = f"{DOING[s['action']]} does not apply to {s['label'] or 'the chosen items'}. {why}".strip(), "misfit"
+        after, saving = total, 0
+        for i in order:
+            i["after"] = i["now"]
     elif s["action"] == "none":
         lead, state = f"{s['label'] or 'The chosen items'} cost{'s' if s['label'] else ''} about {_money(total)} a month. Choose a change to see what it would do.", "ok"
     elif saving == 0:
@@ -598,6 +643,8 @@ def assess(facts: dict, scenario: dict, now: datetime, prices: dict | None = Non
     stays = sum(n for i in order if i["picked"] for w, n in i["why"].items() if s["action"] == "stop" and w.startswith("Keeps costing"))
     if stays:
         notes.append(f"About {_money(stays)} a month stays, because stored data costs money until you delete it.")
+    elif state == "ok" and s["action"] not in ("none", "delete") and 0 < fit[s["action"]] < fit["of"]:
+        notes.append(f"This applies to {fit[s['action']]} of {fit['of']} items. The others stay as they are.")
     young = [i for i in order if i["picked"] and i["span"] < 72]
     if young and state == "ok":
         notes.append(f"{'This is' if count == 1 else f'{len(young)} of these are' if len(young) > 1 else 'One of these is'} new: the bill has less than 3 days of it, so the monthly figure can still move.")
@@ -609,13 +656,12 @@ def assess(facts: dict, scenario: dict, now: datetime, prices: dict | None = Non
     shown = listed[:MAX_ITEMS]
     show = lambda i: {**{k: i[k] for k in ("id", "name", "resource", "service", "region", "account", "account_id", "picked")}, "kind": max(i["kinds"], key=i["kinds"].get), "now": _money(i["now"]), "after": _money(i["after"]),
                       "saving": _money(i["now"] - i["after"]), "better": (i["now"] > i["after"]) - (i["now"] < i["after"]), "why": max(i["why"], key=i["why"].get) if i["why"] else "", "short": i["resource"].split(":")[-1].split("/")[-1], "code": i["code"], "saving_nanos": str(i["now"] - i["after"])}
-    parts = {kind(x)["behaves"] for x, _ in live} if live else {kind(x)["behaves"] for x, m in measured if m["running"]}
-    usable = [x for x, _ in live] or [x for x, m in measured if m["running"]]
-    switch = [t for t in ("smaller", "bigger", "graviton", "gp3", "s3-ia", "s3-instant") if any(_with_type(x, t) for x in usable)]
+    parts = {kind(x)["behaves"] for x in usable}
+    switch = [t for t in TYPES if any(_with_type(x, t) for x in usable)]
     return {**base, **({"title": f"{sections.label(s['kind']) if s['kind'] else sections.SECTIONS[s['section']]}: running now" if s["section"] else "What is running now"} if state == "choose" else {}), "state": state, "lead": lead, "items": [show(i) for i in shown], "more_items": max(running_items - PAGE * s["page"], 0), "running_items": running_items, "page": s["page"], "pages": max(1, -(-running_items // PAGE)), "from": PAGE * (s["page"] - 1) + 1, "count": count,
             "ended": [{"name": e["name"], "service": e["service"], "last": _day(e["last"]), "cost": _money(e["nanos"]), "picked": e["picked"]} for e in sorted(ended.values(), key=lambda e: -e["nanos"])[:20]], "ended_count": max(facts.get("ended_items", 0), len(ended)),
             "totals": {"now": _money(total), "after": _money(after), "saving": _money(abs(saving)), "more": saving < 0, "year": _money(abs(saving) * 12), "rest_of_month": _money(div(abs(saving) * left, HOURS_IN_MONTH * 60)),
                        "after_share": min(100, div(after * 100, max(total, after))) if max(total, after) > 0 else 0, "now_share": div(total * 100, max(total, after)) if max(total, after) > 0 else 0},
-            "checks": [{"name": n, "text": v[0]} for n, v in sorted(checks.items(), key=lambda c: -c[1][1])[:5]], "notes": notes, "can_pause": "pause" in parts,
+            "checks": [{"name": n, "text": v[0]} for n, v in sorted(checks.items(), key=lambda c: -c[1][1])[:5]], "notes": notes, "can_pause": "pause" in parts, "fit": fit, "parts": sorted(parts),
             "choices": [{"to": t, "name": TO_NAMES[t]} for t in switch], "has_type": any(_INSTANCE.search(x["usage_type"]) for x in usable),
             "regions_now": sorted({x["region"] for x in usable if x["region"] in REGIONS})}
