@@ -250,12 +250,15 @@ def test_the_site_asks_for_a_login(site):
     assert site("/", host="evil.example")[0] == 421
     session = with_session(token())
     status, _, page = site("/", session)
-    scripts = re.findall(rb'src="(/static/[^"]+)"', page)
+    scripts = re.findall(rb'<script src="(/static/[^"]+)"', page)
     assert status == 200 and len(scripts) == 1 and page.count(b'rel="stylesheet"') == 1
     status, headers, body = site(scripts[0].decode(), {"Accept-Encoding": "gzip"})
     code = gzip.decompress(body).decode()
     assert status == 200 and "immutable" in headers["Cache-Control"]
-    assert all((WEB_DIR / name).read_text(encoding="utf-8") in code for name in re.findall(r'src="/static/([^"]+)"', (WEB_DIR / "index.html").read_text(encoding="utf-8")))
+    assert all((WEB_DIR / name).read_text(encoding="utf-8") in code for name in re.findall(r'<script src="/static/([^"]+)"', (WEB_DIR / "index.html").read_text(encoding="utf-8")))
+    for logo in re.findall(rb'<img[^>]+src="(/static/[^"]+)"', page):
+        status, headers, body = site(logo.decode(), session)
+        assert status == 200 and headers["Content-Type"] == "image/png" and body.startswith(b"\x89PNG")
     status, _, body = site("/api/status", session)
     assert status == 200 and json.loads(body)["sign_out"] is True
     status, headers, _ = site("/oauth2/logout", session)

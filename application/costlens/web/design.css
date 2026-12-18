@@ -316,3 +316,15 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; color:
 #signOut { min-height: 32px; padding: 5px 12px; }
 @media (max-width: 600px) { .dash-lead { font-size: 14.5px; } }
 @media (max-width: 900px) { .app:not(.nav-open) .sidebar { box-shadow: none; } }
+
+/* Who built CostLens, at the foot of the sidebar */
+.maker { display: flex; align-items: center; gap: 8px; padding: 12px 12px 0; font-size: 11px; color: var(--ink-3); }
+.maker-logo { height: 21px; width: auto; display: block; }
+.maker-dark { display: none; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .maker-light { display: none; }
+  :root:not([data-theme="light"]) .maker-dark { display: block; }
+}
+:root[data-theme="dark"] .maker-light { display: none; }
+:root[data-theme="dark"] .maker-dark { display: block; }
+#app[data-cloud="azure"] .maker { margin-top: auto; }

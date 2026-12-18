@@ -41,7 +41,8 @@ STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "kpis.
           "optimize.js": "text/javascript", "commitments.js": "text/javascript", "govern.js": "text/javascript", "aws-anomalies.js": "text/javascript", "aws-budgets.js": "text/javascript", "budget-settings.js": "text/javascript",
           "investigate.js": "text/javascript", "azure.js": "text/javascript", "agent.js": "text/javascript", "workflow.js": "text/javascript",
           "onboarding.js": "text/javascript", "onboarding.css": "text/css",
-          "shell.js": "text/javascript", "design.css": "text/css", "module-design.css": "text/css", "visualize.css": "text/css", "onest.woff2": "font/woff2"}
+          "shell.js": "text/javascript", "design.css": "text/css", "module-design.css": "text/css", "visualize.css": "text/css", "onest.woff2": "font/woff2",
+          "gradientm.png": "image/png", "gradientm-dark.png": "image/png"}
 MAX_BODY = 64 * 1024
 _HOST_RE = re.compile(r"^(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$")
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
@@ -304,6 +305,8 @@ def make_handler(db_path: str, source_label: str):
                     return self._json(404, {"error": "Not found"})
                 if STATIC[name].startswith("font/"):  # a typeface never changes under the same name
                     return self._send(200, STATIC[name], (WEB_DIR / name).read_bytes(), forever=True)
+                if STATIC[name].startswith("image/"):
+                    return self._send(200, STATIC[name], (WEB_DIR / name).read_bytes(), cache=True)
                 return self._send(200, STATIC[name] + "; charset=utf-8", (WEB_DIR / name).read_bytes(), cache=True)
 
             def route(conn):
