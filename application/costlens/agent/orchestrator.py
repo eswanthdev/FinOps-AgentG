@@ -441,6 +441,23 @@ class Orchestrator:
         self.audit.record("whatif.checked", {"items": len(found["checks"]), "verdicts": sorted({c["verdict"] for c in found["checks"]})})
         return found
 
+    def _adopt(self, question: str, scenario):
+        """A follow-up such as "what if I delete it?" sets the change, so the answer has its exact figures. What is ticked stays ticked."""
+        from .. import cloud_app
+        from . import whatif as reader
+        if not isinstance(scenario, dict):
+            return scenario
+        vocabulary = cloud_app.vocabulary() if cloud_app.enabled() else self.vocabulary()
+        found = reader.read(question, vocabulary, None, None, scenario, True)
+        if not found or found.get("action") in (None, "none"):
+            return scenario
+        out = {**scenario, "action": found["action"]}
+        for key in ("off", "percent", "to"):
+            out.pop(key, None)
+            if found.get(key) is not None:
+                out[key] = found[key]
+        return out
+
     def ask_what_if(self, data: dict, user_id: str = "local") -> dict:
         """Any question about the what-if on screen, answered by the agent from the bill and the live checks."""
         from .. import cloud_app
@@ -450,7 +467,7 @@ class Orchestrator:
             raise QueryError("Ask a question first.")
         if not cloud_app.enabled() or model_mode()["mode"] != "model":
             return {"status": "unavailable", "message": "The written analysis needs the AI model, which is not connected here."}
-        scenario, facts, result = self._what_if(data.get("scenario"))
+        scenario, facts, result = self._what_if(self._adopt(question, data.get("scenario")))
         checks = self._what_if_checks(scenario, facts, result)
         keep = ("id", "verdict", "headline", "facts", "steps", "unknown", "chain", "name", "saving")
         context = {"change": result["title"], "cost": result["lead"], "totals": result.get("totals"), "notes": result["notes"],

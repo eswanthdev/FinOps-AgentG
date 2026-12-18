@@ -378,16 +378,13 @@
 
 /* What-if */
 .whatif-notes { padding: 0 22px; margin: 0 0 14px; }
-.whatif-safety { padding: 4px 22px 18px; border-bottom: 1px solid var(--line-2); }
-.whatif-safety > label { display: block; font-size: 17px; font-weight: 650; color: var(--ink); margin-bottom: 2px; }
-.whatif-safety > p { margin: 0 0 10px; font-size: 13px; }
-.whatif-safety-form { display: flex; gap: 10px; align-items: flex-end; }
-.whatif-safety-form textarea { flex: 1; min-width: 0; min-height: 92px; resize: vertical; font: inherit; font-size: 15.5px; line-height: 1.45; padding: 12px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--ink); }
-.whatif-safety-form textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.whatif-safety-form .btn { min-height: 48px; padding: 0 24px; border: 0; border-radius: 14px; background: var(--strong); color: var(--strong-ink); font-size: 14.5px; }
-.whatif-safety .followups { margin-top: 10px; }
-.whatif-talk .whatif-q { font-weight: 600; margin: 0 0 8px; }
-@media (max-width: 640px) { .whatif-safety-form { flex-direction: column; align-items: stretch; } }
+.whatif-chat { display: flex; gap: 10px; align-items: flex-end; margin-top: 12px; }
+.whatif-chat textarea { flex: 1; min-width: 0; min-height: 64px; resize: vertical; font: inherit; font-size: 15px; line-height: 1.45; padding: 12px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--ink); }
+.whatif-chat textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.whatif-chat .btn { min-height: 46px; padding: 0 22px; border: 0; border-radius: 14px; background: var(--strong); color: var(--strong-ink); font-size: 14.5px; }
+.whatif-talk .followups { margin-top: 10px; }
+.whatif-talk .whatif-q { font-weight: 600; margin: 14px 0 6px; }
+@media (max-width: 640px) { .whatif-chat { flex-direction: column; align-items: stretch; } }
 .whatif .kpis { margin-top: 0; }
 .whatif-bars { display: grid; gap: 8px; padding: 16px 22px; border-bottom: 1px solid var(--line-2); }
 .whatif-bar { display: grid; grid-template-columns: 44px minmax(0, 1fr) 110px; align-items: center; gap: 12px; font-size: 13px; }

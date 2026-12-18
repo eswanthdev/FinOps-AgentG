@@ -33,7 +33,8 @@
     items.forEach(i => { const k = kindOf(i); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(i); }); // the most expensive kind first: items come sorted by cost
     const out = [];
     groups.forEach((list, k) => out.push(...IDEAS[k](list.length === 1 ? list[0].name : "them")));
-    return [...new Set(out)].slice(0, 5);
+    const x = items.length === 1 ? items[0].name : "them";
+    return [...new Set([...out.slice(0, 3), `What breaks if I remove ${x}?`, `What if I keep ${x} as it is?`])];
   }
   const VERDICT = { stop: ["In use or blocked", "st-failed"], care: ["Check first", "st-warn"], ok: ["Nothing uses it", "st-on_track"], gone: ["Already gone", "st-dismissed"], unknown: ["Not fully checked", "st-dismissed"] };
   const pill = v => el("span", { class: "status-pill " + VERDICT[v][1], text: VERDICT[v][0] });
@@ -116,10 +117,11 @@
       const copy = () => navigator.clipboard.writeText([r.title, "", r.lead, ...r.notes.map(n => "- " + n), ...r.checks.map(c => `- ${c.name}: ${c.text}`), "", "Estimate from the last 30 days of the AWS bill, before credits and tax. CostLens."].join("\n"))
         .then(() => U().toast("Copied"), () => U().toast("The browser did not allow copying."));
       const card = el("section", { class: "card dash whatif", "data-state": r.state, "aria-label": r.title },
-        el("div", { class: "card-head" }, el("div", {}, el("h3", { class: "dash-title", text: r.title }), el("p", { class: "dash-lead", "aria-live": "polite", text: r.lead })),
-          el("div", { class: "card-actions" }, el("button", { class: "btn-ghost", type: "button", text: "Copy", onclick: copy }))),
+        s.action !== "none" || r.state !== "ok" ? el("div", { class: "card-head" }, el("div", {}, el("h3", { class: "dash-title", text: r.title }), el("p", { class: "dash-lead", "aria-live": "polite", text: r.lead })),
+          el("div", { class: "card-actions" }, el("button", { class: "btn-ghost", type: "button", text: "Copy", onclick: copy })))
+          : null,
         r.notes.length ? el("ul", { class: "dash-points whatif-notes" }, r.notes.map(n => el("li", { text: n }))) : null,
-        r.items.length ? asking(r) : null, r.state === "ok" && controls.childElementCount ? controls : null, kpis, bars,
+        r.state === "ok" && controls.childElementCount ? controls : null, kpis, bars,
         el("div", { class: "whatif-safe" }), el("div", { class: "whatif-talk" }),
         r.checks.length ? el("div", { class: "whatif-checks" }, el("h4", { text: "Good to know" }), el("dl", {}, r.checks.map(c => el("div", {}, el("dt", { text: c.name }), el("dd", { text: c.text }))))) : null,
         r.items.length ? table(r, change, answered) : null,
@@ -130,41 +132,12 @@ el("div", { class: "dash-foot" }, "An estimate from the last 30 days", r.data_th
       inspect(r, card);
     }
 
-    // Is it safe? The person writes the change in their own words, or starts from a suggestion for what is ticked.
-    function asking(r) {
-      const picked = r.items.filter(i => i.picked), basis = picked.length ? picked : r.items, list = ideas(basis);
-      const field = el("textarea", { rows: "3", maxlength: "500", id: "whatifSafe", placeholder: list.length ? "For example: " + list[0] : "Say what you would change" });
-      const send = el("button", { class: "btn", type: "submit", text: "Check" });
-      const ask = q => { if (!q || send.disabled) return; send.disabled = true; field.value = q; safely(r, q); };
-      field.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(field.value.trim()); } });
-      return el("div", { class: "whatif-safety" },
-        el("label", { for: "whatifSafe", text: "Is it safe?" }),
-        el("p", { class: "muted", text: picked.length ? `About the ${picked.length === 1 ? "item" : picked.length + " items"} you ticked. Write any change, in your own words.` : "Tick items below, or ask about everything here. Write any change, in your own words." }),
-        el("form", { class: "whatif-safety-form", onsubmit: e => { e.preventDefault(); ask(field.value.trim()); } }, field, send),
-        list.length ? el("div", { class: "followups" }, list.map(q => el("button", { class: "followup", type: "button", text: q, onclick: () => ask(q) }))) : null);
-    }
-
-    // The question decides the change; what is ticked stays ticked. Then the figures, the live check and the agent's answer.
-    async function safely(r, q) {
-      const s = r.scenario, ticked = Array.isArray(s.items) && s.items.length > 0;
-      let next = Object.assign({}, s, { action: "none" });
-      ["off", "percent", "to"].forEach(k => delete next[k]);
-      try {
-        const plan = await U().api("/api/dashboard/plan", { method: "POST", body: { question: q, page: "whatif", whatif: clean(s) } });
-        const p = plan.status === "whatif" && plan.scenario;
-        if (p && !ticked) next = p; // nothing ticked: the question says what it is about, in this section if one is open
-        else if (p && p.action && p.action !== "none") { next.action = p.action; ["off", "percent", "to"].forEach(k => { if (p[k] !== null && p[k] !== undefined) next[k] = p[k]; }); }
-      } catch (e) { /* the agent can still answer it */ }
-      first = q;
-      load(clean(next), q);
-    }
-
     // After the figures: look at the live resources, then let the agent explain. Each change starts this again.
     async function inspect(r, card) {
       const turn = token.turn, old = () => holder._whatif !== token || token.turn !== turn;
       const safe = card.querySelector(".whatif-safe"), talk = card.querySelector(".whatif-talk");
       if (r.state === "no_data" || r.state === "ended") { safe.hidden = talk.hidden = true; return; }
-      if (r.state === "choose" || r.state === "misfit") { safe.hidden = true; chat(r, talk, old); return; } // a question with no figure to check: the agent answers it
+      if (r.state === "choose" || r.state === "misfit") { safe.hidden = true; chat(r, talk, old); return; } // nothing to check in AWS: the agent answers about what is listed
       safe.append(el("h4", { text: "What we found in AWS" }), waiting("Looking in AWS at what these are attached to and who uses them…"));
       let c;
       try { c = await U().api("/api/whatif/check", { method: "POST", body: { scenario: clean(r.scenario) } }); }
@@ -187,24 +160,49 @@ el("div", { class: "dash-foot" }, "An estimate from the last 30 days", r.data_th
         chain, el("div", { class: "whatif-why" }, list("What we found", x.facts), list("The safe way", x.steps), list("What we could not check", x.unknown)));
     }
 
-    // The agent's answer to the question in the box, from the bill and the live checks.
-    async function chat(r, talk, old) {
+    // Ask about it: a conversation with the agent under the live check, like Ask. It has the bill, the live check and, when a question
+    // names a change ("what if I delete it?"), the exact figures for that change. It cannot change anything.
+    function chat(r, talk, old) {
       const live = U().state.status && U().state.status.model && U().state.status.model.mode === "model";
-      const q = first;
+      const picked = r.items.filter(i => i.picked), basis = picked.length ? picked : r.items;
+      if (!basis.length) { talk.hidden = true; return; }
+      const q0 = first;
       first = "";
-      if (!q) { talk.hidden = true; return; }
-      talk.append(el("h4", { text: "Answer" }), el("p", { class: "whatif-q", text: q }));
-      if (!live) { talk.append(el("p", { class: "muted", text: "A written answer needs the AI model, which is not connected here. The figures and checks above come from the bill and AWS." })); return; }
-      const spot = el("div", { class: "whatif-answer", "aria-live": "polite" }, waiting("Checking…"));
-      talk.append(spot, el("p", { class: "muted", text: "Written by AI from the bill and the live checks. It cannot change anything." }));
-      let text;
-      try {
-        const a = await U().api("/api/whatif/ask", { method: "POST", body: { scenario: clean(r.scenario), question: q, first: true, conversation_id: U().state.conversationId } });
-        if (a.conversation_id) U().state.conversationId = a.conversation_id;
-        text = a.message;
-      } catch (e) { text = "The answer is not available: " + e.message; }
-      if (old()) return;
-      spot.replaceChildren(el("div", { class: "whatif-text" }, U().localTimes(text).split(/\n+/).map(line => el("p", { class: /^\s*[-•*]\s/.test(line) ? "point" : "", text: line.replace(/^\s*[-•*]\s+/, "").replace(/\*\*/g, "") }))));
+      talk.append(el("h4", { text: "Ask about it" }));
+      if (!live) {
+        if (q0) talk.append(el("p", { class: "whatif-q", text: q0 }));
+        talk.append(el("p", { class: "muted", text: "Questions are answered by the AI model, which is not connected here. The figures and checks above come from the bill and AWS." }));
+        return;
+      }
+      const log = el("div", { class: "whatif-log", "aria-live": "polite" });
+      const field = el("textarea", { rows: "2", maxlength: "1000", id: "whatifAsk", "aria-label": "Ask about it",
+        placeholder: picked.length === 1 ? `Ask anything about ${picked[0].name}: is it safe to remove? what if I keep it?` : "Ask anything about these: is it safe to remove them? what if I keep them?" });
+      const send = el("button", { class: "btn", type: "submit", text: "Ask" });
+      const chips = el("div", { class: "followups" });
+      const ask = async question => {
+        if (!question || send.disabled) return;
+        field.value = "";
+        send.disabled = true;
+        const spot = el("div", { class: "whatif-answer" }, el("p", { class: "whatif-q", text: question }), waiting("Checking the bill and AWS…"));
+        log.append(spot);
+        let text;
+        try {
+          const a = await U().api("/api/whatif/ask", { method: "POST", body: { scenario: clean(r.scenario), question, first: question === q0, conversation_id: U().state.conversationId } });
+          if (a.conversation_id) U().state.conversationId = a.conversation_id;
+          text = a.message;
+        } catch (e) { text = "The answer is not available: " + e.message; }
+        send.disabled = false;
+        if (old()) return;
+        spot.lastChild.remove();
+        spot.append(el("div", { class: "whatif-text" }, U().localTimes(text).split(/\n+/).map(line => el("p", { class: /^\s*[-•*]\s/.test(line) ? "point" : "", text: line.replace(/^\s*[-•*]\s+/, "").replace(/\*\*/g, "") }))));
+        [...chips.children].forEach(c => { if (c.textContent === question) c.remove(); });
+        chips.hidden = !chips.childElementCount;
+      };
+      chips.append(...ideas(basis).map(q => el("button", { class: "followup", type: "button", text: q, onclick: () => ask(q) })));
+      field.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(field.value.trim()); } });
+      talk.append(log, chips, el("form", { class: "whatif-chat", onsubmit: e => { e.preventDefault(); ask(field.value.trim()); } }, field, send),
+        el("p", { class: "muted", text: "Answered by AI from the bill and the live check in AWS. It cannot change anything." }));
+      if (q0) ask(q0);
     }
 
     function table(r, change, answered) {

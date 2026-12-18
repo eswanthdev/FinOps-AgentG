@@ -153,3 +153,13 @@ def test_the_summary_says_how_much_is_safe(fresh_conn, monkeypatch):
         cloud_app, "live_checks", lambda *a, **k: [{"id": i, "verdict": v} for i, v in zip("abc", verdicts)]) else None
     assert "$2.00 of the $6.00 a month looks safe to save now; $2.00 a month needs a check first." in check("ok", "care", "stop")
     assert "Nothing here can be saved safely" in check("stop", "stop", "stop")
+
+
+def test_a_follow_up_sets_the_change_and_keeps_what_is_ticked(fresh_conn):
+    from costlens.agent.orchestrator import Orchestrator
+    o = Orchestrator(fresh_conn)
+    ticked = {"action": "none", "items": ["1|AmazonEC2|vol-1"], "section": "storage", "label": "", "filters": {}}
+    assert o._adopt("What if I delete it?", ticked) == {**ticked, "action": "delete"}
+    assert o._adopt("Who made this disk?", ticked) == ticked  # not a change: nothing to adopt
+    night = o._adopt("And if I switch it off at night?", {**ticked, "percent": -30})
+    assert night["action"] == "hours" and night["items"] == ticked["items"] and "percent" not in night and night["off"]["night"] is True

@@ -153,10 +153,11 @@ def test_ask_change_and_choose(page):
     card = page.locator(".msg .whatif")
     card.locator(".whatif-bars").wait_for()
     assert "You would save about $365.00 a month" in card.inner_text() and sent[0]["off"]["night"] is True
-    card.locator(".whatif-safety textarea").fill("Is it safe to delete EC2?")
-    card.locator(".whatif-safety textarea").press("Enter")
+    card.locator(".whatif-talk").get_by_text("answered by the AI model", exact=False).wait_for()  # no model in tests
+    page.locator("#question").fill("What if I delete EC2?")
+    page.keyboard.press("Enter")
+    card = page.locator(".msg .whatif").last
     card.get_by_text("You would save about $803.00 a month").wait_for()
-    assert card.locator(".whatif-talk .whatif-q").inner_text() == "Is it safe to delete EC2?"
     assert "off" not in sent[-1] and "Already stopped: 1" in card.inner_text()
     rows = [{"place": "storage/Disks", "items": 1, "now": 73 * USD}]
     page.route("**/api/whatif/sections", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps(sections.overview(rows, "2026-12-15 23"))))
@@ -165,12 +166,9 @@ def test_ask_change_and_choose(page):
     page.locator("#whatifPage").get_by_text("Choose one or more items below").wait_for()
     assert page.locator("#whatifPage .whatif-ask").count() == 0  # inside a section, only the card asks
     page.locator("#whatifPage").get_by_label("Include vol-1").check()
-    page.locator("#whatifPage").get_by_text("about the item you ticked", exact=False).wait_for()
-    chips = page.locator("#whatifPage .whatif-safety .followup").all_inner_texts()
-    assert chips[:3] == ["Is it safe to delete vol-1?", "Is it safe to move vol-1 to gp3?", "Is it safe to take a snapshot of vol-1 and delete it?"]
-    page.locator("#whatifPage .whatif-safety").get_by_role("button", name="Is it safe to delete vol-1?").click()
-    page.locator("#whatifPage").get_by_text("You would save about $73.00 a month").wait_for()
-    assert sent[-1]["items"] == ["1|AmazonEC2|vol-1"] and sent[-1]["action"] == "delete"
+    page.locator("#whatifPage .whatif-check").first.wait_for()
+    assert sent[-1]["items"] == ["1|AmazonEC2|vol-1"] and sent[-1]["action"] == "none"
+    assert page.locator("#whatifPage .dash-lead").count() == 0  # no what-if heading for ticked items
     page.locator("#whatifPage").get_by_text("You cannot delete it now").wait_for()
     assert page.locator("#whatifPage .whatif-chain li").all_inner_texts()[1].startswith("Server")
     assert page.locator('#whatifPage tr[data-item="1|AmazonEC2|vol-1"] .status-pill').inner_text() == "In use or blocked"
@@ -301,10 +299,7 @@ def test_sections_on_the_page(page):
     page.wait_for_function("document.querySelector('.whatif-find input').value === 'shop'")
     page.get_by_role("button", name="All 6").click()
     page.get_by_text("Compute: running now").wait_for()
-    page.locator("#whatifPage .whatif-safety textarea").fill("Is it safe to switch everything off at night and on weekends?")
-    page.locator("#whatifPage .whatif-safety").get_by_role("button", name="Check").click()
-    page.get_by_text("switch off everything in Compute").first.wait_for()
-    assert planned[-1]["whatif"]["section"] == "compute" and posted[-1]["items"] is None
+    assert page.locator("#whatifPage .whatif-talk h4").inner_text() == "Ask about it"  # the chat is there before anything is ticked
     page.set_viewport_size({"width": 390, "height": 844})
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
     page.get_by_role("button", name="← All sections").click()
@@ -407,38 +402,50 @@ def test_stopped_servers_accounts_and_pages(page):
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
 
 
-def test_is_it_safe_box_with_suggestions(page):
-    """No menu of changes: the person writes the change, or starts from a suggestion for what is on screen."""
+def test_ask_about_it_after_the_live_check(page):
+    """Under the live check, a conversation with the agent: suggestions for what is ticked, the first question asked by itself, follow-ups."""
     import json
     import os
-    sent = []
+    asked = []
 
     def answer(route):
         scenario = json.loads(route.request.post_data)["scenario"]
-        sent.append(scenario)
         lines = [line("TimedStorage-ByteHrs", "AmazonS3", "logs-bucket", 30 * USD)]
         route.fulfill(status=200, content_type="application/json", body=json.dumps(w.assess({"lines": lines, "latest": "2026-12-15 23", "seen": 1}, w.validate(scenario), NOW)))
+
+    def reply(route):
+        body = json.loads(route.request.post_data)
+        asked.append(body)
+        route.fulfill(status=200, content_type="application/json", body=json.dumps({"status": "ok", "message": f"Answer {len(asked)}: nothing reads it.\n- Turn on a lifecycle rule first.", "conversation_id": 7}))
     page.route("**/api/whatif", answer)
+    page.route("**/api/whatif/ask", reply)
     page.route("**/api/whatif/check", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps({"status": "ok", "total": 0, "summary": "", "checks": []})))
     page.goto(page.url)
+    page.wait_for_function("window.CostLensUI && window.CostLensUI.state.status")
+    page.evaluate("window.CostLensUI.state.status.model = { mode: 'model' }")
     page.locator("#question").fill("What if I switch S3 off at night?")
     page.keyboard.press("Enter")
     card = page.locator(".msg .whatif")
-    card.locator(".whatif-safety").wait_for()
-    assert "does not apply" in card.locator(".dash-lead").inner_text() and card.locator(".whatif-bars").count() == 0
-    assert card.locator(".controls").count() == 0 and card.get_by_label("Is it safe?").evaluate("e => e.tagName") == "TEXTAREA"
-    chips = card.locator(".whatif-safety .followup").all_inner_texts()
+    talk = card.locator(".whatif-talk")
+    talk.get_by_text("Answer 1: nothing reads it.").wait_for()
+    assert asked[0]["question"] == "What if I switch S3 off at night?" and asked[0]["first"] is True
+    assert card.locator(".whatif-safety").count() == 0 and talk.locator("h4").inner_text() == "Ask about it"
+    chips = talk.locator(".followup").all_inner_texts()
     assert chips == ["Is it safe to move the objects in logs-bucket to Intelligent-Tiering?", "Is it safe to move objects in logs-bucket older than 90 days to Glacier?",
-                     "Is it safe to delete old object versions in logs-bucket?", "Is it safe to delete the data in logs-bucket?"]
-    card.locator(".whatif-talk").get_by_text("needs the AI model", exact=False).wait_for()  # the question still gets an answer section
+                     "Is it safe to delete old object versions in logs-bucket?", "What breaks if I remove logs-bucket?", "What if I keep logs-bucket as it is?"]
+    talk.get_by_role("button", name="What breaks if I remove logs-bucket?").click()
+    talk.get_by_text("Answer 2: nothing reads it.").wait_for()
+    talk.get_by_label("Ask about it").fill("And if I do not delete it?")
+    talk.get_by_label("Ask about it").press("Enter")
+    talk.get_by_text("Answer 3: nothing reads it.").wait_for()
+    assert [a["question"] for a in asked] == ["What if I switch S3 off at night?", "What breaks if I remove logs-bucket?", "And if I do not delete it?"]
+    assert asked[2]["first"] is False and asked[2]["conversation_id"] == 7 and talk.locator(".whatif-q").count() == 3
+    assert "What breaks if I remove logs-bucket?" not in talk.locator(".followup").all_inner_texts()  # asked ones go away
     if os.environ.get("SHOTS"):
         for width in (1440, 390):
             page.set_viewport_size({"width": width, "height": 900})
             for scheme in ("light", "dark"):
                 page.emulate_media(color_scheme=scheme)
+                talk.scroll_into_view_if_needed()
                 page.wait_for_timeout(300)
-                page.screenshot(path=f"{os.environ['SHOTS']}/whatif-safe-{width}-{scheme}.png")
-        page.set_viewport_size({"width": 1440, "height": 900})
-    card.locator(".whatif-safety").get_by_role("button", name="Is it safe to delete the data in logs-bucket?").click()
-    card.get_by_text("You would save about $91.25 a month").wait_for()
-    assert sent[-1]["action"] == "delete" and card.locator(".whatif-talk .whatif-q").inner_text() == "Is it safe to delete the data in logs-bucket?"
+                page.screenshot(path=f"{os.environ['SHOTS']}/whatif-chat-{width}-{scheme}.png")
