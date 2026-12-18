@@ -26,6 +26,7 @@
 <script src="/static/commitments.js" defer></script>
 <script src="/static/govern.js" defer></script>
 <script src="/static/investigate.js" defer></script>
+<script src="/static/azure.js" defer></script>
 <script src="/static/agent.js" defer></script>
 <script src="/static/workflow.js" defer></script>
 <script src="/static/onboarding.js" defer></script>
@@ -44,7 +45,7 @@
       <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
       New conversation
     </button>
-    <nav class="nav">
+    <nav class="nav aws-nav">
       <div class="nav-label">Modules</div>
       <button class="nav-item active" data-view="chat" type="button"><span class="dot dot-live"></span>Visualize</button>
       <button class="nav-item" data-view="optimize" type="button"><span class="dot dot-live"></span>Optimize<span class="count" id="optimizeCount"></span></button>
@@ -61,6 +62,10 @@
       <button class="nav-item" data-view="dashboards" type="button">Saved dashboards<span class="count" id="pinCount"></span></button>
       <button class="nav-item" data-view="data" type="button">Data &amp; coverage</button>
       <button class="nav-item" id="onboardingNav" type="button">AWS onboarding</button>
+    </nav>
+    <nav class="nav azure-nav" id="azureNav">
+      <div class="nav-label">Azure</div>
+      <button class="nav-item" data-view="azure" type="button"><span class="dot"></span>Overview</button>
     </nav>
     <div class="history" id="historyWrap" hidden>
       <div class="nav-label">This conversation</div>
@@ -86,6 +91,11 @@
         <button class="section-tab" data-tab="virtual" type="button">Business groups</button>
       </nav>
       <div class="topbar-right">
+        <div class="cloud-switch" id="cloudSwitch" role="group" aria-label="Cloud provider">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 15.5h8.5a3.5 3.5 0 0 0 .4-7A5 5 0 0 0 5.3 8.2 3.7 3.7 0 0 0 6 15.5Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+          <button type="button" data-cloud="aws" aria-pressed="true">AWS</button>
+          <button type="button" data-cloud="azure" aria-pressed="false">Azure</button>
+        </div>
         <span class="mode-pill" id="modePill" tabindex="0">Deterministic mode</span>
         <a class="btn" id="signOut" href="/oauth2/logout" hidden>Sign out</a>
       </div>
@@ -162,6 +172,7 @@
       <div class="page" id="budgetPage"></div>
     </section>
 
+    <section class="view" id="view-azure" hidden><div class="page" id="azurePage"></div></section>
     <section class="view" id="view-actions" hidden><div class="page" id="actionsPage"></div></section>
     <section class="view" id="view-workflow" hidden><div class="page" id="workflowPage"></div></section>
     <section class="view" id="view-conversations" hidden><div class="page" id="conversationsPage"></div></section>

@@ -24,6 +24,7 @@ def test_mobile_navigation_is_keyboard_accessible_and_hidden_when_closed(page, w
 
 def test_every_module_has_an_icon_and_the_current_one_is_marked(page):  # noqa: F811
     assert page.locator(".nav-item").count() == page.locator(".nav-item .nav-icon").count()
+    assert page.locator(".nav-item.active").count() == 1
     page.locator('.nav-item[data-view="dashboards"]').click()
     page.wait_for_timeout(100)
     assert page.locator('.nav-item[aria-current="page"]').all_inner_texts()[0].startswith("Saved dashboards")

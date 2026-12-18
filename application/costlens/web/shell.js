@@ -18,9 +18,10 @@
     runs: "M9 3h6M12 3v4M18 7l2-2M12 10v4l3 2M20 14a8 8 0 1 1-16 0 8 8 0 0 1 16 0",
     dashboards: "M3 3h7v8H3zM14 3h7v5h-7zM3 15h7v6H3zM14 12h7v9h-7z",
     data: "M20 6c0 2-4 3-8 3S4 8 4 6s4-3 8-3 8 1 8 3zM4 6v6c0 2 4 3 8 3s8-1 8-3V6M4 12v6c0 2 4 3 8 3s8-1 8-3v-6",
+    azure: "M7 18h10a4 4 0 0 0 .5-8A6 6 0 0 0 6 9.5 4.3 4.3 0 0 0 7 18z",
     onboarding: "M8 14H7a4 4 0 0 1 0-8 6 6 0 0 1 11 2 3 3 0 0 1 0 6h-2M12 11v10M8 17l4 4 4-4"
   };
-  const nav = document.querySelector(".nav");
+  const nav = document.querySelector(".sidebar") || document.querySelector(".nav");  // both workspaces' menus
   nav.querySelectorAll(".nav-item").forEach(button => {
     const key = button.dataset.view || (button.id === "architectureNav" ? "architecture" : "onboarding");
     if (!paths[key]) return;

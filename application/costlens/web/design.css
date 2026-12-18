@@ -115,6 +115,19 @@ input, select, textarea { accent-color: var(--accent); }
 .mode-pill, .data-pill { font-size: 10px; padding: 4px 9px; border-radius: 6px; letter-spacing: .1px; }
 .mode-pill { background: var(--surface-2); border-color: transparent; }
 .data-pill { background: var(--warn-bg); }
+.cloud-switch { display: inline-flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); }
+.cloud-switch svg { width: 16px; height: 16px; color: var(--ink-3); margin: 0 4px 0 5px; }
+#cloudSwitch button { font: inherit; font-size: 12px; font-weight: 600; color: var(--ink-2); background: none; border: 0; border-radius: 6px; padding: 5px 11px; cursor: pointer; min-height: 28px; }
+#cloudSwitch button:hover { color: var(--ink); }
+#cloudSwitch button[aria-pressed="true"] { background: var(--ink); color: var(--surface); }
+.cloud-switch button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#app .azure-nav { display: none; }
+#app[data-cloud="azure"] .azure-nav { display: flex; }
+#app[data-cloud="azure"] :is(.aws-nav, #historyWrap, #dataCard, #newChat, #visualizeTabs, #modePill) { display: none; }
+.azure-empty { max-width: 620px; padding: 28px 0; border-top: 1px solid var(--line); }
+.azure-empty .azure-state { font-size: 26px; font-weight: 650; letter-spacing: -.5px; color: var(--ink); margin: 0 0 8px; }
+.azure-empty p { color: var(--ink-2); font-size: 14px; line-height: 1.6; margin: 0 0 18px; }
+.azure-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .main:focus { outline: 0; }
 .page { padding: 30px 36px 48px; scrollbar-gutter: stable; }
 .page > * { max-width: 1180px; }
@@ -259,6 +272,8 @@ table.tbl { font-size: 12px; }
   .topbar-title { font-size: 12px; }
   .topbar-right { gap: 5px; }
   .mode-pill { font-size: 9px; padding: 4px 6px; max-width: 130px; overflow: hidden; text-overflow: ellipsis; }
+  .cloud-switch svg { display: none; }
+  .cloud-switch button { padding: 5px 8px; }
   .page { padding: 23px 16px 36px; }
   .page-head h2, .wf-heading h1 { font-size: 26px; }
   .page-head p, .wf-heading .muted { font-size: 12px; }
