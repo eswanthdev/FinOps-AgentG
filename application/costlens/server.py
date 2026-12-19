@@ -230,7 +230,7 @@ def make_handler(db_path: str, source_label: str):
                     context = workflow_access.resolve(self.headers)
                     access_token = workflow_access.CURRENT.set(context)
                     if self.command in ("POST", "DELETE") and not path.startswith("/api/workflow/"):
-                        read_operations = {"/api/query", "/api/dashboard/plan", "/api/virtual-tags/preview", "/api/whatif", "/api/whatif/check", "/api/whatif/ask", "/api/activity", "/api/activity/ask", "/api/ask", "/api/ask/stream", "/api/budgets/forecast", "/api/recommendations/investigate", "/api/recommendations/ask", "/api/recommendations/safety"}
+                        read_operations = {"/api/query", "/api/dashboard/plan", "/api/virtual-tags/preview", "/api/whatif", "/api/whatif/check", "/api/whatif/ask", "/api/activity", "/api/activity/ask", "/api/ask", "/api/ask/stream", "/api/budgets/forecast", "/api/recommendations/investigate", "/api/recommendations/ask", "/api/recommendations/safety", "/api/commitments/analysis"}
                         personal = ("/api/conversations", "/api/reports", "/api/memories", "/api/agent/runs/")
                         if path not in read_operations and not path.startswith(personal):
                             context.require("admin" if path.startswith(("/api/budgets", "/api/anomalies", "/api/govern")) else "write")
@@ -360,6 +360,11 @@ def make_handler(db_path: str, source_label: str):
                     return self._json(200, {**recommendation_reviews.reviews(conn, services[0]), "investigation_available": cloud_app.enabled()})
                 if cloud_app.enabled() and path in ("/api/optimize","/api/govern"):
                     raise ApiError(501,"This module is not connected to the cloud backend yet.")
+                if path == "/api/commitments/analysis":  # Purchase Analyzer: where one analysis stands
+                    if not cloud_app.enabled():
+                        raise ApiError(501, "Purchase Analyzer needs the cloud data lake (AWS Cost Explorer).")
+                    self._user()
+                    return self._json(200, cloud_app.commitments("sp_analysis", {"id": (parse_qs(urlparse(self.path).query).get("id") or [""])[0]}))
                 if path == "/api/commitments":
                     if not cloud_app.enabled():
                         raise ApiError(501, "Commitments needs the cloud data lake (AWS Cost Explorer).")
@@ -542,6 +547,12 @@ def make_handler(db_path: str, source_label: str):
                         raise ApiError(501, "Recommendation investigation needs the cloud data lake backend.")
                     result = cloud_app.investigate_recommendation(conn, data.get("recommendation_id"), user)
                     orch.audit.record("recommendation.investigate", {"recommendation_id": result["recommendation_id"], "user": user, "status": result["status"]})
+                    return self._json(200, result)
+                if path == "/api/commitments/analysis":  # Purchase Analyzer: AWS analyses one planned Savings Plan; nothing is bought
+                    if not cloud_app.enabled():
+                        raise ApiError(501, "Purchase Analyzer needs the cloud data lake (AWS Cost Explorer).")
+                    result = cloud_app.commitments("sp_analyze", data)
+                    orch.audit.record("commitments.analysis", {"user": user, "analysis_id": result.get("analysis_id"), "choices": result.get("params")})
                     return self._json(200, result)
                 if path == "/api/recommendations/safety":
                     if not cloud_app.enabled():

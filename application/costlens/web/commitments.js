@@ -8,7 +8,7 @@
   const st = { tab: "sp", page: { sp: "overview", ri: "overview" }, params: {}, cache: new Map(), seq: 0 };
 
   const PAGES = {
-    sp: [["overview", "Overview"], ["inventory", "Inventory"], ["recs", "Recommendations"], ["util", "Utilization report"], ["cov", "Coverage report"]],
+    sp: [["overview", "Overview"], ["inventory", "Inventory"], ["recs", "Recommendations"], ["analyzer", "Purchase Analyzer"], ["util", "Utilization report"], ["cov", "Coverage report"]],
     ri: [["overview", "Overview"], ["inventory", "Inventory"], ["recs", "Recommendations"], ["util", "Utilization report"], ["cov", "Coverage report"]],
   };
   const PERIOD = [["7d", "Last 7 days"], ["30d", "Last 30 days"], ["90d", "Last 90 days"], ["mtd", "Month to date"], ["last_month", "Last month"],
@@ -18,7 +18,7 @@
   const OPTIONS = {
     period: PERIOD,
     granularity: [["DAILY", "Daily"], ["MONTHLY", "Monthly"]],
-    plan_type: [["COMPUTE_SP", "Compute Savings Plans"], ["EC2_INSTANCE_SP", "EC2 Instance Savings Plans"], ["SAGEMAKER_SP", "SageMaker Savings Plans"]],
+    plan_type: [["COMPUTE_SP", "Compute Savings Plans"], ["EC2_INSTANCE_SP", "EC2 Instance Savings Plans"], ["SAGEMAKER_SP", "SageMaker AI Savings Plans"], ["DATABASE_SP", "Database Savings Plans"]],
     term: [["ONE_YEAR", "1 year"], ["THREE_YEARS", "3 years"]],
     payment: [["NO_UPFRONT", "No upfront"], ["PARTIAL_UPFRONT", "Partial upfront"], ["ALL_UPFRONT", "All upfront"]],
     lookback: [["SEVEN_DAYS", "7 days"], ["THIRTY_DAYS", "30 days"], ["SIXTY_DAYS", "60 days"]],
@@ -177,6 +177,7 @@
       el("button", { type: "button", class: "cm-subnav-item" + (st.page[st.tab] === k ? " on" : ""), "aria-current": st.page[st.tab] === k ? "page" : null,
                      text: l, onclick: () => go(st.tab, k) }))));
     const k = key();
+    if (k === "sp_analyzer") { analyzer(page, seq); return; }
     const controls = selectors(k);
     if (controls) page.appendChild(controls);
     const body = el("div", { class: "stack" }, el("div", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), "Loading from AWS Cost Explorer…"));
@@ -288,7 +289,9 @@
         ["Estimated ROI", pct(s.estimated_roi_pct), "AWS estimate"],
         ["Current on-demand spend", usd(s.current_on_demand_spend_usd), "in the look-back period"],
         ["Estimated cost with Savings Plan", usd(s.estimated_total_cost_usd), "Savings Plan plus remaining on-demand"]]),
-      el("div", { class: "notice neutral", text: "AWS recommendation from Cost Explorer; CostLens does not recompute it. Recommendations of different types overlap: choose one plan per workload. To buy, add it to the cart in the AWS console." })));
+      el("div", { class: "notice neutral", text: "AWS recommendation from Cost Explorer; CostLens does not recompute it. Recommendations of different types overlap: choose one plan per workload. To buy, add it to the cart in the AWS console." }),
+      p.plan_type === "EC2_INSTANCE_SP" ? null : el("div", { class: "card-foot" }, el("button", { class: "btn", type: "button", text: "Try other amounts in Purchase Analyzer",
+        onclick: () => { st.an.form = Object.assign(blankAnalysis(), { plan_type: p.plan_type, term: p.term, payment: p.payment }); st.an.run = null; go("sp", "analyzer"); } }))));
     body.appendChild(card("Recommendation details", `${s.recommendation_count} recommendation${s.recommendation_count === 1 ? "" : "s"}`, table([
       { label: "Account", get: r => r.account_id }, { label: "Instance family", get: r => r.instance_family || "Any" }, { label: "Region", get: r => r.region || "Any" },
       { label: "Hourly commitment", num: true, get: r => hourly(r.hourly_commitment_usd), raw: r => r.hourly_commitment_usd },
@@ -340,6 +343,126 @@
   }
 
   // ------------------------------------------------------------ Reservations pages
+  // ------------------------------------------------------------ Purchase Analyzer: what one planned Savings Plan would have done
+  const today = () => new Date().toISOString().slice(0, 10);
+  function blankAnalysis() {
+    return { plan_type: "COMPUTE_SP", region: "", instance_family: "", scope: "PAYER", account_id: "", term: "ONE_YEAR", payment: "NO_UPFRONT", start: addDays(today(), -30), end: today(),
+             exclude: [], mode: "recommended", target_coverage: "80", hourly_commitment: "" };
+  }
+  st.an = { form: blankAnalysis(), run: null, error: "", expiring: null };
+  const MODES = [["recommended", "Recommended", "The commitment that saves the most"], ["coverage", "Target coverage (%)", "The commitment that reaches a share of covered use"], ["custom", "Custom", "An hourly amount you choose"]];
+  function lines(points, series, opts) {
+    // Hourly figures as lines: one path per series, the hours left to right.
+    const W = 920, H = 250, L = 56, R = 12, T = 12, B = 26, top = Math.max(opts.top || 0, ...points.flatMap(p => series.map(x => p[x.key] || 0))) || 1;
+    const x = i => L + (points.length > 1 ? i / (points.length - 1) : 0.5) * (W - L - R), y = v => T + (1 - v / top) * (H - T - B);
+    const root = svg("svg", { viewBox: `0 0 ${W} ${H}`, class: "cm-lines", role: "img", "aria-label": opts.label });
+    [0, 0.5, 1].forEach(f => {
+      svg("line", { x1: L, x2: W - R, y1: y(top * f), y2: y(top * f), class: "cm-grid" }, root);
+      svg("text", { x: L - 8, y: y(top * f) + 4, "text-anchor": "end", class: "cm-tick" }, root).textContent = opts.fmt(top * f);
+    });
+    const days = points.map((p, i) => [String(p.start || "").slice(0, 10), i]).filter(([d], i, all) => i === 0 || d !== all[i - 1][0]);
+    days.filter((_, i) => i % Math.max(1, Math.ceil(days.length / 8)) === 0).forEach(([d, i]) => { svg("text", { x: x(i), y: H - 8, "text-anchor": "middle", class: "cm-tick" }, root).textContent = U().fmtDate(d).replace(/,? \d{4}$/, ""); });
+    series.forEach(sr => {
+      const path = points.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)} ${y(p[sr.key] || 0).toFixed(1)}`).join(" ");
+      const line = svg("path", { d: path, fill: "none", "stroke-width": sr.flat ? 1.5 : 1.6, class: "cm-line" }, root);
+      line.style.stroke = `var(--c${sr.color})`;
+      if (sr.flat) line.setAttribute("stroke-dasharray", "5 4");
+    });
+    return el("div", { class: "cm-chart" }, root, el("div", { class: "cm-legend" }, series.map(sr => { const dot = el("i"); dot.style.background = `var(--c${sr.color})`; return el("span", {}, dot, sr.label); })));
+  }
+  function analysisResult(r) {
+    if (r.status === "FAILED") return card("The analysis did not finish", "", el("div", { class: "notice error", text: r.error }));
+    const s = r.summary, c = r.chosen, hours = r.series || [], view = st.an.view || "cost";
+    const points = hours.map(h => Object.assign({}, h, { commitment: s.hourly_commitment_usd }));
+    const charts = { cost: ["Cost", lines(points, [{ key: "on_demand_usd", label: "On-demand cost left, each hour", color: 3 }, { key: "commitment", label: "New hourly commitment", color: 1, flat: true }], { fmt: v => usd(v, 2), label: "Cost each hour" })],
+                     coverage: ["Coverage", lines(points, [{ key: "current_coverage_pct", label: "Coverage now", color: 7 }, { key: "estimated_coverage_pct", label: "Coverage with this plan", color: 1 }], { fmt: v => v.toFixed(0) + "%", top: 100, label: "Coverage each hour" })],
+                     utilization: ["Utilization", lines(points, [{ key: "utilization_pct", label: "Use of the new commitment", color: 1 }], { fmt: v => v.toFixed(0) + "%", top: 100, label: "Utilization each hour" })] };
+    const byDay = new Map();
+    hours.forEach(h => { const d = String(h.start).slice(0, 10), row = byDay.get(d) || { day: d, n: 0, cost: 0, now: 0, then: 0, use: 0 }; row.n += 1; row.cost += h.on_demand_usd || 0; row.now += h.current_coverage_pct || 0; row.then += h.estimated_coverage_pct || 0; row.use += h.utilization_pct || 0; byDay.set(d, row); });
+    const gain = s.estimated_coverage_pct !== null && s.current_coverage_pct !== null ? s.estimated_coverage_pct - s.current_coverage_pct : null;
+    return [card("Analysis", `${label("plan_type", c.plan_type)} · ${label("term", c.term)} · ${label("payment", c.payment)} · ${day(c.start)} – ${day(c.end)}${c.excluded ? ` · ${c.excluded} expiring plan${c.excluded === 1 ? "" : "s"} left out` : ""}`,
+        kpis([["Estimated monthly savings", usd(s.estimated_monthly_savings_usd), `${pct(s.estimated_savings_pct)} less than on-demand`, "down"],
+              ["Average hourly coverage increase", gain === null ? "—" : `${gain >= 0 ? "+" : ""}${gain.toFixed(1)} points`, `${pct(s.current_coverage_pct)} now, ${pct(s.estimated_coverage_pct)} with this plan`],
+              ["Average hourly utilization", pct(s.estimated_utilization_pct), "of the new commitment"],
+              ["Hourly commitment", hourly(s.hourly_commitment_usd), s.existing_hourly_commitment_usd ? `on top of ${hourly(s.existing_hourly_commitment_usd)} you have` : "you have none of this kind yet"],
+              ["Upfront cost", usd(s.upfront_cost_usd), label("payment", c.payment)], ["Estimated return", pct(s.estimated_roi_pct), "savings as a share of the cost"]]),
+        hours.length ? [el("div", { class: "tabs", role: "tablist", "aria-label": "Chart" }, Object.entries(charts).map(([k, [name]]) => el("button", { type: "button", role: "tab", class: view === k ? "on" : "", "aria-selected": String(view === k), text: name,
+            onclick: () => { st.an.view = k; drawAnalysis(); } }))), charts[view][1]] : empty("AWS gave no hourly figures for this analysis."),
+        el("div", { class: "notice neutral", text: "These are AWS's figures: the planned Savings Plan applied to every hour of the look-back period, together with the plans you already have. Nothing was bought." })),
+      hours.length ? card("Day by day", `${num(s.lookback_hours, 0)} hours analysed`, table([
+        { label: "Day", get: d => day(d.day), raw: d => d.day }, { label: "On-demand cost left", num: true, get: d => usd(d.cost), raw: d => d.cost.toFixed(4) },
+        { label: "Coverage now", num: true, get: d => pct(d.now / d.n), raw: d => (d.now / d.n).toFixed(2) }, { label: "Coverage with this plan", num: true, get: d => pct(d.then / d.n), raw: d => (d.then / d.n).toFixed(2) },
+        { label: "Utilization", num: true, get: d => pct(d.use / d.n), raw: d => (d.use / d.n).toFixed(2) }], [...byDay.values()], { file: "purchase-analysis-by-day" })) : null];
+  }
+  function drawAnalysis() {
+    const out = document.getElementById("cmAnalysis");
+    if (!out) return;
+    out.textContent = "";
+    const a = st.an;
+    if (a.error) out.appendChild(el("div", { class: "notice error", text: a.error }));
+    else if (a.run && a.run.status === "PROCESSING") out.appendChild(el("div", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), "AWS is analysing every hour of the look-back period. This takes about a minute…"));
+    else if (a.run) [analysisResult(a.run)].flat().filter(Boolean).forEach(x => out.appendChild(x));
+    else out.appendChild(empty("Choose a Savings Plan and run the analysis.", "You see what it would have saved, covered and used, hour by hour. Nothing is bought."));
+  }
+  async function runAnalysis() {
+    const a = st.an, f = a.form, turn = (a.turn = (a.turn || 0) + 1);
+    const body = { plan_type: f.plan_type, scope: f.scope, term: f.term, payment: f.payment, start: f.start, end: f.end, exclude: f.exclude, mode: f.mode };
+    if (f.plan_type === "EC2_INSTANCE_SP") Object.assign(body, { region: f.region.trim(), instance_family: f.instance_family.trim() });
+    if (f.scope === "LINKED") body.account_id = f.account_id.trim();
+    if (f.mode === "coverage") body.target_coverage = Number(f.target_coverage);
+    if (f.mode === "custom") body.hourly_commitment = f.hourly_commitment.trim();
+    a.error = ""; a.run = { status: "PROCESSING" }; drawAnalysis();
+    const pause = ms => new Promise(done => setTimeout(done, ms));
+    try {
+      const started = await U().api("/api/commitments/analysis", { method: "POST", body });
+      const due = started.estimated_completion ? Date.parse(started.estimated_completion) - Date.now() : 0;
+      await pause(Math.min(60000, Math.max(3000, due || 0)));  // each look costs a Cost Explorer request, so the first one waits for AWS's own estimate
+      for (let look = 0; look < 30 && turn === a.turn; look += 1) {
+        const found = await U().api("/api/commitments/analysis?id=" + encodeURIComponent(started.analysis_id));
+        if (turn !== a.turn) return;
+        if (found.status !== "PROCESSING") { a.run = found; drawAnalysis(); return; }
+        await pause(6000);
+      }
+      if (turn === a.turn) { a.run = null; a.error = "AWS is still analysing. Run the analysis again in a minute: the same choices pick up the same analysis."; drawAnalysis(); }
+    } catch (e) { if (turn === a.turn) { a.run = null; a.error = e.message; drawAnalysis(); } }
+  }
+  function analyzer(page, seq) {
+    const a = st.an, f = a.form;
+    const set = (k, v, redraw) => { f[k] = v; if (redraw) render(); };
+    const pick = (name, k, list) => { const sel = el("select", { "aria-label": name }, (OPTIONS[list] || list).map(([v, t]) => el("option", { value: v, text: t }))); sel.value = f[k]; sel.addEventListener("change", () => set(k, sel.value, k === "plan_type" || k === "scope")); return el("label", { class: "ctl" }, name, sel); };
+    const text = (name, k, more) => { const box = el("input", Object.assign({ type: "text", "aria-label": name, value: f[k] }, more || {})); box.addEventListener("input", () => set(k, box.value)); return el("label", { class: "ctl" }, name, box); };
+    const first = addDays(today(), -60);
+    const expiring = el("div", { class: "cm-expiring" }, el("span", { class: "muted", text: "Looking for Savings Plans that end soon…" }));
+    const fillExpiring = plans => {
+      expiring.textContent = "";
+      if (!plans.length) { expiring.appendChild(el("span", { class: "muted", text: "No Savings Plan ends in the next 90 days." })); return; }
+      plans.forEach(p => { const box = el("input", { type: "checkbox" }); box.checked = f.exclude.includes(p.id); box.addEventListener("change", () => { f.exclude = box.checked ? f.exclude.concat([p.id]) : f.exclude.filter(i => i !== p.id); });
+        expiring.appendChild(el("label", { class: "cm-check" }, box, `${p.type}, ${hourly(p.hourly_commitment_usd)}, ends ${day(p.end)}`)); });
+    };
+    if (a.expiring) fillExpiring(a.expiring);
+    else load("sp_inventory", { period: "30d" }).then(d => { a.expiring = (d.plans || []).filter(p => /^[0-9a-f-]{36}$/.test(p.id || "") && p.days_remaining !== null && p.days_remaining >= 0 && p.days_remaining <= 90); if (seq === st.seq) fillExpiring(a.expiring); })
+      .catch(() => { if (seq === st.seq) { expiring.textContent = ""; expiring.appendChild(el("span", { class: "muted", text: "The Savings Plans that end soon could not be read, so none is left out." })); } });
+    const modes = el("div", { class: "cm-modes", role: "radiogroup", "aria-label": "Commitment" }, MODES.map(([k, name, sub]) => { const radio = el("input", { type: "radio", name: "cmMode", value: k }); radio.checked = f.mode === k; radio.addEventListener("change", () => set("mode", k, true));
+      return el("label", { class: "cm-mode" + (f.mode === k ? " on" : "") }, radio, el("span", {}, el("b", { text: name }), el("small", { text: sub }))); }));
+    const run = el("button", { class: "btn primary", type: "button", text: "Run analysis", onclick: runAnalysis });
+    page.appendChild(el("div", { class: "stack" },
+      card("Purchase Analyzer", "See what a Savings Plan would have saved before anyone buys it",
+        el("div", { class: "cm-form" }, pick("Savings Plans type", "plan_type", "plan_type"),
+          f.plan_type === "EC2_INSTANCE_SP" ? [text("Region", "region", { placeholder: "us-east-1" }), text("Instance family", "instance_family", { placeholder: "m5" })] : null,
+          pick("Analysis level", "scope", [["PAYER", "Payer (all accounts)"], ["LINKED", "Linked account"]]),
+          f.scope === "LINKED" ? text("Linked account ID", "account_id", { placeholder: "12 digits", inputmode: "numeric", maxlength: "12" }) : null,
+          pick("Term", "term", "term"), pick("Payment option", "payment", "payment"),
+          text("Look-back period from", "start", { type: "date", min: first, max: today() }), text("to", "end", { type: "date", min: first, max: today() })),
+        el("p", { class: "muted", text: "The look-back period lies within the last 60 days. Leave out days that will not repeat." }),
+        el("h4", { text: "Leave out Savings Plans that end soon" }), expiring,
+        el("h4", { text: "Commitment" }), modes,
+        f.mode === "coverage" ? el("div", { class: "cm-form" }, text("Target coverage (%)", "target_coverage", { type: "number", min: "10", max: "100", step: "1" })) : null,
+        f.mode === "custom" ? el("div", { class: "cm-form" }, text("Hourly commitment ($)", "hourly_commitment", { placeholder: "for example 1.250", inputmode: "decimal" })) : null,
+        el("div", { class: "card-foot" }, run, el("span", { class: "muted", text: "AWS charges about one cent per request for an analysis. Nothing is bought." }))),
+      el("div", { id: "cmAnalysis", class: "stack", "aria-live": "polite" })));
+    drawAnalysis();
+  }
+
   function noReservations(t) { return !t || !t.purchased_hours; }
   function riOverview(body, d) {
     const t = d.total || {}, mtd = d.month_to_date || {};

@@ -501,7 +501,7 @@ def commitments(page, params):
     """One Commitments console page (Savings Plans / Reservations), read-only and payer level."""
     result = Client().invoke("commitments", page=page, params=params)
     if result.get("status") == "rejected":
-        raise ValueError(result.get("reason", "Invalid commitments selection"))
+        raise ValueError(str(result.get("reason") or "Invalid commitments selection").removeprefix("Invalid typed input: "))
     if result.get("status") != "ok":
         raise CloudUnavailable("Cloud commitments data is unavailable")
     return result["summary"]

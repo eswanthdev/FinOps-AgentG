@@ -21,7 +21,8 @@ TERMS = ("ONE_YEAR", "THREE_YEARS")
 PAYMENTS = ("NO_UPFRONT", "PARTIAL_UPFRONT", "ALL_UPFRONT")
 LOOKBACKS = ("SEVEN_DAYS", "THIRTY_DAYS", "SIXTY_DAYS")
 SCOPES = ("PAYER", "LINKED")
-SP_TYPES = ("COMPUTE_SP", "EC2_INSTANCE_SP", "SAGEMAKER_SP")
+SP_TYPES = ("COMPUTE_SP", "EC2_INSTANCE_SP", "SAGEMAKER_SP", "DATABASE_SP")
+ANALYZER_PAGES = ("sp_analyze", "sp_analysis")  # Purchase Analyzer: start an analysis, and read where it stands
 RI_KEYS = tuple(ce.RI_SERVICES)
 SP_GROUPS = ("SERVICE", "INSTANCE_TYPE_FAMILY", "REGION")  # the only GroupBy keys GetSavingsPlansCoverage accepts
 RI_GROUPS = ("INSTANCE_TYPE", "REGION", "LINKED_ACCOUNT", "PLATFORM", "DATABASE_ENGINE", "TENANCY")
@@ -272,6 +273,53 @@ class Console:
                 "cost_explorer": {"calls_this_month": budget.calls, "monthly_call_cap": budget.max_calls,
                                   "monthly_cap_usd": round(budget.max_calls * ce.CALL_PRICE_USD, 2), "cache_hours": self.ttl // 3600},
                 "read_only": True}
+
+    # Purchase Analyzer ----------------------------------------------------------------------------------------------
+    def _answer(self, page, body):
+        budget = self.c.budget
+        return {"page": page, **body, "source": SOURCE, "notes": list(dict.fromkeys(self.c.notes)), "read_only": True,
+                "cost_explorer": {"calls_this_month": budget.calls, "monthly_call_cap": budget.max_calls, "monthly_cap_usd": round(budget.max_calls * ce.CALL_PRICE_USD, 2)}}
+
+    def analyze(self, raw, accounts=()):
+        """Asks AWS to analyse one planned Savings Plan. The same choices on the same day are asked once and reuse the analysis."""
+        from . import purchase_analyzer as analyzer
+        valid = analyzer.check(raw, self.today)
+        if valid["scope"] == "LINKED" and valid["account_id"] not in accounts:
+            raise PermissionError("requested account is outside this workspace")
+        digest, started, refused = hashlib.sha256(json.dumps(valid, sort_keys=True).encode()).hexdigest()[:16], None, ""
+        with _LOCK:
+            for timed in (True, False):  # the look-back period as times, and as days where AWS asks for days
+                try:
+                    started, _ = self.c._call(f"console-sp-analyze-{digest}", "start_commitment_purchase_analysis", CommitmentPurchaseAnalysisConfiguration=analyzer.configuration(valid, timed))
+                except ce.BudgetReached:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - AWS says why it refused; the person sees that
+                    error = (getattr(exc, "response", None) or {}).get("Error", {})
+                    refused = f"{error.get('Code') or type(exc).__name__}: {str(error.get('Message') or exc)[:300]}"
+                    if error.get("Code") != "ValidationException":
+                        break
+                    continue
+                break
+        if not started:
+            raise ValueError("AWS did not start the analysis. " + (refused or "The monthly limit of Cost Explorer requests is reached."))
+        return self._answer("sp_analyze", {"analysis_id": started.get("AnalysisId"), "started": started.get("AnalysisStartedTime"),
+                                           "estimated_completion": started.get("EstimatedCompletionTime"), "params": valid})
+
+    def analysis(self, analysis_id):
+        """Where an analysis stands. A finished one is kept, so it is read from AWS once."""
+        from . import purchase_analyzer as analyzer
+        if not isinstance(analysis_id, str) or not analyzer.ANALYSIS_ID.fullmatch(analysis_id):
+            raise ValueError("unknown analysis")
+        kept = self.store.get(f"sp-analysis-{analysis_id}.json")
+        if kept:
+            return self._answer("sp_analysis", kept["value"])
+        with _LOCK:
+            self.c.budget.spend()
+            response = self.c.ce.get_commitment_purchase_analysis(AnalysisId=analysis_id)
+        made = analyzer.shape(response)
+        if made["status"] in ("SUCCEEDED", "FAILED"):
+            self.store.put(f"sp-analysis-{analysis_id}.json", {"value": made})
+        return self._answer("sp_analysis", made)
 
     # Savings Plans --------------------------------------------------------------------------------------------------
     def sp_overview(self):
@@ -620,6 +668,14 @@ def from_environment(scope, cur=None):
 
 
 def dashboard(backend, page, params, console=None):
+    if page in ANALYZER_PAGES:
+        if not isinstance(params, dict):
+            raise ValueError("params must be an object")
+        console = console or from_environment(backend.scope, cur=backend)
+        try:
+            return {"status": "ok", "summary": console.analyze(params, backend.scope.accounts) if page == "sp_analyze" else console.analysis(params.get("id"))}
+        except ce.BudgetReached as exc:
+            raise ValueError(str(exc)) from exc
     selected = validate(page, params)
     console = console or from_environment(backend.scope, cur=backend)
     return {"status": "ok", "summary": console.page(page, selected)}
