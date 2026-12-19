@@ -383,7 +383,7 @@
 .whatif-chat textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .whatif-chat .btn { min-height: 46px; padding: 0 22px; border: 0; border-radius: 14px; background: var(--strong); color: var(--strong-ink); font-size: 14.5px; }
 .whatif-talk .followups { margin-top: 10px; }
-.whatif-talk .whatif-q { font-weight: 600; margin: 14px 0 6px; }
+.whatif-talk .whatif-q { font-weight: 600; margin: 14px 0 6px; color: var(--up); }  /* the question asked, in red, apart from the answer */
 @media (max-width: 640px) { .whatif-chat { flex-direction: column; align-items: stretch; } }
 .whatif .kpis { margin-top: 0; }
 .whatif-bars { display: grid; gap: 8px; padding: 16px 22px; border-bottom: 1px solid var(--line-2); }

@@ -451,6 +451,8 @@ def test_ask_about_it_after_the_live_check(page):
     talk.get_by_text("Answer 3: nothing reads it.").wait_for()
     assert [a["question"] for a in asked] == ["What if I switch S3 off at night?", "What breaks if I remove logs-bucket?", "And if I do not delete it?"]
     assert asked[2]["first"] is False and asked[2]["conversation_id"] == 7 and talk.locator(".whatif-q").count() == 3
+    red = talk.locator(".whatif-q").first.evaluate("e => getComputedStyle(e).color")
+    assert red == "rgb(200, 54, 27)" and red != talk.locator(".whatif-text p").first.evaluate("e => getComputedStyle(e).color")  # questions in red
     assert "What breaks if I remove logs-bucket?" not in talk.locator(".followup").all_inner_texts()  # asked ones go away
     if os.environ.get("SHOTS"):
         for width in (1440, 390):
