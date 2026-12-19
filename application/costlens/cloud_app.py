@@ -283,9 +283,9 @@ def status():
         return copy.deepcopy(_STATUS["value"])
 
 
-def suggest_groups():
-    """Business groups proposed from the bill, or a sentence saying why none could be."""
-    result = Client().invoke("suggest_groups")
+def suggest_groups(refine=False):
+    """Business groups drafted from the bill, or with refine the draft after the AI model's check; or a sentence saying why not."""
+    result = Client().invoke("suggest_groups", **({"refine": True} if refine else {}))
     if not isinstance(result, dict) or not ({"groups", "clarification"} & set(result)):
         raise CloudUnavailable("The suggestions could not be read")
     return result

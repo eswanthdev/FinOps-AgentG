@@ -110,6 +110,8 @@
   const clue = c => (c.field === "resource" ? "name has " : c.field === "account" ? "account " : c.field.slice(4).replace(/^user[:_]/, "") + " tag is ") + c.values.join(", ");
   const kept = () => offer.groups.filter(g => g.keep);
   const offered = () => ({ default: offer.default, rules: kept().flatMap(g => g.rules.map(r => ({ value: g.name.trim() || g.first, when: r.when }))) });
+  const take = found => ({ title: found.title, default: found.default, by: found.by, total: found.total, covered: found.covered, all: false, touched: false, check: "",
+    groups: found.groups.map(g => ({ ...g, first: g.name, keep: true })) });
   async function suggest() {
     const box = document.getElementById("vtSuggest");
     box.replaceChildren(el("p", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), "Reading the names, tags and accounts on your bill…"));
@@ -117,9 +119,24 @@
     try { found = await U().api("/api/virtual-tags/suggest", { method: "POST", body: {} }); }
     catch (e) { box.replaceChildren(el("div", { class: "notice error", text: e.message })); return; }
     if (!found.groups) { box.replaceChildren(el("div", { class: "notice neutral", text: found.clarification })); return; }
-    offer = { title: found.title, default: found.default, by: found.by, total: found.total, covered: found.covered, all: false, groups: found.groups.map(g => ({ ...g, first: g.name, keep: true })) };
+    offer = take(found);
     drawOffer();
     box.scrollIntoView({ behavior: "smooth", block: "start" });
+    check();
+  }
+  // The draft is on screen at once. The AI model then checks it (drop, merge, rename); its answer replaces the draft only while
+  // the person has not started changing it.
+  async function check() {
+    const mine = offer;
+    mine.check = "running"; renote();
+    let found = null;
+    try { found = await U().api("/api/virtual-tags/suggest", { method: "POST", body: { refine: true } }); } catch (e) { found = null; }
+    if (offer !== mine) return;
+    if (!found || !found.groups) { mine.check = "failed"; return renote(); }
+    if (mine.touched) { mine.check = "kept"; return renote(); }
+    const c = found.changed || {}, said = [c.dropped && c.dropped.length ? `dropped ${c.dropped.join(", ")}` : "", c.merged && c.merged.length ? `merged ${c.merged.join(", ")}` : "", c.renamed && c.renamed.length ? `renamed ${c.renamed.join(", ")}` : ""].filter(Boolean);
+    offer = { ...take(found), all: mine.all, check: "done", said: said.length ? "Checked by the AI model: " + said.join("; ") + "." : "Checked by the AI model: no change needed." };
+    drawOffer();
   }
   // The exact cost of the groups that are still ticked: an unticked group's cost can move to a later one.
   async function recount() {
@@ -141,12 +158,20 @@
       render();
     } catch (e) { U().toast(e.message); }
   }
+  // What the AI check is doing. Drawn on its own, so a finished check does not take the cursor out of a name being typed.
+  function note() {
+    return offer.check === "running" ? el("p", { class: "muted vs-note thinking", role: "status" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), "The AI model is checking these groups. You can already work with them.")
+        : offer.check === "done" ? el("p", { class: "muted vs-note", role: "status", text: offer.said })
+        : offer.check === "kept" ? el("p", { class: "muted vs-note", role: "status", text: "The AI check finished, but you had already changed the groups, so yours were kept." })
+        : offer.check === "failed" ? el("p", { class: "muted vs-note", role: "status" }, "The AI check did not finish. These groups come from tags and names alone. ", button("Check again", check, "kc-edit")) : null;
+  }
+  function renote() { const at = document.getElementById("vsNote"); if (at) at.replaceChildren(...[note()].filter(Boolean)); }
   function drawOffer() {
     const box = document.getElementById("vtSuggest"), n = kept().length;
     const fill = el("i"); fill.style.width = Math.max(parseFloat(offer.covered.share) || 0, 0.6) + "%";
     const row = g => el("li", { class: "vs-row" + (g.keep ? "" : " off"), "data-suggested": g.first },
-      el("input", { type: "checkbox", ...(g.keep ? { checked: true } : {}), "aria-label": `Keep ${g.name || g.first}`, onchange: e => { g.keep = e.target.checked; recount(); } }),
-      el("div", { class: "vs-what" }, el("input", { type: "text", value: g.name, maxlength: "60", "aria-label": `Name of the group ${g.first}`, oninput: e => { g.name = e.target.value; } }),
+      el("input", { type: "checkbox", ...(g.keep ? { checked: true } : {}), "aria-label": `Keep ${g.name || g.first}`, onchange: e => { g.keep = e.target.checked; offer.touched = true; recount(); } }),
+      el("div", { class: "vs-what" }, el("input", { type: "text", value: g.name, maxlength: "60", "aria-label": `Name of the group ${g.first}`, oninput: e => { g.name = e.target.value; offer.touched = true; } }),
         g.why ? el("small", { text: g.why }) : null,
         el("div", { class: "filters-row" }, g.rules.map(r => el("span", { class: "chip", text: clue(r.when[0]) })))),
       el("b", { class: "num", text: g.display || "—" }), el("span", { class: "num muted", text: g.display && g.share !== null ? g.share + "%" : "" }));
@@ -154,13 +179,13 @@
     box.replaceChildren(el("section", { class: "card vs" },
       el("div", { class: "vt-owned" }, el("strong", { text: (offer.covered.share === null ? "0" : offer.covered.share.replace(/\.0$/, "")) + "%" }),
         el("span", { text: `of the last 30 days fits ${n} group${n === 1 ? "" : "s"}: ${offer.covered.display} of ${offer.total}` }), el("span", { class: "vt-bar", "aria-hidden": "true" }, fill)),
-      offer.by === "names" ? el("p", { class: "muted vs-note", text: "The AI model did not answer in time, so these are grouped by names and owner tags alone. Check the names, or try again for a finer grouping." }) : null,
+      el("div", { id: "vsNote" }, note()),
       el("ul", { class: "vs-list" }, shown.map(row)),
       offer.groups.length > 5 && !offer.all ? button(`Show all ${offer.groups.length}`, () => { offer.all = true; drawOffer(); }, "kc-edit") : null,
-      el("div", { class: "vs-save" }, el("label", {}, "Save as ", el("input", { type: "text", value: offer.title, maxlength: "40", "aria-label": "Name for these groups", oninput: e => { offer.title = e.target.value; } })),
+      el("div", { class: "vs-save" }, el("label", {}, "Save as ", el("input", { type: "text", value: offer.title, maxlength: "40", "aria-label": "Name for these groups", oninput: e => { offer.title = e.target.value; offer.touched = true; } })),
         el("button", { class: "btn primary", type: "button", text: "Create business group", ...(n ? {} : { disabled: true }), onclick: keepOffer }),
         button("Not now", () => { offer = null; box.replaceChildren(); }),
-        U().how ? U().how("Where these groups come from", `CostLens added up the last 30 days of cost by the words in resource names, by tag values and by account. ${offer.by === "names" ? "This time the groups were made from the leading word of resource names and from owner tags, without the AI model." : "The AI model put clues that mean the same thing together and named each group."} The cost of each group is counted on the bill, not by the AI. Untick or rename any group; after saving you can open the rules and change them.`) : null)));
+        U().how ? U().how("Where these groups come from", `CostLens added up the last 30 days of cost by the words in resource names, by tag values and by account. Application and Name tags, and the word that leads resource names, make the first groups. The AI model then checks them: it can drop a group that is not an application, merge two spellings of one, and give a better name. The cost of each group is counted on the bill, not by the AI. Untick or rename any group; after saving you can open the rules and change them.`) : null)));
   }
 
   async function render() {

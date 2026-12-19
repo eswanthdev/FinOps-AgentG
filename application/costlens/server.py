@@ -632,17 +632,20 @@ def make_handler(db_path: str, source_label: str):
                 if path == "/api/budgets/evaluate":
                     return self._json(200, {"notifications": budgets.evaluate(conn)})
                 if path == "/api/virtual-tags/suggest":
-                    if data:
-                        raise ApiError(400, "Send nothing.")
-                    if not cloud_app.enabled() or model_mode()["mode"] != "model":
-                        raise ApiError(400, "Suggesting groups needs the AI model, which is not connected here.")
-                    found = cloud_app.suggest_groups()
+                    if data not in ({}, {"refine": True}):
+                        raise ApiError(400, "Send nothing, or refine.")
+                    if not cloud_app.enabled():
+                        raise ApiError(400, "Suggesting groups needs the bill in the cloud, which is not connected here.")
+                    if data and model_mode()["mode"] != "model":
+                        raise ApiError(400, "The AI check needs the AI model, which is not connected here.")
+                    found = cloud_app.suggest_groups(bool(data))
                     if "groups" not in found:
                         return self._json(200, {"clarification": str(found.get("clarification") or "No groups could be suggested.")[:400]})
                     share = lambda nanos: None if not found["total"] else str((Decimal(nanos) * 100 / found["total"]).quantize(Decimal("0.1")))
                     covered = found["total"] - found["rest"]
-                    orch.audit.record("virtual_tag.suggested", {"groups": len(found["groups"]), "user": user})
-                    return self._json(200, {"title": found["title"], "default": found["default"], "by": "names" if found.get("by") == "names" else "ai", "total": display(found["total"]), "covered": {"display": display(covered), "share": share(covered)},
+                    orch.audit.record("virtual_tag.suggested", {"groups": len(found["groups"]), "by": found.get("by"), "user": user})
+                    return self._json(200, {"title": found["title"], "default": found["default"], "by": "names" if found.get("by") == "names" else "ai",
+                                            "changed": {k: [str(x)[:60] for x in (found.get("changed") or {}).get(k, [])][:25] for k in ("dropped", "merged", "renamed")}, "total": display(found["total"]), "covered": {"display": display(covered), "share": share(covered)},
                                             "groups": [{"name": g["name"], "why": g["why"], "rules": virtual_tags.validate({"rules": g["rules"]})["rules"], "display": display(g["nanos"]), "share": share(g["nanos"])} for g in found["groups"]]})
                 if path == "/api/virtual-tags/preview":
                     definition, today = virtual_tags.validate(data.get("definition")), reference_day(conn)

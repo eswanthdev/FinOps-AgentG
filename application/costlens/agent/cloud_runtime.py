@@ -48,40 +48,39 @@ def invoke(payload: dict, *, tools=None, client=None):
         CURRENT_BUDGET.reset(budget_token)
 
 
-def suggest_groups(tools, client=None):
-    """Business groups proposed from the clues on the bill. The model only chooses among the clues; the cost of each group comes
-    from the rule preview on the bill, and the proposal is checked like rules a person typed."""
+def suggest_groups(tools, client=None, refine=False):
+    """Business groups proposed from the clues on the bill. Simple rules make a draft at once (application and Name tags, the word
+    that leads resource names). With refine, the AI model checks the draft: it may drop, merge and rename groups, nothing more.
+    The cost of each group always comes from the rule preview on the bill, and the rules are checked like rules a person typed."""
     from ..query import group_clues
     from ..query.model import QueryError
-    from .group_language import propose
+    from .group_language import review
+    nothing = {"clarification": "The names and tags on this bill do not point to any application yet."}
     found = tools.call("dashboard_group_clues")["clues"]
     if not found["names"] and not found["tags"]:
         return {"clarification": "This bill has no resource names or tags to group by yet."}
-    try:
-        labels = {a["value"]: a.get("label", "") for a in tools.call("dashboard_dimensions").get("dimensions", {}).get("account", [])}
-    except Exception:  # noqa: BLE001 - labels only help the model; the proposal works without them
-        labels = {}
-    found = {**found, "accounts": [{**a, "label": labels.get(a["value"], "")} for a in found["accounts"]]}
-    by, draft = "ai", group_clues.plain(found)  # a rough grouping by simple rules: the model corrects it, and it stands when the model fails
-    try:
-        proposal = propose(found, client or make_client(), draft)
-    except ValueError as exc:
-        logging.getLogger(__name__).warning("no proposal from %s: %s", group_clues.summary(found), str(exc)[:200])
-        proposal, by = draft, "names"
-    try:
+
+    def priced(proposal):
         title, definition, groups = group_clues.build(proposal, found)
+        return title, definition, group_clues.with_money(groups, tools.call("dashboard_virtual", definition=definition)["preview"])
+    draft = group_clues.plain(found)
+    try:
+        title, definition, made = priced(draft)
     except QueryError:
-        if by == "names":
-            return {"clarification": "The names and tags on this bill do not point to any group yet."}
-        try:  # the model proposed nothing that is on the bill
-            title, definition, groups = group_clues.build(draft, found)
-            by = "names"
-        except QueryError:
-            return {"clarification": "The names and tags on this bill do not point to any group yet."}
-    made = group_clues.with_money(groups, tools.call("dashboard_virtual", definition=definition)["preview"])
+        return nothing
     if not made["groups"]:
-        return {"clarification": "The proposed groups match no cost in the last 30 days."}
-    return {"title": title, "default": definition["default"], "by": by, **made}
+        return nothing
+    if not refine:
+        return {"title": title, "default": definition["default"], "by": "names", **made}
+    try:
+        better, changed = group_clues.revise(draft, review(made["groups"], client or make_client()))
+        title, definition, made = priced(better)
+    except (ValueError, QueryError) as exc:
+        logging.getLogger(__name__).warning("no AI check of %s: %s", group_clues.summary(found), str(exc)[:200])
+        return {"clarification": "The AI check did not finish."}
+    if not made["groups"]:
+        return {"clarification": "The AI check left no group."}
+    return {"title": title, "default": definition["default"], "by": "ai", "changed": changed, **made}
 
 
 def _invoke(payload: dict, *, tools=None, client=None):
@@ -94,7 +93,7 @@ def _invoke(payload: dict, *, tools=None, client=None):
                "query":{"operation","query","virtual"},"virtual":{"operation","definition"},"sections":{"operation","account"},"stopped":{"operation"},"whatif":{"operation","filters","words","topic","section","kind","find","page","virtual"},"prices":{"operation","wanted"},"checks":{"operation","items","action","off","zone","lines","trails"},"names":{"operation","places"},"whatif_ask":{"operation","question","context","history"},"audit_ask":{"operation","question","context","history"},"audit":{"operation","filters"},"aicost":{"operation","days","virtual"},"azure":{"operation","period"},"dimensions":{"operation"},"status":{"operation"},"kpis":{"operation","virtual","group","goals"},"optimization":{"operation","view"},"governance":{"operation"},"opportunities":{"operation","account"}}
     allowed["compile_policy"] = {"operation", "instruction"}
     allowed["compile_goal"] = {"operation", "instruction"}
-    allowed["suggest_groups"] = {"operation"}
+    allowed["suggest_groups"] = {"operation", "refine"}
     allowed["workflow"] = {"operation", "tool", "arguments"}
     allowed["investigate_recommendation"] = {"operation", "recommendation_id"}
     allowed["recommendation_ask"] = {"operation", "recommendation_id", "question", "investigation", "history"}
@@ -162,7 +161,7 @@ def _invoke(payload: dict, *, tools=None, client=None):
             raise ValueError("Invalid commitments page")
         return {"status": "ok", "result": tools.call("dashboard_commitments", page=payload["page"], params=params)}
     if operation == "suggest_groups":
-        return {"status": "ok", "result": suggest_groups(tools, client)}
+        return {"status": "ok", "result": suggest_groups(tools, client, payload.get("refine") is True)}
     if operation in ("whatif_ask", "audit_ask"):
         answer = answer_what_if if operation == "whatif_ask" else answer_activity
         return answer(payload.get("question"), payload.get("context"), payload.get("history") or [], tools, client)

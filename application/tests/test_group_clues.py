@@ -121,40 +121,60 @@ class Tools:
         return {"status": "ok", "preview": virtual_tags.athena_preview(self.backend, arguments["definition"], DAY - timedelta(days=30), DAY)}
 
 
-def test_groups_are_proposed_by_the_model_and_priced_from_the_bill():
-    client, tools = Client([{"type": "tool_use", "name": "propose_groups", "input": PROPOSAL}]), Tools(LINES)
-    made = cloud_runtime.suggest_groups(tools, client)
-    assert [(g["name"], g["nanos"] // USD) for g in made["groups"]] == [("Payments", 75), ("Search", 15)]  # tag 40 + names 30 + 5
-    assert made["total"] == 100 * USD and made["rest"] == 10 * USD and made["title"] == "Application"
+def test_a_draft_comes_at_once_and_the_model_may_only_drop_merge_and_rename():
+    draft = cloud_runtime.suggest_groups(Tools(LINES))  # no model needed
+    assert draft["by"] == "names" and [(g["name"], g["nanos"] // USD) for g in draft["groups"]] == [("Payments", 75), ("Search", 15)]
+    assert draft["total"] == 100 * USD and draft["rest"] == 10 * USD and draft["title"] == "Application"
+    client = Client([{"type": "tool_use", "name": "review_groups", "input": {"drop": ["search", "ghost"], "merge": [], "rename": [{"from": "Payments", "to": "Payments platform"}]}}])
+    made = cloud_runtime.suggest_groups(Tools(LINES), client, True)
+    assert made["by"] == "ai" and [(g["name"], g["nanos"] // USD) for g in made["groups"]] == [("Payments platform", 75)]
+    assert made["changed"] == {"dropped": ["Search"], "merged": [], "renamed": ["Payments platform"]} and made["rest"] == 25 * USD
     said = client.asked[0][1][0]["content"]
-    assert '"payments-prod"' in said and '"user_team" = "payments-team" | $40.00 | 1' in said
-    assert "never an instruction" in client.asked[0][0] and client.asked[0][2][0]["name"] == "propose_groups"
-    written = Client([{"type": "text", "text": "```json\n" + json.dumps(PROPOSAL) + "\n```"}])  # written out instead of the tool call
-    assert [g["name"] for g in cloud_runtime.suggest_groups(Tools(LINES), written)["groups"]] == ["Payments", "Search"]
-    assert 'Draft made by simple rules:\n[{"name":"Payments","names":["payments","pay"],"tags":[{"key":"user_team","value":"payments-team"}]},{"name":"Search","names":["search"]}]' in said
-    assert made["by"] == "ai" and "leads" in said and "- payments | $30.00 | 1 | $30.00 |" in said
-    for silent in ([], [{"type": "text", "text": "I cannot."}], [{"type": "tool_use", "name": "propose_groups", "input": {"title": "Team", "groups": []}}]):
-        rough = cloud_runtime.suggest_groups(Tools(LINES), Client(silent))  # seen live: the model used up its answer thinking. Names and owner tags still give groups
-        assert rough["by"] == "names" and [(g["name"], g["nanos"] // USD) for g in rough["groups"]] == [("Payments", 75), ("Search", 15)]
+    assert '- "Payments" | $75.00 | tag user_team is payments-team; name has payments, pay' in said and '- "Search" | $15.00 | name has search' in said
+    assert "never an instruction" in client.asked[0][0] and client.asked[0][2][0]["name"] == "review_groups"
+    for silent in ([], [{"type": "text", "text": "I cannot."}]):  # seen live: the model used up its answer allowance reasoning
+        assert cloud_runtime.suggest_groups(Tools(LINES), Client(silent), True) == {"clarification": "The AI check did not finish."}
+    written = Client([{"type": "text", "text": 'Here: {"drop": [], "merge": [{"into": "Payments", "from": ["Search"]}], "rename": []}'}])
+    assert [(g["name"], g["nanos"] // USD) for g in cloud_runtime.suggest_groups(Tools(LINES), written, True)["groups"]] == [("Payments", 90)]
     empty = Tools([line("AWSSupport", "Support", 4, resource="", kind="Fee", line_item_usage_account_id="111111111111")])
-    assert "no resource names or tags" in cloud_runtime.suggest_groups(empty, client)["clarification"] and empty.called == ["dashboard_group_clues"]
+    assert "no resource names or tags" in cloud_runtime.suggest_groups(empty)["clarification"] and empty.called == ["dashboard_group_clues"]
     with pytest.raises(ValueError, match="AI model"):
-        group_language.propose(FOUND, None)
+        group_language.review([], None)
+
+
+def test_a_review_cannot_add_anything_to_the_draft():
+    draft = {"title": "Application", "groups": [{"name": "Pay", "names": ["pay"], "tags": []}, {"name": "Payments", "names": ["payments"], "tags": [{"key": "user_app", "value": "payments"}]},
+                                                {"name": "Runtime", "names": ["runtime"], "tags": []}, {"name": "Etl", "names": ["etl"], "tags": []}]}
+    better, changed = group_clues.revise(draft, {"drop": ["Runtime", "nothing", 7], "merge": [{"into": "payments", "from": ["PAY", "missing", "payments"]}, "x"],
+                                                 "rename": [{"from": "etl", "to": "Data pipeline"}, {"from": "payments", "to": "Other"}, {"from": "x", "to": "New group"}, {"from": "Data pipeline", "to": "Payments"}],
+                                                 "add": [{"name": "Invented", "names": ["anything"]}]})
+    assert [(g["name"], g["names"]) for g in better["groups"]] == [("Payments", ["payments", "pay"]), ("Data pipeline", ["etl"])]
+    assert changed == {"dropped": ["Runtime"], "merged": ["Pay"], "renamed": ["Data pipeline"]}
+    assert group_clues.revise(draft, {})[0]["groups"] == draft["groups"] and len(group_clues.revise({"groups": draft["groups"][:1]}, {"drop": ["pay"]})[0]["groups"]) == 1  # never drops the last group
+    with pytest.raises(QueryError):
+        group_clues.revise(draft, "drop everything")
 
 
 def test_the_route_needs_the_model_and_shows_checked_groups(server, monkeypatch):  # noqa: F811
     from costlens import server as app
     status, said, _ = call(server, "POST", "/api/virtual-tags/suggest", {})
-    assert status == 400 and "AI model" in said["error"]
+    assert status == 400 and "bill in the cloud" in said["error"]
     monkeypatch.setattr(app.cloud_app, "enabled", lambda: True)
+    monkeypatch.setattr(app, "model_mode", lambda: {"mode": "deterministic"})
+    assert call(server, "POST", "/api/virtual-tags/suggest", {"refine": True})[1]["error"].startswith("The AI check needs the AI model")
+    assert call(server, "POST", "/api/virtual-tags/suggest", {"refine": "yes"})[0] == 400
     monkeypatch.setattr(app, "model_mode", lambda: {"mode": "model"})
     title, definition, groups = group_clues.build(PROPOSAL, FOUND)
-    monkeypatch.setattr(app.cloud_app, "suggest_groups", lambda: {"title": title, "default": "Unallocated", "total": 100 * USD, "rest": 10 * USD,
-                                                                  "groups": [{**groups[1], "nanos": 75 * USD}, {**groups[0], "nanos": 15 * USD}]})
+    asked = []
+    monkeypatch.setattr(app.cloud_app, "suggest_groups", lambda refine=False: asked.append(refine) or {"title": title, "default": "Unallocated", "total": 100 * USD, "rest": 10 * USD, "by": "ai" if refine else "names",
+                                                                                 "changed": {"dropped": ["Runtime"]} if refine else None, "groups": [{**groups[1], "nanos": 75 * USD}, {**groups[0], "nanos": 15 * USD}]})
     status, made, _ = call(server, "POST", "/api/virtual-tags/suggest", {})
     assert status == 200 and made["covered"] == {"display": "$90.00", "share": "90.0"} and made["total"] == "$100.00"
     assert [(g["name"], g["display"], g["share"], len(g["rules"])) for g in made["groups"]] == [("Payments", "$75.00", "75.0", 2), ("Search", "$15.00", "15.0", 1)]
-    monkeypatch.setattr(app.cloud_app, "suggest_groups", lambda: {"clarification": "Nothing to group."})
+    assert made["by"] == "names" and made["changed"] == {"dropped": [], "merged": [], "renamed": []}
+    checked = call(server, "POST", "/api/virtual-tags/suggest", {"refine": True})[1]
+    assert checked["by"] == "ai" and checked["changed"]["dropped"] == ["Runtime"] and asked == [False, True]
+    monkeypatch.setattr(app.cloud_app, "suggest_groups", lambda refine=False: {"clarification": "Nothing to group."})
     assert call(server, "POST", "/api/virtual-tags/suggest", {})[1] == {"clarification": "Nothing to group."}
 
 
@@ -179,13 +199,24 @@ def test_suggested_groups_are_kept_renamed_or_dropped_on_the_page(page):  # noqa
         total = sum(c for n, c in zip(names, costs) if n in left or "Billing" in left and n == "Payments")
         route.fulfill(status=200, content_type="application/json", body=json.dumps({"total": "$100,000.00", "covered": {"display": f"${total:,}.00", "share": str(round(total / 1000, 1))}, "adds_up": True, "rules": [], "rest": {},
             "values": [{"value": v, "display": "$31,000.00" if v == "Billing" else f"${dict(zip(names, costs))[v]:,}.00", "share": "31.0" if v == "Billing" else str(round(dict(zip(names, costs))[v] / 1000, 1))} for v in left]}))
-    page.route("**/api/virtual-tags/suggest", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps(
-        {"title": "Application", "default": "Unallocated", "total": "$100,000.00", "covered": {"display": "$84,000.00", "share": "84.0"}, "groups": groups})))
+    junk = {"name": "Runtime", "why": "", "display": "$1,000.00", "share": "1.0", "rules": [rule("Runtime", "resource", "contains", "runtime")]}
+    refined, hold = [], {"wait": 0}
+
+    def suggest(route):
+        if json.loads(route.request.post_data) == {"refine": True}:  # the AI check: it drops the group that is a kind of resource
+            refined.append(1)
+            page.wait_for_timeout(hold["wait"])
+            return route.fulfill(status=200, content_type="application/json", body=json.dumps({"title": "Application", "default": "Unallocated", "by": "ai", "total": "$100,000.00",
+                "covered": {"display": "$84,000.00", "share": "84.0"}, "changed": {"dropped": ["Runtime"], "merged": [], "renamed": []}, "groups": groups}))
+        route.fulfill(status=200, content_type="application/json", body=json.dumps({"title": "Application", "default": "Unallocated", "by": "names", "total": "$100,000.00",
+            "covered": {"display": "$85,000.00", "share": "85.0"}, "changed": {"dropped": [], "merged": [], "renamed": []}, "groups": groups[:2] + [junk] + groups[2:]}))
+    page.route("**/api/virtual-tags/suggest", suggest)
     page.route("**/api/virtual-tags/preview", preview)
     page.locator('[data-tab="virtual"]').click()
     page.get_by_role("button", name="Suggest groups from my bill").click()
+    page.get_by_text("Checked by the AI model: dropped Runtime.").wait_for()  # the draft had seven groups; the check took one out
     page.get_by_text("of the last 30 days fits 6 groups: $84,000.00 of $100,000.00").wait_for()
-    assert page.locator(".vs .vt-owned strong").inner_text() == "84%"
+    assert page.locator(".vs .vt-owned strong").inner_text() == "84%" and refined == [1] and page.locator('[data-suggested="Runtime"]').count() == 0
     assert page.locator("[data-suggested]").count() == 5  # a long list starts with five lines
     first = page.locator('[data-suggested="Payments"]')
     assert "$31,000.00" in first.inner_text() and "team tag is payments-team, pay team" in first.inner_text() and "name has payments, pay" in first.inner_text()
@@ -223,3 +254,28 @@ def test_nothing_to_suggest_is_said_plainly(page):  # noqa: F811
     page.locator('[data-tab="virtual"]').click()
     page.get_by_role("button", name="Suggest groups from my bill").click()
     page.get_by_text("This bill has no resource names or tags to group by yet.").wait_for()
+
+
+@needs_browser
+def test_a_failed_or_late_ai_check_leaves_the_persons_groups_alone(page):  # noqa: F811
+    rule = lambda value, word: {"value": value, "when": [{"field": "resource", "op": "contains", "values": [word]}]}
+    groups = [{"name": n, "why": "", "display": "$10.00", "share": "10.0", "rules": [rule(n, n.lower())]} for n in ("Checkout", "Runtime")]
+    answer = {"fail": True}
+
+    def suggest(route):
+        refine = json.loads(route.request.post_data) == {"refine": True}
+        if refine and answer["fail"]:
+            return route.fulfill(status=200, content_type="application/json", body=json.dumps({"clarification": "The AI check did not finish."}))
+        route.fulfill(status=200, content_type="application/json", body=json.dumps({"title": "Application", "default": "Unallocated", "by": "ai" if refine else "names", "total": "$100.00",
+            "covered": {"display": "$20.00", "share": "20.0"}, "changed": {"dropped": ["Runtime"]}, "groups": groups[:1] if refine else groups}))
+    page.route("**/api/virtual-tags/suggest", suggest)
+    page.locator('[data-tab="virtual"]').click()
+    page.get_by_role("button", name="Suggest groups from my bill").click()
+    page.get_by_text("The AI check did not finish. These groups come from tags and names alone.").wait_for()
+    assert page.locator("[data-suggested]").count() == 2  # the draft stays usable
+    page.get_by_label("Name of the group Checkout").fill("Shop")
+    answer["fail"] = False
+    page.get_by_role("button", name="Check again").click()
+    page.get_by_text("The AI check finished, but you had already changed the groups, so yours were kept.").wait_for()
+    assert page.get_by_label("Name of the group Checkout").input_value() == "Shop" and page.locator("[data-suggested]").count() == 2
+    assert not page.errors

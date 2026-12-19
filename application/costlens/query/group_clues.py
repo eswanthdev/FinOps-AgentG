@@ -162,3 +162,32 @@ def plain(found: dict) -> dict:
     tags(TEAM_KEYS, new=not groups)  # a team tag joins the application with the same word; teams make groups only when nothing else does
     tags(STACK_KEYS, new=not groups)
     return {"title": "Application", "groups": [{"name": max([key, *g["names"]], key=len).capitalize(), "why": "Application and Name tags with this word, and resource names that start with it.", **g} for key, g in groups.items()]}
+
+
+def revise(draft: dict, review) -> tuple[dict, dict]:
+    """The draft after the model's check, and what changed. Only drops, merges and renames of groups that are in the draft count;
+    anything else in the review is ignored, so a clue or a group can never be added this way."""
+    if not isinstance(review, dict):
+        raise QueryError("The review could not be read.")
+    groups = {g["name"].lower(): {**g, "names": list(g.get("names") or []), "tags": list(g.get("tags") or [])} for g in draft["groups"]}
+    texts = lambda value: [x.strip().lower() for x in value if isinstance(x, str)] if isinstance(value, list) else []
+    items = lambda key: [x for x in review.get(key) or [] if isinstance(x, dict)] if isinstance(review.get(key) or [], list) else []
+    done = {"dropped": [], "merged": [], "renamed": []}
+    for name in texts(review.get("drop")):
+        if name in groups and len(groups) > 1:
+            done["dropped"].append(groups.pop(name)["name"])
+    for m in items("merge"):
+        into = m["into"].strip().lower() if isinstance(m.get("into"), str) else ""
+        for name in texts(m.get("from")):
+            if into in groups and name in groups and name != into:
+                gone = groups.pop(name)
+                groups[into]["names"] += gone["names"]
+                groups[into]["tags"] += gone["tags"]
+                done["merged"].append(gone["name"])
+    for r in items("rename"):
+        old, new = (r["from"].strip().lower(), re.sub(r"[\x00-\x1f\x7f]", " ", r["to"]).strip()[:60]) if isinstance(r.get("from"), str) and isinstance(r.get("to"), str) else ("", "")
+        if old in groups and re.search(r"[A-Za-z0-9]", new) and new.lower() not in ("other", "unallocated") and (new.lower() == old or new.lower() not in groups):
+            if groups[old]["name"] != new:
+                done["renamed"].append(new)
+            groups[new.lower()] = {**groups.pop(old), "name": new}
+    return {"title": draft.get("title", "Application"), "groups": list(groups.values())}, done
