@@ -195,8 +195,10 @@ def test_applications_on_the_page(page):  # noqa: F811
 
     def safe(route):
         ids = json.loads(route.request.post_data)["ids"]
+        again = ids == ["b"] and any("b" in before for before in checked)  # asked again after a person recorded a decision
         checked.append(ids)
-        route.fulfill(status=200, content_type="application/json", body=json.dumps({"verdicts": {i: VERDICTS[i] for i in ids if i in VERDICTS}}))
+        kept = {**VERDICTS["b2"], "reason": "A person marked this as needed.", "by": "person"}
+        route.fulfill(status=200, content_type="application/json", body=json.dumps({"verdicts": {i: kept if again else VERDICTS[i] for i in ids if i in VERDICTS}}))
     page.route("**/api/optimize?view=*", answer)
     page.route("**/api/recommendations/safety", safe)
     page.route("**/api/virtual-tags", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps({"tags": [{"key": "app", **GROUP}, {"key": "team", **GROUP}], "fields": {}, "operators": {}, "can_edit": True})))
@@ -219,6 +221,14 @@ def test_applications_on_the_page(page):  # noqa: F811
     root.locator('tr[data-rec="b"]').click()
     box = root.locator(".opt-safe-box")
     assert "Stop it for a week" in box.inner_text() and "Could not read its snapshots" in box.inner_text() and "Nothing was changed" in box.inner_text()
+    # a recommendation can be investigated and decided wherever it is shown, and the decision changes the answer at once
+    assert "Open this service's tab" not in root.inner_text() and "Investigations need a connected AWS account." in root.locator(".opt-detail").inner_text()
+    root.get_by_text("Record your decision").click()
+    root.locator('select[aria-label="Outcome"]').select_option("keep_justified")
+    root.get_by_role("button", name="Save decision").click()
+    root.locator('tr[data-rec="b"] .opt-safe-keep').wait_for()
+    assert checked[-1] == ["b"] and "A person marked this as needed." in root.locator('tr[data-rec="b"] .opt-safe-cell').inner_text()
+    assert "$0.00" in root.locator(".opt-safe-sum").nth(1).inner_text() and "$1.50 is in use: keep it" in root.locator(".opt-safe-sum").nth(1).inner_text()
     root.get_by_role("button", name="In no application").click()
     root.get_by_text("You could save outside the applications").wait_for()
     assert root.locator("tr[data-rec]").count() == 2 and asked[-1] == ("unplaced", "app", None) and ("application", "app", "Shop") in asked and asked.count(("applications", "app", None)) == 1
@@ -232,7 +242,7 @@ def test_applications_on_the_page(page):  # noqa: F811
             root.locator('.opt-app[data-app="Shop"]').wait_for()
             if app:
                 root.locator('.opt-app[data-app="Shop"]').click()
-                root.locator(".opt-safe-keep").wait_for()
+                root.locator(".opt-safe-keep").first.wait_for()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), (name, app)
             text = root.inner_text()
             assert "null" not in text and "undefined" not in text and "NaN" not in text

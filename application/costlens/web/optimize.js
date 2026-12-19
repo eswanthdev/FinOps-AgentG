@@ -262,9 +262,20 @@
     return el("div", { class: "opt-plain" }, dl([["What it looks at", pl.what], ["When it flags", pl.flag], ["Why it matters", pl.why], ["What to do", pl.next]]));
   }
   // ------------------------------------------------------------ recommendation investigations and outcomes
-  async function loadReviews(service) {
-    try { v2.reviews = await U().api("/api/recommendations/reviews?service=" + encodeURIComponent(service)); }
-    catch (e) { v2.reviews = { service, reviews: {}, outcomes: {}, investigation_available: false, error: e.message }; }
+  // Investigations and outcomes are kept per service. A list can hold several services, so all of them are read: a recommendation can be
+  // investigated wherever it is shown.
+  async function loadReviews(services) {
+    const wanted = [...new Set(services)].filter(x => /^[a-z0-9_]{1,40}$/.test(x || "")).slice(0, 24);
+    const all = { reviews: {}, outcomes: {}, investigation_available: false };
+    await Promise.all(wanted.map(async service => {
+      try {
+        const found = await U().api("/api/recommendations/reviews?service=" + encodeURIComponent(service));
+        Object.assign(all.reviews, found.reviews);
+        Object.assign(all.outcomes, found.outcomes);
+        all.investigation_available = all.investigation_available || Boolean(found.investigation_available);
+      } catch (e) { all.error = e.message; }
+    }));
+    v2.reviews = all;
   }
   function reviewOf(r) { return ((v2.reviews || {}).reviews || {})[r.id] || {}; }
   function setReview(r, part) {
@@ -279,9 +290,8 @@
     return out;
   }
   function investigationBlock(r) {
-    if (!v2.reviews || v2.reviews.service !== r.service)
-      return el("p", { class: "muted", text: "Open this service's tab to investigate this recommendation or record an outcome." });
-    return window.CostLensInvestigation.block(r, { info: v2.reviews, review: () => reviewOf(r), set: part => setReview(r, part), changed: () => refreshBadges(r), slug });
+    if (!v2.reviews) v2.reviews = { reviews: {}, outcomes: {}, investigation_available: false };
+    return window.CostLensInvestigation.block(r, { info: v2.reviews, review: () => reviewOf(r), set: part => setReview(r, part), changed: () => { refreshBadges(r); recheck(r); }, slug });
   }
   function refreshBadges(r) {
     document.querySelectorAll(`#view-optimize .opt-row[data-rec="${CSS.escape(r.id)}"] .opt-review`).forEach(span => {
@@ -328,6 +338,8 @@
     items.forEach(r => { if (!v2.safe.has(r.id)) showSafe(r.id); });  // beyond the largest, or the check did not answer
     if (then) then(true);
   }
+  // A person recorded a decision: it counts in the answer, so the answer is asked again.
+  function recheck(r) { v2.safe.delete(r.id); checkSafety([r], v2.refill); }
   // What of the counted saving is safe now, and what needs a look first.
   function safeSplit(items) {
     const counted = items.filter(r => r.counted && (r.kind || "resource") === "resource"), sum = k => counted.filter(r => (v2.safe.get(r.id) || {}).verdict === k).reduce((n, r) => n + cents(r.monthly_savings_usd), 0) / 100;
@@ -342,6 +354,7 @@
       goNote.textContent = !done ? `so far, ${x.waiting} still being checked` : !checked ? "the check did not answer" : "by a live check or a person's word" + part;
       checkNote.textContent = !done ? "" : !checked ? "try again in a moment" : x.keep ? `and ${usd(x.keep)} is in use: keep it` : "ask the owner or look closer";
     };
+    v2.refill = fill;
     return { blocks: [el("div", { class: "opt-safe-sum" }, el("span", { text: "Safe to do now" }), go, goNote), el("div", { class: "opt-safe-sum" }, el("span", { text: "Check first" }), check, checkNote)], fill };
   }
 
@@ -655,8 +668,8 @@
     }
     if (s.version === 2) {
       v2.enabled = true;
-      if (s.view === "service" && s.service) await loadReviews(s.service.key);
-      else if (s.view !== "section") v2.reviews = null;
+      v2.refill = null;
+      await loadReviews(s.view === "service" && s.service ? [s.service.key] : (s.recommendations || s.top_recommendations || []).map(r => r.service));
       page.textContent = ""; renderV2(page, s); return;
     }
     if (v2.enabled === undefined) { v2.enabled = false; if (local.service !== "all") return render(); }
