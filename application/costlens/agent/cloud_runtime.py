@@ -54,8 +54,9 @@ def _invoke(payload: dict, *, tools=None, client=None):
         raise ValueError("invocation must be an object")
     operation = payload.get("operation","ask")
     allowed = {"ask":{"question","previous","operation","history","notes"},"health":{"operation"},
-               "query":{"operation","query","virtual"},"virtual":{"operation","definition"},"sections":{"operation","account"},"stopped":{"operation"},"whatif":{"operation","filters","words","topic","section","kind","find","page","virtual"},"prices":{"operation","wanted"},"checks":{"operation","items","action","off","zone","lines","trails"},"names":{"operation","places"},"whatif_ask":{"operation","question","context","history"},"audit_ask":{"operation","question","context","history"},"audit":{"operation","filters"},"aicost":{"operation","days","virtual"},"azure":{"operation","period"},"dimensions":{"operation"},"status":{"operation"},"kpis":{"operation","virtual","group"},"optimization":{"operation","view"},"governance":{"operation"},"opportunities":{"operation","account"}}
+               "query":{"operation","query","virtual"},"virtual":{"operation","definition"},"sections":{"operation","account"},"stopped":{"operation"},"whatif":{"operation","filters","words","topic","section","kind","find","page","virtual"},"prices":{"operation","wanted"},"checks":{"operation","items","action","off","zone","lines","trails"},"names":{"operation","places"},"whatif_ask":{"operation","question","context","history"},"audit_ask":{"operation","question","context","history"},"audit":{"operation","filters"},"aicost":{"operation","days","virtual"},"azure":{"operation","period"},"dimensions":{"operation"},"status":{"operation"},"kpis":{"operation","virtual","group","goals"},"optimization":{"operation","view"},"governance":{"operation"},"opportunities":{"operation","account"}}
     allowed["compile_policy"] = {"operation", "instruction"}
+    allowed["compile_goal"] = {"operation", "instruction"}
     allowed["workflow"] = {"operation", "tool", "arguments"}
     allowed["investigate_recommendation"] = {"operation", "recommendation_id"}
     allowed["recommendation_ask"] = {"operation", "recommendation_id", "question", "investigation", "history"}
@@ -73,13 +74,23 @@ def _invoke(payload: dict, *, tools=None, client=None):
         if operation != "ask":
             return remote.direct(operation, payload)
     if role in CONTRACTS:
-        direct = {"visualize": {"query", "dimensions", "status", "kpis", "virtual", "sections", "stopped", "whatif", "prices", "checks", "names", "whatif_ask", "audit", "audit_ask", "aicost", "azure"}, "optimize": {"opportunities", "investigate_recommendation", "recommendation_ask"}, "operate": {"optimization", "governance", "compile_policy", "commitments"}}
+        direct = {"visualize": {"compile_goal", "query", "dimensions", "status", "kpis", "virtual", "sections", "stopped", "whatif", "prices", "checks", "names", "whatif_ask", "audit", "audit_ask", "aicost", "azure"}, "optimize": {"opportunities", "investigate_recommendation", "recommendation_ask"}, "operate": {"optimization", "governance", "compile_policy", "commitments"}}
         if operation == "workflow":
             from ..workflow.tools import OWNERS
             if OWNERS.get(payload.get("tool")) != role:
                 raise PermissionError("Workflow tool is outside this specialist role")
         elif operation not in {"ask", "health", *direct[role]}:
             raise PermissionError("Operation is outside this specialist role")
+    if operation == "compile_goal":
+        from .goal_language import translate as goal
+        instruction = payload.get("instruction")
+        if not isinstance(instruction, str) or not 0 < len(instruction.strip()) <= 1200:
+            raise ValueError("Invalid goal")
+        try:
+            result = {"goal": goal(instruction, client or make_client())}
+        except ValueError as exc:
+            result = {"clarification": str(exc)}
+        return {"status": "ok", "result": result}
     if operation == "compile_policy":
         from .policy_language import translate
         instruction = payload.get("instruction")

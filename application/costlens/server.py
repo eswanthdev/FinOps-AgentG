@@ -27,7 +27,7 @@ from . import anomalies, budgets, dashboards, hosting, login, notify, cloud_app,
 from .agent import govern, optimize, session, verify
 from .agent.orchestrator import ACTIVE_WORKERS, Orchestrator, PLANNED_WORKERS, model_mode
 from .agent import boards
-from .query import aicost, answers, azure_costs, engine, kpi_tracker, kpis, virtual_tags
+from .query import aicost, answers, azure_costs, custom_goals, engine, kpi_tracker, kpis, virtual_tags
 from .query.athena import display
 from .query.model import CostQuery, QueryError
 from .status import data_status
@@ -428,11 +428,12 @@ def make_handler(db_path: str, source_label: str):
                     if group and group != "account" and not re.fullmatch(r"v?tag:[A-Za-z0-9_:/.-]{1,128}", group):
                         raise ApiError(400, "Choose a group from the list.")
                     live = cloud_app.enabled()
-                    facts, tracked = cloud_app.kpi_facts(group) if live else (kpis.local_facts(conn, today), {"rows": []})
+                    written = [{"id": r["id"], "spec": json.loads(r["spec"]), "words": r["words"]} for r in conn.execute("SELECT id, spec, words FROM kpi_goals ORDER BY id")]
+                    facts, tracked = cloud_app.kpi_facts(group, written) if live else (kpis.local_facts(conn, today), {"rows": []})
                     names = ({a["value"]: a["label"] for a in cloud_app.cached_dimensions().get("account", [])} if live else engine.account_names(conn)) if group == "account" else {}
                     targets = {r["kpi"]: r["target"] for r in conn.execute("SELECT kpi, target FROM kpi_targets")}
                     context = workflow_access.CURRENT.get()
-                    return self._json(200, {**kpis.report(facts, targets, today), "tracker": kpi_tracker.report(tracked, targets, today, names), "group": group, "can_edit": context is None or "write" in workflow_access.ROLES[context.role]})
+                    return self._json(200, {**kpis.report(facts, targets, today), "tracker": kpi_tracker.report(tracked, targets, today, names, written), "group": group, "can_edit": context is None or "write" in workflow_access.ROLES[context.role]})
                 if path == "/api/azure":
                     self._user()
                     try:
@@ -647,6 +648,29 @@ def make_handler(db_path: str, source_label: str):
                     conn.execute(f"DELETE FROM kpi_targets WHERE kpi IN ({','.join('?' * len(kpi_tracker.GOALS))})", list(kpi_tracker.GOALS))
                     orch.audit.record("kpi.goals_reset", {"user": user})
                     return self._json(200, {"goals": kpi_tracker.GOALS})
+                if path == "/api/kpi-goals/draft":
+                    words = data.get("words")
+                    if set(data) != {"words"} or not isinstance(words, str) or not 0 < len(words.strip()) <= 1200:
+                        raise ApiError(400, "Describe the goal in up to 1,200 characters.")
+                    if not cloud_app.enabled() or model_mode()["mode"] != "model":
+                        raise ApiError(400, "Writing goals in plain words needs the AI model, which is not connected here.")
+                    found = cloud_app.compile_goal(words.strip())
+                    if "goal" in found:
+                        spec = custom_goals.validate(found["goal"])
+                        return self._json(200, {"goal": spec, "sentence": custom_goals.describe(spec)})
+                    return self._json(200, {"clarification": str(found.get("clarification") or "Say what part of the bill the goal is about, and the target.")[:400]})
+                if path == "/api/kpi-goals":
+                    if set(data) != {"goal", "words"} or not isinstance(data["words"], str) or not 0 < len(data["words"].strip()) <= 1200:
+                        raise ApiError(400, "Send the goal and the words it came from.")
+                    try:
+                        spec = custom_goals.validate(data["goal"])
+                    except ValueError as exc:
+                        raise ApiError(400, str(exc)) from exc
+                    if conn.execute("SELECT count(*) FROM kpi_goals").fetchone()[0] >= custom_goals.MAX_GOALS:
+                        raise ApiError(400, f"There can be {custom_goals.MAX_GOALS} goals. Delete one first.")
+                    cur = conn.execute("INSERT INTO kpi_goals(words, spec, created_by, created_at) VALUES (?,?,?,?)", (data["words"].strip(), json.dumps(spec), user, utc_now()))
+                    orch.audit.record("kpi.goal_saved", {"id": cur.lastrowid, "name": spec["name"], "user": user})
+                    return self._json(201, {"id": cur.lastrowid, "goal": spec, "sentence": custom_goals.describe(spec)})
                 goal = re.match(r"^/api/kpis/([a-z0-9_]{1,40})$", path)
                 if goal:
                     if set(data) != {"target"}:
@@ -710,6 +734,12 @@ def make_handler(db_path: str, source_label: str):
                     if not budgets.delete(conn, int(mb.group(1))):
                         raise ApiError(404, "Budget not found")
                     return self._json(200, {"deleted": int(mb.group(1))})
+                written = re.match(r"^/api/kpi-goals/(\d{1,12})$", path)
+                if written:
+                    if not conn.execute("DELETE FROM kpi_goals WHERE id = ?", (int(written.group(1)),)).rowcount:
+                        raise ApiError(404, "Goal not found")
+                    Orchestrator(conn).audit.record("kpi.goal_deleted", {"id": int(written.group(1)), "user": user})
+                    return self._json(200, {"deleted": int(written.group(1))})
                 saved = re.match(r"^/api/dashboards/(\d+)$", path)
                 if saved:
                     dashboards.remove(conn, user, int(saved.group(1)), dashboard_admin())

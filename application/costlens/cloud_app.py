@@ -383,14 +383,14 @@ def list_prices(wanted):
     return result["prices"]
 
 
-def kpi_facts(group=""):
+def kpi_facts(group="", goals=()):
     from .query import kpis, virtual_tags
     from .query.model import QueryError
     known = virtual_tags.CURRENT.get()
     if group.startswith("vtag:") and group[5:] not in known:
         raise QueryError("This business group no longer exists.")
     used = {name: known[name] for name in {kpis.owner_tag(known), group[5:] if group.startswith("vtag:") else None} - {None}}
-    result = Client().invoke("kpis", group=group, **({"virtual": used} if used else {}))
+    result = Client().invoke("kpis", group=group, **({"virtual": used} if used else {}), **({"goals": [{"id": g["id"], "spec": g["spec"]} for g in goals]} if goals else {}))
     if result.get("status") != "ok":
         raise CloudUnavailable("The KPI figures could not be read from the bill")
     return result["facts"], result["tracker"]
@@ -457,6 +457,14 @@ def commitments(page, params):
     if result.get("status") != "ok":
         raise CloudUnavailable("Cloud commitments data is unavailable")
     return result["summary"]
+
+
+def compile_goal(instruction):
+    """Words to a checked goal, or a question back when the words cannot be measured from the bill."""
+    result = Client().invoke("compile_goal", instruction=instruction)
+    if result.get("status") != "ok":
+        raise CloudUnavailable("The goal could not be read")
+    return result["result"]
 
 
 def compile_policy(instruction):

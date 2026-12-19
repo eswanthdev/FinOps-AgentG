@@ -588,3 +588,22 @@ button.ai-line:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .opt-service strong { font-size: 13.5px; font-weight: 650; color: var(--accent); text-align: right; }
 .opt-section-card > .btn-ghost { margin: 4px 0 4px 24px; }
 @media (max-width: 900px) { .opt-sections { columns: 1; } }
+
+/* Goals people write in their own words */
+.kg-write { margin-bottom: 20px; }
+.kg-write > label { display: block; font-size: 13px; color: var(--ink-2); margin: 4px 0 6px; }
+.kg-form { display: flex; gap: 10px; align-items: flex-end; }
+.kg-form textarea { flex: 1; min-width: 0; min-height: 64px; resize: vertical; font: inherit; font-size: 15px; line-height: 1.45; padding: 12px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--ink); }
+.kg-form textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.kg-form .btn { min-height: 46px; padding: 0 22px; border: 0; border-radius: 14px; background: var(--strong); color: var(--strong-ink); font-size: 14.5px; }
+.kg-draft:not(:empty) { margin: 12px 0 4px; }
+.kg-found { border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; }
+.kg-found p { margin: 4px 0 0; font-size: 14px; }
+.kg-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.kg-mine { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line-2); font-size: 13.5px; }
+.kg-mine > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.kg-mine small { font-size: 12.5px; color: var(--ink-2); }
+.kg-mine .kg-met { color: var(--good); }
+.kg-mine .kg-missed { color: var(--up); }
+.kg-write > p.muted { margin: 10px 0 4px; }
+@media (max-width: 640px) { .kg-form { flex-direction: column; align-items: stretch; } }

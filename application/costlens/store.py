@@ -117,6 +117,15 @@ CREATE TABLE IF NOT EXISTS kpi_targets (
     updated_at TEXT NOT NULL
 );
 
+-- Goals people write in their own words, kept as the checked goal they were turned into.
+CREATE TABLE IF NOT EXISTS kpi_goals (
+    id INTEGER PRIMARY KEY,
+    words TEXT NOT NULL,
+    spec TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS dashboards (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     owner TEXT NOT NULL,

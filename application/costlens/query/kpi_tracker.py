@@ -1,4 +1,5 @@
-"""KPI tracker: the 19 KPIs of the AWS Cloud Intelligence "KPI Dashboard", by month, against goals that people set.
+"""KPI tracker: the KPIs of the AWS Cloud Intelligence "KPI Dashboard" (without its Graviton ones), and goals people write in
+their own words, by month, against goals that people set.
 
 The tests on billing lines, the default goals and the saving rates follow the published definition (MIT-0):
 https://github.com/aws-solutions-library-samples/cloud-intelligence-dashboards-framework, dashboards/kpi_dashboard and data/queries/kpi.
@@ -12,6 +13,7 @@ from datetime import date
 from decimal import ROUND_HALF_EVEN, Decimal
 from pathlib import Path
 
+from . import custom_goals
 from .athena import _literal
 from .kpis import MONTHS
 from .model import CostQuery
@@ -27,16 +29,11 @@ _EC2, _USE = {"service": ["AmazonEC2"]}, "usage_type"
 SPECS = [
     ("old", "EC2 previous generation", "Optimization", "max", 10, ("old", "ec2"), [("old", 5)], "compute", "Previous-generation instances ÷ all EC2 instance cost.", "5% of the cost that moves.", ("instance_type", _EC2)),
     ("spot", "EC2 Spot", "Optimization", "min", 10, ("spot", "ec2"), [("spot_open", 55)], "compute", "Spot instances, at on-demand prices, ÷ all EC2 instance cost.", "55% of cost not on Spot, reservations or EC2 Instance Savings Plans.", ("instance_type", _EC2)),
-    ("graviton", "EC2 Graviton", "Optimization", "min", 20, ("graviton", "graviton_base"), [("graviton_intel", 20), ("graviton_amd", 10)], "compute", "Graviton instances ÷ instances that are or could be Graviton. Windows is left out.", "20% against Intel, 10% against AMD.", ("instance_type", _EC2)),
     ("amd", "EC2 AMD", "Optimization", "min", 20, ("amd", "amd_base"), [("amd_open", 10)], "compute", "AMD instances ÷ instances that are or could be AMD. Graviton is left out.", "10% against Intel.", ("instance_type", _EC2)),
     ("gp3", "EBS gp3 of gp", "Optimization", "min", 50, ("gp3", "gp"), [("gp2_saving", 100)], "gp3", "1 − gp2 cost ÷ cost of gp2 and gp3.", "Storage 20% cheaper, less the extra speed that larger gp2 disks include.", (_USE, _EC2)),
     ("snapshots", "EBS snapshots over 1 year", "Optimization", "max", 25, ("snap_old", "snap"), [("snap_old", 100)], "snapshots", "Snapshots first billed 12 months ago or earlier ÷ all snapshot cost.", "All of the cost that goes.", (_USE, _EC2)),
     ("s3_standard", "S3 Standard", "Optimization", "max", 65, ("s3_std", "s3"), [("s3_std", 30)], "s3", "S3 Standard storage ÷ all S3 storage cost.", "30% of the storage that moves.", (_USE, {"service": ["AmazonS3"]})),
-    ("rds_graviton", "RDS Graviton", "Optimization", "min", 20, ("rds_g", "rds_g_base"), [("rds_g_open", 10)], "rds", "Graviton databases ÷ databases that are or could be Graviton.", "10% of the cost that moves.", (_USE, {"service": ["AmazonRDS"]})),
     ("rds_open", "RDS open source engines", "Optimization", "min", 75, ("rds_free", "rds_count"), [("rds_oracle", 15), ("rds_sql", 25)], "rds", "Databases that need no license ÷ all databases, by number.", "15% of Oracle and 25% of SQL Server cost.", (_USE, {"service": ["AmazonRDS"]})),
-    ("cache_graviton", "ElastiCache Graviton", "Optimization", "min", 20, ("cache_g", "cache_g_base"), [("cache_g_open", 5)], "cache", "Graviton nodes ÷ nodes that are or could be Graviton.", "5% of the cost that moves.", (_USE, {"service": ["AmazonElastiCache"]})),
-    ("search_graviton", "OpenSearch Graviton", "Optimization", "min", 20, ("search_g", "search_g_base"), [("search_g_open", 5)], "search", "Graviton nodes ÷ nodes that are or could be Graviton.", "5% of the cost that moves.", (_USE, {"service": ["AmazonES"]})),
-    ("lambda_graviton", "Lambda Graviton", "Optimization", "min", 20, ("lambda_g", "lambda"), [("lambda_open", 20)], "compute", "Lambda on Arm ÷ all Lambda compute cost.", "20% of the cost that moves.", (_USE, {"service": ["AWSLambda"]})),
     ("compute_od", "Compute on-demand", "Commitments", "max", 30, ("compute_od", "compute"), [("compute_od_cost", 20)], "compute", "EC2, containers and Lambda at on-demand prices ÷ all of that cost.", "20% of the cost that gets a commitment.", ("line_item_type", _EC2)),
     ("sagemaker_od", "SageMaker on-demand", "Commitments", "max", 50, ("sagemaker_od", "sagemaker"), [("sagemaker_od_cost", 20)], "sagemaker", "SageMaker instances at on-demand prices ÷ all SageMaker instance cost.", "20% of the cost that gets a commitment.", ("line_item_type", {"service": ["AmazonSageMaker"]})),
     ("rds_od", "RDS on-demand", "Commitments", "max", 50, ("rds_od", "rds"), [("rds_od_cost", 20)], "rds", "Databases at on-demand prices ÷ all database instance cost.", "20% of the cost that gets a commitment.", ("line_item_type", {"service": ["AmazonRDS"]})),
@@ -59,22 +56,15 @@ def _sums() -> dict[str, tuple[str, str]]:
     ec2, rds, cache, search = ("inst AND product = 'AmazonEC2' AND used", "inst AND product = 'AmazonRDS' AND used", "inst AND product = 'AmazonElastiCache'", "inst AND product = 'AmazonES'")
     free = "opt NOT IN ('Spot', 'Reserved') AND sp NOT LIKE '%EC2%'"
     flex = "(opt = 'OnDemand' OR sp = 'ComputeSavingsPlans')"
-    own = f"engine IN ({', '.join(map(_literal, OPEN_ENGINES))})"
     od = " AND used AND opt = 'OnDemand'"
     out = {
         "spend": ("true", "am"),
         "ec2": (ec2, "am"), "old": (f"{ec2} AND f_old AND {free}", "am"), "spot": (f"{ec2} AND opt = 'Spot'", "ad"), "spot_open": (f"{ec2} AND {free}", "ad"),
-        "graviton": (f"{ec2} AND chip = 'Graviton'", "am"), "graviton_base": (f"{ec2} AND NOT windows AND (chip = 'Graviton' OR ({flex} AND f_arm))", "am"),
-        "graviton_intel": (f"{ec2} AND NOT windows AND {flex} AND f_arm AND chip = 'Other'", "am"), "graviton_amd": (f"{ec2} AND NOT windows AND {flex} AND f_arm AND chip = 'AMD'", "am"),
         "amd": (f"{ec2} AND f_chip = 'AMD'", "am"), "amd_base": (f"{ec2} AND chip <> 'Graviton' AND (chip = 'AMD' OR ({flex} AND f_amd))", "am"), "amd_open": (f"{ec2} AND {flex} AND f_amd AND chip = 'Other'", "am"),
         "rds": (rds, "ad"), "rds_od": (f"{rds} AND opt = 'OnDemand'", "ad"), "rds_od_cost": (f"{rds} AND opt = 'OnDemand'", "am"),
-        "rds_g": (f"{rds} AND {own} AND chip = 'Graviton'", "am"), "rds_g_base": (f"{rds} AND (chip = 'Graviton' OR (charge = 'Usage' AND {own} AND f_arm))", "am"),
-        "rds_g_open": (f"{rds} AND {own} AND chip <> 'Graviton' AND f_arm AND opt = 'OnDemand'", "am"), "rds_oracle": (f"{rds} AND engine = 'Oracle'", "ad"), "rds_sql": (f"{rds} AND engine = 'SQL Server'", "ad"),
-        "cache": (cache, "ad"), "cache_od": (cache + od, "ad"), "cache_od_cost": (cache + od, "am"), "cache_g": (f"{cache} AND used AND f_chip = 'Graviton'", "am"),
-        "cache_g_base": (f"{cache} AND (chip = 'Graviton' OR (charge = 'Usage' AND f_arm))", "am"), "cache_g_open": (f"{cache} AND used AND chip <> 'Graviton' AND f_arm", "am"),
-        "search": (search, "ad"), "search_od": (search + od, "ad"), "search_od_cost": (search + od, "am"), "search_g": (f"{search} AND used AND chip = 'Graviton'", "am"),
-        "search_g_base": (f"{search} AND (chip = 'Graviton' OR (charge = 'Usage' AND f_arm))", "am"), "search_g_open": (f"{search} AND charge = 'Usage' AND chip <> 'Graviton' AND f_arm", "am"),
-        "lambda": ("inst AND product = 'AWSLambda' AND used", "am"), "lambda_g": ("inst AND product = 'AWSLambda' AND used AND chip = 'Graviton'", "am"), "lambda_open": ("inst AND product = 'AWSLambda' AND used AND chip <> 'Graviton'", "am"),
+        "rds_oracle": (f"{rds} AND engine = 'Oracle'", "ad"), "rds_sql": (f"{rds} AND engine = 'SQL Server'", "ad"),
+        "cache": (cache, "ad"), "cache_od": (cache + od, "ad"), "cache_od_cost": (cache + od, "am"),
+        "search": (search, "ad"), "search_od": (search + od, "ad"), "search_od_cost": (search + od, "am"),
         "s3": ("stored", "un"), "s3_std": ("stored AND class = 'Standard'", "un"),
         "gp": ("disk IN ('gp2', 'gp3')", "un"), "gp3": ("disk = 'gp3'", "un"), "snap": ("snap <> ''", "un"),
     }
@@ -92,8 +82,9 @@ COUNTS = {"rds_free": "license = 'No license required'", "rds_count": "license I
 NAMES = (*SUMS, *COUNTS, "gp2_saving", "snap_old")
 
 
-def athena_facts(backend, group: str, today: date) -> dict:
-    """One row for each group and month. Group is empty for the whole bill, or a dimension of the bill."""
+def athena_facts(backend, group: str, today: date, goals: list[dict] = ()) -> dict:
+    """One row for each group and month. Group is empty for the whole bill, or a dimension of the bill.
+    Goals are the ones people wrote, already checked: each adds its own sums to the same scan."""
     months = _months(today)
     start, end = date.fromisoformat(months[0] + "-01"), date.fromordinal(today.toordinal() + 1)
     q = CostQuery.from_dict({"start": start.isoformat(), "end": end.isoformat(), "group_by": group or None, "credits": "exclude"})
@@ -127,8 +118,9 @@ def athena_facts(backend, group: str, today: date) -> dict:
     disk = f"CASE WHEN {code} = 'AmazonEC2' AND {charge} = 'Usage' AND {usage} LIKE '%EBS%' AND {usage} NOT LIKE '%Snap%' THEN {product('volume_api_name')} ELSE '' END"
     snap = f"CASE WHEN {code} = 'AmazonEC2' AND {used} AND {resource} <> '' AND {usage} LIKE '%EBS:Snapshot%' THEN CASE WHEN {usage} LIKE '%SnapshotArchive%' THEN 'archive' ELSE 'snapshot' END ELSE '' END"
     b = (f"b AS (SELECT {grp} AS grp, {backend._day(7)} AS month, {code} AS product, {op} AS op, {itype} AS itype, {charge} AS charge, {used} AS used, {option} AS opt, {text('savings_plan_offering_type')} AS sp, {inst} AS inst, "
-         f"{adjusted_chip} AS chip, {known(lambda v: v[0])} AS f_old, {known(lambda v: v[2])} AS f_amd, {known(lambda v: v[3])} AS f_arm, CASE WHEN {known(lambda v: v[1] == 'AMD')} THEN 'AMD' WHEN {known(lambda v: v[1] == 'Graviton')} THEN 'Graviton' ELSE '' END AS f_chip, "
-         f"lower({product('operating_system')}) LIKE '%window%' AS windows, {product('database_engine')} AS engine, {product('license_model')} AS license, {resource} AS resource, "
+         f"{adjusted_chip} AS chip, {known(lambda v: v[0])} AS f_old, {known(lambda v: v[2])} AS f_amd, CASE WHEN {known(lambda v: v[1] == 'AMD')} THEN 'AMD' WHEN {known(lambda v: v[1] == 'Graviton')} THEN 'Graviton' ELSE '' END AS f_chip, "
+         f"lower({product('operating_system')}) LIKE '%window%' AS windows, {product('operating_system')} AS os, {usage} AS usage, {text('product_region_code')} AS region, "
+         f"{text('line_item_usage_account_id')} AS account, {product('database_engine')} AS engine, {product('license_model')} AS license, {resource} AS resource, "
          f"({used} AND {code} IN ('AmazonS3', 'AmazonGlacier') AND {resource} <> '' AND {unit} = 'GB-Mo' AND {op} LIKE '%Storage%') AS stored, {product('volume_type')} AS class, {disk} AS disk, {usage} LIKE '%EBS:VolumeUsage%' AS space, {snap} AS snap, "
          f"CAST(line_item_usage_amount AS DECIMAL(24,6)) AS qty, coalesce(line_item_currency_code, 'USD') <> 'USD' AS alien, "
          f"{backend._nanos(f'coalesce({amortized}, 0)')} AS am, {backend._nanos(f'coalesce({adjusted}, 0)')} AS ad, {backend._nanos('coalesce(line_item_unblended_cost, 0)')} AS un FROM {backend._table('cur')} WHERE {where})")
@@ -138,7 +130,9 @@ def athena_facts(backend, group: str, today: date) -> dict:
     gb, space = "SUM(CASE WHEN space THEN qty ELSE 0 END)", "SUM(CASE WHEN space THEN un ELSE 0 END)"
     cheaper = "CAST(sc AS DECIMAL(22,0)) * DECIMAL '0.8'"
     total = lambda test, amount: f"coalesce(SUM(CASE WHEN {test} THEN {amount} ELSE 0 END), 0)"
+    own = custom_goals.sums(list(goals))
     sums = ", ".join([*(f"CAST({total(t, a)} AS VARCHAR) AS {n}" for n, (t, a) in SUMS.items()),
+                      *(f"CAST({total(t, 'am')} AS VARCHAR) AS {n}" for n, t in own.items()),
                       *(f"CAST(count(DISTINCT CASE WHEN inst AND used AND product = 'AmazonRDS' AND {t} THEN resource END) AS VARCHAR) AS {n}" for n, t in COUNTS.items())])
     sql = (f"WITH {b}, {first}, "
            f"g AS (SELECT grp FROM b GROUP BY 1 ORDER BY SUM(am) DESC, grp LIMIT {MAX_GROUPS}), "
@@ -152,7 +146,7 @@ def athena_facts(backend, group: str, today: date) -> dict:
     if any(int(r["foreign_rows"] or 0) for r in rows):
         raise ValueError("KPIs need a bill in US dollars.")
     whole = lambda text: int(Decimal(text or "0"))
-    return {"rows": [{"group": r["grp"], "month": r["month"], **{n: whole(r[n]) for n in NAMES}} for r in rows], "oldest": rows[0]["oldest"] if rows else None, "evidence": [evidence]}
+    return {"rows": [{"group": r["grp"], "month": r["month"], **{n: whole(r[n]) for n in (*NAMES, *own)}} for r in rows], "oldest": rows[0]["oldest"] if rows else None, "evidence": [evidence]}
 
 
 # ------------------------------------------------------------------ the table
@@ -184,7 +178,8 @@ def _cell(spec, row: dict, goal: Decimal | None, usable: bool) -> tuple[dict, in
     return {"value": _percent(value), "met": met, "saving": money(saving)}, saving
 
 
-def report(facts: dict, targets: dict[str, str | None], today: date, labels: dict | None = None) -> dict:
+def report(facts: dict, targets: dict[str, str | None], today: date, labels: dict | None = None, written: list[dict] = ()) -> dict:
+    """written: the goals people wrote, as {"id", "spec", "words"}; each row of facts carries their sums."""
     months = _months(today)
     goals = {s[0]: targets.get(s[0], GOALS[s[0]]) for s in SPECS}
     labels = labels or {}
@@ -193,10 +188,11 @@ def report(facts: dict, targets: dict[str, str | None], today: date, labels: dic
         by_group.setdefault(r["group"], {})[r["month"]] = r
     oldest = (facts.get("oldest") or "")[:7]
     age = lambda month: (int(month[:4]) - int(oldest[:4])) * 12 + int(month[5:]) - int(oldest[5:]) if oldest else 0
-    empty = dict.fromkeys(NAMES, 0)
+    every = (*NAMES, *custom_goals.sums(list(written)))  # the AWS KPIs' sums, then each written goal's
+    empty = dict.fromkeys(every, 0)
     groups = []
     for name, rows in sorted(by_group.items(), key=lambda p: -sum(r["spend"] for r in p[1].values())):
-        all_months = {n: sum(r[n] for r in rows.values()) for n in NAMES}
+        all_months = {n: sum(r.get(n, 0) for r in rows.values()) for n in every}
         columns = [*[(m, rows.get(m, empty)) for m in months], ("total", all_months)]
         kpis, best = [], {m: {} for m, _ in columns}
         for spec in SPECS:
@@ -213,6 +209,8 @@ def report(facts: dict, targets: dict[str, str | None], today: date, labels: dic
                 if saving and month != "total":
                     best[month][spec[7]] = max(best[month].get(spec[7], 0), saving)
             kpis.append({"id": spec[0], "cells": cells})
+        for g in written:
+            kpis.append({"id": f"goal{g['id']}", "cells": [custom_goals.cell(g["spec"], row, g["id"], _percent) for _, row in columns]})
         groups.append({"name": labels.get(name, name), "spend": [money(row["spend"]) for _, row in columns], "kpis": kpis, "savings": [money(n) for n in (*(sum(best[m].values()) for m in months), sum(sum(best[m].values()) for m in months))]})
     last = months[-2]
     whole = groups[0] if groups else None
@@ -223,5 +221,8 @@ def report(facts: dict, targets: dict[str, str | None], today: date, labels: dic
             counts["unused" if met is None else "met" if met else "missed"] += 1
     return {"status": "ok" if groups else "no_data", "reason": None if groups else "There are no billed days in the last four months.", "months": [{"month": m, "partial": m == months[-1]} for m in months],
             "specs": [{"id": s[0], "name": s[1], "group": s[2], "better": s[3], "default": GOALS[s[0]], "goal": goals[s[0]], "formula": s[8], "saving": s[9], "behind": {"group_by": s[10][0], "filters": s[10][1]},
-                       "missing": f"Needs 12 months of bills. Yours start in {oldest}." if s[0] == "snapshots" and oldest and age(months[-1]) < 12 else None} for s in SPECS],
+                       "missing": f"Needs 12 months of bills. Yours start in {oldest}." if s[0] == "snapshots" and oldest and age(months[-1]) < 12 else None} for s in SPECS]
+            + [{"id": f"goal{g['id']}", "name": g["spec"]["name"], "group": "Your goals", "better": "min" if g["spec"]["better"] == "at_least" else "max", "default": g["spec"]["target"],
+                "goal": g["spec"]["target"], "unit": "%" if g["spec"]["measure"] == "share" else "$", "formula": custom_goals.describe(g["spec"]), "saving": None, "behind": None, "missing": None,
+                "custom": g["id"], "words": g.get("words", "")} for g in written],
             "groups": groups, "summary": {"month": last, **counts} if len(groups) == 1 else None}
