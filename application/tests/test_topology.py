@@ -138,6 +138,7 @@ def test_the_topology_tab_lists_applications_and_draws_the_open_one(page):  # no
     shop = page.locator('[data-topology="shop"]')
     assert "A function behind an API and a schedule, using a bucket and a table." in shop.inner_text() and "$9.00 in 30 days" in shop.inner_text()
     assert shop.locator("svg .tp-box").count() == 6 and shop.locator("svg .tp-lines path").count() == 4
+    assert shop.locator("svg .tp-icon").evaluate_all("els => els.map(e => e.dataset.icon)") == ["API", "schedule", "function", "bucket", "table", "key"]  # every box has the drawing of its kind
     assert shop.locator("svg .tp-head").evaluate_all("els => els.map(e => e.textContent)") == ["Comes in", "Runs", "Keeps data", "Supports"]
     assert page.locator('[data-topology="shop-lake"] svg').count() == 0  # one picture at a time
     assert "2 more accounts are in the organisation but not connected to CostLens yet." in page.locator(".tp-accounts").inner_text()

@@ -376,3 +376,5 @@
 .tp-accounts .chip { cursor: pointer; font: inherit; font-size: 13px; }
 .tp-accounts .chip.active { background: var(--ink); color: var(--surface); border-color: var(--ink); }
 @media (max-width: 760px) { .tp-row { grid-template-columns: minmax(0, 1fr) auto; } .tp-row .muted { display: none; } }
+.tp-icon rect { fill: var(--line-2); stroke: none; }
+.tp-icon path { fill: none; stroke: var(--ink); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
