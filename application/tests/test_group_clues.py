@@ -65,24 +65,29 @@ PROPOSAL = {"title": "Application", "groups": [
 
 def test_a_proposal_keeps_only_clues_from_the_bill():
     title, definition, groups = group_clues.build(PROPOSAL, FOUND)
-    assert title == "Application" and [g["name"] for g in groups] == ["Payments", "Search"]  # no clue left, a reserved name, a repeated name: dropped
-    assert definition["rules"] == [{"value": "Payments", "when": [{"field": "tag:user_team", "op": "is", "values": ["payments-team"]}]},
-                                   {"value": "Payments", "when": [{"field": "resource", "op": "contains", "values": ["payments", "pay"]}]},
-                                   {"value": "Search", "when": [{"field": "resource", "op": "contains", "values": ["search"]}]}]  # payments was already taken
+    assert title == "Application" and [g["name"] for g in groups] == ["Search", "Payments"]  # no clue left, a reserved name, a repeated name: dropped; narrowest first
+    assert definition["rules"] == [{"value": "Search", "when": [{"field": "resource", "op": "contains", "values": ["search"]}]},  # payments was already taken
+                                   {"value": "Payments", "when": [{"field": "tag:user_team", "op": "is", "values": ["payments-team"]}]},
+                                   {"value": "Payments", "when": [{"field": "resource", "op": "contains", "values": ["payments", "pay"]}]}]
     assert group_clues.build({**PROPOSAL, "title": "Application / Team"}, FOUND)[0] == "Application" and group_clues.build({**PROPOSAL, "title": "///"}, FOUND)[0] == "Application"
     for bad in ({}, {"groups": "x"}, {"groups": [{"name": "A", "names": ["nothing"]}]}, {"groups": [{"name": "'; DROP", "names": [7], "tags": "x"}]}):
         with pytest.raises(QueryError):
             group_clues.build(bad, FOUND)
 
 
-def test_groups_without_the_model_come_from_leading_words_and_owner_tags():
+def test_groups_without_the_model_come_from_application_tags_and_leading_words():
+    tag = lambda key, value, n: {"key": key, "value": value, "resources": 1, "nanos": n * USD}
     found = {"names": [{"value": v, "resources": 1, "nanos": n * USD, "lead": lead * USD} for v, n, lead in (("payments", 30, 30), ("search", 15, 15), ("pay", 5, 5), ("coordinator", 9, 0), ("searchapi", 2, 0))],
-             "tags": [{"key": "user_team", "value": "payments-team", "resources": 1, "nanos": 40 * USD}, {"key": "user_env", "value": "search", "resources": 1, "nanos": 3 * USD},
-                      {"key": "aws_cloudformation_stack_name", "value": "prod-billing-stack", "resources": 1, "nanos": 7 * USD}], "accounts": []}
+             "tags": [tag("user_app", "checkout", 40), tag("user_name", "checkout-api", 38), tag("user_name", "etl-dev", 6), tag("user_team", "data", 6), tag("user_env", "search", 3),
+                      tag("aws_cloudformation_stack_name", "payments-prod", 7), tag("aws_cloudformation_stack_name", "shared-testbed", 50)], "accounts": []}
     made = group_clues.plain(found)
     assert [(g["name"], g["names"], [t["value"] for t in g["tags"]]) for g in made["groups"]] == [
-        ("Payments", ["payments", "pay"], ["payments-team"]), ("Billing", [], ["prod-billing-stack"]), ("Searchapi", ["search", "searchapi"], [])]  # no group for an env tag or a word that leads nothing
-    assert [g["name"] for g in group_clues.build(made, found)[2]] == ["Payments", "Billing", "Searchapi"]
+        ("Checkout", [], ["checkout", "checkout-api"]), ("Etl", [], ["etl-dev"]), ("Payments", ["payments", "pay"], ["payments-prod"]), ("Searchapi", ["search", "searchapi"], [])]
+    # no group for a team while applications are known, for an environment tag, for a stack that names no known application, or for a word that leads nothing
+    title, definition, groups = group_clues.build(made, found)
+    assert [g["name"] for g in groups] == ["Etl", "Searchapi", "Payments", "Checkout"]  # narrowest first: the first rule that matches wins
+    only_teams = {"names": [], "tags": [tag("user_team", "data", 6), tag("user_team", "payments-team", 9)], "accounts": []}
+    assert [g["name"] for g in group_clues.plain(only_teams)["groups"]] == ["Data", "Payments"]
 
 
 class Turn:
@@ -144,7 +149,7 @@ def test_the_route_needs_the_model_and_shows_checked_groups(server, monkeypatch)
     monkeypatch.setattr(app, "model_mode", lambda: {"mode": "model"})
     title, definition, groups = group_clues.build(PROPOSAL, FOUND)
     monkeypatch.setattr(app.cloud_app, "suggest_groups", lambda: {"title": title, "default": "Unallocated", "total": 100 * USD, "rest": 10 * USD,
-                                                                  "groups": [{**groups[0], "nanos": 75 * USD}, {**groups[1], "nanos": 15 * USD}]})
+                                                                  "groups": [{**groups[1], "nanos": 75 * USD}, {**groups[0], "nanos": 15 * USD}]})
     status, made, _ = call(server, "POST", "/api/virtual-tags/suggest", {})
     assert status == 200 and made["covered"] == {"display": "$90.00", "share": "90.0"} and made["total"] == "$100.00"
     assert [(g["name"], g["display"], g["share"], len(g["rules"])) for g in made["groups"]] == [("Payments", "$75.00", "75.0", 2), ("Search", "$15.00", "15.0", 1)]

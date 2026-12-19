@@ -27,8 +27,11 @@ distribution endpoint vpc subnet workgroup domain repository image images job jo
 ENV = frozenset("""prod production prd dev development stage staging stg test testing tst qa uat sandbox demo poc tmp temp new old backup bkp live
 east west north south central global primary secondary replica blue green canary team""".split())
 SKIP = STOP | ENV
-OWNER_KEYS = frozenset("""team app application appname owner project product service servicename costcenter department dept squad businessunit
-stackname cloudformationstackname system component workload tenant customer""".split())
+# Tag keys, most telling first: what the resource is part of, then who owns it. A stack can hold several applications.
+APP_KEYS = frozenset("app application appname name project product service servicename system component workload".split())
+TEAM_KEYS = frozenset("team owner squad department dept businessunit costcenter tenant customer".split())
+STACK_KEYS = frozenset("stackname cloudformationstackname".split())
+kind_of = lambda key: re.sub(r"^(user|aws)[:_]|[^a-z0-9]", "", key.lower())
 
 
 def athena_clues(backend, start: date, end: date) -> dict:
@@ -101,6 +104,12 @@ def build(proposal, found: dict) -> tuple[str, dict, list[dict]]:
         rules += groups[-1]["rules"]
     if not groups:
         raise QueryError("No group could be made from the names, tags and accounts on this bill.")
+    # The first rule that matches wins, so the narrowest group goes first: a small application keeps its resources even when a
+    # broad clue of a bigger group (a shared stack, a common word) also matches them.
+    cost = {("name", c["value"]): c["nanos"] for c in found["names"]} | {("account", c["value"]): c["nanos"] for c in found["accounts"]} | {("tag:" + c["key"], c["value"]): c["nanos"] for c in found["tags"]}
+    reach = lambda g: sum(cost.get(("name" if r["when"][0]["field"] == "resource" else r["when"][0]["field"], v), 0) for r in g["rules"] for v in r["when"][0]["values"])
+    groups.sort(key=reach)
+    rules = [r for g in groups for r in g["rules"]]
     title = proposal.get("title") if isinstance(proposal.get("title"), str) and re.search(r"[A-Za-z0-9]", proposal.get("title") or "") else "Application"
     definition = virtual_tags.validate({"default": virtual_tags.DEFAULT, "rules": rules})
     first = next((part.strip() for part in re.split(r"[^A-Za-z0-9 ]+", title) if part.strip()), "Application")  # 'Application / Team' is Application
@@ -124,23 +133,30 @@ def summary(found: dict) -> str:
 
 
 def plain(found: dict) -> dict:
-    """A proposal without the AI model: one group per owner-tag value and per leading word of resource names, with spellings that
-    start the same way together (pay, payments). Rougher than the model's, and checked by `build` in the same way."""
+    """A proposal without the AI model: one application per value of an application tag (or Name tag) and per leading word of
+    resource names, with spellings that start the same way together (pay, payments). Team tags and stack names only join a group that exists,
+    unless the bill has no application clue at all. Rougher than the model's; `build` checks it the same way."""
     groups: dict[str, dict] = {}
 
     def home(word):
         return next((k for k in groups if word == k or min(len(word), len(k)) >= 3 and (word.startswith(k) or k.startswith(word))), None)
 
-    def place(word, kind, clue):
-        key = home(word) or (word if len(groups) < MAX_GROUPS else None)
+    def place(word, kind, clue, new=True):
+        key = home(word) or (word if new and len(groups) < MAX_GROUPS else None)
         if key:
             groups.setdefault(key, {"names": [], "tags": []})[kind].append(clue)
-    for c in found["tags"]:
-        if re.sub(r"^(user|aws)[:_]|[^a-z0-9]", "", c["key"].lower()) in OWNER_KEYS:
-            words = [w for w in re.split(r"[^a-z0-9]+", c["value"]) if re.fullmatch(r"[a-z]{3,40}", w) and w not in SKIP]
-            if words:
-                place(words[0], "tags", {"key": c["key"], "value": c["value"]})
+
+    def first(value):
+        return next((w for w in re.split(r"[^a-z0-9]+", value) if re.fullmatch(r"[a-z]{3,40}", w) and w not in SKIP), None)
+
+    def tags(keys, new=True):
+        for c in found["tags"]:
+            if kind_of(c["key"]) in keys and first(c["value"]):
+                place(first(c["value"]), "tags", {"key": c["key"], "value": c["value"]}, new)
+    tags(APP_KEYS)
     for c in sorted(found["names"], key=lambda c: -c.get("lead", 0)):
         if c.get("lead", 0) > 0 or home(c["value"]):
             place(c["value"], "names", c["value"])
-    return {"title": "Application", "groups": [{"name": max([key, *g["names"]], key=len).capitalize(), "why": "Resource names that start with this word, and owner tags that carry it.", **g} for key, g in groups.items()]}
+    tags(TEAM_KEYS, new=not groups)  # a team tag joins the application with the same word; teams make groups only when nothing else does
+    tags(STACK_KEYS, new=not groups)
+    return {"title": "Application", "groups": [{"name": max([key, *g["names"]], key=len).capitalize(), "why": "Application and Name tags with this word, and resource names that start with it.", **g} for key, g in groups.items()]}
