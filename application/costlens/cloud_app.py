@@ -462,9 +462,9 @@ def commitments(page, params):
 def compile_goal(instruction):
     """Words to a checked goal, or a question back when the words cannot be measured from the bill."""
     result = Client().invoke("compile_goal", instruction=instruction)
-    if result.get("status") != "ok":
+    if not isinstance(result, dict) or not ({"goal", "clarification"} & set(result)):
         raise CloudUnavailable("The goal could not be read")
-    return result["result"]
+    return result
 
 
 def compile_policy(instruction):

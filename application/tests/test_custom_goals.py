@@ -151,3 +151,15 @@ def test_write_a_goal_on_the_goals_tab(page):  # noqa: F811
     page.get_by_role("button", name="Delete No SQL Server on RDS for everybody?").click()
     page.get_by_text("No goals of your own yet.").wait_for()
     assert not page.errors
+
+
+def test_words_reach_the_model_through_the_cloud_path(monkeypatch):
+    """The same path the live site takes: application -> runtime -> model -> checked goal."""
+    from costlens import cloud_app
+    from costlens.agent import cloud_runtime
+    monkeypatch.setattr(cloud_app, "local_runtime", lambda: True)
+    monkeypatch.setattr(cloud_app, "local_backend", lambda: None)
+    monkeypatch.setattr(cloud_runtime, "make_client", lambda: Client([{"type": "tool_use", "name": "define_goal", "input": SQL_SERVER}]))
+    assert cloud_app.compile_goal("RDS should not run SQL Server") == {"goal": custom_goals.validate(SQL_SERVER)}
+    monkeypatch.setattr(cloud_runtime, "make_client", lambda: Client([{"type": "text", "text": "CPU use is not on the bill."}]))
+    assert cloud_app.compile_goal("keep CPU low") == {"clarification": "CPU use is not on the bill."}
