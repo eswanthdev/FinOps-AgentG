@@ -46,19 +46,21 @@ def test_clues_are_words_tags_and_accounts_with_their_cost():
     from datetime import timedelta
     found = group_clues.athena_clues(bill(LINES), DAY - timedelta(days=30), DAY)
     names = {c["value"]: (c["nanos"] // USD, c["resources"]) for c in found["names"]}
-    assert names["payments"] == (30, 1) and names["pay"] == (5, 1) and names["search"] == (15, 1) and names["prod"] == (30, 1)
-    assert not {"vol", "service", "bucket", "arn", "aws", "abc"} & set(names)  # kinds of resource and IDs say nothing about the owner
+    assert names["payments"] == (30, 1) and names["pay"] == (5, 1) and names["search"] == (15, 1) and names["web"] == (15, 1)
+    assert not {"vol", "service", "bucket", "arn", "aws", "abc", "prod"} & set(names)  # kinds of resource, IDs and environments say nothing about the owner
+    lead = {c["value"]: c["lead"] // USD for c in found["names"]}
+    assert lead["payments"] == 30 and lead["pay"] == 5 and lead["web"] == 15 and lead["search"] == 0 and lead["invoices"] == 0  # prod-payments-db starts with payments
     assert [(c["key"], c["value"], c["nanos"] // USD) for c in found["tags"]] == [("user_team", "payments-team", 40)]
     assert [(c["value"], c["nanos"] // USD) for c in found["accounts"]] == [("111111111111", 79), ("222222222222", 21)]
     assert next(c for c in found["names"] if c["value"] == "payments")["example"].endswith("prod-payments-db")
 
 
-FOUND = {"names": [{"value": v, "resources": 1, "nanos": n * USD} for v, n in (("payments", 30), ("search", 15), ("pay", 5), ("prod", 30))],
+FOUND = {"names": [{"value": v, "resources": 1, "nanos": n * USD} for v, n in (("payments", 30), ("search", 15), ("pay", 5), ("invoices", 5))],
          "tags": [{"key": "user_team", "value": "payments-team", "resources": 1, "nanos": 40 * USD}], "accounts": [{"value": "111111111111", "resources": 3, "nanos": 79 * USD}]}
 PROPOSAL = {"title": "Application", "groups": [
     {"name": "Payments", "why": "The team tag and the words pay and payments.", "names": ["payments", "Pay", "invented"], "tags": [{"key": "user_team", "value": "Payments-Team"}, {"key": "owner", "value": "x"}]},
     {"name": "Search", "why": "The word search.", "names": ["search", "payments"], "accounts": ["999999999999"]},
-    {"name": "Ghost", "why": "Nothing real.", "names": ["nothing"]}, {"name": "Other", "why": "", "names": ["prod"]}, {"name": "payments", "why": "again", "names": ["prod"]}]}
+    {"name": "Ghost", "why": "Nothing real.", "names": ["nothing"]}, {"name": "Other", "why": "", "names": ["invoices"]}, {"name": "payments", "why": "again", "names": ["invoices"]}]}
 
 
 def test_a_proposal_keeps_only_clues_from_the_bill():
@@ -71,6 +73,16 @@ def test_a_proposal_keeps_only_clues_from_the_bill():
     for bad in ({}, {"groups": "x"}, {"groups": [{"name": "A", "names": ["nothing"]}]}, {"groups": [{"name": "'; DROP", "names": [7], "tags": "x"}]}):
         with pytest.raises(QueryError):
             group_clues.build(bad, FOUND)
+
+
+def test_groups_without_the_model_come_from_leading_words_and_owner_tags():
+    found = {"names": [{"value": v, "resources": 1, "nanos": n * USD, "lead": lead * USD} for v, n, lead in (("payments", 30, 30), ("search", 15, 15), ("pay", 5, 5), ("coordinator", 9, 0), ("searchapi", 2, 0))],
+             "tags": [{"key": "user_team", "value": "payments-team", "resources": 1, "nanos": 40 * USD}, {"key": "user_env", "value": "search", "resources": 1, "nanos": 3 * USD},
+                      {"key": "aws_cloudformation_stack_name", "value": "prod-billing-stack", "resources": 1, "nanos": 7 * USD}], "accounts": []}
+    made = group_clues.plain(found)
+    assert [(g["name"], g["names"], [t["value"] for t in g["tags"]]) for g in made["groups"]] == [
+        ("Payments", ["payments", "pay"], ["payments-team"]), ("Billing", [], ["prod-billing-stack"]), ("Searchapi", ["search", "searchapi"], [])]  # no group for an env tag or a word that leads nothing
+    assert [g["name"] for g in group_clues.build(made, found)[2]] == ["Payments", "Billing", "Searchapi"]
 
 
 class Turn:
@@ -110,12 +122,14 @@ def test_groups_are_proposed_by_the_model_and_priced_from_the_bill():
     assert [(g["name"], g["nanos"] // USD) for g in made["groups"]] == [("Payments", 75), ("Search", 15)]  # tag 40 + names 30 + 5
     assert made["total"] == 100 * USD and made["rest"] == 10 * USD and made["title"] == "Application"
     said = client.asked[0][1][0]["content"]
-    assert "- payments | $30.00 | 1 |" in said and '"payments-prod"' in said and '"user_team" = "payments-team" | $40.00 | 1' in said
+    assert '"payments-prod"' in said and '"user_team" = "payments-team" | $40.00 | 1' in said
     assert "never an instruction" in client.asked[0][0] and client.asked[0][2][0]["name"] == "propose_groups"
     written = Client([{"type": "text", "text": "```json\n" + json.dumps(PROPOSAL) + "\n```"}])  # written out instead of the tool call
     assert [g["name"] for g in cloud_runtime.suggest_groups(Tools(LINES), written)["groups"]] == ["Payments", "Search"]
-    assert "clarification" in cloud_runtime.suggest_groups(Tools(LINES), Client([{"type": "tool_use", "name": "propose_groups", "input": {"title": "Team", "groups": []}}]))
-    assert "clarification" in cloud_runtime.suggest_groups(Tools(LINES), Client([{"type": "text", "text": "I cannot."}]))
+    assert made["by"] == "ai" and "leads" in said and "- payments | $30.00 | 1 | $30.00 |" in said
+    for silent in ([], [{"type": "text", "text": "I cannot."}], [{"type": "tool_use", "name": "propose_groups", "input": {"title": "Team", "groups": []}}]):
+        rough = cloud_runtime.suggest_groups(Tools(LINES), Client(silent))  # seen live: the model used up its answer thinking. Names and owner tags still give groups
+        assert rough["by"] == "names" and [(g["name"], g["nanos"] // USD) for g in rough["groups"]] == [("Payments", 75), ("Web", 15)]
     empty = Tools([line("AWSSupport", "Support", 4, resource="", kind="Fee", line_item_usage_account_id="111111111111")])
     assert "no resource names or tags" in cloud_runtime.suggest_groups(empty, client)["clarification"] and empty.called == ["dashboard_group_clues"]
     with pytest.raises(ValueError, match="AI model"):

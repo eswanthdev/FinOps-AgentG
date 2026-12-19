@@ -62,15 +62,26 @@ def suggest_groups(tools, client=None):
     except Exception:  # noqa: BLE001 - labels only help the model; the proposal works without them
         labels = {}
     found = {**found, "accounts": [{**a, "label": labels.get(a["value"], "")} for a in found["accounts"]]}
+    by = "ai"
     try:
-        title, definition, groups = group_clues.build(propose(found, client or make_client()), found)
-    except (ValueError, QueryError) as exc:
-        logging.getLogger(__name__).warning("no groups from %s: %s", group_clues.summary(found), str(exc)[:200])
-        return {"clarification": str(exc)}
+        proposal = propose(found, client or make_client())
+    except ValueError as exc:  # the model gave nothing usable: group by names and owner tags alone, and say so
+        logging.getLogger(__name__).warning("no proposal from %s: %s", group_clues.summary(found), str(exc)[:200])
+        proposal, by = group_clues.plain(found), "names"
+    try:
+        title, definition, groups = group_clues.build(proposal, found)
+    except QueryError:
+        if by == "names":
+            return {"clarification": "The names and tags on this bill do not point to any group yet."}
+        try:  # the model proposed nothing that is on the bill
+            title, definition, groups = group_clues.build(group_clues.plain(found), found)
+            by = "names"
+        except QueryError:
+            return {"clarification": "The names and tags on this bill do not point to any group yet."}
     made = group_clues.with_money(groups, tools.call("dashboard_virtual", definition=definition)["preview"])
     if not made["groups"]:
         return {"clarification": "The proposed groups match no cost in the last 30 days."}
-    return {"title": title, "default": definition["default"], **made}
+    return {"title": title, "default": definition["default"], "by": by, **made}
 
 
 def _invoke(payload: dict, *, tools=None, client=None):

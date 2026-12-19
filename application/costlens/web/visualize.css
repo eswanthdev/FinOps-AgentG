@@ -349,3 +349,4 @@
 .vs-save label { font-size: 14px; color: var(--ink-2); }
 .vs-save input { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--ink); width: 170px; }
 @media (max-width: 760px) { .vs { padding: 18px 16px; } .vs-row { grid-template-columns: 22px minmax(0, 1fr) auto; gap: 4px 10px; } .vs-row > span.num { display: none; } .vs-save input { width: 130px; } }
+.vs-note { margin: 0 0 6px; font-size: 13px; }

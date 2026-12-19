@@ -117,7 +117,7 @@
     try { found = await U().api("/api/virtual-tags/suggest", { method: "POST", body: {} }); }
     catch (e) { box.replaceChildren(el("div", { class: "notice error", text: e.message })); return; }
     if (!found.groups) { box.replaceChildren(el("div", { class: "notice neutral", text: found.clarification })); return; }
-    offer = { title: found.title, default: found.default, total: found.total, covered: found.covered, all: false, groups: found.groups.map(g => ({ ...g, first: g.name, keep: true })) };
+    offer = { title: found.title, default: found.default, by: found.by, total: found.total, covered: found.covered, all: false, groups: found.groups.map(g => ({ ...g, first: g.name, keep: true })) };
     drawOffer();
     box.scrollIntoView({ behavior: "smooth", block: "start" });
   }
@@ -154,12 +154,13 @@
     box.replaceChildren(el("section", { class: "card vs" },
       el("div", { class: "vt-owned" }, el("strong", { text: (offer.covered.share === null ? "0" : offer.covered.share.replace(/\.0$/, "")) + "%" }),
         el("span", { text: `of the last 30 days fits ${n} group${n === 1 ? "" : "s"}: ${offer.covered.display} of ${offer.total}` }), el("span", { class: "vt-bar", "aria-hidden": "true" }, fill)),
+      offer.by === "names" ? el("p", { class: "muted vs-note", text: "The AI model did not answer in time, so these are grouped by names and owner tags alone. Check the names, or try again for a finer grouping." }) : null,
       el("ul", { class: "vs-list" }, shown.map(row)),
       offer.groups.length > 5 && !offer.all ? button(`Show all ${offer.groups.length}`, () => { offer.all = true; drawOffer(); }, "kc-edit") : null,
       el("div", { class: "vs-save" }, el("label", {}, "Save as ", el("input", { type: "text", value: offer.title, maxlength: "40", "aria-label": "Name for these groups", oninput: e => { offer.title = e.target.value; } })),
         el("button", { class: "btn primary", type: "button", text: "Create business group", ...(n ? {} : { disabled: true }), onclick: keepOffer }),
         button("Not now", () => { offer = null; box.replaceChildren(); }),
-        U().how ? U().how("Where these groups come from", "CostLens added up the last 30 days of cost by the words in resource names, by tag values and by account. The AI model put clues that mean the same thing together and named each group. The cost of each group is counted on the bill, not by the AI. Untick or rename any group; after saving you can open the rules and change them.") : null)));
+        U().how ? U().how("Where these groups come from", `CostLens added up the last 30 days of cost by the words in resource names, by tag values and by account. ${offer.by === "names" ? "This time the groups were made from the leading word of resource names and from owner tags, without the AI model." : "The AI model put clues that mean the same thing together and named each group."} The cost of each group is counted on the bill, not by the AI. Untick or rename any group; after saving you can open the rules and change them.`) : null)));
   }
 
   async function render() {

@@ -642,7 +642,7 @@ def make_handler(db_path: str, source_label: str):
                     share = lambda nanos: None if not found["total"] else str((Decimal(nanos) * 100 / found["total"]).quantize(Decimal("0.1")))
                     covered = found["total"] - found["rest"]
                     orch.audit.record("virtual_tag.suggested", {"groups": len(found["groups"]), "user": user})
-                    return self._json(200, {"title": found["title"], "default": found["default"], "total": display(found["total"]), "covered": {"display": display(covered), "share": share(covered)},
+                    return self._json(200, {"title": found["title"], "default": found["default"], "by": "names" if found.get("by") == "names" else "ai", "total": display(found["total"]), "covered": {"display": display(covered), "share": share(covered)},
                                             "groups": [{"name": g["name"], "why": g["why"], "rules": virtual_tags.validate({"rules": g["rules"]})["rules"], "display": display(g["nanos"]), "share": share(g["nanos"])} for g in found["groups"]]})
                 if path == "/api/virtual-tags/preview":
                     definition, today = virtual_tags.validate(data.get("definition")), reference_day(conn)

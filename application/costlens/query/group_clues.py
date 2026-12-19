@@ -23,6 +23,14 @@ streams rds ebs elb alb nlb lambda ecs eks default internal public private main 
 distribution endpoint vpc subnet workgroup domain repository image images job jobs crawler database""".split())
 
 
+# Words for an environment, a place or an age: they say where or when, not whose.
+ENV = frozenset("""prod production prd dev development stage staging stg test testing tst qa uat sandbox demo poc tmp temp new old backup bkp live
+east west north south central global primary secondary replica blue green canary team""".split())
+SKIP = STOP | ENV
+OWNER_KEYS = frozenset("""team app application appname owner project product service servicename costcenter department dept squad businessunit
+stackname cloudformationstackname system component workload tenant customer""".split())
+
+
 def athena_clues(backend, start: date, end: date) -> dict:
     """Cost and resource count per word in a resource name, per tag value and per account, biggest first."""
     where, params = backend._where(CostQuery(start=start, end=end, group_by=None, credits="exclude"))
@@ -30,16 +38,19 @@ def athena_clues(backend, start: date, end: date) -> dict:
     tags = "".join(f", {d('tag:' + k)} AS t{n}" for n, k in enumerate(keys))
     by = ", ".join(str(n) for n in range(1, len(keys) + 3))
     text = "CAST('' AS VARCHAR)"
-    parts = [f"SELECT 'name' AS kind, {text} AS k, t AS v, count(*) AS resources, SUM(n) AS n, max_by(resource, n) AS example FROM tok GROUP BY t",
-             f"SELECT 'account', {text}, account, count(DISTINCT resource), SUM(n), {text} FROM r WHERE coalesce(account, '') <> '' GROUP BY account"]
-    parts += [f"SELECT 'tag', {virtual_tags.literal(k)}, lower(t{n}), count(DISTINCT resource), SUM(n), max_by(resource, n) FROM r WHERE coalesce(t{n}, '') <> '' GROUP BY lower(t{n})"
+    skip = ", ".join(virtual_tags.literal(w) for w in sorted(SKIP))
+    words = "regexp_split(lower(regexp_extract(resource, '[^:]+$')), '[^a-z0-9]+')"
+    parts = [f"SELECT 'name' AS kind, {text} AS k, t AS v, count(*) AS resources, SUM(n) AS n, max_by(resource, n) AS example, SUM(CASE WHEN first = t THEN n ELSE 0 END) AS lead FROM tok GROUP BY t",
+             f"SELECT 'account', {text}, account, count(DISTINCT resource), SUM(n), {text}, 0 FROM r WHERE coalesce(account, '') <> '' GROUP BY account"]
+    parts += [f"SELECT 'tag', {virtual_tags.literal(k)}, lower(t{n}), count(DISTINCT resource), SUM(n), max_by(resource, n), 0 FROM r WHERE coalesce(t{n}, '') <> '' GROUP BY lower(t{n})"
               for n, k in enumerate(keys)]
     sql = (f"WITH r AS (SELECT coalesce({d('resource')}, '') AS resource, {d('account')} AS account{tags}, SUM({backend._nanos('line_item_unblended_cost')}) AS n "
            f"FROM {backend._table('cur')} WHERE {where} GROUP BY {by}), "
-           "tok AS (SELECT DISTINCT resource, n, t FROM r CROSS JOIN UNNEST(regexp_split(lower(regexp_extract(resource, '[^:]+$')), '[^a-z0-9]+')) AS x(t) "
-           f"WHERE resource <> '' AND regexp_like(t, '^[a-z]{{3,40}}$') AND t NOT IN ({', '.join(virtual_tags.literal(w) for w in sorted(STOP))})), "
+           # the first word of a name that is not a kind of resource or an environment is most often the application
+           f"tok AS (SELECT DISTINCT resource, n, t, element_at(filter({words}, x -> regexp_like(x, '^[a-z]{{3,40}}$') AND NOT contains(ARRAY[{skip}], x)), 1) AS first "
+           f"FROM r CROSS JOIN UNNEST({words}) AS x(t) WHERE resource <> '' AND regexp_like(t, '^[a-z]{{3,40}}$') AND t NOT IN ({skip})), "
            f"c AS ({' UNION ALL '.join(parts)}) "
-           "SELECT kind, k, v, CAST(resources AS VARCHAR) AS resources, CAST(n AS VARCHAR) AS n, example FROM "
+           "SELECT kind, k, v, CAST(resources AS VARCHAR) AS resources, CAST(n AS VARCHAR) AS n, example, CAST(lead AS VARCHAR) AS lead FROM "
            "(SELECT c.*, row_number() OVER (PARTITION BY kind ORDER BY n DESC, v) AS place FROM c) y "
            f"WHERE n > 0 AND place <= CASE kind WHEN 'name' THEN {LIMITS['name']} WHEN 'tag' THEN {LIMITS['tag']} ELSE {LIMITS['account']} END ORDER BY kind, n DESC, v")
     rows, _ = backend._execute("cur", sql, params)
@@ -50,10 +61,10 @@ def clues(rows) -> dict:
     found = {"name": [], "tag": [], "account": []}
     for r in rows:
         kind, value = r["kind"], (r["v"] or "").strip()
-        if kind not in found or not value or kind == "name" and value in STOP or len(found[kind]) >= LIMITS[kind] or int(r["n"]) < CENT:
+        if kind not in found or not value or kind == "name" and value in SKIP or len(found[kind]) >= LIMITS[kind] or int(r["n"]) < CENT:
             continue
         found[kind].append({"value": value, "resources": int(r["resources"]), "nanos": int(r["n"]),
-                            **({"key": r["k"]} if kind == "tag" else {}), **({"example": r["example"][-80:]} if r.get("example") else {})})
+                            **({"key": r["k"]} if kind == "tag" else {}), **({"lead": int(r.get("lead") or 0)} if kind == "name" else {}), **({"example": r["example"][-80:]} if r.get("example") else {})})
     return {"names": found["name"], "tags": found["tag"], "accounts": found["account"]}
 
 
@@ -110,3 +121,26 @@ def with_money(groups: list[dict], preview: dict) -> dict:
 
 def summary(found: dict) -> str:
     return f"{len(found['names'])} name words, {len(found['tags'])} tag values, {len(found['accounts'])} accounts"
+
+
+def plain(found: dict) -> dict:
+    """A proposal without the AI model: one group per owner-tag value and per leading word of resource names, with spellings that
+    start the same way together (pay, payments). Rougher than the model's, and checked by `build` in the same way."""
+    groups: dict[str, dict] = {}
+
+    def home(word):
+        return next((k for k in groups if word == k or min(len(word), len(k)) >= 3 and (word.startswith(k) or k.startswith(word))), None)
+
+    def place(word, kind, clue):
+        key = home(word) or (word if len(groups) < MAX_GROUPS else None)
+        if key:
+            groups.setdefault(key, {"names": [], "tags": []})[kind].append(clue)
+    for c in found["tags"]:
+        if re.sub(r"^(user|aws)[:_]|[^a-z0-9]", "", c["key"].lower()) in OWNER_KEYS:
+            words = [w for w in re.split(r"[^a-z0-9]+", c["value"]) if re.fullmatch(r"[a-z]{3,40}", w) and w not in SKIP]
+            if words:
+                place(words[0], "tags", {"key": c["key"], "value": c["value"]})
+    for c in sorted(found["names"], key=lambda c: -c.get("lead", 0)):
+        if c.get("lead", 0) > 0 or home(c["value"]):
+            place(c["value"], "names", c["value"])
+    return {"title": "Application", "groups": [{"name": max([key, *g["names"]], key=len).capitalize(), "why": "Resource names that start with this word, and owner tags that carry it.", **g} for key, g in groups.items()]}
