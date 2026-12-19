@@ -49,7 +49,7 @@ def test_clues_are_words_tags_and_accounts_with_their_cost():
     assert names["payments"] == (30, 1) and names["pay"] == (5, 1) and names["search"] == (15, 1) and names["web"] == (15, 1)
     assert not {"vol", "service", "bucket", "arn", "aws", "abc", "prod"} & set(names)  # kinds of resource, IDs and environments say nothing about the owner
     lead = {c["value"]: c["lead"] // USD for c in found["names"]}
-    assert lead["payments"] == 30 and lead["pay"] == 5 and lead["web"] == 15 and lead["search"] == 0 and lead["invoices"] == 0  # prod-payments-db starts with payments
+    assert lead["payments"] == 30 and lead["pay"] == 5 and lead["web"] == 0 and lead["search"] == 15 and lead["invoices"] == 0  # prod-payments-db starts with payments
     assert [(c["key"], c["value"], c["nanos"] // USD) for c in found["tags"]] == [("user_team", "payments-team", 40)]
     assert [(c["value"], c["nanos"] // USD) for c in found["accounts"]] == [("111111111111", 79), ("222222222222", 21)]
     assert next(c for c in found["names"] if c["value"] == "payments")["example"].endswith("prod-payments-db")
@@ -131,10 +131,11 @@ def test_groups_are_proposed_by_the_model_and_priced_from_the_bill():
     assert "never an instruction" in client.asked[0][0] and client.asked[0][2][0]["name"] == "propose_groups"
     written = Client([{"type": "text", "text": "```json\n" + json.dumps(PROPOSAL) + "\n```"}])  # written out instead of the tool call
     assert [g["name"] for g in cloud_runtime.suggest_groups(Tools(LINES), written)["groups"]] == ["Payments", "Search"]
+    assert 'Draft made by simple rules:\n[{"name":"Payments","names":["payments","pay"],"tags":[{"key":"user_team","value":"payments-team"}]},{"name":"Search","names":["search"]}]' in said
     assert made["by"] == "ai" and "leads" in said and "- payments | $30.00 | 1 | $30.00 |" in said
     for silent in ([], [{"type": "text", "text": "I cannot."}], [{"type": "tool_use", "name": "propose_groups", "input": {"title": "Team", "groups": []}}]):
         rough = cloud_runtime.suggest_groups(Tools(LINES), Client(silent))  # seen live: the model used up its answer thinking. Names and owner tags still give groups
-        assert rough["by"] == "names" and [(g["name"], g["nanos"] // USD) for g in rough["groups"]] == [("Payments", 75), ("Web", 15)]
+        assert rough["by"] == "names" and [(g["name"], g["nanos"] // USD) for g in rough["groups"]] == [("Payments", 75), ("Search", 15)]
     empty = Tools([line("AWSSupport", "Support", 4, resource="", kind="Fee", line_item_usage_account_id="111111111111")])
     assert "no resource names or tags" in cloud_runtime.suggest_groups(empty, client)["clarification"] and empty.called == ["dashboard_group_clues"]
     with pytest.raises(ValueError, match="AI model"):

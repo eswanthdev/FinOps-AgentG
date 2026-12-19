@@ -20,7 +20,8 @@ MAX_GROUPS, MAX_TAG_KEYS, WHY = 25, 8, 200
 STOP = frozenset("""arn aws amazon the and for instance instances volume volumes vol snapshot snapshots snap eni nat natgateway gateway loadbalancer
 targetgroup app net cluster clusters service services task tasks function functions table tables bucket buckets key keys alias log logs group groups stream
 streams rds ebs elb alb nlb lambda ecs eks default internal public private main node nodes pod pods queue topic secret secrets stack role
-distribution endpoint vpc subnet workgroup domain repository image images job jobs crawler database""".split())
+distribution endpoint vpc subnet workgroup domain repository image images job jobs crawler database runtime elastic network interface
+inference profile eipalloc mrk restapis stages listener rule rules certificate identity user users assumed session layer version""".split())
 
 
 # Words for an environment, a place or an age: they say where or when, not whose.
@@ -43,14 +44,15 @@ def athena_clues(backend, start: date, end: date) -> dict:
     text = "CAST('' AS VARCHAR)"
     skip = ", ".join(virtual_tags.literal(w) for w in sorted(SKIP))
     words = "regexp_split(lower(regexp_extract(resource, '[^:]+$')), '[^a-z0-9]+')"
+    last = "regexp_split(lower(regexp_extract(resource, '[^:/]+$')), '[^a-z0-9]+')"  # after the last slash: the name itself, not the kind of resource before it
     parts = [f"SELECT 'name' AS kind, {text} AS k, t AS v, count(*) AS resources, SUM(n) AS n, max_by(resource, n) AS example, SUM(CASE WHEN first = t THEN n ELSE 0 END) AS lead FROM tok GROUP BY t",
              f"SELECT 'account', {text}, account, count(DISTINCT resource), SUM(n), {text}, 0 FROM r WHERE coalesce(account, '') <> '' GROUP BY account"]
     parts += [f"SELECT 'tag', {virtual_tags.literal(k)}, lower(t{n}), count(DISTINCT resource), SUM(n), max_by(resource, n), 0 FROM r WHERE coalesce(t{n}, '') <> '' GROUP BY lower(t{n})"
               for n, k in enumerate(keys)]
     sql = (f"WITH r AS (SELECT coalesce({d('resource')}, '') AS resource, {d('account')} AS account{tags}, SUM({backend._nanos('line_item_unblended_cost')}) AS n "
            f"FROM {backend._table('cur')} WHERE {where} GROUP BY {by}), "
-           # the first word of a name that is not a kind of resource or an environment is most often the application
-           f"tok AS (SELECT DISTINCT resource, n, t, element_at(filter({words}, x -> regexp_like(x, '^[a-z]{{3,40}}$') AND NOT contains(ARRAY[{skip}], x)), 1) AS first "
+           # the first word of the name itself that is not a kind of resource or an environment is most often the application
+           f"tok AS (SELECT DISTINCT resource, n, t, element_at(filter({last}, x -> regexp_like(x, '^[a-z]{{3,40}}$') AND NOT contains(ARRAY[{skip}], x)), 1) AS first "
            f"FROM r CROSS JOIN UNNEST({words}) AS x(t) WHERE resource <> '' AND regexp_like(t, '^[a-z]{{3,40}}$') AND t NOT IN ({skip})), "
            f"c AS ({' UNION ALL '.join(parts)}) "
            "SELECT kind, k, v, CAST(resources AS VARCHAR) AS resources, CAST(n AS VARCHAR) AS n, example, CAST(lead AS VARCHAR) AS lead FROM "

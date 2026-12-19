@@ -62,19 +62,19 @@ def suggest_groups(tools, client=None):
     except Exception:  # noqa: BLE001 - labels only help the model; the proposal works without them
         labels = {}
     found = {**found, "accounts": [{**a, "label": labels.get(a["value"], "")} for a in found["accounts"]]}
-    by = "ai"
+    by, draft = "ai", group_clues.plain(found)  # a rough grouping by simple rules: the model corrects it, and it stands when the model fails
     try:
-        proposal = propose(found, client or make_client())
-    except ValueError as exc:  # the model gave nothing usable: group by names and owner tags alone, and say so
+        proposal = propose(found, client or make_client(), draft)
+    except ValueError as exc:
         logging.getLogger(__name__).warning("no proposal from %s: %s", group_clues.summary(found), str(exc)[:200])
-        proposal, by = group_clues.plain(found), "names"
+        proposal, by = draft, "names"
     try:
         title, definition, groups = group_clues.build(proposal, found)
     except QueryError:
         if by == "names":
             return {"clarification": "The names and tags on this bill do not point to any group yet."}
         try:  # the model proposed nothing that is on the bill
-            title, definition, groups = group_clues.build(group_clues.plain(found), found)
+            title, definition, groups = group_clues.build(draft, found)
             by = "names"
         except QueryError:
             return {"clarification": "The names and tags on this bill do not point to any group yet."}

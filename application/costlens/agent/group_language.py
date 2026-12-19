@@ -37,6 +37,8 @@ Call propose_groups once. Each group is one application: the thing the resources
 - Leave out what says nothing about the application: environments (prod, dev, staging, test), Regions, kinds of resource, random strings.
 - Use only clues from the list, written exactly as listed. Each clue belongs to at most one group. At most 25 groups.
 - A group name is what a finance person would recognise. Never use Other or Unallocated. The title is Application.
+You also get a draft made by simple rules. Start from it and return the full corrected list: keep what is right, drop a group that is
+a kind of resource and not an application, merge groups that are the same application, give proper names, add clues the draft missed.
 Decide quickly. Do not weigh every clue: a reasonable grouping now is worth more than a perfect one, and a person reviews it.
 If no clue says anything about applications, call propose_groups with an empty list of groups."""
 
@@ -52,11 +54,12 @@ def _lines(found: dict) -> str:
     return "\n".join(out)
 
 
-def propose(found: dict, client) -> dict:
+def propose(found: dict, client, draft: dict | None = None) -> dict:
     """The model's proposal, unchecked: pass it to group_clues.build."""
     if not client:
         raise ValueError("Suggesting groups needs the AI model, which is not connected here.")
-    turn = client.create(PROMPT, [{"role": "user", "content": _lines(found)}], [SPEC])
+    ask = _lines(found) + ("\nDraft made by simple rules:\n" + json.dumps([{k: g[k] for k in ("name", "names", "tags") if g.get(k)} for g in draft["groups"]], separators=(",", ":")) if draft and draft.get("groups") else "")
+    turn = client.create(PROMPT, [{"role": "user", "content": ask}], [SPEC])
     calls = [b["input"] for b in turn.content if b.get("type") == "tool_use" and isinstance(b.get("input"), dict) and isinstance(b["input"].get("groups"), list)]
     if calls:  # more than one call is read as one list
         return {"title": next((c["title"] for c in calls if isinstance(c.get("title"), str)), ""), "groups": [g for c in calls for g in c["groups"]]}
