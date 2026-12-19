@@ -307,7 +307,7 @@ def test_sections_on_the_page(page):
     assert (posted[-1]["section"], posted[-1]["kind"], posted[-1]["items"]) == ("compute", "Servers", [])
     page.get_by_label("Find in Compute").fill("shop")
     page.keyboard.press("Enter")
-    page.wait_for_function("document.querySelector('.whatif-find input').value === 'shop'")
+    page.wait_for_function("() => document.querySelector('.whatif-find input').value === 'shop'")
     page.get_by_role("button", name="All 6").click()
     page.get_by_text("Compute: running now").wait_for()
     assert page.locator("#whatifPage .whatif-talk h4").inner_text() == "Ask about it"  # the chat is there before anything is ticked
@@ -402,7 +402,7 @@ def test_stopped_servers_accounts_and_pages(page):
     assert posted[-1]["items"] == ["1|AmazonEC2|vol-0aa"] and posted[-1]["words"] == ["vol-0aa"]
     page.get_by_role("button", name="← All sections").click()
     page.get_by_label("Account", exact=True).select_option("2" * 12)
-    page.wait_for_function("!document.querySelector('#whatifPage .whatif-off')")
+    page.wait_for_function("() => !document.querySelector('#whatifPage .whatif-off')")
     page.locator('[data-section="compute"]').click()
     page.get_by_text("1–80 of 170").wait_for()
     assert asked[-1].endswith("account=" + "2" * 12) and posted[-1]["filters"] == {"account": ["2" * 12]}
@@ -432,7 +432,7 @@ def test_ask_about_it_after_the_live_check(page):
     page.route("**/api/whatif/ask", reply)
     page.route("**/api/whatif/check", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps({"status": "ok", "total": 0, "summary": "", "checks": []})))
     page.goto(page.url)
-    page.wait_for_function("window.CostLensUI && window.CostLensUI.state.status")
+    page.wait_for_function("() => !!(window.CostLensUI && window.CostLensUI.state.status)")
     page.evaluate("window.CostLensUI.state.status.model = { mode: 'model' }")
     page.locator("#question").fill("What if I switch S3 off at night?")
     page.keyboard.press("Enter")

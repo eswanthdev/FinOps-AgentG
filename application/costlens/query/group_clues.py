@@ -106,12 +106,16 @@ def build(proposal, found: dict) -> tuple[str, dict, list[dict]]:
         rules += groups[-1]["rules"]
     if not groups:
         raise QueryError("No group could be made from the names, tags and accounts on this bill.")
-    # The first rule that matches wins, so the narrowest group goes first: a small application keeps its resources even when a
-    # broad clue of a bigger group (a shared stack, a common word) also matches them.
-    cost = {("name", c["value"]): c["nanos"] for c in found["names"]} | {("account", c["value"]): c["nanos"] for c in found["accounts"]} | {("tag:" + c["key"], c["value"]): c["nanos"] for c in found["tags"]}
-    reach = lambda g: sum(cost.get(("name" if r["when"][0]["field"] == "resource" else r["when"][0]["field"], v), 0) for r in g["rules"] for v in r["when"][0]["values"])
-    groups.sort(key=reach)
-    rules = [r for g in groups for r in g["rules"]]
+    # The first rule that matches wins. So the most telling kind of clue goes first (an application tag before a name word, before
+    # a team tag, before a stack that may hold several applications), and within one kind the narrowest: a small application keeps
+    # its resources even when a broad clue of a bigger group also matches them.
+    cost = {("resource", c["value"]): c["nanos"] for c in found["names"]} | {("account", c["value"]): c["nanos"] for c in found["accounts"]} | {("tag:" + c["key"], c["value"]): c["nanos"] for c in found["tags"]}
+
+    def place(rule):
+        field = rule["when"][0]["field"]
+        kind = kind_of(field[4:]) if field.startswith("tag:") else ""
+        return (0 if kind in APP_KEYS else 1 if field == "resource" else 3 if kind in STACK_KEYS else 2, sum(cost.get((field, v), 0) for v in rule["when"][0]["values"]))
+    rules.sort(key=place)
     title = proposal.get("title") if isinstance(proposal.get("title"), str) and re.search(r"[A-Za-z0-9]", proposal.get("title") or "") else "Application"
     definition = virtual_tags.validate({"default": virtual_tags.DEFAULT, "rules": rules})
     first = next((part.strip() for part in re.split(r"[^A-Za-z0-9 ]+", title) if part.strip()), "Application")  # 'Application / Team' is Application
@@ -120,13 +124,10 @@ def build(proposal, found: dict) -> tuple[str, dict, list[dict]]:
 
 def with_money(groups: list[dict], preview: dict) -> dict:
     """Each group's cost from the rule preview (first match wins), biggest first. Groups that match nothing are left out."""
-    at, out = 0, []
-    for g in groups:
-        nanos = sum(r["nanos"] for r in preview["rules"][at:at + len(g["rules"])])
-        at += len(g["rules"])
-        if nanos > 0:
-            out.append({**g, "nanos": nanos})
-    out.sort(key=lambda g: -g["nanos"])
+    by: dict[str, int] = {}
+    for r in preview["rules"]:
+        by[r["value"]] = by.get(r["value"], 0) + r["nanos"]
+    out = sorted(({**g, "nanos": by[g["name"]]} for g in groups if by.get(g["name"], 0) > 0), key=lambda g: -g["nanos"])
     return {"groups": out, "total": preview["total"], "rest": preview["total"] - sum(g["nanos"] for g in out)}
 
 
