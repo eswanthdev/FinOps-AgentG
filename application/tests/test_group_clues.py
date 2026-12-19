@@ -67,6 +67,7 @@ def test_a_proposal_keeps_only_clues_from_the_bill():
     assert definition["rules"] == [{"value": "Payments", "when": [{"field": "tag:user_team", "op": "is", "values": ["payments-team"]}]},
                                    {"value": "Payments", "when": [{"field": "resource", "op": "contains", "values": ["payments", "pay"]}]},
                                    {"value": "Search", "when": [{"field": "resource", "op": "contains", "values": ["search"]}]}]  # payments was already taken
+    assert group_clues.build({**PROPOSAL, "title": "Application / Team"}, FOUND)[0] == "Application" and group_clues.build({**PROPOSAL, "title": "///"}, FOUND)[0] == "Application"
     for bad in ({}, {"groups": "x"}, {"groups": [{"name": "A", "names": ["nothing"]}]}, {"groups": [{"name": "'; DROP", "names": [7], "tags": "x"}]}):
         with pytest.raises(QueryError):
             group_clues.build(bad, FOUND)

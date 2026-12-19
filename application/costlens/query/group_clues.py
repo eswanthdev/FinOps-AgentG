@@ -92,7 +92,8 @@ def build(proposal, found: dict) -> tuple[str, dict, list[dict]]:
         raise QueryError("No group could be made from the names, tags and accounts on this bill.")
     title = proposal.get("title") if isinstance(proposal.get("title"), str) and re.search(r"[A-Za-z0-9]", proposal.get("title") or "") else "Application"
     definition = virtual_tags.validate({"default": virtual_tags.DEFAULT, "rules": rules})
-    return re.sub(r"[^A-Za-z0-9 ]+", " ", title).strip()[:40] or "Application", definition, groups
+    first = next((part.strip() for part in re.split(r"[^A-Za-z0-9 ]+", title) if part.strip()), "Application")  # 'Application / Team' is Application
+    return re.sub(r" +", " ", first)[:40], definition, groups
 
 
 def with_money(groups: list[dict], preview: dict) -> dict:
