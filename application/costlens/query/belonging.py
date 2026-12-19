@@ -149,9 +149,9 @@ def _plain(clients, account, region, service, operation, key, what, unknown, **a
 
 # ------------------------------------------------------------------ what was created together
 def sessions(events: list[dict]) -> list[dict]:
-    """Creations by the same person or role through the same tool with no gap longer than an hour. Stack deployments are left out
-    (the stack itself says more), and so is what AWS services create on their own."""
-    made = sorted((e for e in events if not e.get("failed") and e.get("how") != "CloudFormation" and not e.get("who", "").startswith("AWS (") and e.get("ids")),
+    """Creations by the same person or role through the same tool with no gap longer than an hour. A CloudFormation deployment counts:
+    for a stack that no longer exists it is the only record of what belonged to it. What AWS services create on their own does not."""
+    made = sorted((e for e in events if not e.get("failed") and not e.get("who", "").startswith("AWS (") and e.get("ids")),
                   key=lambda e: (e["who"], e["how"], e["time"]))
     out, last = [], None
     for e in made:
@@ -183,6 +183,17 @@ class _Sets:
 
 def _word(name: str) -> str | None:
     return next((w for w in re.split(r"[^a-z0-9]+", name.lower()) if re.fullmatch(r"[a-z]{3,40}", w) and w not in SKIP), None)
+
+
+def _from_role(who: str) -> str | None:
+    """CloudFormation names a role <stack>-<logical name>-<random letters>: the stack is what the role belongs to."""
+    m = re.fullmatch(r"role (.+)-[A-Za-z0-9]+-[A-Za-z0-9]{8,}", who or "")
+    return m[1] if m else None
+
+
+def _same(a: str, b: str) -> bool:
+    """Two words for the same thing: equal, or one starts with the other (costle, costlens)."""
+    return a == b or min(len(a), len(b)) >= 3 and (a.startswith(b) or b.startswith(a))
 
 
 def _short(resource: str) -> str:
@@ -235,12 +246,12 @@ def candidates(bill: dict, aws: dict, made: list[dict], callers: list[dict] = ()
     strong = {rid: sets.find(rid) for rid in resources if rid in sets.parent}
 
     # created together: agreement inside a group, and the only evidence for resources nothing else links
-    told, loose = {}, _Sets()
+    told, loose, makers = {}, _Sets(), {}
     for s in made:
         hit = list(dict.fromkeys(rid for i in s["ids"] for rid in [place(i)] if rid in resources))
         if len(hit) < 2:
             continue
-        text = f"created together by {s['who']} through {s['how']} on {s['start'][:10]}: {{n}}"
+        text = f"{'deployed' if s['how'] == 'CloudFormation' else 'created'} together by {s['who']} through {s['how']} on {s['start'][:10]}: {{n}}"
         by = {}
         for rid in hit:
             by.setdefault(strong.get(rid), []).append(rid)
@@ -251,6 +262,7 @@ def candidates(bill: dict, aws: dict, made: list[dict], callers: list[dict] = ()
                 for rid in members:
                     loose.find("made:" + rid)
                     told.setdefault("made:" + rid, []).append(text.format(n=len(members)))
+                    makers.setdefault("made:" + rid, []).append(s)
             elif len(members) >= 2:
                 told.setdefault(root, []).append(text.format(n=len(members)))
     groups: dict[str, list[str]] = {}
@@ -267,7 +279,15 @@ def candidates(bill: dict, aws: dict, made: list[dict], callers: list[dict] = ()
         members.sort(key=lambda rid: -resources[rid]["nanos"])
         nanos, top = sum(resources[rid]["nanos"] for rid in members), resources[members[0]]
         stack_names = sorted({stack_of[rid] for rid in members if rid in stack_of}, key=lambda s: -sum(resources[rid]["nanos"] for rid in members if stack_of.get(rid) == s))
-        name = (stack_names[0] if stack_names else next((v for k, v in top["tags"].items() if kind_of(k) in APP_KEYS), None) or aws["names"].get(top["resource"]) or _word(_short(top["resource"])) or _short(top["resource"]))
+        by_who = [m for rid in members for m in makers.get("made:" + rid, [])] if only_made else []
+        apps: dict[str, int] = {}
+        for rid in members:
+            for k, v in resources[rid]["tags"].items():
+                if kind_of(k) in APP_KEYS - {"name"}:
+                    apps[v] = apps.get(v, 0) + resources[rid]["nanos"]
+        shared = max(apps, key=apps.get) if apps and len(stack_names) > 1 else None  # several stacks under one application tag: the application names it
+        name = (shared or (stack_names[0] if stack_names else None) or next((v for k, v in top["tags"].items() if kind_of(k) in APP_KEYS), None) or aws["names"].get(top["resource"])
+                or next((n for n in map(_from_role, (m["who"] for m in by_who)) if n), None) or _word(_short(top["resource"])) or _short(top["resource"]))
         counts: dict[str, int] = {}
         for rid in members:
             for text, n in why.get(rid, {}).items():
@@ -275,12 +295,27 @@ def candidates(bill: dict, aws: dict, made: list[dict], callers: list[dict] = ()
         evidence = [f"in the CloudFormation stack {s}: {len([r for r in members if stack_of.get(r) == s])}" for s in stack_names[:3]]
         evidence += [f"{text}: {n}" for text, n in sorted(counts.items(), key=lambda p: (-p[1], p[0]))[:6]]
         agreed = list(dict.fromkeys(t for rid in ([root] if not only_made else ["made:" + m for m in members]) for t in told.get(rid, [])))[:2]
-        sure = "possibly" if only_made else "very likely" if agreed else "likely"
+        sure = ("likely" if any(m["how"] == "CloudFormation" for m in by_who) else "possibly") if only_made else "very likely" if agreed else "likely"
         tagged = sorted({resources[rid]["tags"][stack_key] for rid in members if stack_key and resources[rid]["tags"].get(stack_key)})
         listed = [resources[rid]["resource"] for rid in members if not (stack_key and resources[rid]["tags"].get(stack_key))][:virtual_tags.MAX_RESOURCE_VALUES]
         rules = ([{"field": "tag:" + stack_key, "op": "is", "values": tagged[:virtual_tags.MAX_VALUES]}] if tagged else []) + ([{"field": "resource", "op": "is", "values": listed}] if listed else [])
         parts.append({"name": str(name)[:60], "nanos": nanos, "count": len(members), "sure": sure, "evidence": evidence + agreed, "when": rules,
                       "examples": [{"name": aws["names"].get(resources[rid]["resource"]) or _short(resources[rid]["resource"]), "nanos": resources[rid]["nanos"]} for rid in members[:5]]})
+    # the name as a last vote: what nothing links, but whose name starts with the word of a group above (or of other loners)
+    held = {rid for members in groups.values() for rid in members if not (len(members) < 2 and rid not in strong)}
+    words = {w for w in (_word(p["name"]) for p in parts) if w}
+    lone: dict[str, list[str]] = {}
+    for rid, r in resources.items():
+        if rid not in held:
+            word = _word(_short(r["resource"]).rsplit("/", 1)[-1]) or _word(_short(r["resource"]))
+            if word:
+                lone.setdefault(next((w for w in [*words, *lone] if _same(w, word)), word), []).append(rid)
+    for word, members in lone.items():
+        if word in words or len(members) >= 2:
+            members.sort(key=lambda rid: -resources[rid]["nanos"])
+            parts.append({"name": f"{word} (by name)", "nanos": sum(resources[rid]["nanos"] for rid in members), "count": len(members), "sure": "possibly", "evidence": [f"name starts with {word}: {len(members)}"],
+                          "when": [{"field": "resource", "op": "is", "values": [resources[rid]["resource"] for rid in members][:virtual_tags.MAX_RESOURCE_VALUES]}],
+                          "examples": [{"name": _short(resources[rid]["resource"]), "nanos": resources[rid]["nanos"]} for rid in members[:5]]})
     parts.sort(key=lambda p: -p["nanos"])
     parts = parts[:MAX_PARTS]
     taken = set()
@@ -299,6 +334,7 @@ def families(parts: list[dict]) -> list[dict]:
     """Parts whose names start with the same word, side by side: one application is often several stacks."""
     by: dict[str, list[dict]] = {}
     for p in parts:
-        by.setdefault(_word(p["name"]) or p["name"].lower(), []).append(p)
-    out = [{"name": (word.capitalize() if len(group) > 1 else group[0]["name"]), "nanos": sum(p["nanos"] for p in group), "parts": group} for word, group in by.items()]
+        word = _word(p["name"]) or p["name"].lower()
+        by.setdefault(next((w for w in by if _same(w, word)), word), []).append(p)
+    out = [{"name": (max([word, *(_word(p["name"]) or "" for p in group)], key=len).capitalize() if len(group) > 1 else group[0]["name"]), "nanos": sum(p["nanos"] for p in group), "parts": group} for word, group in by.items()]
     return sorted(out, key=lambda f: -f["nanos"])

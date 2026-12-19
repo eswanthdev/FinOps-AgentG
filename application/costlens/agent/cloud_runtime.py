@@ -74,7 +74,7 @@ def belong_together(tools):
     for r in preview["rules"]:
         cost[r["value"]] = cost.get(r["value"], 0) + r["nanos"]
     parts = [{**p, "nanos": cost.get(p["name"], 0), "rules": [{"value": p["name"], "when": [c]} for c in p["when"]]} for p in parts]
-    parts = [{k: v for k, v in p.items() if k != "when"} for p in parts if p["nanos"] > 0]
+    parts = [{k: v for k, v in p.items() if k != "when"} for p in parts if p["nanos"] >= 10_000_000]  # under a cent is noise
     covered = sum(p["nanos"] for p in parts)
     return {"default": definition["default"], "families": belonging.families(parts), "total": preview["total"], "rest": preview["total"] - covered,
             "alone": found["alone"], "unknown": found["unknown"], "looked": found["looked"]}

@@ -96,7 +96,7 @@ def test_links_are_read_from_aws_and_a_refusal_is_named():
 
 def test_created_together_is_the_same_person_and_tool_within_the_hour():
     made = belonging.sessions(EVENTS)
-    assert [(s["who"], s["how"], s["ids"]) for s in made] == [("priya", "the AWS console", ["i-0bbb", "i-0ccc"]), ("priya", "the AWS console", ["vol-0zzz"]), ("role deploy", "Terraform", ["i-0aaa", "vol-0aaa"])]
+    assert [(s["who"], s["how"], s["ids"]) for s in made] == [("priya", "the AWS console", ["i-0bbb", "i-0ccc"]), ("priya", "the AWS console", ["vol-0zzz"]), ("role deploy", "Terraform", ["i-0aaa", "vol-0aaa"]), ("role stack", "CloudFormation", ["i-0ccc", "vol-0zzz"])]  # not what AWS services make, nor a failed call
 
 
 def found():
@@ -106,27 +106,38 @@ def found():
 def test_candidates_carry_their_evidence_and_how_sure_it_is():
     made = found()
     parts = {p["name"]: p for p in made["parts"]}
-    assert [(p["name"], p["nanos"] // USD, p["count"], p["sure"]) for p in made["parts"]] == [("shop-stack", 17, 5, "very likely"), ("reports", 12, 4, "likely"), ("batch-worker", 9, 2, "possibly")]
+    assert [(p["name"], p["nanos"] // USD, p["count"], p["sure"]) for p in made["parts"]] == [("shop-stack", 17, 5, "very likely"), ("reports", 12, 4, "likely"), ("batch-worker", 10, 3, "likely")]
     assert parts["shop-stack"]["evidence"] == ["in the CloudFormation stack shop-stack: 1", "disk attached to a server: 1", "network card of a server: 1", "public address in use: 1", "public address on a network card: 1", "snapshot of a disk: 1", "tag app = checkout: 1",
                                                "created together by role deploy through Terraform on 2026-12-01: 2"]
     assert "AI model called by the role reports-role: 1" in parts["reports"]["evidence"] and "in the CloudFormation stack reports: 2" in parts["reports"]["evidence"]
-    assert parts["batch-worker"]["evidence"] == ["created together by priya through the AWS console on 2026-12-05: 2"]
+    assert parts["batch-worker"]["evidence"] == ["created together by priya through the AWS console on 2026-12-05: 2", "deployed together by role stack through CloudFormation on 2026-12-05: 2"]  # a deployment makes it likely
     # saved as: the stack tag where the bill has it, and a list of IDs for what only the links show
     assert parts["shop-stack"]["when"] == [{"field": "tag:aws_cloudformation_stack_name", "op": "is", "values": ["shop-stack"]}, {"field": "resource", "op": "is", "values": [ENI, "vol-0aaa", "snap-0aaa", EIP]}]
     assert parts["reports"]["when"] == [{"field": "resource", "op": "is", "values": [MODEL, FUNCTION, "reports-files-bucket", LOG]}]
-    assert made["alone"] == {"nanos": 1 * USD, "count": 1} and made["looked"] == {"resources": 12, "links": 6, "stacks": 2, "sessions": 3}  # vol-0zzz is linked to nothing
+    assert made["alone"] == {"nanos": 0, "count": 0} and made["looked"] == {"resources": 12, "links": 6, "stacks": 2, "sessions": 4}
     assert [e["name"] for e in parts["shop-stack"]["examples"]][:2] == ["checkout-api", "network-interface/eni-0aaa"]
 
 
 def test_without_aws_or_the_trail_the_bill_tags_still_group_and_the_gap_is_said():
     made = belonging.candidates(BILL, {"links": [], "stacks": {}, "names": {}, "roles": {}, "unknown": ["No read-only role is set."]}, [])
-    assert [(p["name"], p["count"], p["sure"]) for p in made["parts"]] == [("shop-stack", 1, "likely")] and made["unknown"] == ["No read-only role is set."]
-    assert made["alone"]["count"] == 11
+    assert [(p["name"], p["count"], p["sure"], p["evidence"]) for p in made["parts"]] == [("shop-stack", 1, "likely", ["in the CloudFormation stack shop-stack: 1", "tag app = checkout: 1"]),
+                                                                                         ("reports (by name)", 3, "possibly", ["name starts with reports: 3"])]  # the name is the last vote
+    assert made["unknown"] == ["No read-only role is set."] and made["alone"]["count"] == 8
 
 
 def test_parts_with_the_same_leading_word_are_one_family():
-    parts = [{"name": n, "nanos": c * USD} for n, c in (("costlens-lake", 5), ("shop-stack", 4), ("costlens", 3), ("costlens-testbed", 1))]
-    assert [(f["name"], f["nanos"] // USD, [p["name"] for p in f["parts"]]) for f in belonging.families(parts)] == [("Costlens", 9, ["costlens-lake", "costlens", "costlens-testbed"]), ("shop-stack", 4, ["shop-stack"])]
+    parts = [{"name": n, "nanos": c * USD} for n, c in (("costle (by name)", 6), ("costlens-lake", 5), ("shop-stack", 4), ("costlens", 3), ("costlens-testbed", 1))]
+    assert [(f["name"], f["nanos"] // USD, [p["name"] for p in f["parts"]]) for f in belonging.families(parts)] == [("Costlens", 15, ["costle (by name)", "costlens-lake", "costlens", "costlens-testbed"]), ("shop-stack", 4, ["shop-stack"])]
+
+
+def test_a_deleted_stack_is_known_from_its_deployment_and_its_roles():
+    bill = {"total": 30 * USD, "tag_keys": [], "resources": [one("i-0old", 15), one("vol-0old", 2), one("snap-0old", 1), one(ARN.format("bedrock-agentcore", "runtime/shop_api-AbCdEf1234"), 9), one("shop-uploads", 2, "AmazonS3")]}
+    none = {"links": [], "stacks": {}, "names": {}, "roles": {}, "unknown": []}
+    trail = belonging.sessions([event("role shop-demo-SnapshotRole-I9mQt64TL4Ae", "dlm", "2026-11-07T01:00:00Z", "vol-0old", "snap-0old", person=False),
+                                event("role shop-demo-SnapshotRole-I9mQt64TL4Ae", "dlm", "2026-11-07T01:05:00Z", "i-0old", person=False)])
+    made = belonging.candidates(bill, none, trail)
+    assert [(p["name"], p["nanos"] // USD, p["count"], p["sure"]) for p in made["parts"]] == [("shop-demo", 18, 3, "possibly"), ("shop (by name)", 11, 2, "possibly")]  # named after the stack in the role's name
+    assert [f["name"] for f in belonging.families(made["parts"])] == ["Shop"] and made["alone"]["count"] == 0
 
 
 class Tools:
@@ -139,7 +150,7 @@ class Tools:
             return {"status": "ok", "found": self.made}
         rules = arguments["definition"]["rules"]  # the bill prices each rule; first match wins
         cost = {"tag:aws_cloudformation_stack_name": 10, "resource": None}
-        priced = [{"value": r["value"], "nanos": (10 if r["when"][0]["field"].startswith("tag:") else {"shop-stack": 7, "reports": 12, "batch-worker": 9}[r["value"]]) * USD} for r in rules]
+        priced = [{"value": r["value"], "nanos": (10 if r["when"][0]["field"].startswith("tag:") else {"shop-stack": 7, "reports": 12, "batch-worker": 9, "tiny": 0}[r["value"]]) * USD} for r in rules]
         return {"status": "ok", "preview": {"rules": priced, "total": 41 * USD, "rest": 3 * USD}}
 
 
@@ -164,7 +175,7 @@ def test_the_route_shows_candidates_with_money_as_text(server, monkeypatch):  # 
     monkeypatch.setattr(app.cloud_app, "enabled", lambda: True)
     monkeypatch.setattr(app.cloud_app, "belonging", lambda: cloud_runtime.belong_together(Tools(found())))
     status, made, _ = call(server, "POST", "/api/virtual-tags/together", {})
-    assert status == 200 and made["covered"] == {"display": "$38.00", "share": "92.7"} and made["alone"] == {"display": "$1.00", "count": 1} and made["by"] == "links"
+    assert status == 200 and made["covered"] == {"display": "$38.00", "share": "92.7"} and made["alone"] == {"display": "$0.00", "count": 0} and made["by"] == "links"
     first = made["groups"][0]
     assert (first["name"], first["display"], first["share"]) == ("shop-stack", "$17.00", "41.5") and first["parts"][0]["sure"] == "very likely" and first["parts"][0]["examples"][0] == {"name": "checkout-api", "display": "$10.00"}
     monkeypatch.setattr(app.cloud_app, "belonging", lambda: {"clarification": "Nothing linked.", "unknown": ["Could not read disks."]})
@@ -221,7 +232,7 @@ def test_candidates_are_shown_with_evidence_split_and_saved(page):  # noqa: F811
     family, sure, maybe = page.locator('[data-suggested="Costlens"]'), page.locator('[data-suggested="shop-stack"]'), page.locator('[data-suggested="batch-worker"]')
     assert "3 parts whose names start with the same word" in family.inner_text() and "costlens-lake: $20.00, likely (15 resources)" in family.inner_text()
     assert "very likely" in sure.inner_text() and "AWS and the audit trail agree. 5 resources." in sure.inner_text() and "created together by role deploy through Terraform on 2026-12-01: 2" in sure.inner_text()
-    assert "possibly" in maybe.inner_text() and "only created together" in maybe.inner_text() and "For example: i-0ccc $1.00" in maybe.inner_text()
+    assert "possibly" in maybe.inner_text() and "only a shared name or being created together" in maybe.inner_text() and "For example: i-0ccc $1.00" in maybe.inner_text()
     if os.environ.get("SHOTS"):
         for scheme in ("light", "dark"):
             page.emulate_media(color_scheme=scheme)

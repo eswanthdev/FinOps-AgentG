@@ -139,7 +139,7 @@
     drawOffer();
     box.scrollIntoView({ behavior: "smooth", block: "start" });
   }
-  const SURE = { "very likely": "AWS and the audit trail agree", likely: "attached in AWS", possibly: "only created together" };
+  const SURE = { "very likely": "AWS and the audit trail agree", likely: "attached in AWS, or deployed together", possibly: "only a shared name or being created together" };
   function proof(g) {
     const one = g.parts.length === 1 ? g.parts[0] : null;
     if (one) return [el("div", { class: "vs-sure" }, el("span", { class: "chip sure-" + one.sure.replace(" ", "-"), text: one.sure }), el("small", { text: `${SURE[one.sure] || ""}. ${one.count} resource${one.count === 1 ? "" : "s"}.` })),
@@ -214,7 +214,7 @@
         el("button", { class: "btn primary", type: "button", text: "Create business group", ...(n ? {} : { disabled: true }), onclick: keepOffer }),
         button("Not now", () => { offer = null; box.replaceChildren(); }),
         offer.kind === "links" ? U().how("Where these candidates come from", "CostLens read, without changing anything: how resources are attached in AWS now (a disk to its server, a network card to what uses it, everything in one CloudFormation stack), what the audit trail says was created by the same person or role within an hour, and the tags on the bill.",
-          "Very likely: the links in AWS and the audit trail agree. Likely: attached in AWS. Possibly: the only evidence is that they were created together.",
+          "Very likely: the links in AWS and the audit trail agree. Likely: attached in AWS, or deployed together by CloudFormation. Possibly: the only evidence is a shared name, or being created together by hand.",
           "The cost of each group is counted on the bill. Saving makes an ordinary business group: a stack tag where there is one, and a list of resource IDs for the rest. New resources join a group only through its stack tag, so run this again after big changes.",
           (offer.unknown || []).length ? "Could not be read: " + offer.unknown.join(" ") : null)
         : U().how ? U().how("Where these groups come from", `CostLens added up the last 30 days of cost by the words in resource names, by tag values and by account. Application and Name tags, and the word that leads resource names, make the first groups. The AI model then checks them: it can drop a group that is not an application, merge two spellings of one, and give a better name. The cost of each group is counted on the bill, not by the AI. Untick or rename any group; after saving you can open the rules and change them.`) : null)));
