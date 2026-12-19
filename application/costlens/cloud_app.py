@@ -283,6 +283,14 @@ def status():
         return copy.deepcopy(_STATUS["value"])
 
 
+def suggest_groups():
+    """Business groups proposed from the bill, or a sentence saying why none could be."""
+    result = Client().invoke("suggest_groups")
+    if not isinstance(result, dict) or not ({"groups", "clarification"} & set(result)):
+        raise CloudUnavailable("The suggestions could not be read")
+    return result
+
+
 def virtual_preview(definition):
     result = Client().invoke("virtual", definition=definition)
     if result.get("status") != "ok":

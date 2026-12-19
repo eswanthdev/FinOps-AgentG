@@ -47,6 +47,30 @@ def invoke(payload: dict, *, tools=None, client=None):
         CURRENT_BUDGET.reset(budget_token)
 
 
+def suggest_groups(tools, client=None):
+    """Business groups proposed from the clues on the bill. The model only chooses among the clues; the cost of each group comes
+    from the rule preview on the bill, and the proposal is checked like rules a person typed."""
+    from ..query import group_clues
+    from ..query.model import QueryError
+    from .group_language import propose
+    found = tools.call("dashboard_group_clues")["clues"]
+    if not found["names"] and not found["tags"]:
+        return {"clarification": "This bill has no resource names or tags to group by yet."}
+    try:
+        labels = {a["value"]: a.get("label", "") for a in tools.call("dashboard_dimensions").get("dimensions", {}).get("account", [])}
+    except Exception:  # noqa: BLE001 - labels only help the model; the proposal works without them
+        labels = {}
+    found = {**found, "accounts": [{**a, "label": labels.get(a["value"], "")} for a in found["accounts"]]}
+    try:
+        title, definition, groups = group_clues.build(propose(found, client or make_client()), found)
+    except (ValueError, QueryError) as exc:
+        return {"clarification": str(exc)}
+    made = group_clues.with_money(groups, tools.call("dashboard_virtual", definition=definition)["preview"])
+    if not made["groups"]:
+        return {"clarification": "The proposed groups match no cost in the last 30 days."}
+    return {"title": title, "default": definition["default"], **made}
+
+
 def _invoke(payload: dict, *, tools=None, client=None):
     from .coordinator import active_contracts
     CONTRACTS = active_contracts()
@@ -57,6 +81,7 @@ def _invoke(payload: dict, *, tools=None, client=None):
                "query":{"operation","query","virtual"},"virtual":{"operation","definition"},"sections":{"operation","account"},"stopped":{"operation"},"whatif":{"operation","filters","words","topic","section","kind","find","page","virtual"},"prices":{"operation","wanted"},"checks":{"operation","items","action","off","zone","lines","trails"},"names":{"operation","places"},"whatif_ask":{"operation","question","context","history"},"audit_ask":{"operation","question","context","history"},"audit":{"operation","filters"},"aicost":{"operation","days","virtual"},"azure":{"operation","period"},"dimensions":{"operation"},"status":{"operation"},"kpis":{"operation","virtual","group","goals"},"optimization":{"operation","view"},"governance":{"operation"},"opportunities":{"operation","account"}}
     allowed["compile_policy"] = {"operation", "instruction"}
     allowed["compile_goal"] = {"operation", "instruction"}
+    allowed["suggest_groups"] = {"operation"}
     allowed["workflow"] = {"operation", "tool", "arguments"}
     allowed["investigate_recommendation"] = {"operation", "recommendation_id"}
     allowed["recommendation_ask"] = {"operation", "recommendation_id", "question", "investigation", "history"}
@@ -74,7 +99,7 @@ def _invoke(payload: dict, *, tools=None, client=None):
         if operation != "ask":
             return remote.direct(operation, payload)
     if role in CONTRACTS:
-        direct = {"visualize": {"compile_goal", "query", "dimensions", "status", "kpis", "virtual", "sections", "stopped", "whatif", "prices", "checks", "names", "whatif_ask", "audit", "audit_ask", "aicost", "azure"}, "optimize": {"opportunities", "investigate_recommendation", "recommendation_ask"}, "operate": {"optimization", "governance", "compile_policy", "commitments"}}
+        direct = {"visualize": {"compile_goal", "suggest_groups", "query", "dimensions", "status", "kpis", "virtual", "sections", "stopped", "whatif", "prices", "checks", "names", "whatif_ask", "audit", "audit_ask", "aicost", "azure"}, "optimize": {"opportunities", "investigate_recommendation", "recommendation_ask"}, "operate": {"optimization", "governance", "compile_policy", "commitments"}}
         if operation == "workflow":
             from ..workflow.tools import OWNERS
             if OWNERS.get(payload.get("tool")) != role:
@@ -123,6 +148,8 @@ def _invoke(payload: dict, *, tools=None, client=None):
         if not isinstance(payload.get("page"), str) or not isinstance(params, dict):
             raise ValueError("Invalid commitments page")
         return {"status": "ok", "result": tools.call("dashboard_commitments", page=payload["page"], params=params)}
+    if operation == "suggest_groups":
+        return {"status": "ok", "result": suggest_groups(tools, client)}
     if operation in ("whatif_ask", "audit_ask"):
         answer = answer_what_if if operation == "whatif_ask" else answer_activity
         return answer(payload.get("question"), payload.get("context"), payload.get("history") or [], tools, client)

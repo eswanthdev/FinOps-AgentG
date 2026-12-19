@@ -104,6 +104,64 @@
         meta.can_edit ? button("Edit", () => edit(t), "btn-ghost", `Edit ${name}`) : null,
         meta.can_edit ? button("Remove", async () => { try { await U().api("/api/virtual-tags/" + t.key, { method: "DELETE", body: {} }); U().toast("Removed"); await U().loadDims(); render(); } catch (e) { U().toast(e.message); } }, "btn-ghost", `Remove ${name}`) : null));
   }
+  // Groups the AI proposes from the names, tags and accounts on the bill. A person keeps, renames or drops each one; what is
+  // kept is saved as an ordinary business group, with rules that can be opened and changed like any other.
+  let offer = null;
+  const clue = c => (c.field === "resource" ? "name has " : c.field === "account" ? "account " : c.field.slice(4).replace(/^user[:_]/, "") + " tag is ") + c.values.join(", ");
+  const kept = () => offer.groups.filter(g => g.keep);
+  const offered = () => ({ default: offer.default, rules: kept().flatMap(g => g.rules.map(r => ({ value: g.name.trim() || g.first, when: r.when }))) });
+  async function suggest() {
+    const box = document.getElementById("vtSuggest");
+    box.replaceChildren(el("p", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), "Reading the names, tags and accounts on your bill…"));
+    let found;
+    try { found = await U().api("/api/virtual-tags/suggest", { method: "POST", body: {} }); }
+    catch (e) { box.replaceChildren(el("div", { class: "notice error", text: e.message })); return; }
+    if (!found.groups) { box.replaceChildren(el("div", { class: "notice neutral", text: found.clarification })); return; }
+    offer = { title: found.title, default: found.default, total: found.total, covered: found.covered, all: false, groups: found.groups.map(g => ({ ...g, first: g.name, keep: true })) };
+    drawOffer();
+    box.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+  // The exact cost of the groups that are still ticked: an unticked group's cost can move to a later one.
+  async function recount() {
+    if (!kept().length) { offer.covered = { display: "$0.00", share: "0.0" }; offer.groups.forEach(g => { g.display = null; }); return drawOffer(); }
+    try {
+      const r = await U().api("/api/virtual-tags/preview", { method: "POST", body: { definition: offered() } });
+      const by = Object.fromEntries(r.values.map(v => [v.value.toLowerCase(), v]));
+      offer.groups.forEach(g => { const v = g.keep && by[(g.name.trim() || g.first).toLowerCase()]; g.display = v ? v.display : null; g.share = v ? v.share : null; });
+      offer.covered = r.covered;
+    } catch (e) { U().toast(e.message); }
+    drawOffer();
+  }
+  async function keepOffer() {
+    try {
+      await U().api("/api/virtual-tags", { method: "POST", body: { name: offer.title, definition: offered(), replace: false } });
+      U().toast(`${offer.title}: saved. You can now split and filter cost by it.`);
+      await U().loadDims();
+      offer = null;
+      render();
+    } catch (e) { U().toast(e.message); }
+  }
+  function drawOffer() {
+    const box = document.getElementById("vtSuggest"), n = kept().length;
+    const fill = el("i"); fill.style.width = Math.max(parseFloat(offer.covered.share) || 0, 0.6) + "%";
+    const row = g => el("li", { class: "vs-row" + (g.keep ? "" : " off"), "data-suggested": g.first },
+      el("input", { type: "checkbox", ...(g.keep ? { checked: true } : {}), "aria-label": `Keep ${g.name || g.first}`, onchange: e => { g.keep = e.target.checked; recount(); } }),
+      el("div", { class: "vs-what" }, el("input", { type: "text", value: g.name, maxlength: "60", "aria-label": `Name of the group ${g.first}`, oninput: e => { g.name = e.target.value; } }),
+        g.why ? el("small", { text: g.why }) : null,
+        el("div", { class: "filters-row" }, g.rules.map(r => el("span", { class: "chip", text: clue(r.when[0]) })))),
+      el("b", { class: "num", text: g.display || "—" }), el("span", { class: "num muted", text: g.display && g.share !== null ? g.share + "%" : "" }));
+    const shown = offer.all ? offer.groups : offer.groups.slice(0, 5);
+    box.replaceChildren(el("section", { class: "card vs" },
+      el("div", { class: "vt-owned" }, el("strong", { text: (offer.covered.share === null ? "0" : offer.covered.share.replace(/\.0$/, "")) + "%" }),
+        el("span", { text: `of the last 30 days fits ${n} group${n === 1 ? "" : "s"}: ${offer.covered.display} of ${offer.total}` }), el("span", { class: "vt-bar", "aria-hidden": "true" }, fill)),
+      el("ul", { class: "vs-list" }, shown.map(row)),
+      offer.groups.length > 5 && !offer.all ? button(`Show all ${offer.groups.length}`, () => { offer.all = true; drawOffer(); }, "kc-edit") : null,
+      el("div", { class: "vs-save" }, el("label", {}, "Save as ", el("input", { type: "text", value: offer.title, maxlength: "40", "aria-label": "Name for these groups", oninput: e => { offer.title = e.target.value; } })),
+        el("button", { class: "btn primary", type: "button", text: "Create business group", ...(n ? {} : { disabled: true }), onclick: keepOffer }),
+        button("Not now", () => { offer = null; box.replaceChildren(); }),
+        U().how ? U().how("Where these groups come from", "CostLens added up the last 30 days of cost by the words in resource names, by tag values and by account. The AI model put clues that mean the same thing together and named each group. The cost of each group is counted on the bill, not by the AI. Untick or rename any group; after saving you can open the rules and change them.") : null)));
+  }
+
   async function render() {
     page().replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "Who is spending what?" }),
       el("p", { class: "muted", text: "Sort your bill into teams, products or anything else. Nothing changes in AWS." })), el("p", { class: "thinking", text: "Loading…" }));
@@ -111,7 +169,8 @@
     catch (e) { page().lastChild.replaceWith(el("div", { class: "notice error", text: e.message })); return; }
     page().lastChild.remove();
     const owned = el("section", { class: "vt-owned", hidden: true });
-    page().append(owned, meta.can_edit ? button("New business group", () => edit(null), "btn primary") : el("p", { class: "muted", text: "Your role can use business groups but not change them." }), el("div", { id: "vtEditor" }),
+    page().append(owned, meta.can_edit ? el("div", { class: "vs-start" }, button("Suggest groups from my bill", suggest, "btn primary"), button("New business group", () => edit(null), "btn")) : el("p", { class: "muted", text: "Your role can use business groups but not change them." }),
+      el("div", { id: "vtSuggest", "aria-live": "polite" }), el("div", { id: "vtEditor" }),
       ...(meta.tags.length ? meta.tags.map(tagCard) : [empty()]));
     owner(owned);
   }

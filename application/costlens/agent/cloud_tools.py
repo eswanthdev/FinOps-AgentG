@@ -38,6 +38,7 @@ SPECS += [
     {"name":"dashboard_query","description":"Render a validated dashboard query for the application.","input_schema":{
         "type":"object","additionalProperties":False,"properties":{"query":{"type":"object","description":"CostQuery JSON object, validated by the service"},"virtual":{"type":"object","description":"Virtual tag definitions used by the query"}},"required":["query"]}},
     {"name":"dashboard_virtual","description":"Cost matched by each rule of a virtual tag over the last 30 days.","input_schema":{"type":"object","additionalProperties":False,"properties":{"definition":{"type":"object","description":"Virtual tag definition"}},"required":["definition"]}},
+    {"name":"dashboard_group_clues","description":"Clues for sorting cost into business groups over the last 30 days: cost per word in resource names, per tag value and per account.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
     {"name":"dashboard_sections","description":"What is running now by section and group, with the monthly cost, for the What-if page.","input_schema":{"type":"object","additionalProperties":False,"properties":{"account":{"type":"string","description":"One account ID, or empty"}},"required":[]}},
     {"name":"dashboard_stopped","description":"Stopped servers and the monthly cost of the disks and fixed IP addresses that stay with them.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
     {"name":"dashboard_whatif","description":"Cost, first and last hour and weekly pattern of each billed item over the last 30 days, for a what-if.","input_schema":{"type":"object","additionalProperties":False,"properties":{"filters":{"type":"object","description":"CostQuery filters"},"words":{"type":"array","items":{"type":"string"},"description":"Parts of resource names to list first"},"topic":{"type":"string","description":"A known kind of cost, or empty"},"section":{"type":"string","description":"A section such as compute, or empty"},"kind":{"type":"string","description":"A group of the section, or empty"},"find":{"type":"string","description":"Part of a name or an ID, or empty"},"page":{"type":"integer","description":"Page of the list, from 1"},"virtual":{"type":"object","description":"Virtual tag definitions used by the filters"}},"required":["filters","words","topic"]}},
@@ -441,6 +442,10 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             from ..query import virtual_tags
             today = date.fromisoformat(backend.scope.reference_date)
             return {"status": "ok", "preview": virtual_tags.athena_preview(backend, arguments["definition"], today - timedelta(days=30), today)}
+        if name == "dashboard_group_clues":
+            from ..query import group_clues
+            today = date.fromisoformat(backend.scope.reference_date)
+            return _cached(backend, name, lambda: {"status": "ok", "clues": group_clues.athena_clues(backend, today - timedelta(days=30), today)})
         if name == "dashboard_sections":
             from ..query import whatif
             account = arguments.get("account") or ""

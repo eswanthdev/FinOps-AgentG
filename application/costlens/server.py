@@ -631,12 +631,29 @@ def make_handler(db_path: str, source_label: str):
                     return self._json(201, {"id": bid, "notifications": handled})
                 if path == "/api/budgets/evaluate":
                     return self._json(200, {"notifications": budgets.evaluate(conn)})
+                if path == "/api/virtual-tags/suggest":
+                    if data:
+                        raise ApiError(400, "Send nothing.")
+                    if not cloud_app.enabled() or model_mode()["mode"] != "model":
+                        raise ApiError(400, "Suggesting groups needs the AI model, which is not connected here.")
+                    found = cloud_app.suggest_groups()
+                    if "groups" not in found:
+                        return self._json(200, {"clarification": str(found.get("clarification") or "No groups could be suggested.")[:400]})
+                    share = lambda nanos: None if not found["total"] else str((Decimal(nanos) * 100 / found["total"]).quantize(Decimal("0.1")))
+                    covered = found["total"] - found["rest"]
+                    orch.audit.record("virtual_tag.suggested", {"groups": len(found["groups"]), "user": user})
+                    return self._json(200, {"title": found["title"], "default": found["default"], "total": display(found["total"]), "covered": {"display": display(covered), "share": share(covered)},
+                                            "groups": [{"name": g["name"], "why": g["why"], "rules": virtual_tags.validate({"rules": g["rules"]})["rules"], "display": display(g["nanos"]), "share": share(g["nanos"])} for g in found["groups"]]})
                 if path == "/api/virtual-tags/preview":
                     definition, today = virtual_tags.validate(data.get("definition")), reference_day(conn)
                     found = (cloud_app.virtual_preview(definition) if cloud_app.enabled() else
                              virtual_tags.local_preview(conn, definition, today - timedelta(days=30), today))
                     show = lambda nanos: {"display": display(nanos), "share": None if not found["total"] else str((Decimal(nanos) * 100 / found["total"]).quantize(Decimal("0.1")))}
+                    by = {}
+                    for r in found["rules"]:
+                        by[r["value"]] = by.get(r["value"], 0) + r["nanos"]
                     return self._json(200, {"total": display(found["total"]), "rest": show(found["rest"]), "default": definition["default"], "adds_up": found["adds_up"],
+                                            "covered": show(found["total"] - found["rest"]), "values": [{"value": v, **show(n)} for v, n in by.items()],
                                             "rules": [{"value": r["value"], **show(r["nanos"]), "earlier": display(r["earlier"]) if r["earlier"] else None} for r in found["rules"]]})
                 if path == "/api/virtual-tags":
                     saved = virtual_tags.save(conn, user, data.get("name"), data.get("definition"), utc_now(), data.get("replace") is True)
