@@ -559,7 +559,11 @@ details.calc summary::-webkit-details-marker { display: none; }
 .inv-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 10px; }
 .inv-chips .btn-ghost { border: 1px solid var(--line); border-radius: 999px; padding: 7px 13px; font-size: 13.5px; }
 .inv-ask .whatif-ask :is(input, .btn) { min-height: 44px; font-size: 14.5px; }
-.inv-ask .whatif-q { cursor: pointer; }
+.inv-ask .whatif-q { cursor: pointer; color: var(--up); }
+/* Asking is set apart in red, as in What-if: the heading, the questions offered and the question asked. */
+.inv-ask h4 { color: var(--up); }
+.inv-chips .btn-ghost { color: var(--up); border-color: color-mix(in srgb, var(--up) 45%, var(--line)); }
+.inv-chips .btn-ghost:hover { background: color-mix(in srgb, var(--up) 9%, var(--surface)); color: var(--up); }
 .inv-used { font-size: 12.5px; margin: 4px 0 8px; }
 @media (max-width: 640px) { .inv-box { padding: 14px; max-width: calc(100vw - 56px); } .opt-detail .inv-box .inv-facts, .inv-box .inv-facts { grid-template-columns: 1fr 1fr; } .inv-box .inv-facts > div { padding: 10px; } .inv-box .inv-facts b { font-size: 14.5px; } .inv-checks li { grid-template-columns: 1fr auto; } .inv-checks span { grid-column: 1 / -1; } }
 .inv-likely-waste, .opt-outcome-confirmed_waste { background: var(--err-bg); color: var(--err-ink); }

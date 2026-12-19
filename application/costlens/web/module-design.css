@@ -425,6 +425,7 @@
 .whatif-safe, .whatif-talk { padding: 16px 22px; border-bottom: 1px solid var(--line-2); }
 .whatif-safe[hidden], .whatif-talk[hidden] { display: none; }
 .whatif-safe h4, .whatif-talk h4 { margin: 0 0 6px; font-size: 15px; }
+.whatif-talk h4 { color: var(--up); }
 .whatif-summary { margin: 0 0 12px; font-size: 14px; }
 .whatif-check { border: 1px solid var(--line); border-left: 4px solid var(--ink-3); border-radius: 10px; margin-top: 10px; padding: 12px 16px; }
 .whatif-check[data-verdict="stop"] { border-left-color: var(--up); }

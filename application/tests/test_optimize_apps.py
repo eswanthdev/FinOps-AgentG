@@ -228,6 +228,7 @@ def test_applications_on_the_page(page):  # noqa: F811
     root.get_by_role("button", name="Save decision").click()
     root.locator('tr[data-rec="b"] .opt-safe-keep').wait_for()
     assert checked[-1] == ["b"] and "A person marked this as needed." in root.locator('tr[data-rec="b"] .opt-safe-cell').inner_text()
+    assert root.locator(".opt-safe-box").count() == 1 and "A person marked this as needed." in box.inner_text()  # the open recommendation shows the new answer too
     assert "$0.00" in root.locator(".opt-safe-sum").nth(1).inner_text() and "$1.50 is in use: keep it" in root.locator(".opt-safe-sum").nth(1).inner_text()
     root.get_by_role("button", name="In no application").click()
     root.get_by_text("You could save outside the applications").wait_for()

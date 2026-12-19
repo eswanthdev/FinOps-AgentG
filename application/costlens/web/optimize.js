@@ -177,7 +177,7 @@
   }
 
   // ------------------------------------------------------------ v2: AWS-native + CostLens rules (cloud data lake)
-  const v2 = { view: "overview", section: "", source: "all", component: "all", open: new Set(), cache: new Map(), mode: "service", group: "", app: "", safe: new Map(), tags: null };
+  const v2 = { view: "overview", section: "", source: "all", component: "all", open: new Set(), cache: new Map(), mode: "service", group: "", app: "", safe: new Map(), shown: new Map(), tags: null };
   const APART = "\u0000";  // what belongs to no application: never the name of a business group
   const CACHE_MS = 5 * 60 * 1000;
 
@@ -321,6 +321,15 @@
   function showSafe(id) {
     const v = v2.safe.get(id);
     document.querySelectorAll("#view-optimize [data-safe]").forEach(cell => { if (cell.dataset.safe === id) { cell.textContent = ""; (v ? safeText(v) : [el("span", { class: "muted", text: "Not checked" })]).forEach(x => cell.appendChild(x)); } });
+    // A recommendation that is already open gets the answer too, also when it arrives or changes later.
+    const r = v2.shown.get(id);
+    document.querySelectorAll("#view-optimize tr.opt-row.open").forEach(row => {
+      const detail = row.dataset.rec === id && r && row.nextElementSibling ? row.nextElementSibling.querySelector(".opt-detail") : null;
+      if (!detail) return;
+      const old = detail.querySelector(".opt-safe-box"), box = safeBlock(r);
+      if (old) old.remove();
+      if (box) detail.prepend(box);
+    });
   }
   // Asks for the answers that are not here yet, twelve at a time, and fills the cells as they come. then() runs after each part.
   async function checkSafety(items, then) {
@@ -400,6 +409,7 @@
   function recTable(items, showService) {
     const body = el("tbody");
     items.forEach(r => {
+      v2.shown.set(r.id, r);
       const isOpen = v2.open.has(r.id);
       const row = el("tr", { class: "opt-row" + (isOpen ? " open" : ""), tabindex: "0", "aria-expanded": String(isOpen), dataset: { rec: r.id } },
         el("td", { "data-label": "Recommendation" }, el("div", { class: "opt-title" }, r.title, r.classification ? el("span", { class: "opt-level opt-conf-medium opt-policy", text: r.classification.replace(/_/g, " ").toLowerCase() }) : null,
