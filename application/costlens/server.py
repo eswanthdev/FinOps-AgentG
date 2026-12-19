@@ -230,7 +230,7 @@ def make_handler(db_path: str, source_label: str):
                     context = workflow_access.resolve(self.headers)
                     access_token = workflow_access.CURRENT.set(context)
                     if self.command in ("POST", "DELETE") and not path.startswith("/api/workflow/"):
-                        read_operations = {"/api/query", "/api/dashboard/plan", "/api/virtual-tags/preview", "/api/whatif", "/api/whatif/check", "/api/whatif/ask", "/api/activity", "/api/activity/ask", "/api/ask", "/api/ask/stream", "/api/budgets/forecast", "/api/recommendations/investigate", "/api/recommendations/ask"}
+                        read_operations = {"/api/query", "/api/dashboard/plan", "/api/virtual-tags/preview", "/api/whatif", "/api/whatif/check", "/api/whatif/ask", "/api/activity", "/api/activity/ask", "/api/ask", "/api/ask/stream", "/api/budgets/forecast", "/api/recommendations/investigate", "/api/recommendations/ask", "/api/recommendations/safety"}
                         personal = ("/api/conversations", "/api/reports", "/api/memories", "/api/agent/runs/")
                         if path not in read_operations and not path.startswith(personal):
                             context.require("admin" if path.startswith(("/api/budgets", "/api/anomalies", "/api/govern")) else "write")
@@ -337,8 +337,14 @@ def make_handler(db_path: str, source_label: str):
                     self._user()
                     query = parse_qs(urlparse(self.path).query)
                     views = query.get("view") or ["service:" + s for s in query.get("service", []) if s != "all"] or ["overview"]
-                    if len(views) != 1 or not re.fullmatch(r"overview|commitments|governance|section:[a-z]{1,20}|service:[a-z0-9_]{1,40}", views[0]):
+                    if len(views) != 1 or not re.fullmatch(r"overview|commitments|governance|applications|application|unplaced|section:[a-z]{1,20}|service:[a-z0-9_]{1,40}", views[0]):
                         raise ApiError(400, "Select one optimization view.")
+                    if views[0] in ("applications", "application", "unplaced"):  # by application: the values of one business group
+                        group, value = (query.get("group") or [""])[0], (query.get("value") or [""])[0]
+                        known = virtual_tags.CURRENT.get()
+                        if group not in known or (views[0] == "application") != (value in virtual_tags.values(known[group])) or views[0] != "application" and value:
+                            raise ApiError(400, "Choose a business group and one of its applications.")
+                        return self._json(200, cloud_app.optimization(views[0], group, value))
                     return self._json(200, cloud_app.optimization(views[0]))
                 if path == "/api/govern":
                     self._user()
@@ -537,6 +543,15 @@ def make_handler(db_path: str, source_label: str):
                     result = cloud_app.investigate_recommendation(conn, data.get("recommendation_id"), user)
                     orch.audit.record("recommendation.investigate", {"recommendation_id": result["recommendation_id"], "user": user, "status": result["status"]})
                     return self._json(200, result)
+                if path == "/api/recommendations/safety":
+                    if not cloud_app.enabled():
+                        raise ApiError(501, "The safety check needs the cloud data lake backend.")
+                    from .query import safety
+                    ids = data.get("ids")
+                    if not isinstance(ids, list) or not 1 <= len(ids) <= safety.MAX_IDS or any(not isinstance(i, str) or not 0 < len(i) <= 200 for i in ids):
+                        raise ApiError(400, f"Give 1 to {safety.MAX_IDS} recommendation IDs.")
+                    said = {i: recommendation_reviews.outcome_of(conn, i) for i in ids if recommendation_reviews.REC_ID.fullmatch(i)}
+                    return self._json(200, {"verdicts": cloud_app.safety(ids, {i: o for i, o in said.items() if o})})
                 if path == "/api/recommendations/ask":
                     if not cloud_app.enabled():
                         raise ApiError(501, "Questions need the cloud data lake backend.")

@@ -122,7 +122,7 @@ def _invoke(payload: dict, *, tools=None, client=None):
         raise ValueError("invocation must be an object")
     operation = payload.get("operation","ask")
     allowed = {"ask":{"question","previous","operation","history","notes"},"health":{"operation"},
-               "query":{"operation","query","virtual"},"virtual":{"operation","definition"},"sections":{"operation","account"},"stopped":{"operation"},"whatif":{"operation","filters","words","topic","section","kind","find","page","virtual"},"prices":{"operation","wanted"},"checks":{"operation","items","action","off","zone","lines","trails"},"names":{"operation","places"},"whatif_ask":{"operation","question","context","history"},"audit_ask":{"operation","question","context","history"},"audit":{"operation","filters"},"aicost":{"operation","days","virtual"},"azure":{"operation","period"},"dimensions":{"operation"},"status":{"operation"},"kpis":{"operation","virtual","group","goals"},"optimization":{"operation","view"},"governance":{"operation"},"opportunities":{"operation","account"}}
+               "query":{"operation","query","virtual"},"virtual":{"operation","definition"},"sections":{"operation","account"},"stopped":{"operation"},"whatif":{"operation","filters","words","topic","section","kind","find","page","virtual"},"prices":{"operation","wanted"},"checks":{"operation","items","action","off","zone","lines","trails"},"names":{"operation","places"},"whatif_ask":{"operation","question","context","history"},"audit_ask":{"operation","question","context","history"},"audit":{"operation","filters"},"aicost":{"operation","days","virtual"},"azure":{"operation","period"},"dimensions":{"operation"},"status":{"operation"},"kpis":{"operation","virtual","group","goals"},"optimization":{"operation","view","virtual","value"},"safety":{"operation","ids"},"governance":{"operation"},"opportunities":{"operation","account"}}
     allowed["compile_policy"] = {"operation", "instruction"}
     allowed["compile_goal"] = {"operation", "instruction"}
     allowed["suggest_groups"] = {"operation", "refine"}
@@ -145,7 +145,7 @@ def _invoke(payload: dict, *, tools=None, client=None):
         if operation != "ask":
             return remote.direct(operation, payload)
     if role in CONTRACTS:
-        direct = {"visualize": {"compile_goal", "suggest_groups", "belonging", "topology", "query", "dimensions", "status", "kpis", "virtual", "sections", "stopped", "whatif", "prices", "checks", "names", "whatif_ask", "audit", "audit_ask", "aicost", "azure"}, "optimize": {"opportunities", "investigate_recommendation", "recommendation_ask"}, "operate": {"optimization", "governance", "compile_policy", "commitments"}}
+        direct = {"visualize": {"compile_goal", "suggest_groups", "belonging", "topology", "query", "dimensions", "status", "kpis", "virtual", "sections", "stopped", "whatif", "prices", "checks", "names", "whatif_ask", "audit", "audit_ask", "aicost", "azure"}, "optimize": {"opportunities", "investigate_recommendation", "recommendation_ask"}, "operate": {"optimization", "safety", "governance", "compile_policy", "commitments"}}
         if operation == "workflow":
             from ..workflow.tools import OWNERS
             if OWNERS.get(payload.get("tool")) != role:
@@ -199,6 +199,8 @@ def _invoke(payload: dict, *, tools=None, client=None):
         if account is not None and not (isinstance(account, str) and re.fullmatch(r"\d{12}", account)):
             raise ValueError("invalid account")
         return {"status": "ok", "result": tools.call("dashboard_topology", **({"account": account} if account else {}))["found"]}
+    if operation == "safety":
+        return {"status": "ok", "result": tools.call("dashboard_safety", ids=payload.get("ids"))}
     if operation == "belonging":
         return {"status": "ok", "result": belong_together(tools)}
     if operation == "suggest_groups":
@@ -211,7 +213,7 @@ def _invoke(payload: dict, *, tools=None, client=None):
     if operation in ("query","dimensions","status","virtual","opportunities","optimization","governance"):
         name = {"query":"dashboard_query","dimensions":"dashboard_dimensions","status":"dashboard_status","virtual":"dashboard_virtual","optimization":"dashboard_optimization","governance":"dashboard_governance","opportunities":"list_opportunities"}[operation]
         arguments = ({"query":payload.get("query"), **({"virtual":payload["virtual"]} if payload.get("virtual") else {})} if operation=="query" else {"definition":payload.get("definition")} if operation=="virtual" else {"account":payload.get("account","")} if operation=="opportunities"
-                     else {"view":payload["view"]} if operation=="optimization" and payload.get("view") else {})
+                     else {k: payload[k] for k in ("view", "virtual", "value") if payload.get(k)} if operation=="optimization" else {})
         backend = ScopedTools(tools, CONTRACTS["operate"]) if operation == "governance" else tools
         return {"status":"ok","result":backend.call(name,**arguments)}
     question = payload.get("question")

@@ -34,7 +34,11 @@ SPECS += [
 MODEL_SPECS = list(SPECS)
 SPECS += [
     {"name":"dashboard_optimization","description":"Optimize report from the data lake: AWS-native recommendations (Cost Optimization Hub, Compute Optimizer, Cost Explorer commitments) and CostLens catalogue rules. view: overview (services, totals, top items), commitments, or service:<key> such as service:ec2.","input_schema":{"type":"object","additionalProperties":False,"properties":{
-        "view":{"type":"string","description":"overview | commitments | section:<id> (compute, storage, network, databases, ai, monitoring, security, analytics, other) | service:<key> (for example service:ec2, service:rds, service:s3)"}},"required":[]}},
+        "view":{"type":"string","description":"overview | commitments | section:<id> (compute, storage, network, databases, ai, monitoring, security, analytics, other) | service:<key> (for example service:ec2, service:rds, service:s3) | applications, application, unplaced (by business group; these need virtual)"},
+        "virtual":{"type":"object","description":"One business group, as {key: definition}: its values are the applications"},
+        "value":{"type":"string","description":"For view application: the application, a value of the business group"}},"required":[]}},
+    {"name":"dashboard_safety","description":"Whether acting on Optimize recommendations is safe: a live read-only check of what uses each resource, for up to 12 recommendation IDs.","input_schema":{"type":"object","additionalProperties":False,"properties":{
+        "ids":{"type":"array","items":{"type":"string"},"description":"Recommendation IDs from the Optimize report"}},"required":["ids"]}},
     {"name":"dashboard_query","description":"Render a validated dashboard query for the application.","input_schema":{
         "type":"object","additionalProperties":False,"properties":{"query":{"type":"object","description":"CostQuery JSON object, validated by the service"},"virtual":{"type":"object","description":"Virtual tag definitions used by the query"}},"required":["query"]}},
     {"name":"dashboard_virtual","description":"Cost matched by each rule of a virtual tag over the last 30 days.","input_schema":{"type":"object","additionalProperties":False,"properties":{"definition":{"type":"object","description":"Virtual tag definition"}},"required":["definition"]}},
@@ -439,6 +443,68 @@ def _only_alive(backend, result: dict, field: str) -> dict:
     return {**result, field: rows, "note": f"{result.get('note', '')} {left_out} more are about resources that no longer exist, and are left out.".strip()} if left_out else result
 
 
+def _by_application(backend, report, view, definitions, value):
+    """Optimize by application: the recommendations of the report, each in the business group its resource is billed in."""
+    import hashlib
+    from ..query import optimize_apps, optimize_lake, virtual_tags
+    if not isinstance(definitions, dict) or len(definitions) != 1:
+        raise ValueError("choose one business group")
+    key, definition = next(iter(definitions.items()))
+    definition = virtual_tags.validate(definition)
+    if view == "application" and (not isinstance(value, str) or value not in virtual_tags.values(definition)):
+        raise ValueError("unknown application")
+    today = date.fromisoformat(backend.scope.reference_date)
+    start = today - timedelta(days=30)
+    recs = sorted((r for r in report["recommendations"] if r.get("kind", "resource") == "resource"), key=lambda r: -(r.get("monthly_savings_usd") or 0))
+    mark = hashlib.sha256(json.dumps([definition, [r["id"] for r in recs]], sort_keys=True).encode()).hexdigest()[:20]
+    held = _cached(backend, "optimize_places" + mark, lambda: {"status": "ok", "found": optimize_apps.athena_places(backend, definition, recs, start, today),
+                                                              "preview": virtual_tags.athena_preview(backend, definition, start, today)})
+    base = {**optimize_lake.common(report), "view": view, "group": str(key), "rest": definition["default"]}
+    if view == "applications":
+        return {**base, **optimize_apps.applications(report, definition, held["preview"], held["found"])}
+    name = value if view == "application" else None
+    resources = _cached(backend, "optimize_resources" + mark + json.dumps(name), lambda: {"status": "ok", **optimize_apps.athena_resources(backend, definition, name, start, today)}) if name is not None else None
+    found = optimize_apps.application(report, definition, held["preview"], held["found"], name, resources)
+    found["recommendations"], found["rule_plain"] = optimize_lake._compact(found["recommendations"])
+    return optimize_lake._bounded({**base, **found}, "recommendations")
+
+
+_SAFE, SAFE_SECONDS = {}, 900
+
+
+def _safety(backend, ids):
+    """A live check of what uses the resource of each recommendation. Each answer is kept for fifteen minutes."""
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from ..query import dependencies, safety
+    if not isinstance(ids, list) or not 1 <= len(ids) <= safety.MAX_IDS or any(not isinstance(i, str) or not 0 < len(i) <= 200 for i in ids):
+        raise ValueError(f"give 1 to {safety.MAX_IDS} recommendation IDs")
+    report = _live_report(backend)
+    if report.get("state") != "ok":
+        return {"status": "unavailable", "reason": report.get("reason", "No optimization evidence")}
+    wanted = set(ids)
+    recs = [r for r in report["recommendations"] if r["id"] in wanted and str(r.get("account_id")) in backend.scope.accounts]
+    plan, clients, checks, now = safety.plan(recs), _read_clients(), {}, time.monotonic()
+    if clients is not None:
+        todo = []
+        for what, items in plan["wanted"].items():
+            for one in items:
+                hit = _SAFE.get((backend.scope.workspace_id, one["id"], what))
+                if hit and now - hit[0] < SAFE_SECONDS:
+                    checks[one["id"]] = hit[1]
+                else:
+                    todo.append((what, one))
+        if len(_SAFE) > 2000:
+            _SAFE.clear()
+        with ThreadPoolExecutor(6) as pool:
+            for (what, one), found in zip(todo, pool.map(lambda job: dependencies.check(clients, job[1], job[0]), todo)):
+                found = {k: found.get(k) for k in ("verdict", "headline", "facts", "steps", "unknown")}
+                checks[one["id"]] = found
+                _SAFE[(backend.scope.workspace_id, one["id"], what)] = (now, found)
+    return {"status": "ok", "checks": checks, "why": plan["why"], "read": clients is not None,
+            "known": [{"id": r["id"], "rollback_possible": r.get("rollback_possible")} for r in recs]}
+
+
 def dispatch(backend: AthenaBackend, name: str, arguments: dict):
     from ..workflow import tools as workflow_tools
     arguments = dict(arguments)
@@ -493,12 +559,18 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
         if name == "dashboard_optimization":
             from ..query import optimize_lake
             view = arguments.get("view") or "overview"
-            if not isinstance(view, str) or not re.fullmatch(r"overview|actions|commitments|governance|section:[a-z]{1,20}|service:[a-z0-9_]{1,40}", view):
-                raise ValueError("view must be overview, actions, commitments, governance, section:<id> or service:<key>")
+            if not isinstance(view, str) or not re.fullmatch(r"overview|actions|commitments|governance|applications|application|unplaced|section:[a-z]{1,20}|service:[a-z0-9_]{1,40}", view):
+                raise ValueError("view must be overview, actions, commitments, governance, applications, application, unplaced, section:<id> or service:<key>")
             report = _live_report(backend)
             if report.get("state") != "ok":
                 return {"status": "unavailable", "reason": report.get("reason", "No optimization evidence")}
+            if view in ("applications", "application", "unplaced"):
+                return {"status": "ok", "summary": _by_application(backend, report, view, arguments.get("virtual"), arguments.get("value"))}
+            if arguments.get("virtual") or arguments.get("value"):
+                raise ValueError("only the application views take a business group")
             return {"status": "ok", "summary": optimize_lake.view(report, view)}
+        if name == "dashboard_safety":
+            return _safety(backend, arguments["ids"])
         if name == "dashboard_commitments":
             from ..query import commitments_console
             return commitments_console.dashboard(backend, arguments.get("page"), arguments.get("params") or {})

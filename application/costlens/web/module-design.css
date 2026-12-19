@@ -588,6 +588,34 @@ button.ai-line:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .opt-service strong { font-size: 13.5px; font-weight: 650; color: var(--accent); text-align: right; }
 .opt-section-card > .btn-ghost { margin: 4px 0 4px 24px; }
 @media (max-width: 900px) { .opt-sections { columns: 1; } }
+/* Optimize by application, and whether a recommendation is safe to act on. Ink only: colour is kept for kinds of cost. */
+.opt-mode { margin: 0 0 4px; }
+.opt-group { display: grid; gap: 6px; max-width: 320px; font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.opt-app { grid-template-columns: minmax(0, 1fr) auto; padding-left: 14px; }
+.opt-app-bar { grid-column: 1 / -1; display: block; height: 6px; margin-top: 4px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.opt-app-bar i { display: block; height: 100%; min-width: 2px; background: var(--strong); }
+.opt-res-list { display: grid; padding: 6px 8px 10px; }
+.opt-res { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: baseline; gap: 2px 16px; padding: 9px 12px; border-top: 1px solid var(--line-2); font-size: 14.5px; }
+.opt-res:first-child { border-top: 0; }
+.opt-res[hidden] { display: none; }
+.opt-res b { font-weight: 500; }
+.opt-res small { margin-left: 8px; font-size: 13px; color: var(--ink-3); }
+.opt-res strong { min-width: 96px; font-size: 13.5px; font-weight: 650; color: var(--accent); text-align: right; }
+.opt-res-list > .btn-ghost { justify-self: start; margin: 6px 4px 0; }
+.opt-find { width: min(260px, 100%); }
+.opt-safe { display: inline-block; padding: 2px 9px; border: 1px solid var(--ink-3); border-radius: 9px; font-size: 12px; font-weight: 650; color: var(--ink); white-space: nowrap; }
+.opt-safe-go { border-color: var(--strong); background: var(--strong); color: var(--strong-ink); }
+.opt-safe-keep, .opt-safe-gone { border-style: dashed; color: var(--ink-2); font-weight: 500; }
+.opt-safe-why { display: block; margin-top: 5px; font-size: 12px; line-height: 1.35; color: var(--ink-2); }
+.opt-safe-box { margin: 0 0 16px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; }
+.opt-safe-box h4 { margin: 0 0 6px; }
+.opt-safe-box p { margin: 0 0 8px; }
+.opt-safe-box h5 { margin: 10px 0 4px; font-size: 12.5px; color: var(--ink-2); }
+.opt-hero .opt-safe-sum b { font-size: 28px; }
+@media (max-width: 640px) {
+  .opt-res { grid-template-columns: minmax(0, 1fr) auto; }
+  .opt-res strong { grid-column: 1 / -1; min-width: 0; text-align: left; }
+}
 
 /* Goals people write in their own words */
 .kg-write { margin-bottom: 20px; }

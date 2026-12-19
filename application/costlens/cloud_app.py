@@ -464,11 +464,30 @@ def opportunities():
     return result
 
 
-def optimization(view="overview"):
-    result=Client().invoke("optimization", view=view)
+def optimization(view="overview", group="", value=""):
+    """One view of the Optimize report. group: the business group whose values are the applications."""
+    more = {}
+    if group:
+        from .query import virtual_tags
+        known = virtual_tags.CURRENT.get()
+        if group not in known:
+            raise ValueError("This business group no longer exists.")
+        more = {"virtual": {group: known[group]}, **({"value": value} if value else {})}
+    result=Client().invoke("optimization", view=view, **more)
+    if result.get("status") == "rejected":
+        raise ValueError(result.get("reason", "Invalid optimization view"))
     if result.get("status")!="ok":
         raise CloudUnavailable("Cloud optimization analysis is unavailable")
     return result["summary"]
+
+
+def safety(ids, outcomes=None):
+    """Go ahead, check first or keep, for up to twelve recommendations: a live read-only check, and what people recorded."""
+    from .query import safety as rules
+    result = Client().invoke("safety", ids=ids)
+    if result.get("status") != "ok":
+        raise CloudUnavailable("The safety check is unavailable")
+    return rules.verdicts(result["known"], result["checks"], outcomes, result["why"], bool(result.get("read")))
 
 
 def governance():

@@ -493,11 +493,11 @@ details.calc summary::-webkit-details-marker { display: none; }
 .card > .opt-rec-list { border: 0; border-radius: 0; box-shadow: none; }
 #optimizePage .opt-v2-recs { table-layout: fixed; }
 #optimizePage .opt-v2-recs th, #optimizePage .opt-v2-recs td { white-space: normal; overflow-wrap: anywhere; vertical-align: top; }
-#optimizePage .opt-v2-recs th:first-child { width: 47%; }
-#optimizePage .opt-v2-recs th:nth-child(2) { width: 15%; }
-#optimizePage .opt-v2-recs th:nth-child(3) { width: 15%; }
-#optimizePage .opt-v2-recs th:nth-child(4) { width: 11%; }
-#optimizePage .opt-v2-recs th:nth-child(5) { width: 12%; }
+#optimizePage .opt-v2-recs th:first-child { width: 40%; }
+#optimizePage .opt-v2-recs th:nth-child(2) { width: 12%; }
+#optimizePage .opt-v2-recs th:nth-child(3) { width: 13%; }
+#optimizePage .opt-v2-recs th:nth-child(4) { width: 10%; }
+#optimizePage .opt-v2-recs th:nth-child(5) { width: 25%; }
 #optimizePage .opt-v2-recs td { padding-top: 12px; padding-bottom: 12px; }
 #optimizePage .opt-v2-recs .muted { white-space: normal; overflow-wrap: anywhere; }
 #optimizePage .opt-v2-recs .opt-open > td { padding: 8px 16px 16px; }
