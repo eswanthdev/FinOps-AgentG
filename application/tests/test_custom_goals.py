@@ -75,6 +75,11 @@ def test_words_become_a_checked_goal_or_a_question_back():
         goal_language.translate("x", Client([{"type": "tool_use", "name": "define_goal", "input": {**SQL_SERVER, "target": "500"}}]))
     with pytest.raises(ValueError, match="AI model"):
         goal_language.translate("x", None)
+    as_text = "Here is the goal:\n```json\n" + json.dumps(SQL_SERVER, indent=2) + "\n```"  # seen on the live site
+    assert goal_language.translate("RDS should not run SQL Server", Client([{"type": "text", "text": as_text}])) == custom_goals.validate(SQL_SERVER)
+    with pytest.raises(ValueError, match="target"):  # written out or not, it is checked
+        goal_language.translate("x", Client([{"type": "text", "text": json.dumps({**SQL_SERVER, "target": "500"})}]))
+    assert "define_goal" in client.asked[0][0] and "Never write the goal out" in client.asked[0][0]
 
 
 def test_goals_are_saved_listed_and_deleted(server, monkeypatch):  # noqa: F811
