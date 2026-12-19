@@ -150,12 +150,12 @@
       list.replaceChildren(...items.map(r => el("details", { class: "gov-rule card" },
         el("summary", {}, el("span", { class: "gov-rule-title", text: r.instruction }),
           pill(r.failed.length ? "gov_open" : !r.checked || r.unknown || r.truncated ? "warning" : "on_track",
-            r.failed.length ? r.failed.length + " failed" : !r.checked ? (r.status === "evaluated" ? "No resources" : "Awaiting evidence") : r.unknown ? r.unknown + " unknown" : r.truncated ? "Partial coverage" : "Passing")),
+            r.failed.length ? r.failed.length + " non-compliant" : !r.checked ? (r.status === "evaluated" ? "No resources" : "Awaiting evidence") : r.unknown ? r.unknown + " not known" : r.truncated ? "Partial coverage" : "All compliant")),
         el("div", { class: "gov-rule-body" },
         r.policy ? el("p", { class: "gov-expression", text: r.policy.service + " · " + r.policy.any_of.map(g =>
           g.map(a => a.field + " " + ({eq:"=", ne:"≠", lt:"<", le:"≤", gt:">", ge:"≥"})[a.op] + " " +
             (a.other_field || JSON.stringify(a.value))).join(" AND ")).join(" OR ") }) : null,
-        el("p", { text: r.checked ? r.failed.length + " failed · " + r.checked + " resources evaluated · " + r.unknown + " unknown"
+        el("p", { text: r.checked ? `${r.failed.length} non-compliant · ${r.passed === undefined ? r.checked - r.failed.length - r.unknown : r.passed} compliant · ${r.unknown} not known · ${r.checked} resources checked`
           : r.status === "evaluated" ? "No resources found in the registered scope." : "Awaiting resource evidence" }),
         r.required_fields && (!r.checked || r.unknown) ? el("p", { text: "Evidence required: " + r.required_fields.join(", ") }) : null,
         r.source ? el("p", { class: "muted", text: [r.source, r.account, r.region, r.as_of].filter(Boolean).join(" · ") }) : null,
@@ -163,7 +163,10 @@
           ? `Only ${r.checked} of ${r.total_observed} volumes were evaluated because the result limit was reached.`
           : "Inventory coverage is incomplete; results may be missing." }) : null,
         r.limitation ? el("p", { class: "muted", text: r.limitation }) : null,
-        r.failed.length ? el("ul", {}, r.failed.map(id => el("li", { text: id + " · Non-compliant" }))) : null))));
+        r.failed.length ? el("ul", { class: "gov-marked" }, r.failed.map(id => el("li", { text: id + " · Non-compliant" }))) : null,
+        (r.compliant || []).length ? el("details", { class: "gov-compliant" }, el("summary", { text: `${r.passed} compliant` }),
+          el("ul", {}, r.compliant.map(id => el("li", { text: id + " · Compliant" }))),
+          r.passed > r.compliant.length ? el("p", { class: "muted", text: `The first ${r.compliant.length} are listed.` }) : null) : null))));
       if (!items.length) list.appendChild(el("p", { class: "gov-empty", text: "Your saved guardrails will appear here." }));
     }
     show(rules);

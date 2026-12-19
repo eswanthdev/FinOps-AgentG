@@ -3,7 +3,10 @@ import re
 import json
 
 from ..store import utc_now
-from . import policy_language
+from . import policy_facts, policy_language
+
+
+MAX_LISTED = 500  # compliant resources named in one answer; the count is always complete
 
 
 def compile_rule(text, compiler=None):
@@ -55,17 +58,25 @@ def results(conn, report):
             spec = policy_language.validate(json.loads(key[3:]))
             live = (report.get("live_policy_inventory") or {}).get(spec["service"])
             rows = live["records"] if live else [r for r in _facts(report) if r["service"] == spec["service"]]
-            failed, unknown = [], 0
+            failed, compliant, unknown = [], [], 0
             for r in rows:
                 outcome = policy_language.matches(r, spec)
                 if outcome is True:
                     failed.append(f"{r['resource_id']} ({r['account']}, {r['region']})")
+                elif outcome is False:
+                    compliant.append(f"{r['resource_id']} ({r['account']}, {r['region']})")
                 unknown += outcome is None
             fields = sorted({a[k] for group in spec["any_of"] for a in group for k in ("field","other_field") if k in a})
             incomplete = bool(live and not live["complete"])
             scope_note = ("Only ELBv2 load balancers are included; Classic Load Balancers are excluded."
                           if spec["service"] == "elb" and live and live.get("covered") else "")
-            rules.append(dict(saved, policy=spec, failed=failed, unknown=unknown, checked=len(rows),
+            if live and spec["service"] in policy_facts.KINDS and live.get("covered"):
+                scope_note = "Checked in " + ", ".join(live["covered"]) + "."
+            known = {k for r in rows for k in r}
+            missing = [f for f in sorted({a[k] for group in spec["any_of"] for a in group for k in ("field", "other_field") if k in a}) if rows and f not in known]
+            if missing:
+                scope_note += f" No resource has the fact {', '.join(missing)}, so this policy cannot be decided yet."
+            rules.append(dict(saved, policy=spec, failed=failed, unknown=unknown, checked=len(rows), passed=len(compliant), compliant=compliant[:MAX_LISTED],
                               required_fields=fields, as_of=live["as_of"] if live else report.get("source_snapshot_as_of"),
                               source=live["source"] if live else inventory.get("source") if inventory and spec["service"] == "ebs" else None,
                               limitation=" ".join(filter(None, [scope_note] + live["errors"])) or None if live else inventory.get("limitation") if inventory and spec["service"] == "ebs" else None,
@@ -78,7 +89,8 @@ def results(conn, report):
         failed = [f"{v['volume_id']} ({v.get('account', inventory.get('account'))}, {v.get('region', inventory.get('region'))})"
                   for v in volumes if v.get(key) == "Non-compliant"]
         unknown = sum(v.get(key) not in ("Non-compliant", "Pass") for v in volumes)
-        rules.append(dict(saved, failed=failed, checked=len(volumes), unknown=unknown,
+        compliant = [f"{v['volume_id']} ({v.get('account', inventory.get('account'))}, {v.get('region', inventory.get('region'))})" for v in volumes if v.get(key) == "Pass"]
+        rules.append(dict(saved, failed=failed, checked=len(volumes), unknown=unknown, passed=len(compliant), compliant=compliant[:MAX_LISTED],
                           source=inventory.get("source") if inventory else None,
                           account=inventory.get("account") if inventory else None,
                           region=inventory.get("region") if inventory else None,

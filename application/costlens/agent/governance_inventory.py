@@ -4,9 +4,9 @@ import os
 import re
 from datetime import datetime, timezone
 
-from . import policy_language, volume_checks
+from . import policy_facts, policy_language, volume_checks
 
-SUPPORTED = {"ebs", "elb"}
+SUPPORTED = {"ebs", "elb"} | set(policy_facts.KINDS)
 MAX_RESOURCES = 10000
 MAX_PAGES = 100
 
@@ -51,7 +51,37 @@ def _pages(client, operation, result_key, **arguments):
     raise InventoryLimit("AWS pagination limit reached")
 
 
-def collect(services, accounts, collector, errors):
+def _read_role():
+    """Read-only clients through the role every account has for CostLens, or None when no role is set."""
+    role = os.environ.get("COSTLENS_READ_ROLE", "").strip()
+    if not role:
+        return None
+    from ..query.dependencies import role_clients
+    return role_clients(role)
+
+
+def _facts(service, accounts, regions, reader, info, failures):
+    """One kind of resource from policy_facts: every resource in the accounts and Regions, as rows of facts."""
+    spec = policy_facts.KINDS[service]
+    places = [(a, "us-east-1") for a in accounts] if spec.get("once") else [(a, r) for a in accounts for r in regions]
+    if not places:
+        info.update(complete=False)
+        info["errors"].append("No account and Region are registered for live checks.")
+    for account, region in places:
+        try:
+            found, problems = policy_facts.rows(reader(spec["api"], account, region), service, account, region)
+            info["records"].extend(found)
+            info["errors"].extend(problems)
+            info["covered"].add((account, "all Regions" if spec.get("once") else region))
+            if problems:
+                info["complete"] = False
+        except failures as exc:
+            info["complete"] = False
+            info["errors"].append(f"{account}/{region} could not be read ({_failure(exc)}).")
+    info["errors"] = list(dict.fromkeys(info["errors"]))
+
+
+def collect(services, accounts, collector, errors, reader=None):
     """Collect all pages in registered scope, marking incomplete partitions explicitly."""
     try:
         from botocore.exceptions import BotoCoreError, ClientError
@@ -65,7 +95,13 @@ def collect(services, accounts, collector, errors):
                 "errors": [], "records": [], "covered": set()}
         results[service] = info
         if service not in SUPPORTED:
-            info.update(complete=False, errors=["Live inventory is not supported for this service."])
+            info.update(complete=False, errors=[f"CostLens cannot read {service} resources yet. It can check: " + ", ".join(sorted(SUPPORTED)) + "."])
+            continue
+        if service in policy_facts.KINDS:
+            if reader is None:
+                info.update(complete=False, errors=["No read-only role is set up, so these resources cannot be read."])
+                continue
+            _facts(service, sorted(accounts), sorted(collector.regions) if collector else [], reader, info, failures + (Exception,))
             continue
         if collector is None:
             info.update(complete=False, errors=list(errors))
@@ -136,7 +172,21 @@ def _billing_records(report, authorized, covered):
     return inventory, list(zip(records, volumes))
 
 
-def augment(conn, report, context=None, collector_factory=None):
+def _with_storage(records, buckets):
+    """Adds what S3 Storage Lens says about each bucket: its size, and the share held by old versions."""
+    known = {(b.get("account_id"), b.get("bucket_name")): b for b in buckets or []}
+    for r in records:
+        b = known.get((r["account"], r["resource_id"]))
+        try:
+            stored, old = float(b["storage_bytes"]), float(b["noncurrent_bytes"])
+        except (TypeError, ValueError, KeyError):
+            continue
+        if stored > 0:
+            r["storage_gib"] = round(stored / 1024 ** 3, 3)
+            r["noncurrent_version_storage_percent"] = round(old / stored * 100, 2)
+
+
+def augment(conn, report, context=None, collector_factory=None, reader=None):
     services = requested_services(conn)
     if not services:
         return report
@@ -183,7 +233,16 @@ def augment(conn, report, context=None, collector_factory=None):
     except (BotoCoreError, ClientError, PermissionError, ValueError, OSError, ImportError) as exc:
         errors.append(f"Live read-only access is not configured ({type(exc).__name__}).")
         accounts = []
-    inventories = collect(services, accounts, collector, errors)
+    if reader is None and services & set(policy_facts.KINDS):
+        try:
+            reader = _read_role()
+        except Exception as exc:  # noqa: BLE001 - without the role these kinds say that they could not be read
+            errors.append(f"The read-only role could not be used ({type(exc).__name__}).")
+    inventories = collect(services, accounts, collector, errors, reader)
+    if "s3" in inventories:
+        _with_storage(inventories["s3"]["records"], report.get("bucket_storage"))
+        if report.get("bucket_storage") is None:
+            inventories["s3"]["errors"].append("S3 Storage Lens figures are not connected, so bucket sizes and the share of old versions are not known.")
     if "ebs" in inventories:
         info = inventories["ebs"]
         live_ids = {(r["account"], r["region"], r["resource_id"]) for r in info["records"]}

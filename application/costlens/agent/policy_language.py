@@ -37,6 +37,25 @@ Apply the same principles to other services and fields. Before submitting, menta
 should pass and one that should fail. Never drop a restriction to fit an example."""
 
 
+def _guide():
+    from . import policy_facts
+    return ("\nThese kinds of resource are read live from AWS. Use the service name before the bracket, and these fact names:\n" + policy_facts.guide() +
+            "\nFor these kinds, any other attribute AWS returns for the resource can be used under its AWS name in snake_case (InstanceType is instance_type), "
+            "and a tag is tag_<key> in lower case. A date has <name>_age_days. Use days for durations. Never write the policy as text: call define_policy.")
+
+
+def _written_out(text):
+    """A policy the model wrote as one JSON object in its text, or None. Read as data only, and checked like any other."""
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start or len(text) > 8000:
+        return None
+    try:
+        found = json.loads(text[start:end + 1])
+    except ValueError:
+        return None
+    return found if isinstance(found, dict) and set(found) == {"service", "any_of"} else None
+
+
 def validate(spec):
     if not isinstance(spec, dict) or set(spec) != {"service", "any_of"} or not _ident(spec["service"]):
         raise ValueError("The policy needs an unambiguous service.")
@@ -65,11 +84,14 @@ def _ident(value):
 def translate(text, client):
     if not client:
         raise ValueError("Dynamic guardrails require the configured policy language model.")
-    turn = client.create(PROMPT, [{"role": "user", "content": text}], [SPEC])
+    turn = client.create(PROMPT + _guide(), [{"role": "user", "content": text}], [SPEC])
     calls = [b for b in turn.content if b.get("type") == "tool_use"]
     if len(calls) == 1 and calls[0].get("name") == SPEC["name"]:
         return validate(calls[0]["input"])
     explanation = " ".join(b["text"] for b in turn.content if b.get("type") == "text")[:350]
+    written = _written_out(" ".join(b["text"] for b in turn.content if b.get("type") == "text"))
+    if written is not None:
+        return validate(written)
     raise ValueError(explanation or "Describe the service and the condition that makes it non-compliant.")
 
 

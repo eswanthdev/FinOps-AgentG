@@ -303,6 +303,23 @@ def _resource_facts(backend, account, region, resource, compare_to):
         return {**facts, **records.result()}
 
 
+def _bucket_storage(backend):
+    """What S3 Storage Lens says about each bucket: stored bytes and the bytes held by old versions. None when it is not connected."""
+    if "storage-lens" not in backend.scope.tables:
+        return None
+    try:
+        from ..query.athena import _literal
+        table, accounts = backend._table("storage-lens"), ",".join("?" for _ in backend.scope.accounts)
+        metric = lambda name, alias: f"sum(CASE WHEN metric_name = '{name}' THEN try_cast(metric_value AS DOUBLE) END) AS {alias}"
+        sql = (f"WITH b AS (SELECT aws_account_number AS account_id, bucket_name, max(report_date) AS report_date, {metric('StorageBytes', 'storage')}, "
+               f"{metric('NonCurrentVersionStorageBytes', 'noncurrent')} FROM {table} WHERE dt = (SELECT max(dt) FROM {table}) AND record_type = 'BUCKET' "
+               f"AND storage_class <> '' AND aws_account_number IN ({accounts}) GROUP BY 1, 2) SELECT account_id, bucket_name, report_date, "
+               f"CAST(storage AS VARCHAR) AS storage_bytes, CAST(coalesce(noncurrent, 0) AS VARCHAR) AS noncurrent_bytes FROM b WHERE storage > 0 ORDER BY storage DESC LIMIT {backend.scope.max_rows}")
+        return backend._execute("storage-lens", sql, list(map(_literal, backend.scope.accounts)))[0]
+    except Exception:  # noqa: BLE001 - without these figures a policy about bucket size says that it is not known
+        return None
+
+
 def _governance(backend):
     from ..query.cloud_governance_report import CloudGovernance, load_policies
     config = load_policies()
@@ -316,6 +333,7 @@ def _governance(backend):
     except ImportError:
         pass
     report = CloudGovernance(backend, config, budgets, organizations).run()
+    report["bucket_storage"] = _bucket_storage(backend)
     if report.get("state") != "ok":
         return {"status": "unavailable", "reason": report.get("reason", "No governance evidence")}
     return {"status": "ok", "summary": report}
