@@ -82,7 +82,9 @@ def test_what_is_attached_joins_its_stack_and_many_of_a_kind_are_one_box():
     assert [(b["label"], b["count"]) for b in made[0]["boxes"]] == [("Checkout", 1), ("5 snapshots", 5), ("vol-1", 1), ("eni-1", 1)]
     assert made[0]["description"].startswith("A server, using 5 snapshots and a disk. 8 resources in the CloudFormation stack bed.")
     assert made[1]["description"] == "A server, using a disk. 2 resources, in no CloudFormation stack."
-    assert sorted(map(sorted, made[0]["edges"])) == [["eni-1", "i-1"], ["i-1", "vol-1"], ["snapshot:2", "vol-1"]]
+    assert sorted(map(sorted, made[0]["edges"])) == [["i-1", "vol-1"], ["snapshot:2", "vol-1"]]  # no line to the network card: it only supports
+    one_thing = topology.build(ACCOUNT, aws(laid={"solo": {"region": REGION, "resources": [{"logical": "Files", "type": "AWS::S3::Bucket", "end": "files"}]}}), {})
+    assert one_thing[0]["description"] == "A bucket. 1 resource in the CloudFormation stack solo."
 
 
 def test_templates_are_read_per_stack_and_a_refusal_is_named():

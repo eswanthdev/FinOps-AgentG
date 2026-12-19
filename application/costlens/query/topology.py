@@ -181,11 +181,13 @@ def build(account: str, aws: dict, refs: dict, bill: dict | None = None) -> list
                 for k in sorted(keys, key=lambda k: nodes[k]["label"].lower()):
                     boxes.append({"id": k, "label": nodes[k]["label"][:40], "kind": kind, "column": column, "count": 1})
                     box_of[k] = k
-        edges = sorted({tuple(sorted((box_of[a], box_of[b]))) for a, b in lines if box_of[a] != box_of[b]})
+        # no lines to what only supports (alarms, logs, keys): they would cross the whole picture and say little
+        edges = sorted({tuple(sorted((box_of[a], box_of[b]))) for a, b in lines if box_of[a] != box_of[b] and SUPPORT not in (nodes[a]["column"], nodes[b]["column"])})
         stacks = sorted({nodes[k]["stack"] for k in members if nodes[k]["stack"]})
         top = max(shown, key=lambda k: (cost.get(k, 0), nodes[k]["column"] == RUNS))
         name = " + ".join(stacks[:3]) if stacks else nodes[top]["label"]
-        where = (f"{len(members)} resources in the CloudFormation stack{'s' if len(stacks) > 1 else ''} {_list(stacks[:3])}" if stacks else f"{len(members)} resources, in no CloudFormation stack") \
+        many = f"{len(members)} resource{'' if len(members) == 1 else 's'}"
+        where = (f"{many} in the CloudFormation stack{'s' if len(stacks) > 1 else ''} {_list(stacks[:3])}" if stacks else f"{many}, in no CloudFormation stack") \
             + (f", {len(members) - len(shown)} of them permissions and other glue that is not drawn." if len(members) > len(shown) else ".")
         out.append({"name": name[:80], "stacks": stacks, "description": describe({key: len(keys) for key, keys in counts.items()}) + " " + where, "resources": len(members),
                     "nanos": sum(cost.get(k, 0) for k in members), "boxes": boxes[:60], "edges": [list(e) for e in edges][:200]})

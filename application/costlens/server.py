@@ -429,7 +429,7 @@ def make_handler(db_path: str, source_label: str):
                     text = lambda value, size: str(value)[:size]
                     return self._json(200, {"account": text(found["account"], 12), "accounts": [{"id": text(a["id"], 12), "name": text(a.get("name") or "", 80)} for a in found["accounts"]][:200],
                                             "others": int(found.get("others") or 0), "unknown": [text(u, 240) for u in found.get("unknown") or []][:20],
-                                            "topologies": [{"name": text(t["name"], 80), "description": text(t["description"], 400), "resources": int(t["resources"]), "display": display(t["nanos"]) if t["nanos"] else None,
+                                            "topologies": [{"name": text(t["name"], 80), "description": text(t["description"], 400), "resources": int(t["resources"]), "display": display(t["nanos"]) if t["nanos"] >= 5_000_000 else "less than 1 cent" if t["nanos"] else None,
                                                             "boxes": [{"id": text(b["id"], 200), "label": text(b["label"], 40), "kind": text(b["kind"], 40), "column": int(b["column"]), "count": int(b["count"])} for b in t["boxes"]],
                                                             "edges": [[text(a, 200), text(b, 200)] for a, b in t["edges"]]} for t in found["topologies"]]})
                 if path == "/api/whatif/stopped":
