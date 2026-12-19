@@ -285,9 +285,20 @@ def test_sections_on_the_page(page):
     page.on("request", lambda r: planned.append(json.loads(r.post_data)) if r.url.endswith("/api/dashboard/plan") else None)
     page.locator('[data-tab="whatif"]').click()
     page.locator(".whatif-section").first.wait_for()
-    assert page.locator(".whatif-section").count() == 2 and "Servers 2, Functions 4" in page.locator('[data-section="compute"]').inner_text()
+    assert page.locator(".whatif-section").count() == 2 and "Servers 2, Functions 4" in page.locator('[data-section="compute"]').get_attribute("title")
+    assert page.locator(".whatif-small .whatif-section").count() == 2  # every section the same small chip: colour, name, monthly cost
+    if __import__("os").environ.get("SHOTS"):
+        for width in (1440, 390):
+            page.set_viewport_size({"width": width, "height": 700})
+            for scheme in ("light", "dark"):
+                page.emulate_media(color_scheme=scheme)
+                page.wait_for_timeout(500)
+                page.screenshot(path=f"{__import__('os').environ['SHOTS']}/whatif-home-{width}-{scheme}.png")
+        page.set_viewport_size({"width": 1280, "height": 900})
+        page.emulate_media(color_scheme="light")
+    assert page.locator("#whatifPage .whatif-ask").count() == 0 and page.locator("#whatifPage .followup").count() == 0  # no question box on the home page
     assert "null" not in page.locator("#whatifPage").inner_text()
-    page.get_by_text("What is not on this map").click()
+    page.get_by_text("What is not shown here").click()
     assert "Nothing running in: Network" in page.locator("#whatifPage").inner_text()
     page.locator('[data-section="compute"]').click()
     page.get_by_text("Compute: running now").wait_for()
@@ -384,7 +395,7 @@ def test_stopped_servers_accounts_and_pages(page):
     page.route("**/api/whatif", answer)
     page.locator('[data-tab="whatif"]').click()
     page.get_by_text("1 stopped server still costs money").wait_for()
-    page.get_by_text("What is not on this map").click()
+    page.get_by_text("What is not shown here").click()
     assert "No costs on the bill yet for staging" in page.locator("#whatifPage").inner_text()
     page.get_by_label("What if I delete old-shop?").click()
     page.get_by_text("What if you delete what is left of old-shop?").wait_for()

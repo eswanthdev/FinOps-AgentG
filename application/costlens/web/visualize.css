@@ -128,7 +128,6 @@
 .whatif-all h3 { margin: 0; font-size: 17px; font-weight: 500; }
 .whatif-all h3 strong { font-size: 32px; font-weight: 700; letter-spacing: -.03em; }
 .whatif-all select { margin-left: auto; }
-.whatif-map { position: relative; height: 380px; margin-right: -4px; }
 .whatif-section { --tile: var(--c-other); --tile-ink: var(--on-light); display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; padding: 16px 18px; border: 0; border-radius: 12px; background: var(--tile); color: var(--tile-ink); font: inherit; text-align: left; cursor: pointer; overflow: hidden; }
 .whatif-section:is([data-section="compute"], [data-section="ai"], [data-section="security"]) { --tile-ink: var(--on-dark); }
 .whatif-section[data-section="compute"] { --tile: var(--c1); } .whatif-section[data-section="storage"] { --tile: var(--c2); }
@@ -138,16 +137,11 @@
 .whatif-section b { font-size: 15px; font-weight: 600; }
 .whatif-section strong { font-size: clamp(24px, 3.2vw, 42px); font-weight: 700; letter-spacing: -.035em; line-height: 1.1; }
 .whatif-section small { margin-top: auto; font-size: 13px; line-height: 1.45; }
-.whatif-map .whatif-section { position: absolute; transition: filter .15s; }
-.whatif-map .whatif-section:hover { filter: brightness(1.07) saturate(1.05); }
 .whatif-section:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; z-index: 1; }
 .whatif-section.tight { padding: 10px 12px; }
 .whatif-section.tight b { font-size: 13.5px; }
 .whatif-section.tight strong { font-size: 20px; }
 .whatif-section.tight small { display: none; }
-.whatif-map.flat { height: auto; margin: 0; display: grid; gap: 6px; }
-.whatif-map.flat .whatif-section { position: static; padding: 14px 16px; }
-.whatif-map.flat .whatif-section strong { font-size: 28px; }
 .whatif-small { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .whatif-small .whatif-section { flex-direction: row; align-items: center; gap: 8px; min-height: 38px; padding: 0 14px 0 12px; background: var(--surface); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); }
 .whatif-small .whatif-section::before { content: ""; width: 11px; height: 11px; border-radius: 3px; background: var(--tile); }
