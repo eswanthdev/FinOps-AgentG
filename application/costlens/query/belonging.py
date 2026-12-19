@@ -66,7 +66,7 @@ def model_callers(backend, start: date, end: date) -> list[dict]:
 def aws_links(clients, account: str, regions: list[str]) -> dict:
     """Links between resources, read now with the read-only role. Each link is (one end, other end, why); an end is an ID or the end
     of an ID as the bill writes it. A call that fails is named in `unknown` and the rest goes on."""
-    links, stacks, names, roles, unknown = [], {}, {}, {}, []
+    links, stacks, names, roles, unknown, laid = [], {}, {}, {}, [], {}
 
     def each(service, region, operation, key, what, **arguments):
         try:
@@ -133,7 +133,9 @@ def aws_links(clients, account: str, regions: list[str]) -> dict:
                 pid, shape = r.get("PhysicalResourceId"), PLACED.get(r.get("ResourceType"), "")
                 if pid and not r.get("ResourceStatus", "").startswith("DELETE"):
                     stacks.setdefault(stack["StackName"], []).append(shape.format(pid) if shape else pid)
-    return {"links": links, "stacks": stacks, "names": names, "roles": roles, "unknown": list(dict.fromkeys(unknown))}
+                    laid.setdefault(stack["StackName"], {"region": region, "resources": []})["resources"].append(
+                        {"logical": r.get("LogicalResourceId") or pid, "type": r.get("ResourceType") or "", "end": shape.format(pid) if shape else pid})
+    return {"links": links, "stacks": stacks, "names": names, "roles": roles, "unknown": list(dict.fromkeys(unknown)), "laid": laid}
 
 
 def _plain(clients, account, region, service, operation, key, what, unknown, **arguments):
@@ -201,13 +203,19 @@ def _short(resource: str) -> str:
     return tail[-60:]
 
 
+def endings(resources) -> dict[str, list[str]]:
+    """Bill IDs by every ending after a slash or a colon: an end of a link matches a bill ID that equals it or ends with it."""
+    ends: dict[str, list[str]] = {}
+    for rid in resources:
+        for at in [0, *(m.end() for m in re.finditer(r"[/:]", rid))]:
+            ends.setdefault(rid[at:], []).append(rid)
+    return ends
+
+
 def candidates(bill: dict, aws: dict, made: list[dict], callers: list[dict] = ()) -> dict:
     """Candidate groups from the three kinds of evidence. Nothing here is saved or decided."""
     resources = {r["resource"].lower(): r for r in bill["resources"]}
-    ends: dict[str, list[str]] = {}
-    for rid in resources:  # an end of a link matches a bill ID that equals it or ends with it after a slash or a colon
-        for at in [0, *(m.end() for m in re.finditer(r"[/:]", rid))]:
-            ends.setdefault(rid[at:], []).append(rid)
+    ends = endings(resources)
 
     def place(end: str) -> str:
         found = ends.get(end.lower(), [])

@@ -38,6 +38,7 @@ SPECS += [
     {"name":"dashboard_query","description":"Render a validated dashboard query for the application.","input_schema":{
         "type":"object","additionalProperties":False,"properties":{"query":{"type":"object","description":"CostQuery JSON object, validated by the service"},"virtual":{"type":"object","description":"Virtual tag definitions used by the query"}},"required":["query"]}},
     {"name":"dashboard_virtual","description":"Cost matched by each rule of a virtual tag over the last 30 days.","input_schema":{"type":"object","additionalProperties":False,"properties":{"definition":{"type":"object","description":"Virtual tag definition"}},"required":["definition"]}},
+    {"name":"dashboard_topology","description":"The shape of each application in one account: stacks, what their resources refer to, what is attached to what, with the cost of what is drawn. Read-only.","input_schema":{"type":"object","additionalProperties":False,"properties":{"account":{"type":"string","pattern":"^[0-9]{12}$"}},"required":[]}},
     {"name":"dashboard_belonging","description":"Candidate groups of resources that may belong to the same application, from links read in AWS now, what was created together in the audit trail, and tags on the bill. Read-only.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
     {"name":"dashboard_group_clues","description":"Clues for sorting cost into business groups over the last 30 days: cost per word in resource names, per tag value and per account.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
     {"name":"dashboard_sections","description":"What is running now by section and group, with the monthly cost, for the What-if page.","input_schema":{"type":"object","additionalProperties":False,"properties":{"account":{"type":"string","description":"One account ID, or empty"}},"required":[]}},
@@ -176,30 +177,53 @@ def _account_names(backend) -> dict:
     return _ACCOUNTS["value"]
 
 
+def _links(backend, clients, bill, accounts):
+    """How resources are attached now, in the Regions where these accounts have cost. Without a read role that is said, not guessed."""
+    from concurrent.futures import ThreadPoolExecutor
+    from ..query import belonging
+    aws = {"links": [], "stacks": {}, "names": {}, "roles": {}, "unknown": [], "laid": {}}
+    if not clients:
+        aws["unknown"].append("No read-only role is set, so how resources are attached in AWS could not be read.")
+        return aws
+    cost = {(a, backend.scope.region): 0 for a in accounts}
+    for r in bill["resources"]:
+        if r["account"] in accounts and re.fullmatch(r"[a-z]{2}(-[a-z]+)+-\d", r["region"] or ""):
+            cost[(r["account"], r["region"])] = cost.get((r["account"], r["region"]), 0) + r["nanos"]
+    places = sorted(cost, key=lambda k: -cost[k])[:belonging.MAX_REGIONS]
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        for found in pool.map(lambda k: belonging.aws_links(clients, k[0], [k[1]]), places):
+            aws["links"] += found["links"]
+            aws["unknown"] += found["unknown"]
+            aws["names"].update(found["names"])
+            aws["roles"].update(found["roles"])
+            aws["laid"].update(found["laid"])
+            for stack, members in found["stacks"].items():
+                aws["stacks"].setdefault(stack, []).extend(members)
+    return aws
+
+
+def _topology(backend, account):
+    """The topologies of one account, with the accounts that can be chosen."""
+    from ..query import belonging, topology
+    today = date.fromisoformat(backend.scope.reference_date)
+    names = _account_names(backend)
+    out = {"account": account, "accounts": [{"id": a, "name": names.get(a, "")} for a in backend.scope.accounts], "others": len([a for a in names if a not in backend.scope.accounts]), "topologies": [], "unknown": []}
+    clients = _read_clients()
+    bill = belonging.athena_resources(backend, today - timedelta(days=30), today)
+    aws = _links(backend, clients, bill, (account,))
+    refs, unread = topology.read(clients, account, aws["laid"]) if clients else ({}, [])
+    return {**out, "topologies": topology.build(account, aws, refs, bill), "unknown": list(dict.fromkeys(aws["unknown"] + unread))}
+
+
 def _belonging(backend):
     """Bill, links in AWS and the audit trail, put together as candidate groups. Every part that cannot be read is named, not hidden."""
     from concurrent.futures import ThreadPoolExecutor
     from ..query import audit, belonging
     today = date.fromisoformat(backend.scope.reference_date)
     bill = belonging.athena_resources(backend, today - timedelta(days=30), today)
-    aws, made, callers = {"links": [], "stacks": {}, "names": {}, "roles": {}, "unknown": []}, [], []
+    made, callers = [], []
     clients, place = _read_clients(), os.environ.get("COSTLENS_AUDIT_LOCATION", "").strip()
-    if clients:
-        cost = {}
-        for r in bill["resources"]:
-            if r["account"] in backend.scope.accounts and re.fullmatch(r"[a-z]{2}(-[a-z]+)+-\d", r["region"] or ""):
-                cost[(r["account"], r["region"])] = cost.get((r["account"], r["region"]), 0) + r["nanos"]
-        places = sorted(cost, key=lambda k: -cost[k])[:belonging.MAX_REGIONS]
-        with ThreadPoolExecutor(max_workers=6) as pool:
-            for found in pool.map(lambda k: belonging.aws_links(clients, k[0], [k[1]]), places):
-                aws["links"] += found["links"]
-                aws["unknown"] += found["unknown"]
-                aws["names"].update(found["names"])
-                aws["roles"].update(found["roles"])
-                for stack, members in found["stacks"].items():
-                    aws["stacks"].setdefault(stack, []).extend(members)
-    else:
-        aws["unknown"].append("No read-only role is set, so how resources are attached in AWS could not be read.")
+    aws = _links(backend, clients, bill, backend.scope.accounts)
     if place:
         try:
             records = audit.AuditBackend(backend, place)
@@ -484,6 +508,11 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             from ..query import virtual_tags
             today = date.fromisoformat(backend.scope.reference_date)
             return {"status": "ok", "preview": virtual_tags.athena_preview(backend, arguments["definition"], today - timedelta(days=30), today)}
+        if name == "dashboard_topology":
+            account = arguments.get("account") or backend.scope.accounts[0]
+            if set(arguments) - {"account"} or not isinstance(account, str) or account not in backend.scope.accounts:
+                raise PermissionError("requested account is outside the configured CostLens scope")
+            return _cached(backend, f"{name}:{account}", lambda: {"status": "ok", "found": _topology(backend, account)})
         if name == "dashboard_belonging":
             return _cached(backend, name, lambda: {"status": "ok", "found": _belonging(backend)})
         if name == "dashboard_group_clues":

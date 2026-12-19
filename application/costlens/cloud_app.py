@@ -283,6 +283,14 @@ def status():
         return copy.deepcopy(_STATUS["value"])
 
 
+def topology(account=None):
+    """The topologies of one account in scope (the first when none is given)."""
+    result = Client().invoke("topology", **({"account": account} if account else {}))
+    if not isinstance(result, dict) or "topologies" not in result:
+        raise CloudUnavailable("The topology could not be read")
+    return result
+
+
 def belonging():
     """Candidate groups of resources that may belong together, or a sentence saying why there are none."""
     result = Client().invoke("belonging")

@@ -224,7 +224,7 @@
   }
 
   // ------------------------------------------------------------ views
-  const VISUALIZE = ["chat", "explorer", "whatif", "aicost", "kpis", "virtual"];  // the tabs of the Visualize section
+  const VISUALIZE = ["chat", "explorer", "whatif", "aicost", "kpis", "virtual", "topology"];  // the tabs of the Visualize section
   // AWS and Azure are separate workspaces: Azure has its own pages, and no AWS page opens while Azure is chosen.
   const CLOUDS = ["aws", "azure"];
   function readCloud() { try { const c = localStorage.getItem("costlens-cloud"); return CLOUDS.includes(c) ? c : "aws"; } catch (e) { return "aws"; } }
@@ -241,7 +241,7 @@
     else if (v === "azure") v = "chat";
     if (v !== "chat") cancelVoice();
     state.view = v;
-    ["chat", "explorer", "whatif", "aicost", "kpis", "virtual", "dashboards", "data", "optimize", "commitments", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workflow", "azure"].forEach(x => { $("view-" + x).hidden = x !== v; });
+    ["chat", "explorer", "whatif", "aicost", "kpis", "virtual", "topology", "dashboards", "data", "optimize", "commitments", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workflow", "azure"].forEach(x => { $("view-" + x).hidden = x !== v; });
     document.querySelectorAll(".nav-item[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === (VISUALIZE.includes(v) ? "chat" : v)));
     $("visualizeTabs").hidden = !VISUALIZE.includes(v);
     $("visualizeTabs").querySelectorAll("[data-tab]").forEach(b => {
@@ -249,7 +249,7 @@
       if (b.dataset.tab === v) { b.setAttribute("aria-current", "page"); b.parentNode.scrollLeft = b.offsetLeft - b.parentNode.offsetLeft - 40; } else b.removeAttribute("aria-current");
     });
     $("topbarKicker").textContent = v === "azure" ? "Azure" : v !== "chat" && VISUALIZE.includes(v) ? "Visualize" : "Workspace";
-    $("topbarTitle").textContent = { chat: "Visualize", explorer: "Cost explorer", whatif: "What-if", aicost: "AI costs", kpis: "KPI dashboard", virtual: "Business groups", dashboards: "Saved dashboards", data: "Data & coverage",
+    $("topbarTitle").textContent = { chat: "Visualize", explorer: "Cost explorer", whatif: "What-if", aicost: "AI costs", kpis: "KPI dashboard", virtual: "Business groups", topology: "Topology", dashboards: "Saved dashboards", data: "Data & coverage",
                                      conversations: "Conversations", reports: "Reports", memory: "Memory", runs: "Agent runs", actions:"Actions",workflow:"Workspace tools",
                                      azure: "Overview", optimize: "Optimize", commitments: "Commitments", govern: "Govern", anomalies: "Anomalies", budgets: "Budgets & forecasting" }[v];
     $("app").classList.remove("nav-open");
@@ -262,6 +262,7 @@
     if (v === "aicost") window.CostLensAiCost.page();
     if (v === "kpis") window.CostLensKpis.render();
     if (v === "virtual") window.CostLensVirtual.render();
+    if (v === "topology") window.CostLensTopology.page();
     if (v === "data") renderDataPage();
     if (v === "conversations") window.CostLensAgent.renderConversations();
     if (v === "reports") window.CostLensAgent.renderReports();

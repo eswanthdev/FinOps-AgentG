@@ -127,6 +127,7 @@ def _invoke(payload: dict, *, tools=None, client=None):
     allowed["compile_goal"] = {"operation", "instruction"}
     allowed["suggest_groups"] = {"operation", "refine"}
     allowed["belonging"] = {"operation"}
+    allowed["topology"] = {"operation", "account"}
     allowed["workflow"] = {"operation", "tool", "arguments"}
     allowed["investigate_recommendation"] = {"operation", "recommendation_id"}
     allowed["recommendation_ask"] = {"operation", "recommendation_id", "question", "investigation", "history"}
@@ -144,7 +145,7 @@ def _invoke(payload: dict, *, tools=None, client=None):
         if operation != "ask":
             return remote.direct(operation, payload)
     if role in CONTRACTS:
-        direct = {"visualize": {"compile_goal", "suggest_groups", "belonging", "query", "dimensions", "status", "kpis", "virtual", "sections", "stopped", "whatif", "prices", "checks", "names", "whatif_ask", "audit", "audit_ask", "aicost", "azure"}, "optimize": {"opportunities", "investigate_recommendation", "recommendation_ask"}, "operate": {"optimization", "governance", "compile_policy", "commitments"}}
+        direct = {"visualize": {"compile_goal", "suggest_groups", "belonging", "topology", "query", "dimensions", "status", "kpis", "virtual", "sections", "stopped", "whatif", "prices", "checks", "names", "whatif_ask", "audit", "audit_ask", "aicost", "azure"}, "optimize": {"opportunities", "investigate_recommendation", "recommendation_ask"}, "operate": {"optimization", "governance", "compile_policy", "commitments"}}
         if operation == "workflow":
             from ..workflow.tools import OWNERS
             if OWNERS.get(payload.get("tool")) != role:
@@ -193,6 +194,11 @@ def _invoke(payload: dict, *, tools=None, client=None):
         if not isinstance(payload.get("page"), str) or not isinstance(params, dict):
             raise ValueError("Invalid commitments page")
         return {"status": "ok", "result": tools.call("dashboard_commitments", page=payload["page"], params=params)}
+    if operation == "topology":
+        account = payload.get("account")
+        if account is not None and not (isinstance(account, str) and re.fullmatch(r"\d{12}", account)):
+            raise ValueError("invalid account")
+        return {"status": "ok", "result": tools.call("dashboard_topology", **({"account": account} if account else {}))["found"]}
     if operation == "belonging":
         return {"status": "ok", "result": belong_together(tools)}
     if operation == "suggest_groups":

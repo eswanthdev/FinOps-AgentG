@@ -356,3 +356,23 @@
 .chip.sure-possibly { border-style: dashed; }
 .vs-proof { margin: 0; padding-left: 18px; font-size: 13px; color: var(--ink-2); display: grid; gap: 2px; }
 .vs-what .kc-edit { justify-self: start; }
+
+/* Topology */
+.tp { padding: 0; margin: 0 0 14px; overflow: hidden; }
+.tp-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 14px; align-items: baseline; width: 100%; padding: 18px 22px 4px; background: none; border: 0; font: inherit; color: var(--ink); text-align: left; cursor: pointer; }
+.tp-row b { font-size: 16px; overflow-wrap: anywhere; }
+.tp-row .num { font-variant-numeric: tabular-nums; font-weight: 650; }
+.tp-what { margin: 0; padding: 2px 22px 18px; font-size: 14px; color: var(--ink-2); max-width: 78ch; }
+.tp-draw { overflow-x: auto; padding: 6px 22px 22px; border-top: 1px solid var(--line-2); }
+.tp-note { margin: 0; padding: 0 22px 18px; font-size: 13px; }
+.tp-svg { display: block; max-width: none; }
+.tp-head { font-size: 12px; fill: var(--ink-3); }
+.tp-box rect { fill: var(--surface); stroke: var(--line); stroke-width: 1; }
+.tp-box.many rect { stroke-dasharray: 4 3; }
+.tp-name { font-size: 13px; font-weight: 650; fill: var(--ink); }
+.tp-kind { font-size: 11.5px; fill: var(--ink-3); }
+.tp-lines path { fill: none; stroke: var(--ink-3); stroke-width: 1.2; opacity: .65; }
+.tp-accounts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 16px; }
+.tp-accounts .chip { cursor: pointer; font: inherit; font-size: 13px; }
+.tp-accounts .chip.active { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+@media (max-width: 760px) { .tp-row { grid-template-columns: minmax(0, 1fr) auto; } .tp-row .muted { display: none; } }

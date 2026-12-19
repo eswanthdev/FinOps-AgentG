@@ -37,7 +37,7 @@ from .workflow import enabled as workflow_enabled, stages as workflow_stages
 from .workflow import api as workflow_api, access as workflow_access, storage as workflow_storage
 
 WEB_DIR = Path(__file__).parent / "web"
-STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "explorer.js": "text/javascript", "kpis.js": "text/javascript", "virtual.js": "text/javascript", "whatif.js": "text/javascript", "activity.js": "text/javascript", "aicost.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
+STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "explorer.js": "text/javascript", "topology.js": "text/javascript", "kpis.js": "text/javascript", "virtual.js": "text/javascript", "whatif.js": "text/javascript", "activity.js": "text/javascript", "aicost.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
           "optimize.js": "text/javascript", "commitments.js": "text/javascript", "govern.js": "text/javascript", "aws-anomalies.js": "text/javascript", "aws-budgets.js": "text/javascript", "budget-settings.js": "text/javascript",
           "investigate.js": "text/javascript", "azure.js": "text/javascript", "agent.js": "text/javascript", "workflow.js": "text/javascript",
           "onboarding.js": "text/javascript", "onboarding.css": "text/css",
@@ -418,6 +418,20 @@ def make_handler(db_path: str, source_label: str):
                     if account and not re.fullmatch(r"\d{12}", account):
                         raise ApiError(400, "Choose an account from the list.")
                     return self._json(200, Orchestrator(conn).what_if_sections(account))
+                if path == "/api/topology":
+                    self._user()
+                    account = parse_qs(urlparse(self.path).query).get("account", [""])[0]
+                    if account and not re.fullmatch(r"\d{12}", account):
+                        raise ApiError(400, "Choose an account from the list.")
+                    if not cloud_app.enabled():
+                        raise ApiError(400, "The topology is read from AWS, which is not connected here.")
+                    found = cloud_app.topology(account or None)
+                    text = lambda value, size: str(value)[:size]
+                    return self._json(200, {"account": text(found["account"], 12), "accounts": [{"id": text(a["id"], 12), "name": text(a.get("name") or "", 80)} for a in found["accounts"]][:200],
+                                            "others": int(found.get("others") or 0), "unknown": [text(u, 240) for u in found.get("unknown") or []][:20],
+                                            "topologies": [{"name": text(t["name"], 80), "description": text(t["description"], 400), "resources": int(t["resources"]), "display": display(t["nanos"]) if t["nanos"] else None,
+                                                            "boxes": [{"id": text(b["id"], 200), "label": text(b["label"], 40), "kind": text(b["kind"], 40), "column": int(b["column"]), "count": int(b["count"])} for b in t["boxes"]],
+                                                            "edges": [[text(a, 200), text(b, 200)] for a, b in t["edges"]]} for t in found["topologies"]]})
                 if path == "/api/whatif/stopped":
                     self._user()
                     return self._json(200, Orchestrator(conn).stopped_servers())

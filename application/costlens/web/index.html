@@ -19,6 +19,7 @@
 <script src="/static/activity.js" defer></script>
 <script src="/static/aicost.js" defer></script>
 <script src="/static/virtual.js" defer></script>
+<script src="/static/topology.js" defer></script>
 <script src="/static/features.js" defer></script>
 <script src="/static/aws-anomalies.js" defer></script>
 <script src="/static/aws-budgets.js" defer></script>
@@ -96,6 +97,7 @@
         <button class="section-tab" data-tab="aicost" type="button">AI costs</button>
         <button class="section-tab" data-tab="kpis" type="button">KPI dashboard</button>
         <button class="section-tab" data-tab="virtual" type="button">Business groups</button>
+        <button class="section-tab" data-tab="topology" type="button">Topology</button>
       </nav>
       <div class="topbar-right">
         <div class="cloud-switch" id="cloudSwitch" role="group" aria-label="Cloud provider">
@@ -150,6 +152,9 @@
 
     <section class="view view-virtual" id="view-virtual" hidden>
       <div class="page" id="virtualPage"></div>
+    </section>
+    <section class="view view-virtual" id="view-topology" hidden>
+      <div class="page" id="topologyPage"></div>
     </section>
 
     <section class="view view-dashboards" id="view-dashboards" hidden>
