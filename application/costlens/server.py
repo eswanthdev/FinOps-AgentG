@@ -526,6 +526,14 @@ def make_handler(db_path: str, source_label: str):
                     authored_rules.save(conn, data["instruction"], key)
                     governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
                     return self._json(200, {"authored_rules": authored_rules.results(conn, report)})
+                if path == "/api/govern/rules/remove":
+                    key = data.get("rule_key")
+                    if not isinstance(key, str) or not 0 < len(key) <= 20000 or not authored_rules.remove(conn, key):
+                        raise ApiError(400, "This policy no longer exists.")
+                    orch.audit.record("govern.rule_removed", {"user": user, "rule_key": key[:300]})
+                    report = cloud_app.governance() if cloud_app.enabled() else govern.summary(conn)
+                    governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
+                    return self._json(200, {"authored_rules": authored_rules.results(conn, report)})
                 if cloud_app.enabled() and path in ("/api/budgets/create", "/api/budgets/update", "/api/budgets/settings", "/api/budgets/subscribers", "/api/budgets/alerts", "/api/budgets/forecast"):
                     if path != "/api/budgets/forecast" and not cloud_app.aws_writes_enabled():
                         raise ApiError(403, "Read-only: CostLens does not create or change AWS Budgets.")

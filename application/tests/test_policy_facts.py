@@ -50,6 +50,7 @@ def test_every_plain_fact_of_a_resource_can_be_checked():
     assert errors == [] and (old["service"], old["account"], old["region"], old["resource_id"]) == ("ec2", ONE, "us-east-1", "i-old")
     assert (old["state"], old["stopped_days"], old["instance_type"], old["launch_time_age_days"], old["tag_owner_team"], old["placement_availability_zone"], old["security_groups_count"]) == (
         "stopped", 29.0, "t3.small", 79.5, "shop", "us-east-1a", 2)
+    assert (old["instance_family"], old["instance_size"], found[2]["instance_family"]) == ("t3", "small", "m5")
     assert found[1]["stopped_days"] == 10.0 and "stopped_days" not in found[2]  # a running server has not been stopped for any time
     assert [(r["resource_id"], r["associated"]) for r in policy_facts.rows(Aws(), "public_ip", ONE, "us-east-1", NOW)[0]] == [("eipalloc-1", True), ("eipalloc-2", False)]
     functions = policy_facts.rows(Aws(), "lambda", ONE, "us-east-1", NOW)[0]
@@ -79,7 +80,7 @@ def test_the_owners_three_examples_give_compliant_and_non_compliant_resources(tm
     found = {r["instruction"]: r for r in authored_rules.results(conn, report)}
     stopped = found["stopped for more than 20 days"]
     assert (stopped["status"], stopped["checked"], stopped["failed"], stopped["passed"], stopped["unknown"]) == ("evaluated", 3, [f"i-old ({ONE}, us-east-1)"], 2, 0)
-    assert "Checked in " + ONE + "/us-east-1" in stopped["limitation"]
+    assert "Checked in " + ONE + "/us-east-1" in stopped["limitation"] and "cannot be decided" not in stopped["limitation"] and stopped["compliant"] == [f"i-new ({ONE}, us-east-1)", f"i-run ({ONE}, us-east-1)"]
     old = found["old versions above 75%"]
     assert (old["status"], old["checked"], old["failed"], old["passed"]) == ("evaluated", 2, [f"logs ({ONE}, global)"], 1) and "all Regions" in old["limitation"]
     assert found["old python"]["failed"] == [f"web ({ONE}, us-east-1)"] and found["old python"]["passed"] == 1
@@ -112,3 +113,10 @@ def test_a_policy_written_as_text_is_still_read_and_checked():
     except ValueError as exc:
         assert "Which service" in str(exc)
     assert "stopped_days" in seen[0] and "call define_policy" in seen[0]
+
+
+def test_a_policy_can_be_removed(tmp_path):
+    conn = store.connect(tmp_path / "t.sqlite")
+    saved(conn, "old python", "lambda", [{"field": "runtime", "op": "eq", "value": "python3.9"}])
+    key = conn.execute("SELECT rule_key FROM gov_authored_rules").fetchone()["rule_key"]
+    assert authored_rules.remove(conn, key) and not authored_rules.remove(conn, key) and authored_rules.results(conn, {}) == []

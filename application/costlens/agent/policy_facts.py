@@ -23,11 +23,11 @@ KINDS = {
 }
 # The facts worked out here, and the AWS facts people ask for most. The model is told these; any other AWS attribute works too.
 GUIDE = {
-    "ec2": "state (running, stopped), stopped_days (days since it was stopped; missing while it runs), instance_type, launch_time_age_days, architecture, platform_details, public_ip_address, monitoring_state",
+    "ec2": "state (running, stopped), stopped_days (days since it was stopped; missing while it runs), instance_type, instance_family (t3, m5), instance_size (large), launch_time_age_days, architecture, platform_details, public_ip_address, monitoring_state",
     "snapshot": "start_time_age_days (its age in days), volume_size (GiB), storage_tier, encrypted, volume_id, state",
     "public_ip": "associated (true when it is attached to something), public_ip, domain",
     "nat_gateway": "state, create_time_age_days, connectivity_type, subnet_id",
-    "rds": "engine, engine_version, db_instance_class, db_instance_status, multi_az, storage_type, allocated_storage (GiB), storage_encrypted, publicly_accessible, backup_retention_period, deletion_protection, instance_create_time_age_days",
+    "rds": "engine, engine_version, db_instance_class, instance_family (t3, m5), instance_size, db_instance_status, multi_az, storage_type, allocated_storage (GiB), storage_encrypted, publicly_accessible, backup_retention_period, deletion_protection, instance_create_time_age_days",
     "lambda": "runtime, memory_size (MB), timeout (seconds), architecture (x86_64 or arm64), code_size, package_type, last_modified_age_days",
     "s3": "versioning (Enabled, Suspended or Off), lifecycle_rule_count, noncurrent_version_storage_percent (share of the stored bytes held by old versions), storage_gib, creation_date_age_days",
 }
@@ -66,6 +66,9 @@ def flatten(item: dict, now: datetime) -> dict:
 
 def derive(kind: str, item: dict, row: dict, now: datetime) -> None:
     """The facts people ask for that AWS does not give under one name."""
+    size = str(item.get("InstanceType") or item.get("DBInstanceClass") or "").removeprefix("db.")
+    if kind in ("ec2", "rds") and "." in size:
+        row["instance_family"], row["instance_size"] = size.split(".", 1)
     if kind == "ec2":
         row["state"] = (item.get("State") or {}).get("Name")
         found = _STOPPED.search(item.get("StateTransitionReason") or "")

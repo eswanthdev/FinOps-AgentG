@@ -146,6 +146,17 @@
     const submit = el("button", { class: "btn primary", type: "submit", text: "Save guardrail" });
     const feedback = el("p", { role: "status" });
     const list = el("div", { class: "gov-rule-list" });
+    // Removing a policy takes two clicks: the second one says what it does.
+    function removeButton(r) {
+      let sure = false;
+      const b = el("button", { class: "btn-ghost", type: "button", text: "Remove this policy", onclick: async () => {
+        if (!sure) { sure = true; b.textContent = "Remove it for everybody?"; b.setAttribute("aria-label", "Remove this policy for everybody?"); return; }
+        b.disabled = true;
+        try { const response = await U().api("/api/govern/rules/remove", { method: "POST", body: { rule_key: r.rule_key } }); show(response.authored_rules); onSaved(response.authored_rules); U().toast("Policy removed"); }
+        catch (e) { b.disabled = false; U().toast(e.message); }
+      } });
+      return b;
+    }
     function show(items) {
       list.replaceChildren(...items.map(r => el("details", { class: "gov-rule card" },
         el("summary", {}, el("span", { class: "gov-rule-title", text: r.instruction }),
@@ -166,7 +177,8 @@
         r.failed.length ? el("ul", { class: "gov-marked" }, r.failed.map(id => el("li", { text: id + " · Non-compliant" }))) : null,
         (r.compliant || []).length ? el("details", { class: "gov-compliant" }, el("summary", { text: `${r.passed} compliant` }),
           el("ul", {}, r.compliant.map(id => el("li", { text: id + " · Compliant" }))),
-          r.passed > r.compliant.length ? el("p", { class: "muted", text: `The first ${r.compliant.length} are listed.` }) : null) : null))));
+          r.passed > r.compliant.length ? el("p", { class: "muted", text: `The first ${r.compliant.length} are listed.` }) : null) : null,
+        el("div", { class: "card-foot" }, removeButton(r))))));
       if (!items.length) list.appendChild(el("p", { class: "gov-empty", text: "Your saved guardrails will appear here." }));
     }
     show(rules);
