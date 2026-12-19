@@ -156,7 +156,7 @@ def test_the_page_the_ask_tab_and_the_periods(page, db):
     page.locator('[data-tab="aicost"]').click()
     root = page.locator("#aicostPage")
     root.locator('[data-tile="idle"]').get_by_text("$7.00").wait_for()
-    assert [t.strip() for t in page.locator("#visualizeTabs .section-tab").all_inner_texts()] == ["Ask", "What-if", "AI costs", "KPI dashboard", "Business groups"]
+    assert [t.strip() for t in page.locator("#visualizeTabs .section-tab").all_inner_texts()] == ["Ask", "Cost explorer", "What-if", "AI costs", "KPI dashboard", "Business groups"]
     assert page.locator("#topbarTitle").inner_text() == "AI costs" and root.locator(".ai-section").count() == 6 and root.locator(".ai-col").count() == 3
     assert root.locator(".ai-section:visible").count() == 1 and root.locator('[data-section="bill"]').is_visible()  # one topic at a time
     root.locator('[data-topic="cache"]').click()
