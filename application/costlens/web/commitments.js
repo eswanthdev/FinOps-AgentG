@@ -168,8 +168,6 @@
     page.textContent = "";
     page.appendChild(el("div", { class: "page-head" }, el("h2", { text: "Commitments" }),
       el("p", { class: "muted", text: "Savings Plans and Reservations as in the AWS Billing and Cost Management console, from the same Cost Explorer APIs at payer level. Read-only: purchases are made in the AWS console." })));
-    const planning = window.CostLensWorkflow && window.CostLensWorkflow.planning();
-    if (planning) page.appendChild(planning);
     page.appendChild(el("div", { class: "summary-row" },
       el("div", { class: "tabs", role: "tablist", "aria-label": "Commitment type" }, [["sp", "Savings Plans"], ["ri", "Reservations"]].map(([k, l]) =>
         el("button", { type: "button", role: "tab", class: st.tab === k ? "on" : "", "aria-selected": String(st.tab === k), text: l, onclick: () => go(k) })))));
@@ -388,6 +386,7 @@
               ["Upfront cost", usd(s.upfront_cost_usd), label("payment", c.payment)], ["Estimated return", pct(s.estimated_roi_pct), "savings as a share of the cost"]]),
         hours.length ? [el("div", { class: "tabs", role: "tablist", "aria-label": "Chart" }, Object.entries(charts).map(([k, [name]]) => el("button", { type: "button", role: "tab", class: view === k ? "on" : "", "aria-selected": String(view === k), text: name,
             onclick: () => { st.an.view = k; drawAnalysis(); } }))), charts[view][1]] : empty("AWS gave no hourly figures for this analysis."),
+        c.mode === "recommended" && !s.hourly_commitment_usd ? el("div", { class: "notice neutral", text: `AWS recommends no commitment of this kind: the use it would cover is too small or too uneven (${usd(s.current_on_demand_spend_usd)} on-demand in the look-back period). Try a custom amount to see what a small commitment would do.` }) : null,
         el("div", { class: "notice neutral", text: "These are AWS's figures: the planned Savings Plan applied to every hour of the look-back period, together with the plans you already have. Nothing was bought." })),
       hours.length ? card("Day by day", `${num(s.lookback_hours, 0)} hours analysed`, table([
         { label: "Day", get: d => day(d.day), raw: d => d.day }, { label: "On-demand cost left", num: true, get: d => usd(d.cost), raw: d => d.cost.toFixed(4) },

@@ -154,5 +154,5 @@
     window.CostLensGovern.render=async()=>{await oldGovern();document.getElementById("governPage").prepend(links([["Continuous policies","policies"],["Change previews","previews"]]));};
     window.CostLensAgent.renderRuns=async()=>{await oldRuns();document.getElementById("runsPage").prepend(links([["Agent efficiency","efficiency"]]));};
   }
-  window.CostLensWorkflow={setup,renderActions,open,planning:()=>active&&available("commitments")?links([["Plan a commitment","commitments"]]):null};
+  window.CostLensWorkflow={setup,renderActions,open};
 })();
