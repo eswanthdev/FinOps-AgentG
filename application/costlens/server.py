@@ -671,6 +671,20 @@ def make_handler(db_path: str, source_label: str):
                     cur = conn.execute("INSERT INTO kpi_goals(words, spec, created_by, created_at) VALUES (?,?,?,?)", (data["words"].strip(), json.dumps(spec), user, utc_now()))
                     orch.audit.record("kpi.goal_saved", {"id": cur.lastrowid, "name": spec["name"], "user": user})
                     return self._json(201, {"id": cur.lastrowid, "goal": spec, "sentence": custom_goals.describe(spec)})
+                mine = re.match(r"^/api/kpi-goals/([0-9]{1,9})$", path)
+                if mine:  # a new target for a goal someone wrote; what it measures stays as written
+                    if set(data) != {"target"} or not isinstance(data["target"], (str, int)) or isinstance(data["target"], bool):
+                        raise ApiError(400, "Send the target.")
+                    saved = conn.execute("SELECT spec FROM kpi_goals WHERE id = ?", (int(mine.group(1)),)).fetchone()
+                    if saved is None:
+                        raise ApiError(404, "That goal no longer exists.")
+                    try:
+                        spec = custom_goals.validate({**json.loads(saved["spec"]), "target": str(data["target"]).strip()})
+                    except ValueError as exc:
+                        raise ApiError(400, str(exc)) from exc
+                    conn.execute("UPDATE kpi_goals SET spec = ? WHERE id = ?", (json.dumps(spec), int(mine.group(1))))
+                    orch.audit.record("kpi.goal_target", {"id": int(mine.group(1)), "target": spec["target"], "user": user})
+                    return self._json(200, {"id": int(mine.group(1)), "target": spec["target"], "goal": spec, "sentence": custom_goals.describe(spec)})
                 goal = re.match(r"^/api/kpis/([a-z0-9_]{1,40})$", path)
                 if goal:
                     if set(data) != {"target"}:

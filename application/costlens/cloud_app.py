@@ -383,6 +383,11 @@ def list_prices(wanted):
     return result["prices"]
 
 
+def _measured(spec):
+    """What the bill query needs from a written goal. The target is left out, so changing it reuses the cached sums."""
+    return {**spec, "target": "0"}
+
+
 def kpi_facts(group="", goals=()):
     from .query import kpis, virtual_tags
     from .query.model import QueryError
@@ -390,7 +395,7 @@ def kpi_facts(group="", goals=()):
     if group.startswith("vtag:") and group[5:] not in known:
         raise QueryError("This business group no longer exists.")
     used = {name: known[name] for name in {kpis.owner_tag(known), group[5:] if group.startswith("vtag:") else None} - {None}}
-    result = Client().invoke("kpis", group=group, **({"virtual": used} if used else {}), **({"goals": [{"id": g["id"], "spec": g["spec"]} for g in goals]} if goals else {}))
+    result = Client().invoke("kpis", group=group, **({"virtual": used} if used else {}), **({"goals": [{"id": g["id"], "spec": _measured(g["spec"])} for g in goals]} if goals else {}))
     if result.get("status") != "ok":
         raise CloudUnavailable("The KPI figures could not be read from the bill")
     return result["facts"], result["tracker"]

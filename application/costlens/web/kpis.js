@@ -152,29 +152,39 @@
 
   function goals(r) {
     const t = r.tracker, full = t.summary ? t.months.length - 2 : -1;
-    const row = s => {
+    const row = s => {  // AWS KPIs and the goals people wrote: the same row, a written goal saves its own target
+      const mine = Boolean(s.custom), dollars = s.unit === "$";
       const now = full >= 0 && t.groups[0] ? t.groups[0].kpis.find(k => k.id === s.id).cells[full] : null;
-      const shared = { min: "0", max: "100", step: "1", value: s.goal === null ? s.default : s.goal };
-      const slide = el("input", { type: "range", ...shared, "aria-label": `${s.name} goal` }), box = el("input", { type: "number", inputmode: "numeric", ...shared, "aria-label": `${s.name} goal in percent` });
+      const start = s.goal === null ? s.default : s.goal;
+      const slide = dollars ? null : el("input", { type: "range", min: "0", max: "100", step: "1", value: start, "aria-label": `${s.name} goal` });
+      const box = el("input", { type: "number", inputmode: "decimal", min: "0", ...(dollars ? {} : { max: "100" }), step: mine ? "0.01" : "1", value: start,
+        "aria-label": dollars ? `${s.name} goal in dollars a month` : `${s.name} goal in percent` });
       const state = el("small", { class: "kg-state", role: "status" });
-      const say = () => { state.textContent = (!now ? "" : now.value ? `${monthName(t.months[full].month)}: ${now.value}. ` : s.missing ? s.missing + " " : `${monthName(t.months[full].month)}: ${now.note ? "less than 1 cent" : "not used"}. `) + (s.goal === s.default ? "AWS default." : `AWS default: ${s.default}%.`); };
+      const say = () => { state.textContent = (!now ? "" : now.value ? `${monthName(t.months[full].month)}: ${now.value}. ` : s.missing ? s.missing + " " : `${monthName(t.months[full].month)}: ${now.note ? "less than 1 cent" : "not used"}. `)
+        + (mine ? "Your goal." : s.goal === s.default ? "AWS default." : `AWS default: ${s.default}%.`); };
+      const put = value => { box.value = value; if (slide) slide.value = value; };
       const save = async value => {
-        try { const kept = await U().api("/api/kpis/" + s.id, { method: "POST", body: { target: value } }); s.goal = kept.target; slide.value = box.value = kept.target; data.stale = true; say(); U().toast(`${s.name}: ${sayGoal(s)}. Saved for everybody`); }
-        catch (x) { slide.value = box.value = s.goal === null ? s.default : s.goal; U().toast(x.message); }
+        try {
+          const kept = await U().api(mine ? "/api/kpi-goals/" + s.custom : "/api/kpis/" + s.id, { method: "POST", body: { target: value } });
+          s.goal = kept.target; put(kept.target); U().toast(`${s.name}: ${sayGoal(s)}. Saved for everybody`);
+          if (mine) return load(r.group, s.id);  // whether the goal is met changes with the target
+          data.stale = true; say();
+        } catch (x) { put(s.goal === null ? s.default : s.goal); U().toast(x.message); }
       };
-      slide.oninput = () => { box.value = slide.value; };
-      slide.onchange = () => save(slide.value);
+      if (slide) { slide.oninput = () => { box.value = slide.value; }; slide.onchange = () => save(slide.value); slide.disabled = !r.can_edit; }
       box.onchange = () => save(box.value);
-      slide.disabled = box.disabled = !r.can_edit;
+      box.disabled = !r.can_edit;
       say();
-      return el("div", { class: "kg-row", "data-goal": s.id }, el("div", { class: "kg-name" }, el("b", { text: s.name }), el("small", { text: s.better === "min" ? "At least" : "At most" })), slide, el("span", { class: "kg-box" }, box, "%"), state, el("small", { class: "kg-how", text: `${s.formula} Saving rate: ${s.saving}` }));
+      return el("div", { class: "kg-row", "data-goal": s.id }, el("div", { class: "kg-name" }, el("b", { text: s.name }), el("small", { text: s.better === "min" ? "At least" : "At most" })),
+        slide || el("span"), el("span", { class: "kg-box" }, dollars ? "$" : null, box, dollars ? null : "%"), state,
+        el("small", { class: "kg-how", text: mine ? s.formula : `${s.formula} Saving rate: ${s.saving}` }));
     };
     const reset = el("button", { class: "btn-ghost", type: "button", text: "Back to AWS defaults", onclick: async () => {
       if (reset.dataset.sure !== "1") { reset.dataset.sure = "1"; reset.textContent = "Reset all goals for everybody?"; return; }
       try { await U().api("/api/kpis", { method: "POST", body: { reset: true } }); U().toast("All goals are back to the AWS defaults"); await load(r.group); } catch (x) { U().toast(x.message); }
     } });
     return [written(r), el("div", { class: "kc-summary" }, el("span", { text: r.can_edit ? "Move a slider or type a number. Goals are saved at once, for everybody." : "Only an operator or an administrator can change goals." }), r.can_edit ? reset : null),
-      ...[["Optimization", "Optimization KPIs"], ["Commitments", "Commitments: how much may stay at on-demand prices"]].map(([g, title]) => el("section", { class: "card kg" }, el("h3", { text: title }), t.specs.filter(s => s.group === g).map(row)))];
+      ...[["Optimization", "Optimization KPIs"], ["Commitments", "Commitments: how much may stay at on-demand prices"]].map(([g, title]) => el("section", { class: "card kg" }, el("h3", { text: title }), t.specs.filter(s => s.group === g || g === "Optimization" && s.custom).map(row)))];
   }
 
   // Goals people write in their own words. The AI turns the words into a goal measured on the bill; the person sees exactly
@@ -235,12 +245,12 @@ page.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "Is your
     draw(focus);
   }
 
-  async function load(group) {
+  async function load(group, focus) {
     const page = document.getElementById("kpiPage");
     page.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "Is your spending efficient?" })), el("p", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), "Reading four months of your bill…"));
     try { data = await U().api("/api/kpis" + (group ? "?group=" + encodeURIComponent(group) : "")); }
     catch (e) { page.lastChild.replaceWith(el("div", { class: "notice error", text: e.message })); return; }
-    draw();
+    draw(focus);
   }
   const render = () => load(data ? data.group : "");
 

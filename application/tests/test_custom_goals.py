@@ -92,6 +92,12 @@ def test_goals_are_saved_listed_and_deleted(server, monkeypatch):  # noqa: F811
     mine = [s for s in page["tracker"]["specs"] if s.get("custom")]
     assert status == 200 and [(s["name"], s["words"], s["goal"]) for s in mine] == [("No SQL Server on RDS", "RDS should not run SQL Server", "0")]
     assert not any("Graviton" in s["name"] for s in page["tracker"]["specs"])
+    status, changed, _ = call(server, "POST", f"/api/kpi-goals/{saved['id']}", {"target": "12.5"})
+    assert status == 200 and changed["target"] == "12.5" and changed["goal"]["part"] == SQL_SERVER["part"]
+    assert call(server, "POST", f"/api/kpi-goals/{saved['id']}", {"target": "500"})[0] == 400
+    assert call(server, "POST", f"/api/kpi-goals/{saved['id']}", {"target": "5", "part": []})[0] == 400  # only the target can change
+    assert call(server, "POST", "/api/kpi-goals/999", {"target": "5"})[0] == 404
+    assert [s["goal"] for s in call(server, "GET", "/api/kpis")[1]["tracker"]["specs"] if s.get("custom")] == ["12.5"]
     status, _, _ = call(server, "DELETE", f"/api/kpi-goals/{saved['id']}", {})
     assert status == 200 and not [s for s in call(server, "GET", "/api/kpis")[1]["tracker"]["specs"] if s.get("custom")]
     assert call(server, "DELETE", f"/api/kpi-goals/{saved['id']}", {})[0] == 404
@@ -119,16 +125,23 @@ def test_write_a_goal_on_the_goals_tab(page):  # noqa: F811
 
     def keep(route):
         body = json.loads(route.request.post_data)
+        saved.append(body["goal"])
+        route.fulfill(status=201, content_type="application/json", body=json.dumps({"id": 5, **body}))
+
+    def change(route):
+        body = json.loads(route.request.post_data)
         if route.request.method == "POST":
-            saved.append(body["goal"])
-            route.fulfill(status=201, content_type="application/json", body=json.dumps({"id": 5, **body}))
+            targets.append(body)
+            saved[0] = {**saved[0], "target": body["target"]}
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({"id": 5, "target": body["target"]}))
         else:
             saved.clear()
             route.fulfill(status=200, content_type="application/json", body=json.dumps({"deleted": 5}))
+    targets = []
     page.route("**/api/kpis", answer)
     page.route("**/api/kpi-goals/draft", draft)
     page.route("**/api/kpi-goals", keep)
-    page.route("**/api/kpi-goals/5", keep)
+    page.route("**/api/kpi-goals/5", change)
     page.locator('[data-tab="kpis"]').click()
     page.get_by_text("goals met in Nov").wait_for()
     page.get_by_role("tab", name="Goals").click()
@@ -146,10 +159,23 @@ def test_write_a_goal_on_the_goals_tab(page):  # noqa: F811
             page.set_viewport_size({"width": width, "height": 900})
             page.wait_for_timeout(300)
             page.screenshot(path=f"{os.environ['SHOTS']}/goals-{width}.png")
+            section = page.locator("section.kg", has=page.get_by_role("heading", name="Optimization KPIs"))
+            section.locator('[data-goal="goal5"]').scroll_into_view_if_needed()
+            page.wait_for_timeout(200)
+            page.screenshot(path=f"{os.environ['SHOTS']}/goal-row-{width}.png")
         page.set_viewport_size({"width": 1280, "height": 900})
+    listed = page.locator("section.kg", has=page.get_by_role("heading", name="Optimization KPIs")).locator('[data-goal="goal5"]')
+    assert "No SQL Server on RDS" in listed.inner_text() and "Nov: 30%. Your goal." in listed.inner_text() and "Saving rate" not in listed.inner_text()
+    assert listed.get_by_label("No SQL Server on RDS goal in percent").input_value() == "0"
+    listed.get_by_label("No SQL Server on RDS goal in percent").fill("40")
+    listed.get_by_label("No SQL Server on RDS goal in percent").press("Enter")
+    page.get_by_text("Spend where service is AmazonRDS and engine contains SQL Server, as a share of spend where service is AmazonRDS: at most 40%.").first.wait_for()
+    assert targets == [{"target": "40"}]
+    page.get_by_text("Nov: 30%, goal met").wait_for()  # reloaded: the new target is met
+    assert page.locator('[data-goal="goal5"] input[type="range"]').input_value() == "40"
     page.get_by_role("tab", name="Month by month").click()
     row = page.locator('[data-kpi="goal5"]')
-    assert row.locator(".kt-goal").inner_text() == "≤ 0%" and "30%" in row.inner_text()
+    assert row.locator(".kt-goal").inner_text() == "≤ 40%" and "30%" in row.inner_text()
     assert page.get_by_text("Your goals", exact=True).count() >= 1
     page.get_by_role("tab", name="Goals").click()
     page.get_by_role("button", name="Delete the goal No SQL Server on RDS").click()
@@ -168,3 +194,9 @@ def test_words_reach_the_model_through_the_cloud_path(monkeypatch):
     assert cloud_app.compile_goal("RDS should not run SQL Server") == {"goal": custom_goals.validate(SQL_SERVER)}
     monkeypatch.setattr(cloud_runtime, "make_client", lambda: Client([{"type": "text", "text": "CPU use is not on the bill."}]))
     assert cloud_app.compile_goal("keep CPU low") == {"clarification": "CPU use is not on the bill."}
+
+
+def test_a_new_target_reuses_the_sums_from_the_bill():
+    from costlens import cloud_app
+    low, high = custom_goals.validate(SQL_SERVER), custom_goals.validate({**SQL_SERVER, "target": "40"})
+    assert cloud_app._measured(low) == cloud_app._measured(high) and custom_goals.sums([{"id": 1, "spec": cloud_app._measured(high)}]) == custom_goals.sums([{"id": 1, "spec": high}])
