@@ -19,7 +19,7 @@ import traceback
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from urllib.parse import quote, urlparse, parse_qs
 
@@ -35,7 +35,7 @@ from .store import connect, utc_now
 from .agent import authored_rules, governance_inventory
 from .workflow import enabled as workflow_enabled, stages as workflow_stages
 from .workflow import api as workflow_api, access as workflow_access, storage as workflow_storage
-from .workflow import repositories
+from .workflow import purchases, repositories
 
 WEB_DIR = Path(__file__).parent / "web"
 STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "explorer.js": "text/javascript", "topology.js": "text/javascript", "kpis.js": "text/javascript", "virtual.js": "text/javascript", "whatif.js": "text/javascript", "activity.js": "text/javascript", "aicost.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
@@ -84,6 +84,7 @@ class ApiError(Exception):
         self.message = message
 
 
+savings_plans_client = purchases.client  # the AWS client that buys a Savings Plan; tests put their own here
 fetch_repository = repositories.download  # one read-only download from GitHub; tests put their own archive here
 
 
@@ -360,6 +361,9 @@ def make_handler(db_path: str, source_label: str):
                     return self._json(200, {**recommendation_reviews.reviews(conn, services[0]), "investigation_available": cloud_app.enabled()})
                 if cloud_app.enabled() and path in ("/api/optimize","/api/govern"):
                     raise ApiError(501,"This module is not connected to the cloud backend yet.")
+                if path == "/api/commitments/purchases":  # what was ordered through CostLens, and whether this person may buy
+                    self._user()
+                    return self._json(200, {"enabled": purchases.enabled() and cloud_app.enabled(), "can_buy": dashboard_admin(), "limit_usd": str(purchases.limit()), "purchases": purchases.listing(conn)})
                 if path == "/api/commitments/analysis":  # Purchase Analyzer: where one analysis stands
                     if not cloud_app.enabled():
                         raise ApiError(501, "Purchase Analyzer needs the cloud data lake (AWS Cost Explorer).")
@@ -548,6 +552,24 @@ def make_handler(db_path: str, source_label: str):
                     result = cloud_app.investigate_recommendation(conn, data.get("recommendation_id"), user)
                     orch.audit.record("recommendation.investigate", {"recommendation_id": result["recommendation_id"], "user": user, "status": result["status"]})
                     return self._json(200, result)
+                if path in ("/api/commitments/quote", "/api/commitments/buy"):  # buying a Savings Plan: an administrator, a typed confirmation, a limit
+                    if not cloud_app.enabled() or not purchases.enabled():
+                        raise ApiError(403, "Buying is switched off in CostLens.")
+                    if not dashboard_admin():
+                        raise ApiError(403, "Only an administrator can buy a Savings Plan.")
+                    today = date.today()
+                    if path == "/api/commitments/quote":
+                        return self._json(200, purchases.quote(savings_plans_client(), data.get("order"), today))
+                    orch.audit.record("commitments.purchase.asked", {"user": user, "order": data.get("order") if isinstance(data.get("order"), dict) else None, "token": str(data.get("token"))[:36]})
+                    try:
+                        bought = purchases.buy(conn, savings_plans_client(), user, data.get("order"), data.get("token"), data.get("confirm"), today, datetime.now(timezone.utc).isoformat(timespec="seconds"))
+                    except purchases.NotAllowed as exc:
+                        raise ApiError(403, str(exc)) from exc
+                    except ValueError as exc:
+                        orch.audit.record("commitments.purchase.not_bought", {"user": user, "token": str(data.get("token"))[:36], "reason": str(exc)[:300]})
+                        raise
+                    orch.audit.record("commitments.purchase.bought", {"user": user, "token": data.get("token"), "savings_plan_id": bought["savings_plan_id"], "order": bought["order"], "total_usd": bought["totals"]["total_usd"]})
+                    return self._json(200, bought)
                 if path == "/api/commitments/analysis":  # Purchase Analyzer: AWS analyses one planned Savings Plan; nothing is bought
                     if not cloud_app.enabled():
                         raise ApiError(501, "Purchase Analyzer needs the cloud data lake (AWS Cost Explorer).")

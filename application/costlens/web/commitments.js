@@ -8,7 +8,7 @@
   const st = { tab: "sp", page: { sp: "overview", ri: "overview" }, params: {}, cache: new Map(), seq: 0 };
 
   const PAGES = {
-    sp: [["overview", "Overview"], ["inventory", "Inventory"], ["recs", "Recommendations"], ["analyzer", "Purchase Analyzer"], ["util", "Utilization report"], ["cov", "Coverage report"]],
+    sp: [["overview", "Overview"], ["inventory", "Inventory"], ["recs", "Recommendations"], ["analyzer", "Purchase Analyzer"], ["buy", "Purchase Savings Plans"], ["util", "Utilization report"], ["cov", "Coverage report"]],
     ri: [["overview", "Overview"], ["inventory", "Inventory"], ["recs", "Recommendations"], ["util", "Utilization report"], ["cov", "Coverage report"]],
   };
   const PERIOD = [["7d", "Last 7 days"], ["30d", "Last 30 days"], ["90d", "Last 90 days"], ["mtd", "Month to date"], ["last_month", "Last month"],
@@ -167,7 +167,7 @@
     const seq = ++st.seq;
     page.textContent = "";
     page.appendChild(el("div", { class: "page-head" }, el("h2", { text: "Commitments" }),
-      el("p", { class: "muted", text: "Savings Plans and Reservations as in the AWS Billing and Cost Management console, from the same Cost Explorer APIs at payer level. Read-only: purchases are made in the AWS console." })));
+      el("p", { class: "muted", text: "Savings Plans and Reservations as in the AWS Billing and Cost Management console, from the same Cost Explorer APIs at payer level. CostLens changes nothing in AWS, except when an administrator buys a Savings Plan here." })));
     page.appendChild(el("div", { class: "summary-row" },
       el("div", { class: "tabs", role: "tablist", "aria-label": "Commitment type" }, [["sp", "Savings Plans"], ["ri", "Reservations"]].map(([k, l]) =>
         el("button", { type: "button", role: "tab", class: st.tab === k ? "on" : "", "aria-selected": String(st.tab === k), text: l, onclick: () => go(k) })))));
@@ -176,6 +176,7 @@
                      text: l, onclick: () => go(st.tab, k) }))));
     const k = key();
     if (k === "sp_analyzer") { analyzer(page, seq); return; }
+    if (k === "sp_buy") { buyPage(page, seq); return; }
     const controls = selectors(k);
     if (controls) page.appendChild(controls);
     const body = el("div", { class: "stack" }, el("div", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), "Loading from AWS Cost Explorer…"));
@@ -387,7 +388,9 @@
         hours.length ? [el("div", { class: "tabs", role: "tablist", "aria-label": "Chart" }, Object.entries(charts).map(([k, [name]]) => el("button", { type: "button", role: "tab", class: view === k ? "on" : "", "aria-selected": String(view === k), text: name,
             onclick: () => { st.an.view = k; drawAnalysis(); } }))), charts[view][1]] : empty("AWS gave no hourly figures for this analysis."),
         c.mode === "recommended" && !s.hourly_commitment_usd ? el("div", { class: "notice neutral", text: `AWS recommends no commitment of this kind: the use it would cover is too small or too uneven (${usd(s.current_on_demand_spend_usd)} on-demand in the look-back period). Try a custom amount to see what a small commitment would do.` }) : null,
-        el("div", { class: "notice neutral", text: "These are AWS's figures: the planned Savings Plan applied to every hour of the look-back period, together with the plans you already have. Nothing was bought." })),
+        el("div", { class: "notice neutral", text: "These are AWS's figures: the planned Savings Plan applied to every hour of the look-back period, together with the plans you already have. Nothing was bought." }),
+        s.hourly_commitment_usd ? el("div", { class: "card-foot" }, el("button", { class: "btn", type: "button", text: "Go to purchase with this commitment",
+          onclick: () => { st.buy.form = Object.assign(blankOrder(), { plan_type: c.plan_type, term: c.term, payment: c.payment, region: c.region || "", instance_family: c.instance_family || "", hourly_commitment: s.hourly_commitment_usd.toFixed(3) }); st.buy.quote = null; st.buy.done = null; go("sp", "buy"); } })) : null),
       hours.length ? card("Day by day", `${num(s.lookback_hours, 0)} hours analysed`, table([
         { label: "Day", get: d => day(d.day), raw: d => d.day }, { label: "On-demand cost left", num: true, get: d => usd(d.cost), raw: d => d.cost.toFixed(4) },
         { label: "Coverage now", num: true, get: d => pct(d.now / d.n), raw: d => (d.now / d.n).toFixed(2) }, { label: "Coverage with this plan", num: true, get: d => pct(d.then / d.n), raw: d => (d.then / d.n).toFixed(2) },
@@ -460,6 +463,79 @@
         el("div", { class: "card-foot" }, run, el("span", { class: "muted", text: "AWS charges about one cent per request for an analysis. Nothing is bought." }))),
       el("div", { id: "cmAnalysis", class: "stack", "aria-live": "polite" })));
     drawAnalysis();
+  }
+
+  // ------------------------------------------------------------ Purchase Savings Plans: real money, so every step is explicit
+  function blankOrder() { return { plan_type: "COMPUTE_SP", region: "", instance_family: "", term: "ONE_YEAR", payment: "NO_UPFRONT", hourly_commitment: "", when: "now", start: "" }; }
+  st.buy = { form: blankOrder(), quote: null, done: null, error: "", info: null, token: "" };
+  const money = text => usd(Number(text), 2);
+  const STATUS = { bought: "Bought", queued: "Queued for its start date", refused: "Not bought: AWS refused", asked: "Sent, no answer recorded", unknown: "Not known: check Inventory" };
+  function orderOf(f) {
+    const order = { plan_type: f.plan_type, term: f.term, payment: f.payment, hourly_commitment: f.hourly_commitment.trim() };
+    if (f.plan_type === "EC2_INSTANCE_SP") Object.assign(order, { region: f.region.trim(), instance_family: f.instance_family.trim() });
+    if (f.when === "later") order.start = f.start;
+    return order;
+  }
+  function orderLines(o, t) {
+    return el("dl", { class: "cm-order" }, [["Savings Plan", label("plan_type", o.plan_type) + (o.region ? `, ${o.instance_family} in ${o.region}` : "")], ["Term", label("term", o.term)], ["Payment option", label("payment", o.payment)],
+      ["Hourly commitment", `$${o.hourly_commitment} an hour`], ["Commitment over the whole term", `${money(t.total_usd)} for ${num(t.hours, 0)} hours`], ["Due at the start", money(t.upfront_usd)],
+      ["After that", Number(t.hourly_after_usd) ? `$${t.hourly_after_usd} an hour, about ${money(t.monthly_after_usd)} a month` : "nothing more: it is paid in full at the start"],
+      ["Starts", o.start ? `on ${day(o.start)} (queued until then)` : "as soon as AWS accepts it"]].map(([k, v]) => [el("dt", { text: k }), el("dd", { text: v })]));
+  }
+  async function buyPage(page, seq) {
+    const b = st.buy, f = b.form, body = el("div", { class: "stack" }, el("div", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), "Loading…"));
+    page.appendChild(body);
+    try { b.info = await U().api("/api/commitments/purchases"); } catch (e) { if (seq === st.seq) { body.textContent = ""; body.appendChild(el("div", { class: "notice error", text: e.message })); } return; }
+    if (seq !== st.seq) return;
+    body.textContent = "";
+    const info = b.info, set = (k, v, redraw) => { f[k] = v; b.quote = null; b.error = ""; if (redraw) render(); };
+    const pick = (name, k, list) => { const sel = el("select", { "aria-label": name }, OPTIONS[list].map(([v, t]) => el("option", { value: v, text: t }))); sel.value = f[k]; sel.addEventListener("change", () => set(k, sel.value, true)); return el("label", { class: "ctl" }, name, sel); };
+    const text = (name, k, more) => { const box = el("input", Object.assign({ type: "text", "aria-label": name, value: f[k] }, more || {})); box.addEventListener("input", () => { f[k] = box.value; }); box.addEventListener("change", () => set(k, box.value, Boolean(b.quote))); return el("label", { class: "ctl" }, name, box); };
+    if (!info.enabled) body.appendChild(el("div", { class: "notice neutral", text: "Buying is switched off in CostLens. You can still see what was ordered here." }));
+    else if (!info.can_buy) body.appendChild(el("div", { class: "notice neutral", text: "Only an administrator can buy a Savings Plan. You can see what was ordered here." }));
+    else if (b.done) {
+      body.appendChild(card(b.done.queued ? "The Savings Plan is queued" : "The Savings Plan is bought", `Savings Plan ID ${b.done.savings_plan_id || "not returned by AWS"}`, orderLines(b.done.order, b.done.totals),
+        el("div", { class: "notice neutral", text: "AWS shows a new Savings Plan in Inventory and in the utilization report within one to two days." }),
+        el("div", { class: "card-foot" }, el("button", { class: "btn", type: "button", text: "Order another", onclick: () => { b.done = null; b.form = blankOrder(); render(); } }))));
+    } else {
+      const review = el("button", { class: "btn primary", type: "button", text: "Review the order" });
+      review.addEventListener("click", async () => {
+        review.disabled = true; b.error = "";
+        try { b.quote = await U().api("/api/commitments/quote", { method: "POST", body: { order: orderOf(f) } }); b.token = crypto.randomUUID(); } catch (e) { b.quote = null; b.error = e.message; }
+        render();
+      });
+      const later = f.when === "later";
+      body.appendChild(card("Purchase Savings Plans", `Bought in the payer account, so it applies across the organisation. Largest purchase here: $${info.limit_usd} an hour.`,
+        el("div", { class: "cm-form" }, pick("Savings Plans type", "plan_type", "plan_type"),
+          f.plan_type === "EC2_INSTANCE_SP" ? [text("Region", "region", { placeholder: "us-east-1" }), text("Instance family", "instance_family", { placeholder: "m5" })] : null,
+          pick("Term", "term", "term"), pick("Payment option", "payment", "payment"), text("Hourly commitment ($)", "hourly_commitment", { placeholder: "for example 0.250", inputmode: "decimal" }),
+          (() => { const sel = el("select", { "aria-label": "Start" }, el("option", { value: "now", text: "Now" }), el("option", { value: "later", text: "On a later date (queued)" })); sel.value = f.when; sel.addEventListener("change", () => set("when", sel.value, true)); return el("label", { class: "ctl" }, "Start", sel); })(),
+          later ? text("Start date", "start", { type: "date", min: addDays(today(), 1) }) : null),
+        b.error ? el("div", { class: "notice error", text: b.error }) : null,
+        b.quote ? null : el("div", { class: "card-foot" }, review, el("span", { class: "muted", text: "Nothing is bought yet. The next step shows the whole cost." }))));
+      if (b.quote) {
+        const q = b.quote, typed = el("input", { type: "text", "aria-label": "Type the hourly commitment to confirm", placeholder: q.order.hourly_commitment, inputmode: "decimal", autocomplete: "off" });
+        const buy = el("button", { class: "btn primary", type: "button", text: "Buy Savings Plan", disabled: true });
+        typed.addEventListener("input", () => { buy.disabled = typed.value.trim() !== q.order.hourly_commitment; });
+        buy.addEventListener("click", async () => {
+          buy.disabled = true; typed.disabled = true;
+          try { b.done = await U().api("/api/commitments/buy", { method: "POST", body: { order: q.order, token: b.token, confirm: typed.value.trim() } }); b.quote = null; b.error = ""; }
+          catch (e) { b.quote = null; b.error = e.message; }
+          render();
+        });
+        body.appendChild(card("Review the order", "This is what you commit to", orderLines(q.order, q.totals),
+          el("div", { class: "notice cm-warn", text: "A Savings Plan cannot be cancelled. You pay this commitment for the whole term, also in hours when you use less." }),
+          el("div", { class: "cm-form" }, el("label", { class: "ctl" }, `Type the hourly commitment (${q.order.hourly_commitment}) to confirm`, typed)),
+          el("div", { class: "card-foot" }, buy, el("button", { class: "btn", type: "button", text: "Change the order", onclick: () => { b.quote = null; render(); } }))));
+      }
+    }
+    const rows = info.purchases || [];
+    body.appendChild(card("Ordered through CostLens", rows.length ? `${rows.length} order${rows.length === 1 ? "" : "s"}` : "", rows.length ? table([
+      { label: "When", get: r => U().fmtTs(r.created_at), raw: r => r.created_at }, { label: "By", get: r => r.user }, { label: "Savings Plan", get: r => label("plan_type", r.order.plan_type) },
+      { label: "Term", get: r => label("term", r.order.term) }, { label: "Payment", get: r => label("payment", r.order.payment) },
+      { label: "Hourly commitment", num: true, get: r => "$" + r.order.hourly_commitment, raw: r => r.order.hourly_commitment }, { label: "Whole term", num: true, get: r => money(r.totals.total_usd), raw: r => r.totals.total_usd },
+      { label: "Result", get: r => STATUS[r.status] || r.status }, { label: "Savings Plan ID", get: r => r.savings_plan_id || (r.error ? r.error : "—") }], rows, { file: "savings-plans-ordered" })
+      : empty("Nothing was ordered through CostLens yet.")));
   }
 
   function noReservations(t) { return !t || !t.purchased_hours; }

@@ -117,6 +117,11 @@ CREATE TABLE IF NOT EXISTS kpi_targets (
     updated_at TEXT NOT NULL
 );
 
+-- Savings Plans bought through CostLens: each order is written down before AWS is asked, and never sent twice.
+CREATE TABLE IF NOT EXISTS sp_purchases (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL, order_json TEXT NOT NULL, offering_id TEXT NOT NULL,
+    status TEXT NOT NULL, savings_plan_id TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
+
 -- GitHub repositories connected for their Terraform code. No credential is kept here.
 CREATE TABLE IF NOT EXISTS repositories (
     id INTEGER PRIMARY KEY,

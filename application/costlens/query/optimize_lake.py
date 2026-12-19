@@ -1393,7 +1393,7 @@ class Report:
                                  if self.catalogue.source.get("type") == "dynamodb" else
                                  f"Rules bundled with the code ({len(catalogue)} rules); the DynamoDB rules table was not used."),
                        "Savings": "Each resource counts once (largest estimate). Commitments are shown separately and never added to resource savings.",
-                       "Changes": "Read-only. CostLens never changes resources or buys commitments."}}
+                       "Changes": "CostLens never changes resources. A Savings Plan is bought only when an administrator confirms it on the Commitments page."}}
 
 
 UNIT_IS_ACCOUNT = {"cloudtrail"}

@@ -644,6 +644,13 @@ details.calc summary::-webkit-details-marker { display: none; }
 .cm-lines { width: 100%; height: auto; max-height: 270px; display: block; }
 .cm-tick { fill: var(--ink-3); font-size: 11px; font-family: var(--font); }
 .cm-legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+/* Purchase Savings Plans */
+.cm-order { display: grid; grid-template-columns: minmax(150px, 260px) 1fr; gap: 8px 18px; margin: 0; padding: 14px 16px; font-size: 14px; }
+.cm-order dt { color: var(--ink-2); }
+.cm-order dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.cm-card > .notice { margin: 4px 16px 10px; }
+.cm-warn { border-color: var(--err-line); background: var(--err-bg); color: var(--err-ink); }
+@media (max-width: 560px) { .cm-order { grid-template-columns: 1fr; gap: 2px 0; } .cm-order dd { margin-bottom: 8px; } }
 .cm-foot { margin-top: 4px; font-size: 12.5px; }
 .cm-foot .notice { margin: 0 0 8px; }
 /* Durable FinOps workflows */
