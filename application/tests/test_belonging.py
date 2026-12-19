@@ -254,3 +254,10 @@ def test_candidates_are_shown_with_evidence_split_and_saved(page):  # noqa: F811
         ("costlens", ["costlens-web"]), ("costlens-lake", ["costlens-lake-cur"]), ("Test bed", ["i-0aaa"]), ("Shop", ["i-0bbb", "vol-0bbb"]), ("batch-worker", ["i-0ccc", "i-0ddd"])]
     page.locator('[data-tag="application"]').wait_for()
     assert not page.errors
+
+
+def test_stacks_joined_in_one_group_are_named_by_the_word_they_share():
+    tagged = lambda rid, usd, stack, app: one(rid, usd, user_app=app, aws_cloudformation_stack_name=stack)
+    bill = {"total": 10 * USD, "tag_keys": ["user_app", "aws_cloudformation_stack_name"], "resources": [tagged("i-0e", 5, "shop-testbed", "etl"), tagged("shop-lake-data", 2, "shop-lake", "shop"), tagged("shop-audit-logs", 1, "shop-audit", "shop")]}
+    joined = {"links": [("i-0e", "shop-lake-data", "queue, stream or table that starts a function")], "stacks": {}, "names": {}, "roles": {}, "unknown": []}
+    assert [(p["name"], p["count"]) for p in belonging.candidates(bill, joined, [])["parts"]] == [("shop", 3)]  # not "etl", the costliest tag

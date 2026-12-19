@@ -285,7 +285,9 @@ def candidates(bill: dict, aws: dict, made: list[dict], callers: list[dict] = ()
             for k, v in resources[rid]["tags"].items():
                 if kind_of(k) in APP_KEYS - {"name"}:
                     apps[v] = apps.get(v, 0) + resources[rid]["nanos"]
-        shared = max(apps, key=apps.get) if apps and len(stack_names) > 1 else None  # several stacks under one application tag: the application names it
+        # several stacks in one group: the word their names share names it (costlens-lake, costlens-audit), else the biggest application tag
+        common = {_word(n) for n in stack_names}
+        shared = (common.pop() if len(common) == 1 and None not in common else max(apps, key=apps.get) if apps else None) if len(stack_names) > 1 else None
         name = (shared or (stack_names[0] if stack_names else None) or next((v for k, v in top["tags"].items() if kind_of(k) in APP_KEYS), None) or aws["names"].get(top["resource"])
                 or next((n for n in map(_from_role, (m["who"] for m in by_who)) if n), None) or _word(_short(top["resource"])) or _short(top["resource"]))
         counts: dict[str, int] = {}
