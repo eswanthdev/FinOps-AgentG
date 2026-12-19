@@ -350,3 +350,9 @@
 .vs-save input { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--ink); width: 170px; }
 @media (max-width: 760px) { .vs { padding: 18px 16px; } .vs-row { grid-template-columns: 22px minmax(0, 1fr) auto; gap: 4px 10px; } .vs-row > span.num { display: none; } .vs-save input { width: 130px; } }
 .vs-note { margin: 0 0 6px; font-size: 13px; }
+.vs-sure { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.vs-sure .chip { font-weight: 650; }
+.chip.sure-very-likely { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+.chip.sure-possibly { border-style: dashed; }
+.vs-proof { margin: 0; padding-left: 18px; font-size: 13px; color: var(--ink-2); display: grid; gap: 2px; }
+.vs-what .kc-edit { justify-self: start; }

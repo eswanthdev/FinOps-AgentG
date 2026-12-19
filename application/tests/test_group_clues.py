@@ -26,10 +26,10 @@ def bill(lines):
     duckdb, sqlglot = pytest.importorskip("duckdb"), pytest.importorskip("sqlglot")
     from .test_kpi_tracker import COLUMNS
     db, kinds = duckdb.connect(), {"string": "VARCHAR", "double": "DOUBLE", "timestamp": "TIMESTAMP", "map<string,string>": "MAP(VARCHAR, VARCHAR)"}
-    db.execute("CREATE TABLE cur (" + ", ".join(f"{c} {kinds[k]}" for c, k in COLUMNS.items()) + ", billing_period VARCHAR)")
+    db.execute("CREATE TABLE cur (" + ", ".join(f"{c} {kinds[k]}" for c, k in COLUMNS.items()) + ", billing_period VARCHAR, product_region_code VARCHAR)")
     for row in lines:
         values = [x for v in row.values() for x in ((list(v), list(v.values())) if isinstance(v, dict) else (v,))]
-        db.execute("INSERT INTO cur SELECT " + ", ".join("map(?, ?)" if k.startswith("map") else "?" for k in COLUMNS.values()) + ", ?", [*values, row["line_item_usage_start_date"][:7]])
+        db.execute("INSERT INTO cur SELECT " + ", ".join("map(?, ?)" if k.startswith("map") else "?" for k in COLUMNS.values()) + ", ?, 'us-east-1'", [*values, row["line_item_usage_start_date"][:7]])
 
     def execute(source, sql, params):
         for p in params:
@@ -214,7 +214,7 @@ def test_suggested_groups_are_kept_renamed_or_dropped_on_the_page(page):  # noqa
     page.route("**/api/virtual-tags/suggest", suggest)
     page.route("**/api/virtual-tags/preview", preview)
     page.locator('[data-tab="virtual"]').click()
-    page.get_by_role("button", name="Suggest groups from my bill").click()
+    page.get_by_role("button", name="Suggest groups from tags and names").click()
     page.get_by_text("Checked by the AI model: dropped Runtime.").wait_for()  # the draft had seven groups; the check took one out
     page.get_by_text("of the last 30 days fits 6 groups: $84,000.00 of $100,000.00").wait_for()
     assert page.locator(".vs .vt-owned strong").inner_text() == "84%" and refined == [1] and page.locator('[data-suggested="Runtime"]').count() == 0
@@ -253,7 +253,7 @@ def test_suggested_groups_are_kept_renamed_or_dropped_on_the_page(page):  # noqa
 def test_nothing_to_suggest_is_said_plainly(page):  # noqa: F811
     page.route("**/api/virtual-tags/suggest", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps({"clarification": "This bill has no resource names or tags to group by yet."})))
     page.locator('[data-tab="virtual"]').click()
-    page.get_by_role("button", name="Suggest groups from my bill").click()
+    page.get_by_role("button", name="Suggest groups from tags and names").click()
     page.get_by_text("This bill has no resource names or tags to group by yet.").wait_for()
 
 
@@ -271,7 +271,7 @@ def test_a_failed_or_late_ai_check_leaves_the_persons_groups_alone(page):  # noq
             "covered": {"display": "$20.00", "share": "20.0"}, "changed": {"dropped": ["Runtime"]}, "groups": groups[:1] if refine else groups}))
     page.route("**/api/virtual-tags/suggest", suggest)
     page.locator('[data-tab="virtual"]').click()
-    page.get_by_role("button", name="Suggest groups from my bill").click()
+    page.get_by_role("button", name="Suggest groups from tags and names").click()
     page.get_by_text("The AI check did not finish. These groups come from tags and names alone.").wait_for()
     assert page.locator("[data-suggested]").count() == 2  # the draft stays usable
     page.get_by_label("Name of the group Checkout").fill("Shop")

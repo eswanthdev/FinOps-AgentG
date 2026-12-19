@@ -283,6 +283,14 @@ def status():
         return copy.deepcopy(_STATUS["value"])
 
 
+def belonging():
+    """Candidate groups of resources that may belong together, or a sentence saying why there are none."""
+    result = Client().invoke("belonging")
+    if not isinstance(result, dict) or not ({"families", "clarification"} & set(result)):
+        raise CloudUnavailable("The candidates could not be read")
+    return result
+
+
 def suggest_groups(refine=False):
     """Business groups drafted from the bill, or with refine the draft after the AI model's check; or a sentence saying why not."""
     result = Client().invoke("suggest_groups", **({"refine": True} if refine else {}))

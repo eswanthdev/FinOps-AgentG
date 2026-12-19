@@ -631,6 +631,23 @@ def make_handler(db_path: str, source_label: str):
                     return self._json(201, {"id": bid, "notifications": handled})
                 if path == "/api/budgets/evaluate":
                     return self._json(200, {"notifications": budgets.evaluate(conn)})
+                if path == "/api/virtual-tags/together":
+                    if data:
+                        raise ApiError(400, "Send nothing.")
+                    if not cloud_app.enabled():
+                        raise ApiError(400, "Finding what belongs together needs the bill in the cloud, which is not connected here.")
+                    found = cloud_app.belonging()
+                    unknown = [str(u)[:200] for u in found.get("unknown") or []][:20]
+                    if "families" not in found:
+                        return self._json(200, {"clarification": str(found.get("clarification") or "Nothing could be linked.")[:400], "unknown": unknown})
+                    share = lambda nanos: None if not found["total"] else str((Decimal(nanos) * 100 / found["total"]).quantize(Decimal("0.1")))
+                    part = lambda p: {"name": p["name"], "display": display(p["nanos"]), "share": share(p["nanos"]), "sure": p["sure"], "count": p["count"], "evidence": [str(e)[:200] for e in p["evidence"]][:8],
+                                      "examples": [{"name": str(x["name"])[:80], "display": display(x["nanos"])} for x in p["examples"]][:5], "rules": virtual_tags.validate({"rules": p["rules"]})["rules"]}
+                    covered = found["total"] - found["rest"]
+                    orch.audit.record("virtual_tag.candidates", {"groups": len(found["families"]), "user": user})
+                    return self._json(200, {"title": "Application", "default": found["default"], "by": "links", "total": display(found["total"]), "covered": {"display": display(covered), "share": share(covered)},
+                                            "alone": {"display": display(found["alone"]["nanos"]), "count": found["alone"]["count"]}, "unknown": unknown, "looked": {k: int(v) for k, v in found["looked"].items()},
+                                            "groups": [{"name": f["name"], "display": display(f["nanos"]), "share": share(f["nanos"]), "parts": [part(p) for p in f["parts"]]} for f in found["families"]]})
                 if path == "/api/virtual-tags/suggest":
                     if data not in ({}, {"refine": True}):
                         raise ApiError(400, "Send nothing, or refine.")

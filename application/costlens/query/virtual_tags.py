@@ -14,7 +14,8 @@ from datetime import date
 from .model import CostQuery, QueryError
 
 CURRENT: ContextVar[dict] = ContextVar("costlens_virtual_tags", default={})  # key -> definition, for the request being answered
-MAX_TAGS, MAX_RULES, MAX_CONDITIONS, MAX_VALUES, MAX_CHARS = 20, 50, 5, 20, 20_000
+MAX_TAGS, MAX_RULES, MAX_CONDITIONS, MAX_VALUES, MAX_CHARS = 20, 50, 5, 20, 60_000
+MAX_RESOURCE_VALUES = 300  # a list of resource IDs: what belongs to a group when nothing on the bill says so
 DEFAULT = "Unallocated"
 FIELDS = {"account": "Account ID", "service": "Service code", "region": "Region", "usage_type": "Usage type", "operation": "Operation",
           "line_item_type": "Charge type", "resource": "Resource ID", "caller": "AI caller"}
@@ -53,8 +54,8 @@ def validate(raw) -> dict:
                 raise QueryError(f"Rule {number} has an unknown field or comparison.")
             if op == "empty":
                 typed = []
-            elif not isinstance(typed, list) or not 1 <= len(typed) <= MAX_VALUES:
-                raise QueryError(f"Rule {number}: give 1 to {MAX_VALUES} values to compare with.")
+            elif not isinstance(typed, list) or not 1 <= len(typed) <= (MAX_RESOURCE_VALUES if (field, op) == ("resource", "is") else MAX_VALUES):
+                raise QueryError(f"Rule {number}: give 1 to {MAX_VALUES} values to compare with, or up to {MAX_RESOURCE_VALUES} resource IDs.")
             when.append({"field": field, "op": op, "values": [_text(v, f"Rule {number}: each value", 256) for v in typed]})
         rules.append({"value": _text(rule.get("value"), f"Rule {number}: the group name"), "when": when})
     found = {"default": _text(raw.get("default") or DEFAULT, "The name for everything else"), "rules": rules}

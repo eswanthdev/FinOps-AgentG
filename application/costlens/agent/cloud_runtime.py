@@ -48,6 +48,38 @@ def invoke(payload: dict, *, tools=None, client=None):
         CURRENT_BUDGET.reset(budget_token)
 
 
+def belong_together(tools):
+    """Candidate groups of resources that may belong together, with their evidence. The cost of each comes from the rule preview on
+    the bill; the candidates become ordinary rules (a stack tag, a list of resource IDs) only when a person saves them."""
+    from ..query import belonging, virtual_tags
+    from ..query.model import QueryError
+    found = tools.call("dashboard_belonging")["found"]
+    parts = [p for p in found["parts"] if p["when"]]
+    while parts:
+        kept, rules = [], []
+        for p in parts:  # biggest first, as many as the rule limit takes
+            if len(rules) + len(p["when"]) <= virtual_tags.MAX_RULES:
+                kept.append(p)
+                rules += [{"value": p["name"], "when": [c]} for c in p["when"]]
+        try:
+            definition = virtual_tags.validate({"default": virtual_tags.DEFAULT, "rules": rules})
+            parts = kept
+            break
+        except QueryError:  # too long: leave out the smallest
+            parts = kept[:-1]
+    if not parts:
+        return {"clarification": "Nothing on this bill could be linked to anything else yet.", "unknown": found["unknown"]}
+    preview = tools.call("dashboard_virtual", definition=definition)["preview"]
+    cost = {}
+    for r in preview["rules"]:
+        cost[r["value"]] = cost.get(r["value"], 0) + r["nanos"]
+    parts = [{**p, "nanos": cost.get(p["name"], 0), "rules": [{"value": p["name"], "when": [c]} for c in p["when"]]} for p in parts]
+    parts = [{k: v for k, v in p.items() if k != "when"} for p in parts if p["nanos"] > 0]
+    covered = sum(p["nanos"] for p in parts)
+    return {"default": definition["default"], "families": belonging.families(parts), "total": preview["total"], "rest": preview["total"] - covered,
+            "alone": found["alone"], "unknown": found["unknown"], "looked": found["looked"]}
+
+
 def suggest_groups(tools, client=None, refine=False):
     """Business groups proposed from the clues on the bill. Simple rules make a draft at once (application and Name tags, the word
     that leads resource names). With refine, the AI model checks the draft: it may drop, merge and rename groups, nothing more.
@@ -94,6 +126,7 @@ def _invoke(payload: dict, *, tools=None, client=None):
     allowed["compile_policy"] = {"operation", "instruction"}
     allowed["compile_goal"] = {"operation", "instruction"}
     allowed["suggest_groups"] = {"operation", "refine"}
+    allowed["belonging"] = {"operation"}
     allowed["workflow"] = {"operation", "tool", "arguments"}
     allowed["investigate_recommendation"] = {"operation", "recommendation_id"}
     allowed["recommendation_ask"] = {"operation", "recommendation_id", "question", "investigation", "history"}
@@ -111,7 +144,7 @@ def _invoke(payload: dict, *, tools=None, client=None):
         if operation != "ask":
             return remote.direct(operation, payload)
     if role in CONTRACTS:
-        direct = {"visualize": {"compile_goal", "suggest_groups", "query", "dimensions", "status", "kpis", "virtual", "sections", "stopped", "whatif", "prices", "checks", "names", "whatif_ask", "audit", "audit_ask", "aicost", "azure"}, "optimize": {"opportunities", "investigate_recommendation", "recommendation_ask"}, "operate": {"optimization", "governance", "compile_policy", "commitments"}}
+        direct = {"visualize": {"compile_goal", "suggest_groups", "belonging", "query", "dimensions", "status", "kpis", "virtual", "sections", "stopped", "whatif", "prices", "checks", "names", "whatif_ask", "audit", "audit_ask", "aicost", "azure"}, "optimize": {"opportunities", "investigate_recommendation", "recommendation_ask"}, "operate": {"optimization", "governance", "compile_policy", "commitments"}}
         if operation == "workflow":
             from ..workflow.tools import OWNERS
             if OWNERS.get(payload.get("tool")) != role:
@@ -160,6 +193,8 @@ def _invoke(payload: dict, *, tools=None, client=None):
         if not isinstance(payload.get("page"), str) or not isinstance(params, dict):
             raise ValueError("Invalid commitments page")
         return {"status": "ok", "result": tools.call("dashboard_commitments", page=payload["page"], params=params)}
+    if operation == "belonging":
+        return {"status": "ok", "result": belong_together(tools)}
     if operation == "suggest_groups":
         return {"status": "ok", "result": suggest_groups(tools, client, payload.get("refine") is True)}
     if operation in ("whatif_ask", "audit_ask"):

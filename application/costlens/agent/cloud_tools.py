@@ -38,6 +38,7 @@ SPECS += [
     {"name":"dashboard_query","description":"Render a validated dashboard query for the application.","input_schema":{
         "type":"object","additionalProperties":False,"properties":{"query":{"type":"object","description":"CostQuery JSON object, validated by the service"},"virtual":{"type":"object","description":"Virtual tag definitions used by the query"}},"required":["query"]}},
     {"name":"dashboard_virtual","description":"Cost matched by each rule of a virtual tag over the last 30 days.","input_schema":{"type":"object","additionalProperties":False,"properties":{"definition":{"type":"object","description":"Virtual tag definition"}},"required":["definition"]}},
+    {"name":"dashboard_belonging","description":"Candidate groups of resources that may belong to the same application, from links read in AWS now, what was created together in the audit trail, and tags on the bill. Read-only.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
     {"name":"dashboard_group_clues","description":"Clues for sorting cost into business groups over the last 30 days: cost per word in resource names, per tag value and per account.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
     {"name":"dashboard_sections","description":"What is running now by section and group, with the monthly cost, for the What-if page.","input_schema":{"type":"object","additionalProperties":False,"properties":{"account":{"type":"string","description":"One account ID, or empty"}},"required":[]}},
     {"name":"dashboard_stopped","description":"Stopped servers and the monthly cost of the disks and fixed IP addresses that stay with them.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
@@ -173,6 +174,47 @@ def _account_names(backend) -> dict:
             log.warning("account names: %s", type(exc).__name__)
         _ACCOUNTS.update(value=names, until=time.monotonic() + 3600)
     return _ACCOUNTS["value"]
+
+
+def _belonging(backend):
+    """Bill, links in AWS and the audit trail, put together as candidate groups. Every part that cannot be read is named, not hidden."""
+    from concurrent.futures import ThreadPoolExecutor
+    from ..query import audit, belonging
+    today = date.fromisoformat(backend.scope.reference_date)
+    bill = belonging.athena_resources(backend, today - timedelta(days=30), today)
+    aws, made, callers = {"links": [], "stacks": {}, "names": {}, "roles": {}, "unknown": []}, [], []
+    clients, place = _read_clients(), os.environ.get("COSTLENS_AUDIT_LOCATION", "").strip()
+    if clients:
+        cost = {}
+        for r in bill["resources"]:
+            if r["account"] in backend.scope.accounts and re.fullmatch(r"[a-z]{2}(-[a-z]+)+-\d", r["region"] or ""):
+                cost[(r["account"], r["region"])] = cost.get((r["account"], r["region"]), 0) + r["nanos"]
+        places = sorted(cost, key=lambda k: -cost[k])[:belonging.MAX_REGIONS]
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            for found in pool.map(lambda k: belonging.aws_links(clients, k[0], [k[1]]), places):
+                aws["links"] += found["links"]
+                aws["unknown"] += found["unknown"]
+                aws["names"].update(found["names"])
+                aws["roles"].update(found["roles"])
+                for stack, members in found["stacks"].items():
+                    aws["stacks"].setdefault(stack, []).extend(members)
+    else:
+        aws["unknown"].append("No read-only role is set, so how resources are attached in AWS could not be read.")
+    if place:
+        try:
+            records = audit.AuditBackend(backend, place)
+            made = belonging.sessions(audit.search(records, audit.validate({"kind": "created", "start": (today - timedelta(days=90)).isoformat()}, today))["events"])
+        except Exception as exc:  # noqa: BLE001 - the links in AWS stay useful without the trail
+            log.warning("belonging trail: %s", type(exc).__name__)
+            aws["unknown"].append("The activity records could not be read, so nothing is known about what was created together.")
+        try:
+            callers = belonging.model_callers(audit.AuditBackend(backend, place), today - timedelta(days=30), today)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("belonging model callers: %s", type(exc).__name__)
+            aws["unknown"].append("Could not read which role calls which AI model.")
+    else:
+        aws["unknown"].append("No organisation trail is connected, so nothing is known about what was created together.")
+    return belonging.candidates(bill, aws, made, callers)
 
 
 def _read_clients():
@@ -442,6 +484,8 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             from ..query import virtual_tags
             today = date.fromisoformat(backend.scope.reference_date)
             return {"status": "ok", "preview": virtual_tags.athena_preview(backend, arguments["definition"], today - timedelta(days=30), today)}
+        if name == "dashboard_belonging":
+            return _cached(backend, name, lambda: {"status": "ok", "found": _belonging(backend)})
         if name == "dashboard_group_clues":
             from ..query import group_clues
             today = date.fromisoformat(backend.scope.reference_date)
