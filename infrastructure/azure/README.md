@@ -33,7 +33,7 @@ Pay-as-you-go subscriptions cannot export FOCUS, so the export is Actual cost.
    |---|---|
    | `AzureStorageAccount` | `costlensstrg` |
    | `AzureContainer` | `costlensstrg` |
-   | `AzurePrefix` | the export's folder, `costlensstrg/CUR-costlens` |
+   | `AzurePrefix` | the export's folder and name: `costlensstrg/CUR-costlens` for the live export; `actual/costlens` for one made by the setup script with its defaults |
    | `AzureSecretName` | `costlens/azure-reader` |
 
    An empty `AzureStorageAccount` turns Azure off. With it set, the jobs function may read only that secret and write only
@@ -43,3 +43,15 @@ Pay-as-you-go subscriptions cannot export FOCUS, so the export is Actual cost.
    secrets or data.
 
 Amounts stay in the billing currency (₹ for INR, with Indian digit grouping) and are before credits.
+
+## Past months
+
+The daily export covers the current month only, so "Last month", 90 days and the comparisons need history. Run
+[`backfill-costlens-azure.ps1`](backfill-costlens-azure.ps1) once, on a computer with the Azure CLI. It runs the same daily
+export once for each past month you choose (12 by default), one calendar month per run as Microsoft recommends. Azure writes
+each month to its own dated folder, `<AzurePrefix>/<YYYYMMDD-YYYYMMDD>/`, next to the daily runs, so nothing changes in AWS:
+the jobs function copies each new month within an hour of its files appearing.
+
+The script changes no export setting and deletes nothing. It prints the folder it writes to; that must match `AzurePrefix`.
+Months before the subscription existed, or older than Azure keeps, are reported and skipped, and a month that failed can be
+run again by running the script again (the newest run of a month is the one copied).

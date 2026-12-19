@@ -131,6 +131,24 @@ def test_sync_copies_each_changed_month_once_and_keeps_its_state_outside_the_tab
     assert ax.sync(blobs, s3, settings, "123456789012")["copied"] == [{"month": "2026-12", "rows": 1, "files": 1}]
 
 
+def test_past_months_run_on_the_daily_export_are_copied_without_touching_the_current_month():
+    # backfill-costlens-azure.ps1 re-runs the daily export for each past month; Azure names each run's folder after its
+    # dates, so the history lands under the same prefix next to the month-to-date runs
+    pytest.importorskip("pyarrow.parquet")
+    p = "costlensstrg/CUR-costlens/"
+    files = {p + "20261201-20261231/daily/part_0.csv": ("Fri, 18 Dec 2026 08:00:00 GMT", csv_export(["12/01/2026,10,INR,costlens,Storage,/s/x/y/a\n"]))}
+    blobs, s3 = FakeBlobs(files), FakeS3()
+    settings = ax.config(json.dumps({"storage_account": "costlensstrg", "container": "costlensstrg", "prefix": p, "bucket": "costlens-lake-azure-123456789012"}))
+    ax.sync(blobs, s3, settings, "123456789012")
+    files[p + "20261101-20261130/h1/part_0.csv"] = ("Sat, 19 Dec 2026 06:00:00 GMT", csv_export([
+        "11/01/2026,4,INR,costlens,Storage,/s/x/y/a\n", "11/30/2026,6,INR,web,Virtual Machines,/s/x/y/vm1\n"]))
+    files[p + "20261001-20261031/h2/part_0.csv"] = ("Sat, 19 Dec 2026 06:01:00 GMT", csv_export(["10/15/2026,3,INR,costlens,Storage,/s/x/y/a\n"]))
+    done = ax.sync(blobs, s3, settings, "123456789012")
+    assert done == {"months": 3, "copied": [{"month": "2026-10", "rows": 1, "files": 1}, {"month": "2026-11", "rows": 2, "files": 1}]}
+    assert sorted(json.loads(s3.objects["azure/state.json"])) == ["2026-10", "2026-11", "2026-12"]
+    assert blobs.reads.count(p + "20261201-20261231/daily/part_0.csv") == 1  # December was not read again
+
+
 def test_the_blob_client_signs_in_once_and_reads_every_listing_page():
     calls = []
 
