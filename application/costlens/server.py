@@ -35,6 +35,7 @@ from .store import connect, utc_now
 from .agent import authored_rules, governance_inventory
 from .workflow import enabled as workflow_enabled, stages as workflow_stages
 from .workflow import api as workflow_api, access as workflow_access, storage as workflow_storage
+from .workflow import repositories
 
 WEB_DIR = Path(__file__).parent / "web"
 STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "explorer.js": "text/javascript", "topology.js": "text/javascript", "kpis.js": "text/javascript", "virtual.js": "text/javascript", "whatif.js": "text/javascript", "activity.js": "text/javascript", "aicost.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
@@ -81,6 +82,9 @@ class ApiError(Exception):
         super().__init__(message)
         self.status = status
         self.message = message
+
+
+fetch_repository = repositories.download  # one read-only download from GitHub; tests put their own archive here
 
 
 def make_handler(db_path: str, source_label: str):
@@ -418,6 +422,17 @@ def make_handler(db_path: str, source_label: str):
                     if account and not re.fullmatch(r"\d{12}", account):
                         raise ApiError(400, "Choose an account from the list.")
                     return self._json(200, Orchestrator(conn).what_if_sections(account))
+                if path == "/api/repositories":
+                    self._user()
+                    rows = [dict(r) for r in conn.execute("SELECT id, owner, name, branch, folder, added_by FROM repositories ORDER BY id")]
+                    found, unknown = repositories.read(rows, fetch=fetch_repository)
+                    context = workflow_access.CURRENT.get()
+                    text = lambda value, size: str(value)[:size]
+                    return self._json(200, {"can_edit": context is None or "write" in workflow_access.ROLES[context.role], "unknown": [text(u, 300) for u in unknown][:20],
+                                            "repositories": [{"id": r["id"], "name": f"{r['owner']}/{r['name']}", "branch": r["branch"], "folder": r["folder"], "added_by": r["added_by"]} for r in rows],
+                                            "topologies": [{"name": text(t["name"], 120), "repository": text(t["repository"], 220), "description": text(t["description"], 400), "resources": int(t["resources"]), "display": None,
+                                                            "boxes": [{"id": text(b["id"], 300), "label": text(b["label"], 40), "kind": text(b["kind"], 40), "column": int(b["column"]), "count": int(b["count"])} for b in t["boxes"]],
+                                                            "edges": [[text(a, 300), text(b, 300)] for a, b in t["edges"]]} for t in found]})
                 if path == "/api/topology":
                     self._user()
                     account = parse_qs(urlparse(self.path).query).get("account", [""])[0]
@@ -645,6 +660,20 @@ def make_handler(db_path: str, source_label: str):
                     return self._json(201, {"id": bid, "notifications": handled})
                 if path == "/api/budgets/evaluate":
                     return self._json(200, {"notifications": budgets.evaluate(conn)})
+                if path == "/api/repositories":
+                    try:
+                        repo = repositories.parse(data)
+                        if conn.execute("SELECT count(*) FROM repositories").fetchone()[0] >= repositories.MAX_REPOSITORIES:
+                            raise repositories.RepositoryError(f"There can be {repositories.MAX_REPOSITORIES} repositories. Remove one first.")
+                        found = repositories.topologies(repo, fetch_repository)  # read it once before keeping it: a wrong name is said now
+                    except repositories.RepositoryError as exc:
+                        raise ApiError(400, str(exc)) from exc
+                    try:
+                        cur = conn.execute("INSERT INTO repositories(owner, name, branch, folder, added_by, added_at) VALUES (?,?,?,?,?,?)", (repo["owner"], repo["name"], repo["branch"], repo["folder"], user, utc_now()))
+                    except Exception as exc:  # noqa: BLE001 - the unique rule
+                        raise ApiError(400, "This repository is already connected.") from exc
+                    orch.audit.record("repository.connected", {"repository": f"{repo['owner']}/{repo['name']}", "branch": repo["branch"], "folder": repo["folder"], "user": user})
+                    return self._json(201, {"id": cur.lastrowid, "name": f"{repo['owner']}/{repo['name']}", "folders": len(found)})
                 if path == "/api/virtual-tags/together":
                     if data:
                         raise ApiError(400, "Send nothing.")
@@ -799,6 +828,12 @@ def make_handler(db_path: str, source_label: str):
                     if not budgets.delete(conn, int(mb.group(1))):
                         raise ApiError(404, "Budget not found")
                     return self._json(200, {"deleted": int(mb.group(1))})
+                repo = re.match(r"^/api/repositories/(\d{1,12})$", path)
+                if repo:
+                    if not conn.execute("DELETE FROM repositories WHERE id = ?", (int(repo.group(1)),)).rowcount:
+                        raise ApiError(404, "Repository not found")
+                    Orchestrator(conn).audit.record("repository.removed", {"id": int(repo.group(1)), "user": user})
+                    return self._json(200, {"deleted": int(repo.group(1))})
                 written = re.match(r"^/api/kpi-goals/(\d{1,12})$", path)
                 if written:
                     if not conn.execute("DELETE FROM kpi_goals WHERE id = ?", (int(written.group(1)),)).rowcount:

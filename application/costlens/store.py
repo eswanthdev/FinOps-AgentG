@@ -117,6 +117,18 @@ CREATE TABLE IF NOT EXISTS kpi_targets (
     updated_at TEXT NOT NULL
 );
 
+-- GitHub repositories connected for their Terraform code. No credential is kept here.
+CREATE TABLE IF NOT EXISTS repositories (
+    id INTEGER PRIMARY KEY,
+    owner TEXT NOT NULL,
+    name TEXT NOT NULL,
+    branch TEXT NOT NULL DEFAULT '',
+    folder TEXT NOT NULL DEFAULT '',
+    added_by TEXT NOT NULL,
+    added_at TEXT NOT NULL,
+    UNIQUE(owner, name, branch, folder)
+);
+
 -- Goals people write in their own words, kept as the checked goal they were turned into.
 CREATE TABLE IF NOT EXISTS kpi_goals (
     id INTEGER PRIMARY KEY,

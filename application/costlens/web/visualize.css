@@ -378,3 +378,11 @@
 @media (max-width: 760px) { .tp-row { grid-template-columns: minmax(0, 1fr) auto; } .tp-row .muted { display: none; } }
 .tp-icon rect { fill: var(--line-2); stroke: none; }
 .tp-icon path { fill: none; stroke: var(--ink); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.tp-code { margin: 26px 0 8px; }
+.tp-code h3 { margin: 0 0 10px; font-size: 18px; }
+.tp-repos { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 6px; }
+.tp-repos li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; }
+.tp-connect { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 18px; }
+.tp-connect input { font: inherit; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); width: 300px; max-width: 100%; box-sizing: border-box; }
+.tp-connect input#tpFolder { width: 190px; }
+.tp-connect small { flex-basis: 100%; }

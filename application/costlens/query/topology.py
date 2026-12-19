@@ -109,8 +109,9 @@ def describe(counts: dict[tuple[str, int], int]) -> str:
     return text + "."
 
 
-def build(account: str, aws: dict, refs: dict, bill: dict | None = None) -> list[dict]:
-    """The topologies of one account: every stack, and what is attached to its resources or to each other outside any stack."""
+def build(account: str, aws: dict, refs: dict, bill: dict | None = None, origin: str = "CloudFormation stack") -> list[dict]:
+    """The topologies of one account: every stack, and what is attached to its resources or to each other outside any stack.
+    A resource may bring its own kind, column and label (Terraform code does); `origin` is what a stack is called in the description."""
     nodes, sets, wires = {}, _Sets(), set()  # node id -> {label, type kind, column, hidden, stack}
 
     def node(end, label, kind, column, hidden=False, stack=None):
@@ -120,8 +121,8 @@ def build(account: str, aws: dict, refs: dict, bill: dict | None = None) -> list
     for stack, info in aws.get("laid", {}).items():
         by_logical = {}
         for r in info["resources"]:
-            kind, column = kind_of(r["type"])
-            by_logical[r["logical"]] = node(_norm(r["end"]), r["logical"], kind, column, bool(GLUE.search(r["type"])), stack)
+            kind, column = (r["kind"], r["column"]) if "kind" in r else kind_of(r["type"])
+            by_logical[r["logical"]] = node(_norm(r["end"]), r.get("label") or r["logical"], kind, column, r["hidden"] if "hidden" in r else bool(GLUE.search(r["type"])), stack)
             sets.join("stack:" + stack.lower(), by_logical[r["logical"]])
         for a, b in refs.get(stack, []):
             if a in by_logical and b in by_logical:
@@ -187,7 +188,7 @@ def build(account: str, aws: dict, refs: dict, bill: dict | None = None) -> list
         top = max(shown, key=lambda k: (cost.get(k, 0), nodes[k]["column"] == RUNS))
         name = " + ".join(stacks[:3]) if stacks else nodes[top]["label"]
         many = f"{len(members)} resource{'' if len(members) == 1 else 's'}"
-        where = (f"{many} in the CloudFormation stack{'s' if len(stacks) > 1 else ''} {_list(stacks[:3])}" if stacks else f"{many}, in no CloudFormation stack") \
+        where = (f"{many} in the {origin}{'s' if len(stacks) > 1 else ''} {_list(stacks[:3])}" if stacks else f"{many}, in no {origin}") \
             + (f", {len(members) - len(shown)} of them permissions and other glue that is not drawn." if len(members) > len(shown) else ".")
         out.append({"name": name[:80], "stacks": stacks, "description": describe({key: len(keys) for key, keys in counts.items()}) + " " + where, "resources": len(members),
                     "nanos": sum(cost.get(k, 0) for k in members), "boxes": boxes[:60], "edges": [list(e) for e in edges][:200]})

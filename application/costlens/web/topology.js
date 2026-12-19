@@ -24,11 +24,11 @@
     budget: RING + " M14.5 9.5c-.5-1-1.5-1.5-2.5-1.5-1.5 0-2.5.8-2.5 2s1 1.7 2.5 2 2.5.8 2.5 2-1 2-2.5 2c-1.2 0-2.2-.6-2.6-1.6 M12 6.5V8 M12 16v1.5", "storage report": BARS,
     "firewall rule": "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z", network: NET, subnet: NET, "network card": "M7 7h10v10H7z M10 3v4 M14 3v4 M10 17v4 M14 17v4 M3 10h4 M3 14h4 M17 10h4 M17 14h4",
     build: GEAR, crawler: GEAR, "data job": GEAR, "image repository": CUBE, "container service": CUBE, "container cluster": CUBE, "data catalog": "M5 4h12a2 2 0 0 1 2 2v14H7a2 2 0 0 1-2-2z M5 18a2 2 0 0 1 2-2h12 M9 8h6",
-    "query workgroup": LENS, "search index": LENS, stream: "M3 8c3-3 6 3 9 0s6-3 9 0 M3 13c3-3 6 3 9 0s6-3 9 0 M3 18c3-3 6 3 9 0s6-3 9 0", agent: "M6 8h12v10H6z M12 4v4 M9.5 12.5h.01 M14.5 12.5h.01 M10 15.5h4",
+    module: CUBE, "query workgroup": LENS, "search index": LENS, stream: "M3 8c3-3 6 3 9 0s6-3 9 0 M3 13c3-3 6 3 9 0s6-3 9 0 M3 18c3-3 6 3 9 0s6-3 9 0", agent: "M6 8h12v10H6z M12 4v4 M9.5 12.5h.01 M14.5 12.5h.01 M10 15.5h4",
     workflow: "M4 5h6v5H4z M14 14h6v5h-6z M10 7.5h4a3 3 0 0 1 3 3V14", certificate: "M12 4a5 5 0 1 0 0 10 5 5 0 0 0 0-10z M9 13l-1 8 4-2 4 2-1-8" };
   const icon = (kind, x, y) => svg("g", { class: "tp-icon", transform: `translate(${x} ${y})`, "data-icon": ICONS[kind] ? kind : "other" }, svg("rect", { x: 0, y: 0, width: 34, height: 34, rx: 8 }),
     svg("path", { d: ICONS[kind] || "M7 7h10v10H7z", transform: "translate(5 5)" }));
-  let state = { account: "", data: null, open: 0, all: false, loading: false };
+  let state = { account: "", data: null, code: null, open: "aws:0", all: false, loading: false, adding: false };
   const page = () => document.getElementById("topologyPage");
   const button = (text, run, cls) => el("button", { class: cls || "btn-ghost", type: "button", text, onclick: run });
   const short = (text, n) => text.length > n ? text.slice(0, n - 1) + "…" : text;
@@ -68,7 +68,7 @@
 
   function card(t, n) {
     const open = n === state.open;
-    const head = el("button", { class: "tp-row", type: "button", "aria-expanded": String(open), onclick: () => { state.open = open ? -1 : n; render(); } },
+    const head = el("button", { class: "tp-row", type: "button", "aria-expanded": String(open), onclick: () => { state.open = open ? "" : n; render(); } },
       el("b", { text: t.name }), el("span", { class: "muted", text: `${t.resources} resource${t.resources === 1 ? "" : "s"}` }), el("span", { class: "num", text: t.display ? t.display + " in 30 days" : "" }));
     return el("section", { class: "card tp" + (open ? " open" : ""), "data-topology": t.name }, head, el("p", { class: "tp-what", text: t.description }),
       open ? (t.boxes.length ? draw(t) : el("p", { class: "muted", text: "Nothing in it can be drawn." })) : null,
@@ -87,11 +87,49 @@
       el("div", { class: "vt-owned" }, el("strong", { text: String(d.topologies.length) }), el("span", { text: `application${d.topologies.length === 1 ? "" : "s"} found in ${name}, read from AWS just now or within the last hour` })),
       pick,
       d.topologies.length ? null : el("div", { class: "notice neutral", text: "No CloudFormation stack and no attached resources were found in this account." }),
-      ...shown.map((t, n) => card(t, n)),
+      ...shown.map((t, n) => card(t, "aws:" + n)),
       d.topologies.length > 5 && !state.all ? button(`Show all ${d.topologies.length}`, () => { state.all = true; render(); }, "kc-edit") : null,
+      code(),
       U().how("How this is read", "CostLens reads, without changing anything: the resources of every CloudFormation stack and which of them refer to each other in the stack's template, and what is attached to what in AWS now (a disk to its server, a network card to what uses it).",
         "Permissions, policies and roles are not drawn; what they connect is drawn as connected. More than three of one kind are drawn as one box. The cost is the last 30 days of the bill for the resources in the picture.",
+        "From a connected GitHub repository it reads only the Terraform files: which resources and modules each folder declares and which of them mention each other. Nothing is run, no state file is read, and the code is not kept.",
         d.unknown.length ? "Could not be read: " + d.unknown.join(" ") : null)].filter(Boolean));
+  }
+
+  // Terraform code from GitHub: connect a repository, and each of its Terraform folders is drawn like a stack.
+  function code() {
+    const c = state.code;
+    if (!c) return el("section", { class: "tp-code" }, el("h3", { text: "From your Terraform code" }), el("p", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), "Reading the connected repositories…"));
+    const repo = el("input", { type: "text", id: "tpRepo", placeholder: "owner/name, or the GitHub link", "aria-label": "GitHub repository", maxlength: "300" });
+    const folder = el("input", { type: "text", id: "tpFolder", placeholder: "folder (optional)", "aria-label": "Folder in the repository", maxlength: "200" });
+    const connect = async () => {
+      if (state.adding || !repo.value.trim()) return;
+      state.adding = true;
+      try {
+        const made = await U().api("/api/repositories", { method: "POST", body: { repository: repo.value.trim(), ...(folder.value.trim() ? { folder: folder.value.trim() } : {}) } });
+        U().toast(`${made.name} connected: ${made.folders} Terraform folder${made.folders === 1 ? "" : "s"} found`);
+        state.adding = false;
+        return loadCode();
+      } catch (e) { U().toast(e.message); }
+      state.adding = false;
+    };
+    const remove = r => { const b = button("Disconnect", async () => {
+      if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "Disconnect for everybody?"; return; }
+      try { await U().api("/api/repositories/" + r.id, { method: "DELETE", body: {} }); loadCode(); } catch (e) { U().toast(e.message); }
+    }, "kc-edit"); b.setAttribute("aria-label", `Disconnect ${r.name}`); return b; };
+    repo.onkeydown = folder.onkeydown = e => { if (e.key === "Enter") connect(); };
+    return el("section", { class: "tp-code" }, el("h3", { text: "From your Terraform code" }),
+      c.repositories.length ? el("ul", { class: "tp-repos" }, c.repositories.map(r => el("li", { "data-repository": r.name }, el("b", { text: r.name }), el("span", { class: "muted", text: [r.branch, r.folder].filter(Boolean).join(", ") }), c.can_edit ? remove(r) : null)))
+        : el("p", { class: "muted", text: "No repository is connected. Connect one, and each of its Terraform folders is drawn here like the stacks above." }),
+      c.can_edit ? el("div", { class: "tp-connect" }, repo, folder, el("button", { class: "btn primary", type: "button", text: "Connect GitHub repository", onclick: connect }),
+        el("small", { class: "muted", text: "Public repositories for now. Read-only: one download, only the .tf files are looked at." })) : null,
+      c.unknown.length ? el("div", { class: "notice neutral", text: c.unknown.join(" ") }) : null,
+      ...c.topologies.map((t, n) => card(t, "code:" + n)));
+  }
+
+  async function loadCode() {
+    try { state.code = await U().api("/api/repositories"); } catch (e) { state.code = { repositories: [], topologies: [], unknown: [e.message], can_edit: false }; }
+    if (state.data) render();
   }
 
   async function load(account) {
@@ -100,8 +138,9 @@
     page().replaceChildren(el("p", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), "Reading the stacks and what is attached to what in AWS…"));
     try {
       state.data = await U().api("/api/topology" + (account ? "?account=" + encodeURIComponent(account) : ""));
-      state.account = state.data.account; state.open = 0; state.all = false;
+      state.account = state.data.account; state.open = "aws:0"; state.all = false;
       render();
+      if (!state.code) loadCode();
     } catch (e) { page().replaceChildren(el("div", { class: "notice error", text: e.message })); }
     state.loading = false;
   }
