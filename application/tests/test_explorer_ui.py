@@ -28,12 +28,14 @@ def test_cost_explorer_is_the_first_screen(page):  # noqa: F811
     page.route("**/api/query", answer)
     page.evaluate("""() => { localStorage.removeItem("costlens-explorer"); const s = window.CostLensUI.state.status; s.reference_date = "2026-12-18"; s.data_through = "2026-12-17";
         window.CostLensUI.state.dims = { service: [{ value: "AmazonEC2", label: "AmazonEC2" }, { value: "AmazonS3", label: "AmazonS3" }], region: [{ value: "us-east-1", label: "us-east-1" }], tags: { team: ["web"] } };
-        window.CostLensExplorer.render(document.getElementById("glance"), window.CostLens.ask); }""")
-    box = page.locator(".explorer")
+    }""")
+    page.get_by_role("button", name="Cost explorer", exact=True).click()
+    assert page.locator("#view-explorer").is_visible() and page.locator("#topbarTitle").inner_text() == "Cost explorer"
+    box = page.locator("#explorerPage .explorer")
     box.get_by_text("$168.00").first.wait_for()
     q = asked[-1]
     assert (q["start"], q["end"], q["granularity"], q["group_by"], q["kind"]) == ("2026-07-01", "2026-12-19", "monthly", "service", "explore")
-    assert box.locator("h2").inner_text() == "Cost explorer" and box.locator("svg").count() >= 1
+    assert box.locator("svg").count() >= 1 and page.locator("#glance .explorer").count() == 0  # its own tab; Ask keeps its summary
     assert box.locator("tbody tr").count() == 5 and box.locator("thead th").count() == 9  # five lines first; name, six months, total, share
     box.get_by_role("button", name="Show all 7").click()
     assert box.locator("tbody tr").count() == 7
@@ -65,4 +67,7 @@ def test_cost_explorer_is_the_first_screen(page):  # noqa: F811
     for width in (390, 1300):
         page.set_viewport_size({"width": width, "height": 900})
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    box.get_by_role("button", name="Ask about this").click()  # the view as a question, in Ask
+    page.locator("#view-chat").wait_for()
+    assert page.locator("#visualizeTabs [data-tab=chat]").get_attribute("aria-current") == "page"
     assert not page.errors

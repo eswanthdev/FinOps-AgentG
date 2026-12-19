@@ -62,7 +62,7 @@
     const note = el("p", { class: "explorer-note muted" });
     const askBtn = el("button", { class: "btn-ghost", type: "button", text: "Ask about this", onclick: () => last && ask(question(), { query: last.query }) });
     holder.replaceChildren(el("section", { class: "explorer", "aria-label": "Cost explorer" },
-      el("div", { class: "explorer-head" }, el("h2", { text: "Cost explorer" }), askBtn), controls, chips, sums, chart, table, note));
+      el("div", { class: "explorer-head" }, controls, askBtn), chips, sums, chart, table, note));
     holder.hidden = false;
 
     function question() {
@@ -177,5 +177,11 @@
   // The filter values arrive after the first screen; then the lists can be filled.
   function refresh() { if (current) current(); }
 
-  window.CostLensExplorer = { render, refresh, dates };
+  // Its own tab beside Ask. Drawn the first time it opens and kept, so the choices stay as they were.
+  function page(ask) {
+    const holder = document.getElementById("explorerPage");
+    if (!holder.firstChild || holder.firstChild.hidden) render(holder, ask);
+  }
+
+  window.CostLensExplorer = { render, refresh, page, dates };
 })();
