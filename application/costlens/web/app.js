@@ -1017,8 +1017,9 @@
     renderStarters();
     const linked = /^\?d=(\d{1,12})$/.exec(location.search);
     if (linked) showView("dashboards", linked[1]);
-    window.CostLensDashboard.glance($("glance"), ask);
+    window.CostLensExplorer.render($("glance"), ask);  // the first screen of Ask: a cost explorer, then questions
     await loadDims();
+    window.CostLensExplorer.refresh();
     refreshPinCount();
     if (!(state.status && state.status.backend === "cloud")) window.CostLensFeatures.refreshCounts();
     window.CostLensOptimize.refreshCount();

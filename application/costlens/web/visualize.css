@@ -295,3 +295,43 @@
 .azure-chart { min-height: 220px; }
 .azure-notes { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 13px; color: var(--ink-2); max-width: 90ch; }
 #azurePage .ai-periods { flex-wrap: wrap; max-width: 100%; }
+
+/* Cost explorer: the first screen of Ask */
+.explorer { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 18px 22px 16px; transition: opacity .2s; }
+.explorer.loading { opacity: .6; }
+.explorer-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.explorer-head h2 { font-size: 17px; font-weight: 650; margin: 0; color: var(--ink); }
+.explorer-controls { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: flex-end; }
+.explorer-field, .explorer-values { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.explorer-field label, .explorer-label { font-size: 12px; color: var(--ink-3); }
+.explorer-field select { font: inherit; font-size: 13.5px; height: 34px; padding: 0 28px 0 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--ink); max-width: 220px; }
+.explorer-seg { display: inline-flex; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; height: 34px; }
+.explorer-seg button { font: inherit; font-size: 13.5px; padding: 0 14px; border: 0; background: var(--surface); color: var(--ink-2); cursor: pointer; }
+.explorer-seg button[aria-pressed="true"] { background: var(--strong); color: var(--strong-ink); }
+.explorer-chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+.explorer-chips[hidden] { display: none; }
+.explorer-sums { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px 24px; margin: 18px 0 6px; }
+.explorer-sum { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.explorer-sum b { font-size: 24px; font-weight: 650; color: var(--ink); letter-spacing: -.01em; }
+.explorer-sub { font-size: 12px; color: var(--ink-3); }
+.explorer-sub.up { color: var(--up); }
+.explorer-sub.down { color: var(--down); }
+.explorer-chart { margin: 8px 0 4px; min-height: 40px; }
+.explorer-scroll { overflow-x: auto; margin-top: 8px; }
+.explorer-table table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.explorer-table th, .explorer-table td { padding: 8px 10px; border-bottom: 1px solid var(--line-2); text-align: left; white-space: nowrap; }
+.explorer-table thead th { font-weight: 500; color: var(--ink-3); font-size: 12px; }
+.explorer-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.explorer-table tbody th, .explorer-table tfoot th { font-weight: 500; color: var(--ink); max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
+.explorer-table tfoot th, .explorer-table tfoot td { font-weight: 650; border-bottom: 0; }
+.explorer-table .swatch { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 8px; vertical-align: 0; }
+.explorer-open { font: inherit; background: none; border: 0; padding: 0; color: var(--ink); cursor: pointer; text-align: left; }
+.explorer-open:hover { text-decoration: underline; }
+.explorer-table > .btn-ghost { margin-top: 8px; }
+.explorer-note { font-size: 12px; margin: 10px 0 0; }
+@media (max-width: 640px) {
+  .explorer { padding: 14px 14px 12px; }
+  .explorer-field select { max-width: 100%; }
+  .explorer-controls > .explorer-field { flex: 1 1 140px; }
+  .explorer-sum b { font-size: 20px; }
+}
