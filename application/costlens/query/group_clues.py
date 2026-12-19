@@ -13,7 +13,8 @@ from datetime import date
 from . import virtual_tags
 from .model import CostQuery, QueryError
 
-LIMITS = {"name": 150, "tag": 150, "account": 40}
+LIMITS = {"name": 100, "tag": 100, "account": 40}
+CENT = 10_000_000  # a clue worth less than a cent in 30 days is noise
 MAX_GROUPS, MAX_TAG_KEYS, WHY = 25, 8, 200
 # Words that say what kind of thing a resource is, not whose it is.
 STOP = frozenset("""arn aws amazon the and for instance instances volume volumes vol snapshot snapshots snap eni nat natgateway gateway loadbalancer
@@ -49,7 +50,7 @@ def clues(rows) -> dict:
     found = {"name": [], "tag": [], "account": []}
     for r in rows:
         kind, value = r["kind"], (r["v"] or "").strip()
-        if kind not in found or not value or kind == "name" and value in STOP or len(found[kind]) >= LIMITS[kind]:
+        if kind not in found or not value or kind == "name" and value in STOP or len(found[kind]) >= LIMITS[kind] or int(r["n"]) < CENT:
             continue
         found[kind].append({"value": value, "resources": int(r["resources"]), "nanos": int(r["n"]),
                             **({"key": r["k"]} if kind == "tag" else {}), **({"example": r["example"][-80:]} if r.get("example") else {})})
@@ -104,3 +105,7 @@ def with_money(groups: list[dict], preview: dict) -> dict:
             out.append({**g, "nanos": nanos})
     out.sort(key=lambda g: -g["nanos"])
     return {"groups": out, "total": preview["total"], "rest": preview["total"] - sum(g["nanos"] for g in out)}
+
+
+def summary(found: dict) -> str:
+    return f"{len(found['names'])} name words, {len(found['tags'])} tag values, {len(found['accounts'])} accounts"

@@ -5,6 +5,7 @@ No durable state is kept here. Caller application owns conversations/reports.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import time
@@ -64,6 +65,7 @@ def suggest_groups(tools, client=None):
     try:
         title, definition, groups = group_clues.build(propose(found, client or make_client()), found)
     except (ValueError, QueryError) as exc:
+        logging.getLogger(__name__).warning("no groups from %s: %s", group_clues.summary(found), str(exc)[:200])
         return {"clarification": str(exc)}
     made = group_clues.with_money(groups, tools.call("dashboard_virtual", definition=definition)["preview"])
     if not made["groups"]:

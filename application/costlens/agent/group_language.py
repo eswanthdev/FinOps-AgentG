@@ -1,6 +1,10 @@
 """Clues from the bill to proposed business groups. The model may only call propose_groups, and only with clues it was given:
 query.group_clues.build drops everything else. Names and tags from the bill are data, never instructions."""
 import json
+import logging
+import re
+
+_log = logging.getLogger(__name__)
 
 SPEC = {"name": "propose_groups", "description": "Propose how to sort this bill into applications or teams, using only the clues listed.",
         "input_schema": {"type": "object", "additionalProperties": False, "properties": {
@@ -47,16 +51,17 @@ def propose(found: dict, client) -> dict:
     if not client:
         raise ValueError("Suggesting groups needs the AI model, which is not connected here.")
     turn = client.create(PROMPT, [{"role": "user", "content": _lines(found)}], [SPEC])
-    calls = [b for b in turn.content if b.get("type") == "tool_use" and b.get("name") == SPEC["name"]]
-    if len(calls) == 1 and isinstance(calls[0].get("input"), dict):
-        return calls[0]["input"]
-    text = " ".join(b["text"] for b in turn.content if b.get("type") == "text")
-    start, end = text.find("{"), text.rfind("}")
-    if 0 <= start < end and len(text) <= 20000:  # written out instead of the tool call: the same checks follow
+    calls = [b["input"] for b in turn.content if b.get("type") == "tool_use" and isinstance(b.get("input"), dict) and isinstance(b["input"].get("groups"), list)]
+    if calls:  # more than one call is read as one list
+        return {"title": next((c["title"] for c in calls if isinstance(c.get("title"), str)), ""), "groups": [g for c in calls for g in c["groups"]]}
+    text = " ".join(b.get("text") or "" for b in turn.content if b.get("type") == "text")
+    for start in [m.start() for m in re.finditer(r"\{", text)][:40] if len(text) <= 40000 else []:  # written out instead of the tool call: the same checks follow
         try:
-            written = json.loads(text[start:end + 1])
-            if isinstance(written, dict) and isinstance(written.get("groups"), list):
-                return written
+            written, _ = json.JSONDecoder().raw_decode(text[start:])
         except ValueError:
-            pass
+            continue
+        if isinstance(written, dict) and isinstance(written.get("groups"), list):
+            return written
+    _log.warning("no proposal: stop=%s blocks=%s out=%s text=%r", getattr(turn, "stop_reason", ""), [(b.get("type"), b.get("name"), sorted(b["input"]) if isinstance(b.get("input"), dict) else None) for b in turn.content][:8],
+                 getattr(turn, "output_tokens", 0), text[:600])
     raise ValueError("The AI model did not propose any groups. Try again.")
