@@ -497,7 +497,7 @@
   }
   function appsView(s, tags) {
     const t = s.totals, apps = s.applications || [], most = Math.max(0, ...apps.map(a => a.monthly_cost_usd || 0)), apart = s.apart || {};
-    const named = apps.filter(a => !a.rest), best = named.filter(a => a.potential_monthly_savings_usd > 0)[0];
+    const named = apps.filter(a => !a.rest), saving = named.filter(a => a.potential_monthly_savings_usd > 0), best = saving.length > 1 ? saving[0] : null;  // with one application there is nothing to compare
     return [
       el("div", { class: "opt-hero" },
         el("div", {}, el("span", { text: "You could save" }), el("strong", { text: usd(t.potential_monthly_savings_usd) }), el("small", { text: `a month, across ${plural(named.length, "application")}` })),

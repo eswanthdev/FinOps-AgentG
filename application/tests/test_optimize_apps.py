@@ -63,6 +63,9 @@ def test_one_application_lists_its_recommendations_and_what_it_is_made_of():
     assert [r["id"] for r in apart["recommendations"]] == ["f", "e"] and apart["resources"] == [] and apart["application"]["monthly_cost_usd"] is None
     with pytest.raises(ValueError):
         optimize_apps.application(recommended(), GROUP, preview, found, "Nobody")
+    names = {"arn:aws:elasticloadbalancing:eu-central-1:1:loadbalancer/app/shop-LoadB-7loGAX/82f91929ba837bf7": "shop-LoadB-7loGAX", "arn:aws:bedrock-agentcore:eu-central-1:1:runtime/shop_coordinator-LWrSx": "shop_coordinator-LWrSx",
+             "i-0aa": "i-0aa", "arn:aws:lambda:us-east-1:1:function:Shop-Web": "Shop-Web", "search-index": "search-index"}
+    assert {r: optimize_apps.shown(r) for r in names} == names  # the name people know, in their own spelling
 
 
 def test_the_tool_gives_the_applications_of_one_business_group(monkeypatch):

@@ -27,6 +27,14 @@ def tail(resource) -> str:
     return found[0] if found else ""
 
 
+def shown(resource: str) -> str:
+    """A resource as people know it: its name where the ID has one, and never only the random part at the end."""
+    parts = re.split(r"[/:]", str(resource or ""))
+    if len(parts) > 2 and re.fullmatch(r"[0-9a-f]{12,}", parts[-1]) and parts[-2] not in ("app", "net", "gwy"):
+        return parts[-2]  # a load balancer or target group: the name comes before the random part
+    return parts[-1] or str(resource or "")
+
+
 def ids(rec: dict) -> list[str]:
     """How the bill may write the resource of a recommendation, most exact first."""
     return [v.lower() for v in dict.fromkeys(str(rec.get(k) or "") for k in ("resource_arn", "resource_id", "resource_key")) if ID.fullmatch(v)]
@@ -138,7 +146,7 @@ def application(report: dict, definition: dict, preview: dict, found: dict, valu
     listed = []
     for x in (resources or {}).get("resources", []):
         mine = by_resource.get(tail(x["resource"]), [])
-        listed.append({"resource": x["resource"], "name": tail(x["resource"]) or x["resource"], "service": x["service"], "monthly_cost_usd": _usd(x["nanos"]),
+        listed.append({"resource": x["resource"], "name": shown(x["resource"]), "service": x["service"], "monthly_cost_usd": _usd(x["nanos"]),
                        "recommendation_count": len(mine), "potential_monthly_savings_usd": _saving(mine) / 100})
     row = _row(value or "", recs, None if value is None else parts["cost"][value], value == definition["default"])
     return {"application": row, "recommendations": recs[:SHOWN], "total_recommendations": len(recs), "resources": listed, "more_resources": bool((resources or {}).get("more"))}
