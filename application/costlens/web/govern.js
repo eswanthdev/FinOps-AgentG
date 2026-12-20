@@ -401,7 +401,7 @@
       suggested.dataset.open = "yes";
       const close = el("button", { class: "btn-ghost", type: "button", text: "Close", onclick: () => { suggested.dataset.open = ""; suggested.replaceChildren(); } });
       if (found.state !== "ok") { suggested.replaceChildren(el("div", { class: "notice", text: found.reason || "Suggestions are not available here." }), close); return; }
-      const read = Object.entries(found.read || {}).map(([kind, n]) => `${n} ${kind}`).join(", ");
+      const read = (found.read || []).join(", ");
       let all = false;
       const cards = el("div", { class: "gov-rule-list" });
       const more = el("button", { class: "btn-ghost", type: "button", onclick: () => { all = !all; draw(); } });

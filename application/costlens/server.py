@@ -200,7 +200,7 @@ def make_handler(db_path: str, source_label: str):
             saved = governance_inventory.requested(conn)
             taken = [r["rule_key"] for r in conn.execute("SELECT rule_key FROM gov_authored_rules")] + [r["rule_key"] for r in conn.execute("SELECT rule_key FROM gov_suggestions_dismissed")]
             notes = list(dict.fromkeys(e for info in inventory.values() for e in info["errors"]))
-            counts = {policy_suggestions.WHAT.get(kind, (kind, kind))[1]: len(info["records"]) for kind, info in sorted(inventory.items()) if info["records"]}
+            counts = [f"{len(info['records'])} {policy_suggestions.WHAT.get(kind, (kind, kind))[len(info['records']) != 1]}" for kind, info in sorted(inventory.items()) if info["records"]]
             return {"state": "ok", "suggestions": policy_suggestions.find(inventory, taken, [(kind, field) for kind, fields in saved.items() for field in fields]), "read": counts, "notes": notes[:5],
                     "rule": f"A habit needs at least {policy_suggestions.MIN_RESOURCES} resources of a kind, and {round(policy_suggestions.SHARE * 10)} in 10 of them doing the same."}
 

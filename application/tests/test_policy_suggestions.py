@@ -85,7 +85,7 @@ def test_the_whole_account_is_read_and_the_routes_add_or_turn_down_a_suggestion(
     monkeypatch.setattr(governance_inventory, "_read_role", lambda: (lambda api, account, region: Aws(api)))
     monkeypatch.setattr(app.cloud_app, "resource_costs", lambda resources, group="": {"status": "ok", "costs": [{"nanos": 2_000_000_000, "groups": {}} if r["id"] == "b8" else None for r in resources]})
     status, made, _ = call(server, "GET", "/api/govern/suggestions?costs=1")
-    assert status == 200 and made["state"] == "ok" and made["read"] == {"servers": 6, "buckets": 10} and "at least 5" in made["rule"]
+    assert status == 200 and made["state"] == "ok" and made["read"] == ["6 servers", "10 buckets"] and "at least 5" in made["rule"]
     offers = {o["instruction"]: o for o in made["suggestions"]}
     assert set(offers) == {"Mark buckets that do not keep old versions (versioning is not Enabled) as non-compliant", "Mark servers without the tag owner as non-compliant"}
     buckets, servers = offers["Mark buckets that do not keep old versions (versioning is not Enabled) as non-compliant"], offers["Mark servers without the tag owner as non-compliant"]
