@@ -175,6 +175,9 @@ def buy(conn, client, user: str, raw, token, confirm, today: date, now: str) -> 
 
 
 def client():
+    from .. import customer
+    if customer.account():
+        raise ValueError("Buying is turned off here: CostLens only reads this customer's account.")
     import boto3
     from botocore.config import Config
     return boto3.client("savingsplans", region_name="us-east-1", config=Config(connect_timeout=5, read_timeout=20, retries={"max_attempts": 1}))  # one try: a purchase is never repeated blindly

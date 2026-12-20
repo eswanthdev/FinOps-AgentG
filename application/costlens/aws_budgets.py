@@ -303,6 +303,7 @@ def backend():
     from botocore.config import Config
     verified = anomaly_backend()
     session = boto3.Session(profile_name=os.environ.get("COSTLENS_AWS_PROFILE") or None)
-    return AWSBudgets(session.client("budgets", region_name="us-east-1",
-                     config=Config(connect_timeout=10, read_timeout=30, retries={"total_max_attempts": 1})),
+    from . import customer
+    return AWSBudgets(customer.Fresh("budgets", "us-east-1",
+                     Config(connect_timeout=10, read_timeout=30, retries={"total_max_attempts": 1}), session),
                      verified.client, verified.account)

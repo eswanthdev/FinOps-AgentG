@@ -1,6 +1,7 @@
 """Bounded read-only AWS collectors. Client/account selection is operator-owned."""
 from datetime import datetime, timedelta, timezone
 import re
+from .. import customer
 
 
 def configured(session=None):
@@ -22,7 +23,7 @@ def configured(session=None):
                 role = configuration.get("roles", {}).get(account)
                 if not role or not re.fullmatch(r"arn:aws:iam::"+re.escape(account)+r":role/[A-Za-z0-9_+=,.@/-]+", role):
                     raise PermissionError("No read-only role is registered for this account.")
-                raw = session.client("sts").assume_role(RoleArn=role, RoleSessionName="CostLensReadOnly", DurationSeconds=900)["Credentials"]
+                raw = session.client("sts").assume_role(RoleArn=role, RoleSessionName="CostLensReadOnly", DurationSeconds=900, **customer.external_id())["Credentials"]
                 credentials = dict(aws_access_key_id=raw["AccessKeyId"], aws_secret_access_key=raw["SecretAccessKey"], aws_session_token=raw["SessionToken"])
             clients[key] = session.client(service, region_name=region, config=Config(connect_timeout=4, read_timeout=20, retries={"max_attempts": 2}), **credentials)
         return clients[key]

@@ -24,6 +24,7 @@ def role_clients(role: str, session=None):
     """Read-only clients in any account of the organisation, through one fixed role name set by the operator."""
     import boto3
     from botocore.config import Config
+    from .. import customer
     if not re.fullmatch(r"[\w+=,.@-]{1,64}", role):
         raise ValueError("invalid role name")
     session, held, lock = session or boto3.Session(), {}, threading.Lock()
@@ -35,7 +36,7 @@ def role_clients(role: str, session=None):
         with lock:
             keys, until = held.get(account, (None, None))
             if keys is None or until < datetime.now(timezone.utc) + timedelta(minutes=5):
-                raw = session.client("sts", config=config).assume_role(RoleArn=f"arn:aws:iam::{account}:role/{role}", RoleSessionName="costlens-what-if", DurationSeconds=3600)["Credentials"]
+                raw = session.client("sts", config=config).assume_role(RoleArn=f"arn:aws:iam::{account}:role/{role}", RoleSessionName="costlens-what-if", DurationSeconds=3600, **customer.external_id())["Credentials"]
                 keys, until = dict(aws_access_key_id=raw["AccessKeyId"], aws_secret_access_key=raw["SecretAccessKey"], aws_session_token=raw["SessionToken"]), raw["Expiration"]
                 held[account] = keys, until
             return boto3.client(service, region_name=region, config=config, **keys)

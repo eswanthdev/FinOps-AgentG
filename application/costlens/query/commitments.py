@@ -289,6 +289,7 @@ def from_environment(scope):
     store = S3Store(boto3.client("s3", region_name=scope.region), bucket, prefix + "ce-cache/", scope.account_id)
     if local_cache_dir():
         store = LayeredStore(FileStore(local_cache_dir()), store)
-    ce = boto3.client("ce", region_name="us-east-1", config=Config(connect_timeout=5, read_timeout=30, retries={"max_attempts": 2}))
+    from .. import customer
+    ce = customer.Fresh("ce", "us-east-1", Config(connect_timeout=5, read_timeout=30, retries={"max_attempts": 2}))
     return Commitments(ce, store, monthly_usd=float(os.environ.get("COSTLENS_CE_MONTHLY_USD", "10")),
                        ttl_hours=int(os.environ.get("COSTLENS_CE_CACHE_HOURS", "24")), accounts=scope.accounts)

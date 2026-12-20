@@ -330,11 +330,12 @@ def _governance(backend):
     config = load_policies()
     budgets = organizations = None
     try:
-        import boto3
+        import boto3  # noqa: F401 - absent in the local build
+        from .. import customer
         if config and any(p["kind"] == "budget_coverage" for p in config["policies"]):
-            budgets = boto3.client("budgets", region_name="us-east-1")
+            budgets = customer.client("budgets", "us-east-1")
         if config and config.get("organization"):
-            organizations = boto3.client("organizations", region_name="us-east-1")
+            organizations = customer.client("organizations", "us-east-1")
     except ImportError:
         pass
     report = CloudGovernance(backend, config, budgets, organizations).run()

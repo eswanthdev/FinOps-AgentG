@@ -661,9 +661,9 @@ def from_environment(scope, cur=None):
     """Console wired to the same Cost Explorer client, cache and call cap as the Optimize commitments view.
 
     `cur` is the scoped Athena backend, used to list Savings Plans that Cost Explorer does not report yet."""
-    import boto3
+    from .. import customer
     base = ce.from_environment(scope)
-    return Console(base.ce, base.store, savings_plans=boto3.client("savingsplans", region_name="us-east-1"), cur=cur,
+    return Console(base.ce, base.store, savings_plans=customer.Fresh("savingsplans", "us-east-1"), cur=cur,
                    monthly_usd=base.budget.max_calls * ce.CALL_PRICE_USD, ttl_hours=base.ttl // 3600)
 
 
