@@ -447,6 +447,16 @@ details.calc summary::-webkit-details-marker { display: none; }
 .gov-ledger li { padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--ink-2); overflow-wrap: anywhere; }
 .gov-ledger li.gov-ledger-new { border-color: var(--err-line); background: var(--err-bg); color: var(--err-ink); }
 .gov-ledger-how { font-size: 12px; margin-top: 12px; }
+.gov-code-bar { display: block; width: 100%; height: 28px; }
+.gov-code-breach { fill: var(--err-line); background: var(--err-line); }
+.gov-code-unknown { fill: var(--ink-3); background: var(--ink-3); }
+.gov-code-pass { fill: var(--ink); background: var(--ink); }
+.gov-code-none { fill: var(--line); background: var(--line); }
+.gov-code-key { display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 0; margin: 10px 0 0; list-style: none; font-size: 12px; color: var(--ink-2); }
+.gov-code-dot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; }
+.gov-code-tools, .gov-code-connect { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 8px; }
+.gov-code-find { flex: 1 1 240px; min-width: 0; }
+.gov-code li.gov-code-row-breach { border-color: var(--err-line); background: var(--err-bg); color: var(--err-ink); }
 .gov-apps { margin: 20px 0 8px; }
 .gov-apps:empty { display: none; }
 .gov-apps-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 8px 16px; margin-bottom: 8px; }

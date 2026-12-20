@@ -14,6 +14,7 @@ import gzip
 import hashlib
 import json
 import logging
+import os
 import re
 import traceback
 from functools import lru_cache
@@ -398,6 +399,37 @@ def make_handler(db_path: str, source_label: str):
                     for offer in found["suggestions"]:
                         offer["outliers"] = offer["outliers"][:5]
                     return self._json(200, found)
+                if path == "/api/govern/code":  # would the code of the connected repositories pass the written policies, and what would it cost
+                    self._user()
+                    from .agent import code_check, policy_language
+                    from .query import policy_costs
+                    repos = [dict(r) for r in conn.execute("SELECT id, owner, name, branch, folder FROM repositories ORDER BY id")]
+                    if not repos:
+                        return self._json(200, {"state": "none"})
+                    read, unknown = repositories.code(repos, fetch=fetch_repository)
+                    rows, notes, sources = [], [], []
+                    for one in read:
+                        found, said = code_check.read(one["files"])
+                        rows += [{**row, "file": f"{one['repository']}/{row['file']}"} for row in found]
+                        notes += [f"{one['repository']}: {note}" for note in said]
+                        sources.append({"name": one["repository"], "files": len(one["files"]), "resources": len(found)})
+                    rows = rows[:code_check.MAX_ROWS]
+                    rules = []
+                    for saved in conn.execute("SELECT rule_key, instruction FROM gov_authored_rules ORDER BY created_at, rule_key"):
+                        if saved["rule_key"].startswith("v1:"):
+                            rules.append({"key": saved["rule_key"], "text": saved["instruction"], "spec": policy_language.validate(json.loads(saved["rule_key"][3:]))})
+                    home, prices = os.environ.get("AWS_REGION") or "", None
+                    asks = code_check.asks(rows, home)
+                    if cloud_app.enabled() and asks:
+                        try:
+                            prices = dict(zip((tuple(sorted(a.items())) for a in asks), cloud_app.code_prices(asks)))
+                        except cloud_app.CloudUnavailable:
+                            notes.append("The AWS price list could not be read, so nothing is priced.")
+                    elif not asks:
+                        prices = {}
+                    text = lambda value, size: str(value)[:size]
+                    return self._json(200, {"state": "ready", **code_check.evaluate(rows, rules, prices, home, policy_costs.money), "policies_saved": len(rules),
+                                            "repositories": sources, "unknown": [text(u, 300) for u in unknown][:20], "notes": [text(n, 300) for n in notes][:20]})
                 if path == "/api/govern/ledger":  # what was fixed, and what the bill says the fixes were worth
                     self._user()
                     from .query import policy_costs

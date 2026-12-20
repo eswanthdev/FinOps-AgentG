@@ -82,6 +82,15 @@ Resources:
     Properties:
       AssumeRolePolicyDocument: {Version: "2012-10-17", Statement: [{Effect: Allow, Principal: {Service: lambda.amazonaws.com}, Action: "sts:AssumeRole"}]}
       ManagedPolicyArns: [!Ref ReadData]
+      Policies:
+        - PolicyName: jobs
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow  # the hourly ledger looks at live resources through the read-only role of each account in this organisation
+                Action: "sts:AssumeRole"
+                Resource: "arn:aws:iam::*:role/CostLensReadOnly"
+                Condition: {StringEquals: {"aws:ResourceOrgID": "${aws:PrincipalOrgID}"}}
   Web:
     Type: AWS::Lambda::Function
     Metadata: {com.aws.cloudformation.Context: {why: "The whole application. It checks the Cognito session on every request itself", must: "Never give it a function URL or another public trigger without the same login settings"}}
@@ -153,6 +162,7 @@ Resources:
           COSTLENS_WORKFLOW_ENABLED: "true"
           COSTLENS_WORKER_CONFIG: !Sub '{"sources": [], "publication": {"uri": "s3://${LakePrefix}-athena-${AWS::AccountId}/costlens/workflow/current.json", "region": "${AWS::Region}", "account_id": "${AWS::AccountId}"}}'
           COSTLENS_COLLECTOR_CONFIG: !Sub '{"accounts":["${AWS::AccountId}"],"regions":["${AWS::Region}"]}'
+          COSTLENS_READ_ROLE: CostLensReadOnly
           COSTLENS_AZURE: !If [HasAzure, !Sub '{"storage_account": "${AzureStorageAccount}", "container": "${AzureContainer}", "prefix": "${AzurePrefix}", "bucket": "${LakePrefix}-azure-${AWS::AccountId}", "key_prefix": "azure/cost"}', ""]
           COSTLENS_AZURE_SECRET: !If [HasAzure, !Ref AzureSecretName, ""]
           COSTLENS_LOG_LEVEL: INFO

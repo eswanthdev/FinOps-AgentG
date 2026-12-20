@@ -75,6 +75,49 @@ def terraform_files(archive: bytes, folder: str = "") -> dict[str, str]:
     return files
 
 
+def code_files(archive: bytes, folder: str = "") -> dict[str, str]:
+    """path -> text of the files that can declare AWS resources: Terraform files and CloudFormation templates. Read in memory, never run."""
+    files: dict[str, str] = {}
+    try:
+        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+            for member in tar:
+                path = member.name.split("/", 1)[1] if "/" in member.name else ""
+                if (not member.isfile() or not path.endswith((".tf", ".yaml", ".yml", ".json", ".template")) or member.size > MAX_TF_BYTES or ".." in path
+                        or re.search(r"(^|/)(\.terraform|node_modules|\.git|cdk\.out)/", path) or (folder and not path.startswith(folder + "/"))):
+                    continue
+                text = tar.extractfile(member).read(MAX_TF_BYTES).decode("utf-8", "replace")
+                if path.endswith(".tf") or ("AWS::" in text and "Resources" in text):  # other YAML and JSON is not a template
+                    files[path] = text
+                if len(files) >= terraform.MAX_FILES:
+                    break
+    except (tarfile.TarError, EOFError, OSError) as exc:
+        raise RepositoryError("What GitHub sent could not be read as an archive.") from exc
+    return files
+
+
+_CODE: dict[tuple, tuple] = {}
+
+
+def code(repos: list[dict], fetch=download, clock=time.monotonic) -> tuple[list[dict], list[str]]:
+    """[{"repository", "files"}] for every connected repository, read at most every ten minutes, and the repositories that could not be read."""
+    out, unknown = [], []
+    for repo in repos[:MAX_REPOSITORIES]:
+        key, label = (repo["owner"], repo["name"], repo.get("branch") or "", repo.get("folder") or ""), f"{repo['owner']}/{repo['name']}"
+        hit = _CODE.get(key)
+        if hit and clock() - hit[0] < CACHE_SECONDS and fetch is download:
+            out.append({"repository": label, "files": hit[1]})
+            continue
+        try:
+            files = code_files(fetch(repo), repo.get("folder") or "")
+        except RepositoryError as exc:
+            unknown.append(f"{label}: {exc}")
+            continue
+        if fetch is download:
+            _CODE[key] = (clock(), files)
+        out.append({"repository": label, "files": files})
+    return out, unknown
+
+
 def topologies(repo: dict, fetch=download) -> list[dict]:
     """One topology per Terraform folder of the repository."""
     found = terraform.folders(terraform_files(fetch(repo), repo.get("folder") or ""))

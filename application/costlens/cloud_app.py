@@ -507,6 +507,14 @@ def resource_costs(resources, group=""):
     return result
 
 
+def code_prices(asks):
+    """AWS list prices for resources that exist only as code: one decimal text or None per ask."""
+    result = Client().invoke("code_prices", asks=asks)
+    if result.get("status") != "ok":
+        raise CloudUnavailable("The AWS price list could not be read")
+    return result["prices"]
+
+
 def resource_days(resources):
     """The cost of each resource day by day over the last 95 days: [{day: nanos} or None]."""
     result = Client().invoke("resource_costs", resources=resources, daily=True)

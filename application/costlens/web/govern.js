@@ -272,6 +272,7 @@
     function selectTab(key) {
       local.tab = key;
       if (key === "ledger" && panels.ledger) ledger(panels.ledger);
+      if (key === "code" && panels.code) codeCheck(panels.code);
       for (const name of Object.keys(panels)) {
         panels[name].hidden = name !== key;
         buttons[name].classList.toggle("on", name === key);
@@ -423,7 +424,7 @@
       return;
     }
     page.appendChild(el("div", { class: "gov-overview", "aria-label": "Governance status" }, costMetric, brokenMetric, unknownMetric, savedMetric));
-    const tabs = [["policies", "Policies"], ["ledger", "Ledger"],
+    const tabs = [["policies", "Policies"], ["ledger", "Ledger"], ["code", "Code"],
       ["violations", "Violations (" + s.violations.length + ")"], ["guardrails", "Guardrail drafts (" + s.guardrails.length + ")"],
       ["catalogue", "Catalogue rules"]];
     const nav = el("div", { class: "gov-tabs", role: "tablist", "aria-label": "Governance views" });
@@ -523,6 +524,87 @@
       g.lines.length ? list : el("p", { class: "gov-empty", text: "Nothing has changed yet. A line is written when a non-compliant resource is fixed or removed, or when a new one breaks a policy." }),
       more,
       el("p", { class: "muted gov-ledger-how", text: "The change on the bill is measured, not estimated: a resource's cost in the days after its line (30 at most) next to its cost in as many days before, before credits. A resource counts once." }));
+  }
+
+  // Would the code pass? The Terraform and CloudFormation of the connected repositories, checked against the written policies before anything is deployed.
+  function codeBar(t) {
+    const parts = [["breach", t.breaching, "would break a policy"], ["unknown", t.unknown, "not known from the code"], ["pass", t.passing, "would pass"], ["none", t.no_policy, "no policy about them"]].filter(p => p[1]);
+    const W = 920, H = 28;
+    const root = svg("svg", { viewBox: `0 0 ${W} ${H}`, class: "gov-code-bar", role: "img", preserveAspectRatio: "none",
+      "aria-label": parts.map(p => `${p[1]} ${p[2]}`).join(", ") });
+    let x = 0;
+    parts.forEach((p, i) => {
+      const w = Math.max(6, p[1] / t.resources * (W - 2 * (parts.length - 1)));
+      svg("title", {}, svg("rect", { x: x.toFixed(1), y: 0, width: Math.min(w, W - x).toFixed(1), height: H, rx: 4, class: "gov-code-" + p[0] }, root)).textContent = `${p[1]} ${p[2]}`;
+      x += w + 2;
+    });
+    return el("div", {}, root, el("ul", { class: "gov-code-key" }, parts.map(p => el("li", {}, el("span", { class: "gov-code-dot gov-code-" + p[0] }), `${p[1]} ${p[2]}`))));
+  }
+  async function codeCheck(panel) {
+    if (!panel.children.length) panel.replaceChildren(el("p", { class: "thinking", text: "Reading the code…" }));
+    let g;
+    try { g = await U().api("/api/govern/code"); }
+    catch (e) { panel.replaceChildren(el("div", { class: "notice error", text: e.message })); return; }
+    const where = el("input", { type: "text", placeholder: "owner/name or a GitHub link", "aria-label": "Repository to connect", class: "gov-code-find" });
+    const said = el("p", { class: "gov-row-error", role: "alert" });
+    const connect = el("form", { class: "gov-code-connect", onsubmit: async e => {
+      e.preventDefault();
+      said.textContent = "";
+      try { await U().api("/api/repositories", { method: "POST", body: { repository: where.value } }); panel.replaceChildren(); codeCheck(panel); }
+      catch (err) { said.textContent = err.message; }
+    } }, where, el("button", { class: "btn-ghost", type: "submit", text: "Connect a repository" }));
+    if (g.state === "none") {
+      panel.replaceChildren(el("p", { class: "gov-empty", text: "Connect a GitHub repository with Terraform or CloudFormation. CostLens reads it and shows which resources would break a written policy, and what they would cost, before they are deployed." }), connect, said);
+      return;
+    }
+    const t = g.totals, names = g.repositories.map(r => r.name);
+    const tiles = el("div", { class: "gov-overview" },
+      U().kpi("Would break a policy", String(t.breaching), t.breaches === t.breaching ? "Resources in the code" : `${t.breaches} breaches in all`),
+      U().kpi("Not known from the code", String(t.unknown), "Never counted as passing"),
+      U().kpi("Monthly cost of this code", t.priced ? t.monthly_display : "—", t.priced ? `AWS list price, ${t.priced} of ${t.resources} priced` : "Nothing could be priced"),
+      U().kpi("Resources read", String(t.resources), names.length === 1 ? names[0] : `${names.length} repositories`));
+    let all = false, word = "", only = "";
+    const list = el("ul", { class: "gov-ledger gov-code" });
+    const more = el("button", { class: "btn-ghost", type: "button", onclick: () => { all = !all; draw(); } });
+    const find = el("input", { type: "search", placeholder: "Find a resource, a file or a policy", "aria-label": "Find in the code", class: "gov-code-find", oninput: e => { word = e.target.value.trim().toLowerCase(); draw(); } });
+    const pick = el("select", { "aria-label": "Show", onchange: e => { only = e.target.value; draw(); } },
+      [["", "All resources"], ["breach", "Would break a policy"], ["unknown", "Not known"], ["pass", "Would pass"], ["no_policy", "No policy about them"]].map(o => el("option", { value: o[0], text: o[1] })));
+    function row(r) {
+      const price = r.monthly_display ? r.monthly_display + " a month" : r.price_note;
+      const lines = [];
+      r.breaches.forEach(b => lines.push("Breaks: " + b.text));
+      r.unknown.forEach(u => lines.push("Not known: " + u.text + (u.later ? " (needs a running resource: checked after deployment)" : u.missing.length ? ` (the code does not give ${u.missing.join(", ")})` : " (the code does not give its tags as plain text)")));
+      if (r.suggestion) lines.push(r.suggestion);
+      if (r.assumed.length) lines.push(`Uses the default of ${r.assumed.join(", ")}. A pipeline can set another value.`);
+      if (r.many) lines.push("The code creates several of these. One is counted.");
+      else if (r.quantity > 1) lines.push(`The code creates ${r.quantity} of these.`);
+      if (r.conditional) lines.push("Created only under a condition of the template.");
+      if (r.monthly_display && r.price_note) lines.push("Price: " + r.price_note + ".");
+      return el("li", { class: "gov-code-row-" + r.outcome }, el("div", { class: "gov-row-head" }, el("span", {}, el("strong", { text: r.id }), ` · ${r.what}`),
+          el("span", { class: "gov-row-cost", text: price })),
+        el("p", { class: "gov-row-note", text: `${r.file}, line ${r.line}` }), ...lines.map(l => el("p", { class: "gov-row-note", text: l })));
+    }
+    function draw() {
+      const shown = g.resources.filter(r => (!only || r.outcome === only) && (!word || [r.id, r.what, r.file, ...r.breaches.map(b => b.text), ...r.unknown.map(u => u.text)].join(" ").toLowerCase().includes(word)));
+      list.replaceChildren(...(all || word ? shown : shown.slice(0, 5)).map(row));
+      if (!shown.length) list.appendChild(el("li", { text: "Nothing matches." }));
+      more.hidden = shown.length <= 5 || Boolean(word);
+      more.textContent = all ? "Show the first five" : `Show all ${shown.length}`;
+    }
+    draw();
+    const cannot = g.policies.filter(p => p.later).length;
+    panel.replaceChildren(tiles,
+      t.resources ? el("div", { class: "card gov-trend-card" }, codeBar(t)) : null,
+      t.resources ? el("div", { class: "gov-code-tools" }, find, pick) : el("p", { class: "gov-empty", text: "No resource of a kind the policies know was found in this code." }),
+      t.resources ? list : null, t.resources ? more : null,
+      ...[...g.unknown, ...g.notes].map(n => el("p", { class: "muted gov-ledger-how", text: n })),
+      U().how("How this is worked out",
+        `The Terraform files and CloudFormation templates of ${names.join(", ")} are read as text. Nothing is run and the code is not kept.`,
+        `Each resource is checked against the ${g.policies_saved} written ${g.policies_saved === 1 ? "policy" : "policies"}. What the code does not say (a reference, a function, a variable without a default) is not known, and is never counted as passing.`
+          + (cannot ? ` ${cannot} ${cannot === 1 ? "policy needs" : "policies need"} a running resource, such as usage or age, and can only be checked after deployment.` : ""),
+        "The cost is the AWS on-demand list price for a full month (730 hours), before discounts, Savings Plans and the free tier. Functions, buckets and on-demand tables are billed by use and are not priced.",
+        "Servers, disks, databases, functions, tables, buckets, public addresses, NAT gateways and load balancers are read. Resources inside a Terraform module are not."),
+      el("details", { class: "calc panel" }, el("summary", { text: "Connect another repository" }), connect, said));
   }
 
   // Governance rules from the optimization catalogue (DynamoDB rules table) and their findings, e.g. Compute Optimizer coverage.
