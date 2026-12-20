@@ -47,6 +47,9 @@ CLOUDFORMATION = {
 NUMBERS = {"size", "size_gib", "iops", "throughput", "allocated_storage", "memory_size", "timeout", "backup_retention_period", "volume_size",
            "provisioned_throughput_read_capacity_units", "provisioned_throughput_write_capacity_units"}
 SWITCHES = {"multi_az", "storage_encrypted", "publicly_accessible", "deletion_protection", "encrypted", "monitoring", "deletion_protection_enabled"}
+# The two disk policies saved under a name before written policies had a spec of their own.
+OLDER = {"gp2_rule": {"service": "ebs", "any_of": [[{"field": "volume_type", "op": "eq", "value": "gp2"}]]},
+         "attachment_rule": {"service": "ebs", "any_of": [[{"field": "attached", "op": "eq", "value": "false"}]]}}
 # Facts only a running resource has: a policy on one of these cannot be checked before deployment.
 RUNNING = re.compile(r"_age_days$|^stopped_days$|^state$|_status$|^item_count$|_bytes$|^storage_gib$|_percent$|^code_size$")
 SECRET = re.compile(r"password|secret|token|private_key|user_?data", re.I)  # never kept, even as a fact nobody reads
@@ -691,7 +694,7 @@ def evaluate(rows: list[dict], rules: list[dict], prices: dict | None, home: str
         later = [f for f in fields if RUNNING.search(f) or policy_usage.wanted(spec["service"], [f])]
         policies.append({"key": rule["key"], "text": rule["text"], "kind": spec["service"], "fields": fields, "later": bool(later), "breaches": 0, "passes": 0, "unknown": 0})
     for row in rows:
-        kind, breaches, unknown, passed = row["service"], [], [], 0
+        kind, breaches, unknown, later, passed = row["service"], [], [], [], 0
         for rule, policy in zip(rules, policies):
             if policy["kind"] != kind:
                 continue
@@ -702,14 +705,16 @@ def evaluate(rows: list[dict], rules: list[dict], prices: dict | None, home: str
             elif outcome is False:
                 passed += 1
                 policy["passes"] += 1
+            elif policy["later"]:  # about usage, age or state: decided once the resource runs, so it says nothing about the code
+                later.append({"key": rule["key"], "text": rule["text"]})
+                policy["unknown"] += 1
             else:
-                unknown.append({"key": rule["key"], "text": rule["text"], "later": policy["later"],
-                                "missing": [f for f in policy["fields"] if row.get(f) is None and not f.startswith("tag_")][:6]})
+                unknown.append({"key": rule["key"], "text": rule["text"], "missing": [f for f in policy["fields"] if row.get(f) is None and not f.startswith("tag_")][:6]})
                 policy["unknown"] += 1
         item = {"id": row["resource_id"], "kind": kind, "what": WHAT.get(kind, kind), "file": row["file"], "line": row["line"], "source": row["source"],
                 "quantity": row["quantity"], "many": bool(row.get("many")), "conditional": bool(row.get("conditional")), "assumed": row.get("assumed", []),
                 "outcome": "breach" if breaches else "unknown" if unknown else "pass" if passed else "no_policy",
-                "breaches": breaches, "unknown": unknown, "passed": passed, "monthly_nanos": None, "monthly_display": None, "price_note": "", "suggestion": None}
+                "breaches": breaches, "unknown": unknown, "later": later, "passed": passed, "monthly_nanos": None, "monthly_display": None, "price_note": "", "suggestion": None}
         parts = _parts(row, home)
         region = row.get("region") or home
         if parts is None:
@@ -736,5 +741,5 @@ def evaluate(rows: list[dict], rules: list[dict], prices: dict | None, home: str
     return {"resources": out, "policies": [p for p in policies if p["breaches"] or p["passes"] or p["unknown"]],
             "totals": {"resources": len(out), "breaching": sum(i["outcome"] == "breach" for i in out), "breaches": sum(len(i["breaches"]) for i in out),
                        "unknown": sum(i["outcome"] == "unknown" for i in out), "passing": sum(i["outcome"] == "pass" for i in out),
-                       "no_policy": sum(i["outcome"] == "no_policy" for i in out), "monthly_nanos": total, "monthly_display": money(total),
+                       "no_policy": sum(i["outcome"] == "no_policy" for i in out), "later": sum(bool(i["later"]) for i in out), "monthly_nanos": total, "monthly_display": money(total),
                        "priced": sum(i["monthly_nanos"] is not None for i in out), "unpriced": unpriced, "by_use": by_use}}

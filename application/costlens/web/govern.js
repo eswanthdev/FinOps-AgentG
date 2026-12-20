@@ -573,7 +573,8 @@
       const price = r.monthly_display ? r.monthly_display + " a month" : r.price_note;
       const lines = [];
       r.breaches.forEach(b => lines.push("Breaks: " + b.text));
-      r.unknown.forEach(u => lines.push("Not known: " + u.text + (u.later ? " (needs a running resource: checked after deployment)" : u.missing.length ? ` (the code does not give ${u.missing.join(", ")})` : " (the code does not give its tags as plain text)")));
+      r.unknown.forEach(u => lines.push("Not known: " + u.text + (u.missing.length ? ` (the code does not give ${u.missing.join(", ")})` : " (the code does not give its tags as plain text)")));
+      if (r.later.length) lines.push("Checked after deployment: " + r.later.map(l => l.text).join("; "));
       if (r.suggestion) lines.push(r.suggestion);
       if (r.assumed.length) lines.push(`Uses the default of ${r.assumed.join(", ")}. A pipeline can set another value.`);
       if (r.many) lines.push("The code creates several of these. One is counted.");
@@ -585,7 +586,7 @@
         el("p", { class: "gov-row-note", text: `${r.file}, line ${r.line}` }), ...lines.map(l => el("p", { class: "gov-row-note", text: l })));
     }
     function draw() {
-      const shown = g.resources.filter(r => (!only || r.outcome === only) && (!word || [r.id, r.what, r.file, ...r.breaches.map(b => b.text), ...r.unknown.map(u => u.text)].join(" ").toLowerCase().includes(word)));
+      const shown = g.resources.filter(r => (!only || r.outcome === only) && (!word || [r.id, r.what, r.file, ...r.breaches.map(b => b.text), ...r.unknown.map(u => u.text), ...r.later.map(l => l.text)].join(" ").toLowerCase().includes(word)));
       list.replaceChildren(...(all || word ? shown : shown.slice(0, 5)).map(row));
       if (!shown.length) list.appendChild(el("li", { text: "Nothing matches." }));
       more.hidden = shown.length <= 5 || Boolean(word);

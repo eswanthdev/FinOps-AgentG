@@ -73,6 +73,10 @@ resource "aws_lambda_function" "resize" {
   architectures = ["arm64"]
   role          = aws_iam_role.fn.arn
 }
+resource "aws_lambda_function" "notify" {
+  runtime     = "python3.13"
+  memory_size = 256
+}
 resource "aws_dynamodb_table" "carts" {
   name           = "carts"
   read_capacity  = 20
@@ -219,7 +223,8 @@ def test_the_saved_policies_decide_each_resource_and_a_missing_fact_is_never_a_p
     assert fast["outcome"] == "unknown" and fast["unknown"][0]["missing"] == ["volume_type"] and fast["passed"] == 0  # its type comes from a variable without a default
     assert by["Old"]["outcome"] == "breach" and by["Old"]["passed"] == 1 and by["Old"]["assumed"] == ["Kind"]  # io1 passes the gp2 policy; no tags at all breaks the other
     resize = by["aws_lambda_function.resize"]
-    assert [b["text"] for b in resize["breaches"]] == ["Functions over 512 MB"] and resize["unknown"] == [{"key": rules[3]["key"], "text": "Idle functions", "later": True, "missing": ["invocations_30d"]}]
+    assert [b["text"] for b in resize["breaches"]] == ["Functions over 512 MB"] and resize["unknown"] == [] and resize["later"] == [{"key": rules[3]["key"], "text": "Idle functions"}]
+    assert by["aws_lambda_function.notify"]["outcome"] == "pass" and by["aws_lambda_function.notify"]["later"]  # a policy about usage says nothing about the code: it does not make the function "not known"
     assert by["Hot"]["outcome"] == "unknown" and by["aws_eip.spare"]["outcome"] == "unknown" and by["aws_eip.nat"]["outcome"] == "pass" and by["aws_instance.api"]["outcome"] == "no_policy"
     policies = {p["text"]: p for p in made["policies"]}
     assert (policies["No gp2 disks"]["breaches"], policies["No gp2 disks"]["passes"], policies["No gp2 disks"]["unknown"]) == (4, 1, 1) and "Old snapshots" not in policies
@@ -253,7 +258,7 @@ def test_the_monthly_price_is_list_price_in_whole_nano_dollars_and_says_what_it_
     assert by["Scratch"]["monthly_nanos"] == 50_000_000_000 and by["Scratch"]["price_note"] == "storage only; priced for us-east-1: the code names no Region"
     assert by["Old"]["monthly_nanos"] == 1_000_000_000 and by["Old"]["suggestion"] is None
     totals = made["totals"]
-    assert totals["monthly_nanos"] == sum(i["monthly_nanos"] or 0 for i in made["resources"]) and totals["by_use"] == 7 and totals["priced"] + totals["unpriced"] + totals["by_use"] == totals["resources"]
+    assert totals["monthly_nanos"] == sum(i["monthly_nanos"] or 0 for i in made["resources"]) and totals["by_use"] == 8 and totals["priced"] + totals["unpriced"] + totals["by_use"] == totals["resources"]
     nowhere = code_check.evaluate(found, [], {}, "", policy_costs.money)  # no Region to price a template in
     assert {i["id"]: i for i in nowhere["resources"]}["Scratch"]["price_note"] == "not priced" and code_check.asks([r for r in found if r["source"] == "CloudFormation"], "") == []
 
@@ -317,11 +322,12 @@ def test_the_route_checks_the_connected_repositories_against_the_saved_policies(
     monkeypatch.setattr(app.cloud_app, "governance", lambda: {"state": "ok", "registered_accounts": [], "violations": [], "guardrails": [], "policies": [], "totals": {}})
     monkeypatch.setattr(app.cloud_app, "compile_policy", lambda text: spec)
     assert call(server, "POST", "/api/govern/rules", {"instruction": "No gp2 disks"})[0] == 200
+    assert call(server, "POST", "/api/govern/rules", {"instruction": "Mark unattached volumes as non-compliant"})[0] == 200  # one of the two older disk policies, kept under a name
     asked = []
     monkeypatch.setattr(app.cloud_app, "code_prices", lambda asks: asked.append(asks) or [PRICES.get((a["what"], a["region"], a.get("size", ""))) for a in asks])
     monkeypatch.setenv("AWS_REGION", "us-east-1")
     status, made, _ = call(server, "GET", "/api/govern/code")
-    assert status == 200 and made["state"] == "ready" and made["repositories"] == [{"name": "acme/shop", "files": 4, "resources": 24}] and made["policies_saved"] == 1
+    assert status == 200 and made["state"] == "ready" and made["repositories"] == [{"name": "acme/shop", "files": 4, "resources": 25}] and made["policies_saved"] == 2
     first = made["resources"][0]
     assert (first["id"], first["file"], first["line"], first["outcome"], first["breaches"][0]["text"], first["monthly_display"]) == ("Web disk 1", "acme/shop/cfn/stack.yaml", 12, "breach", "No gp2 disks", "$3.00")
     assert made["totals"]["breaching"] == 4 and made["notes"] == ["acme/shop: 1 Terraform module is not read: what a module creates is not in these files."] and len(asked) == 1

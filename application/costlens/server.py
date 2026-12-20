@@ -416,8 +416,9 @@ def make_handler(db_path: str, source_label: str):
                     rows = rows[:code_check.MAX_ROWS]
                     rules = []
                     for saved in conn.execute("SELECT rule_key, instruction FROM gov_authored_rules ORDER BY created_at, rule_key"):
-                        if saved["rule_key"].startswith("v1:"):
-                            rules.append({"key": saved["rule_key"], "text": saved["instruction"], "spec": policy_language.validate(json.loads(saved["rule_key"][3:]))})
+                        if saved["rule_key"].startswith("v1:") or saved["rule_key"] in code_check.OLDER:
+                            spec = code_check.OLDER.get(saved["rule_key"]) or json.loads(saved["rule_key"][3:])
+                            rules.append({"key": saved["rule_key"], "text": saved["instruction"], "spec": policy_language.validate(spec)})
                     home, prices = os.environ.get("AWS_REGION") or "", None
                     asks = code_check.asks(rows, home)
                     if cloud_app.enabled() and asks:
