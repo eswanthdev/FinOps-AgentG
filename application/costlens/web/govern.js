@@ -2,7 +2,7 @@
 (function () {
   "use strict";
   const U = () => window.CostLensUI;
-  const local = { tab: "resources", readOnly: false, service: "All services", result: "Non-compliant" };
+  const local = { tab: "policies", readOnly: false };
   const STARTERS = ["Which spend has no owner?", "Draft a guardrail for GPUs in sandbox", "Show policy violations"];
   const MOVE_TEXT = { in_review: "Send for review", approved: "Record approval", rejected: "Reject", draft: "Back to draft" };
   const RESULT_TEXT = { compliant: "Compliant", violations: "Violations", off: "Off" };
@@ -259,63 +259,6 @@
   }
 
 
-  function resourceRows(s) {
-    const rows = (s.service_checks || []).slice();
-    if (s.volume_checks) {
-      const inv = s.volume_checks;
-      for (const v of inv.volumes) {
-        for (const [rule, status] of [["Avoid gp2", v.gp2_rule], ["Require attachment", v.attachment_rule]]) {
-          rows.push({ service: "EBS", account: v.account || inv.account, region: v.region || inv.region, resource: v.volume_id,
-            rule, status, evidence: [v.source || inv.source, v.observed_at || inv.as_of, v.volume_type || "volume type unknown", v.state].filter(Boolean).join(" · ") });
-        }
-      }
-    }
-    return rows;
-  }
-
-  function resourcesView(rows) {
-    const services = ["All services", ...new Set(rows.map(r => r.service).sort())];
-    const service = el("select", { "aria-label": "Service", onchange: draw },
-      services.map(text => el("option", { text, value: text })));
-    service.value = services.includes(local.service) ? local.service : services[0];
-    const statuses = ["Non-compliant", "Unknown", "Pass", "All"];
-    const status = el("select", { "aria-label": "Result", onchange: draw },
-      statuses.map(text => el("option", { text, value: text })));
-    status.value = local.result;
-    const search = el("input", { type: "search", placeholder: "Search resources or rules",
-      "aria-label": "Search compliance results", oninput: draw });
-    const count = el("p", { class: "muted", role: "status" });
-    const results = el("div", { class: "tbl-wrap" });
-    function draw() {
-      local.service = service.value;
-      local.result = status.value;
-      const term = search.value.toLowerCase();
-      const selected = rows.filter(r => (service.value === "All services" || r.service === service.value)
-        && (status.value === "All" || r.status === status.value)
-        && [r.resource, r.rule, r.account, r.region].join(" ").toLowerCase().includes(term));
-      const unique = new Set(selected.map(r => [r.service, r.account, r.region, r.resource].join("|"))).size;
-      count.textContent = unique + " resources · " + selected.length + " checks";
-      results.replaceChildren();
-      if (!selected.length) {
-        results.appendChild(el("p", { class: "gov-empty", text: "No checks match these filters." }));
-        return;
-      }
-      results.appendChild(el("table", { class: "tbl gov-table" },
-        el("thead", {}, el("tr", {}, ["Resource", "Guardrail", "Result", "Evidence"].map(text => el("th", { text })))),
-        el("tbody", {}, selected.map(r => el("tr", {},
-          el("td", { "data-label": "Resource" }, el("strong", { text: r.resource }),
-            el("span", { class: "gov-resource-meta", text: r.service + " · " + r.region }),
-            el("span", { class: "gov-resource-meta", text: r.account })),
-          el("td", { "data-label": "Guardrail", text: r.rule }),
-          el("td", { "data-label": "Result" }, pill(r.status === "Non-compliant" ? "gov_open" : r.status === "Unknown" ? "warning" : "on_track", r.status)),
-          el("td", { "data-label": "Evidence" }, el("details", {}, el("summary", { text: "View evidence" }), el("p", { text: r.evidence }))))))));
-    }
-    draw();
-    return el("div", { class: "card gov-results" },
-      el("div", { class: "gov-filterbar" }, el("label", {}, "Service", service), el("label", {}, "Result", status), search),
-      el("div", { class: "gov-results-count" }, count), results);
-  }
-
   async function render() {
     const page = document.getElementById("governPage");
     page.replaceChildren(el("p", { class: "thinking", text: "Loading governance…" }));
@@ -324,7 +267,6 @@
     catch (e) { page.replaceChildren(el("div", { class: "notice error", text: e.message })); return; }
     page.replaceChildren();
     local.readOnly = s.workflow_read_only === true;
-    const rows = resourceRows(s);
     const panels = {};
     const buttons = {};
     function selectTab(key) {
@@ -337,6 +279,15 @@
     }
     const savedHeading = el("h3", { text: "Workspace guardrails" });
     const savedMetric = U().kpi("Saved guardrails", String((s.authored_rules || []).length), "Workspace policies");
+    const brokenMetric = U().kpi("Non-compliant resources", "0", "Written policies", "up");
+    const unknownMetric = U().kpi("Checks not known", "0", "Evidence needed");
+    function count(rules) {
+      const broken = new Set(rules.flatMap(r => r.failed_items ? r.failed_items.map(i => [i.account, i.region, i.id].join("|")) : r.failed || []));
+      brokenMetric.querySelector(".kpi-value").textContent = String(broken.size);
+      brokenMetric.querySelector(".kpi-value").classList.toggle("up", broken.size > 0);
+      unknownMetric.querySelector(".kpi-value").textContent = String(rules.reduce((n, r) => n + (r.unknown || 0), 0));
+    }
+    count(s.authored_rules || []);
     // What the non-compliant resources of the written policies cost. It arrives after the page, so the page is not kept waiting.
     const costMetric = U().kpi("Cost of non-compliant resources", "…", "Written policies, last 30 days");
     const byApplication = el("div", { class: "gov-apps" });
@@ -450,6 +401,7 @@
       s.authored_rules = rules;
       savedHeading.textContent = "Workspace guardrails (" + rules.length + ")";
       savedMetric.querySelector(".kpi-value").textContent = String(rules.length);
+      count(rules);
       selectTab("policies");
       loadCosts();
     });
@@ -469,13 +421,8 @@
       page.appendChild(authored.list);
       return;
     }
-    const uniqueCount = status => new Set(rows.filter(r => r.status === status)
-      .map(r => [r.service, r.account, r.region, r.resource].join("|"))).size;
-    page.appendChild(el("div", { class: "gov-overview", "aria-label": "Governance status" }, costMetric,
-      U().kpi("Non-compliant resources", String(uniqueCount("Non-compliant")), "Built-in checks", "up"),
-      U().kpi("Resources with unknown checks", String(uniqueCount("Unknown")), "Evidence needed"),
-      savedMetric));
-    const tabs = [["resources", "Resources"], ["policies", "Policies"],
+    page.appendChild(el("div", { class: "gov-overview", "aria-label": "Governance status" }, costMetric, brokenMetric, unknownMetric, savedMetric));
+    const tabs = [["policies", "Policies"],
       ["violations", "Violations (" + s.violations.length + ")"], ["guardrails", "Guardrail drafts (" + s.guardrails.length + ")"],
       ["catalogue", "Catalogue rules"]];
     const nav = el("div", { class: "gov-tabs", role: "tablist", "aria-label": "Governance views" });
@@ -486,13 +433,6 @@
         "aria-labelledby": "gov-tab-" + key });
       nav.appendChild(buttons[key]);
     }
-    if (s.volume_checks && s.volume_checks.limitation) {
-      const inv = s.volume_checks;
-      panels.resources.appendChild(el("div", { class: "notice neutral", text: inv.limitation +
-        (inv.truncated ? " Inventory coverage is incomplete; results may be missing." : "") }));
-    }
-    for (const volumeEvidenceNote of (s.window?.notes || []).filter(note => note.includes("could not be read"))) panels.resources.appendChild(el("div", { class: "notice", text: volumeEvidenceNote }));
-    panels.resources.appendChild(resourcesView(rows));
     panels.policies.append(el("div", { class: "gov-apps-head" }, savedHeading, suggest), suggested, authored.list, byApplication, el("h3", { text: "Built-in policies" }), ...(s.policies.length ? s.policies.map(policyRow) : [el("p", { class: "gov-empty", text: "None are set up yet. Use New guardrail to write one." })]));
     panels.violations.appendChild(el("p", { class: "muted",
       text: s.totals.open_count + " open policy violations · " + s.totals.excepted_count + " excepted · " + s.totals.spend_display + " affected spend" }));
@@ -505,7 +445,7 @@
     panels.catalogue.appendChild(el("p", { class: "muted", text: "Loading catalogue rules…" }));
     catalogueRules(panels.catalogue);
     page.append(nav, ...Object.values(panels));
-    selectTab(panels[local.tab] ? local.tab : "resources");
+    selectTab(panels[local.tab] ? local.tab : "policies");
     loadCosts();
     page.appendChild(el("details", { class: "gov-assistant panel" }, el("summary", { text: "Ask about governance" }), chatBox()));
     page.appendChild(el("details", { class: "calc panel gov-method" }, el("summary", { text: "Data sources and calculation" }),
