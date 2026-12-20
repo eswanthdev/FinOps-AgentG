@@ -459,6 +459,8 @@ details.calc summary::-webkit-details-marker { display: none; }
 .gov-code-mode { display: inline-flex; align-items: center; gap: 8px; }
 .gov-code-file { margin: 8px 0 0; padding: 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-2); font-size: 12px; overflow-x: auto; white-space: pre; }
 .gov-code-new:empty { display: none; }
+.gov-credit { margin: 28px 0 8px; }
+.gov-credit h4 { margin: 18px 0 6px; }
 .gov-code li.gov-code-row-breach { border-color: var(--err-line); background: var(--err-bg); color: var(--err-ink); }
 .gov-apps { margin: 20px 0 8px; }
 .gov-apps:empty { display: none; }

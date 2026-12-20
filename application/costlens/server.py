@@ -230,7 +230,7 @@ def make_handler(db_path: str, source_label: str):
 
         def _pipeline(self) -> None:
             """The one route a pipeline key opens: would the code of this pull request pass, and what would it cost. No session is used or made."""
-            from .agent import code_check
+            from .agent import code_check, code_credit
             from .agent.orchestrator import AuditLog
             from .query import policy_costs
             from .workflow import pipeline_keys
@@ -253,16 +253,24 @@ def make_handler(db_path: str, source_label: str):
                     data = json.loads(self.rfile.read(length))
                 except ValueError as exc:
                     raise ApiError(400, "The request is not JSON.") from exc
+                author, event, merged = code_check.who(data)
+                if event == "closed":  # the pull request was merged or closed: nothing to check, only who gets the credit
+                    repository, number = code_check.closed(data)
+                    known = code_credit.close(conn, repository, number, merged)
+                    pipeline_keys.used(conn, key, repository, "merged" if merged else "closed")
+                    AuditLog(conn).record("pipeline.pull_request_closed", {"key": key["name"], "repository": repository, "pull_request": number, "merged": merged, "known": known})
+                    return self._json(200, {"result": "pass", "closed": True, "merged": merged, "markdown": "", "annotations": []})
                 repository, number, before, after = code_check.request(data)
                 base, head = code_check.read(before)[0], code_check.read(after)
                 rules, modes = self._code_rules(conn)
                 notes = list(head[1])
                 found = code_check.pull_request(base, head[0], rules, modes, self._code_prices(base + head[0], notes), os.environ.get("AWS_REGION") or "", policy_costs.money)
+                credit = code_credit.record(conn, repository, number, author, found) if number else None
                 pipeline_keys.used(conn, key, repository, found["result"])
                 AuditLog(conn).record("pipeline.code_check", {"key": key["name"], "repository": repository, "pull_request": number, "result": found["result"],
                                                               "new_breaches": len(found["new_breaches"]), "resources": found["resources"]})
-                self._json(200, {"result": found["result"], "markdown": code_check.comment(found), "annotations": code_check.annotations(found),
-                                 "summary": {"new_breaches": len(found["new_breaches"]), "fixed": len(found["fixed"]), "not_known": len(found["unknown"]),
+                self._json(200, {"result": found["result"], "markdown": code_check.comment(found, credit), "annotations": code_check.annotations(found),
+                                 "summary": {"new_breaches": len(found["new_breaches"]), "fixed": len(found["fixed"]), "not_known": len(found["unknown"]), "avoided": len(credit["avoided"]) if credit else 0,
                                              "monthly_change": found["cost"]["display"] if found["priced"] else None, "resources": found["resources"]}, "notes": [str(n)[:300] for n in notes][:10]})
             except ApiError as exc:
                 self._json(exc.status, {"error": exc.message})
@@ -496,6 +504,11 @@ def make_handler(db_path: str, source_label: str):
                                             "saved": [{"key": r["key"], "text": text(r["text"], 300), "kind": r["spec"]["service"], "mode": modes.get(r["key"], "warn"), "later": later.get(r["key"], False)} for r in rules],
                                             "can_edit": context is None or "admin" in workflow_access.ROLES[context.role],
                                             "unknown": [text(u, 300) for u in unknown][:20], "notes": [text(n, 300) for n in notes][:20]})
+                if path == "/api/govern/code/credit":  # what developers avoided and fixed in pull requests, as an estimate at list price
+                    self._user()
+                    from .agent import code_credit
+                    from .query import policy_costs
+                    return self._json(200, code_credit.view(conn, policy_costs.money))
                 if path == "/api/govern/code/keys":  # the pipeline keys, without their secrets
                     self._user()
                     from .workflow import pipeline_keys

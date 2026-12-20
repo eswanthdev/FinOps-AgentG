@@ -79,9 +79,16 @@ async function main() {
   if (!/^https:\/\/[A-Za-z0-9.-]+(:\d+)?$/.test(address)) throw new Error("costlens-url must be an https address without a path, such as https://costlens.example.com");
   if (/[^A-Za-z0-9_./-]/.test(folder) || folder.includes("..")) throw new Error("path must be a folder inside the repository");
   const root = process.env.GITHUB_WORKSPACE || process.cwd(), repository = process.env.GITHUB_REPOSITORY;
+  const author = pull.user && /^[A-Za-z0-9][A-Za-z0-9-]{0,38}(\[bot\])?$/.test(pull.user.login || "") ? pull.user.login : "";  // who gets the credit in CostLens
+  const send = body => fetch(address + "/pipeline/code-check", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
+    body: JSON.stringify({ version: 1, repository, pull_request: pull.number, author, ...body }) });
+  if (event.action === "closed") {  // merged or closed: nothing to check. CostLens counts the credit of a merged pull request.
+    const told = await send({ event: "closed", merged: pull.merged === true });
+    console.log(`CostLens: pull request ${pull.merged ? "merged" : "closed"} (${told.status}).`);
+    return;
+  }
   const head = now(root, folder), base = before(root, pull.base.sha, folder);
-  const answer = await fetch(address + "/pipeline/code-check", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
-    body: JSON.stringify({ version: 1, repository, pull_request: pull.number, base: { files: base.files }, head: { files: head.files } }) });
+  const answer = await send({ base: { files: base.files }, head: { files: head.files } });
   let made = null;
   try { made = await answer.json(); } catch (e) { /* not JSON */ }
   if (!answer.ok || !made || typeof made.markdown !== "string") throw new Error(`CostLens answered ${answer.status}: ${(made && made.error) || "no result"}`);
@@ -95,7 +102,7 @@ async function main() {
     try { await comment(input("github-token"), repository, pull.number, text); }
     catch (e) { say("warning", `The result could not be written as a comment (${e.message}). The workflow needs "pull-requests: write" under permissions. The result is in the job summary.`); }
   }
-  console.log(`CostLens: ${made.result}. New breaches: ${made.summary.new_breaches}. Monthly change: ${made.summary.monthly_change || "not estimated"}.`);
+  console.log(`CostLens: ${made.result}. New breaches: ${made.summary.new_breaches}. Avoided: ${made.summary.avoided || 0}. Monthly change: ${made.summary.monthly_change || "not estimated"}.`);
   if (made.result === "fail") { say("error", "A policy that blocks the merge would be broken by this change. See the CostLens comment."); process.exitCode = 1; }
 }
 

@@ -605,12 +605,47 @@
           + (cannot ? ` ${cannot} ${cannot === 1 ? "policy needs" : "policies need"} a running resource, such as usage or age, and can only be checked after deployment.` : ""),
         "The cost is the AWS on-demand list price for a full month (730 hours), before discounts, Savings Plans and the free tier. Functions, buckets and on-demand tables are billed by use and are not priced.",
         "Servers, disks, databases, functions, tables, buckets, public addresses, NAT gateways and load balancers are read. Resources inside a Terraform module are not."),
+      credit(),
       pullRequests(g),
       el("details", { class: "calc panel" }, el("summary", { text: "Connect another repository" }), connect, said));
   }
+  // Credit: what each developer avoided and fixed in merged pull requests. An estimate from the code, kept apart from the ledger's measured figures.
+  function credit() {
+    const box = el("div", { class: "gov-credit" }, el("h3", { text: "Credit to developers" }), el("p", { class: "thinking", text: "Reading the pull requests…" }));
+    U().api("/api/govern/code/credit").then(c => {
+      const head = el("h3", { text: "Credit to developers" });
+      if (!c.pulls.length) { box.replaceChildren(head, el("p", { class: "gov-empty", text: "No pull request has been checked yet. Credit appears here once the check runs in a repository." })); return; }
+      const named = c.developers.filter(d => d.merged);
+      let all = false;
+      const list = el("ul", { class: "gov-ledger" }), more = el("button", { class: "btn-ghost", type: "button", onclick: () => { all = !all; draw(); } });
+      const WORD = { open: "Open", merged: "Merged", closed: "Closed without merging" };
+      function draw() {
+        list.replaceChildren(...(all ? c.pulls : c.pulls.slice(0, 5)).map(p => el("li", {}, el("div", { class: "gov-row-head" },
+            el("span", {}, el("strong", { text: `${p.repository} #${p.number}` }), ` · ${p.developer}`), el("span", { class: "gov-row-cost", text: `${WORD[p.state] || p.state} · ${U().fmtDate(p.last_at.slice(0, 10))}` })),
+          el("p", { class: "gov-row-note", text: [`${p.new_breaches} new ${p.new_breaches === 1 ? "breach" : "breaches"} now`, `${p.avoided} avoided`, `${p.fixed} fixed`,
+            p.saved_display ? `about ${p.saved_display} a month less` : "", p.cost_display ? `the change itself: ${p.cost_display} a month` : ""].filter(Boolean).join(" · ") }))));
+        more.hidden = c.pulls.length <= 5;
+        more.textContent = all ? "Show the first five" : `Show all ${c.pulls.length}`;
+      }
+      draw();
+      box.replaceChildren(head,
+        named.length ? el("div", { class: "tbl-wrap" }, el("table", { class: "tbl" },
+          el("thead", {}, el("tr", {}, ["Developer", "Merged pull requests", "Breaches avoided", "Breaches fixed", "Estimated saving a month"].map(t => el("th", { text: t })))),
+          el("tbody", {}, named.map(d => el("tr", {}, el("td", { text: d.developer }), el("td", { text: String(d.merged) }), el("td", { text: String(d.avoided) }), el("td", { text: String(d.fixed) }), el("td", { text: d.saved_display }))))))
+          : el("p", { class: "gov-empty", text: `${c.open} pull ${c.open === 1 ? "request is" : "requests are"} open. Credit counts once a pull request is merged.` }),
+        el("h4", { text: "Pull requests" }), list, more,
+        U().how("How credit is worked out",
+          "CostLens remembers what it flagged on a pull request. A flagged breach that a later push removes is avoided. A breach that was already on the base branch and that the pull request removes is fixed.",
+          "The saving is the drop in the monthly AWS list price of that resource, counted once for each resource. It counts when the pull request is merged.",
+          "This is an estimate from the code. Savings measured on the bill are in the Ledger tab, and the two are never added together."));
+    }, e => { box.replaceChildren(el("h3", { text: "Credit to developers" }), el("div", { class: "notice error", text: e.message })); });
+    return box;
+  }
   // Pull requests: the same check in GitHub, before the code is merged. A pipeline key is the only thing the repository needs from CostLens.
   const WORKFLOW = `name: CostLens code check
-on: pull_request
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
 permissions:
   contents: read
   pull-requests: write

@@ -62,8 +62,19 @@ to "block the merge" would be newly broken. A pull request from a fork has no ke
 
 Each policy can warn (default), block the merge or be ignored in pull requests.
 
+## Credit to developers
+
+`costlens/agent/code_credit.py` keeps one row per pull request. The Action sends the GitHub name of who opened it, and tells CostLens
+when it is merged or closed (the workflow listens for `closed` too).
+
+- **Avoided:** a breach CostLens flagged on the pull request that a later push removed.
+- **Fixed:** a breach that was already on the base branch and that the pull request removes.
+- **Saving:** the drop in the monthly list price of that resource, counted once for each resource. It counts when the pull request is merged.
+
+The figures are estimates from the code. They are shown in Govern, Code, and are never added to the measured savings of the ledger.
+
 ## Not built yet
 
 - Reading a Terraform plan, which gives the exact values set through variables and modules.
-- A line in the ledger for a breach that a pull request avoided.
+- Linking a merged pull request to the measured change on the bill.
 - A GitHub App, and an address for coding agents.

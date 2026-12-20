@@ -383,6 +383,22 @@ CREATE TABLE IF NOT EXISTS pipeline_key_uses (
     result TEXT NOT NULL,
     PRIMARY KEY (key_hash, used_at)
 );
+CREATE TABLE IF NOT EXISTS code_pulls (
+    repository TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    author TEXT NOT NULL,
+    state TEXT NOT NULL,
+    first_at TEXT NOT NULL,
+    last_at TEXT NOT NULL,
+    result TEXT NOT NULL,
+    new_breaches INTEGER NOT NULL,
+    avoided INTEGER NOT NULL,
+    fixed INTEGER NOT NULL,
+    saved_nanos INTEGER NOT NULL,
+    cost_nanos INTEGER,
+    flagged TEXT NOT NULL,
+    PRIMARY KEY (repository, number)
+);
 CREATE TABLE IF NOT EXISTS gov_rule_pull_requests (
     rule_key TEXT PRIMARY KEY,
     mode TEXT NOT NULL

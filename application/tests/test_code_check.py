@@ -445,7 +445,7 @@ def test_the_pipeline_route_takes_a_key_and_the_key_opens_nothing_else(server, m
     monkeypatch.setattr(app.login, "claims", lambda headers: None)
     assert call(server, "GET", "/api/govern/code", headers=key)[0] == 401 and call(server, "GET", "/api/govern/code/keys", headers=key)[0] == 401  # the key opens no page and no other route
     status, found, _ = call(server, "POST", "/pipeline/code-check", body, key)
-    assert status == 200 and found["result"] == "warn" and found["summary"] == {"new_breaches": 1, "fixed": 0, "not_known": 0, "monthly_change": "+$449.79", "resources": 13}
+    assert status == 200 and found["result"] == "warn" and found["summary"] == {"new_breaches": 1, "fixed": 0, "not_known": 0, "avoided": 0, "monthly_change": "+$449.79", "resources": 13}
     assert found["markdown"].startswith(code_check.MARK) and found["annotations"] == [{"file": "infra/main.tf", "line": 57, "level": "warning", "message": "aws_lambda_function.resize: Functions over 512 MB"}]
     assert "hunter2" not in repr(found) and call(server, "POST", "/pipeline/code-check", {**body, "version": 9}, key)[0] == 400
     assert call(server, "POST", "/pipeline/code-check", body, {**key, "Content-Type": "text/plain"})[0] == 415
@@ -457,3 +457,63 @@ def test_the_pipeline_route_takes_a_key_and_the_key_opens_nothing_else(server, m
     listed = call(server, "GET", "/api/govern/code/keys")[1]["keys"]
     assert listed[0]["uses_30_days"] == 2 and call(server, "POST", "/api/govern/code/keys/revoke", {"id": listed[0]["id"]})[1]["keys"][0]["revoked_at"]
     assert call(server, "POST", "/pipeline/code-check", body, key)[0] == 401 and call(server, "POST", "/api/govern/code/keys/revoke", {"id": listed[0]["id"]})[0] == 400
+
+
+# ---- credit to developers ----
+from costlens.agent import code_credit  # noqa: E402
+
+FIXED_UP = {"infra/main.tf": AFTER["infra/main.tf"].replace('volume_type = "gp2"\n    volume_size = 100', 'volume_type = "gp3"\n    volume_size = 100').replace("memory_size   = 1024", "memory_size   = 512")
+            .replace('size              = 200   # GiB', 'size              = 200\n  type = "gp3"')}
+
+
+def checked(base, head, modes=None):
+    return code_check.pull_request(code_check.read(base)[0], code_check.read(head)[0], PR_RULES[:3], modes or {}, priced(BEFORE, AFTER, FIXED_UP), "us-east-1", policy_costs.money)
+
+
+def test_a_flagged_breach_that_a_later_push_removes_is_avoided_and_each_resource_is_counted_once(tmp_path):
+    conn = store.connect(str(tmp_path / "credit.sqlite"))
+    first = code_credit.record(conn, "acme/shop", 7, "asha", checked(BEFORE, AFTER))
+    assert first["avoided"] == [] and first["saved_nanos"] == 0 and sorted(f["id"] for f in first["flagged"].values()) == ["aws_ebs_volume.data", "aws_lambda_function.resize"]
+    again = code_credit.record(conn, "acme/shop", 7, "asha", checked(BEFORE, AFTER))  # the same push checked twice changes nothing
+    assert again["avoided"] == [] and conn.execute("SELECT count(*) FROM code_pulls").fetchone()[0] == 1
+    found = checked(BEFORE, FIXED_UP)
+    assert found["new_breaches"] == [] and [f["id"] for f in found["fixed"]] == ["aws_instance.api root disk"]  # the root disk was gp2 on the base branch too: that one is fixed, not avoided
+    credit = code_credit.record(conn, "acme/shop", 7, "", found)
+    assert [(a["id"], a["text"]) for a in credit["avoided"]] == [("aws_ebs_volume.data", "Mark all gp2 volumes as non-compliant"), ("aws_lambda_function.resize", "Functions over 512 MB")]
+    assert credit["fixed"] == 1 and credit["saved_nanos"] == 4_560_000_000 + 4_560_000_000  # the data disk and the two root disks, each gp2 to gp3; the function is billed by use
+    text = code_check.comment(found, credit)
+    assert "#### Avoided since the first check" in text and "CostLens flagged 2 breaches on this pull request that a later push removed. That is about **$9.12 a month** less at AWS list price." in text
+    row = dict(conn.execute("SELECT * FROM code_pulls").fetchone())
+    assert (row["author"], row["state"], row["avoided"], row["fixed"], row["saved_nanos"], row["new_breaches"]) == ("asha", "open", 2, 1, 9_120_000_000, 0)  # a check without a name keeps the name
+    view = code_credit.view(conn, policy_costs.money)
+    assert view["developers"] == [{"developer": "asha", "merged": 0, "open": 1, "avoided": 0, "fixed": 0, "saved_nanos": 0, "saved_display": "$0.00"}] and view["pulls"][0]["saved_display"] == "$9.12"  # nothing counts before the merge
+    assert not code_credit.close(conn, "acme/shop", 8, True) and code_credit.close(conn, "acme/shop", 7, True) and not code_credit.close(conn, "acme/shop", 7, False)
+    code_credit.record(conn, "acme/shop", 9, "ravi", checked(BEFORE, AFTER))
+    code_credit.close(conn, "acme/shop", 9, False)
+    view = code_credit.view(conn, policy_costs.money)
+    assert [(d["developer"], d["merged"], d["avoided"], d["fixed"], d["saved_display"]) for d in view["developers"]] == [("asha", 1, 2, 1, "$9.12"), ("ravi", 0, 0, 0, "$0.00")]
+    assert (view["saved_display"], view["merged"], view["open"]) == ("$9.12", 1, 0) and {p["number"]: p["state"] for p in view["pulls"]} == {7: "merged", 9: "closed"}
+    removed = code_credit.worked_out(checked(BEFORE, {"infra/main.tf": "# everything was removed\n"}), first["flagged"])  # a flagged resource that is gone saves its whole price
+    assert {a["id"] for a in removed["avoided"]} == {"aws_ebs_volume.data", "aws_lambda_function.resize"} and removed["saved_nanos"] >= 22_800_000_000
+
+
+def test_the_pipeline_says_who_opened_the_pull_request_and_when_it_is_merged(server, monkeypatch):  # noqa: F811
+    from costlens import server as app
+    key = {"Authorization": "Bearer " + call(server, "POST", "/api/govern/code/keys", {"name": "shop"})[1]["key"]}
+    monkeypatch.setattr(app.cloud_app, "enabled", lambda: True)
+    monkeypatch.setattr(app.cloud_app, "governance", lambda: {"state": "ok", "registered_accounts": [], "violations": [], "guardrails": [], "policies": [], "totals": {}})
+    monkeypatch.setattr(app.cloud_app, "compile_policy", lambda text: {"service": "ebs", "any_of": [[{"field": "volume_type", "op": "eq", "value": "gp2"}]]})
+    monkeypatch.setattr(app.cloud_app, "code_prices", lambda asks: [PRICES.get((a["what"], a["region"], a.get("size", ""))) for a in asks])
+    monkeypatch.setenv("AWS_REGION", "us-east-1")
+    assert call(server, "POST", "/api/govern/rules", {"instruction": "No gp2 disks"})[0] == 200
+    body = {"version": 1, "repository": "acme/shop", "pull_request": 7, "author": "asha", "base": {"files": BEFORE}, "head": {"files": AFTER}}
+    assert call(server, "POST", "/pipeline/code-check", body, key)[1]["summary"]["avoided"] == 0
+    for wrong in ({**body, "author": "not a name!"}, {**body, "event": "deleted"}, {**body, "merged": "yes"}, {"version": 1, "repository": "acme/shop", "event": "closed"}):
+        assert call(server, "POST", "/pipeline/code-check", wrong, key)[0] == 400
+    status, made, _ = call(server, "POST", "/pipeline/code-check", {**body, "head": {"files": FIXED_UP}}, key)
+    assert status == 200 and made["result"] == "pass" and made["summary"]["avoided"] == 1 and "#### Avoided since the first check" in made["markdown"]
+    assert call(server, "GET", "/api/govern/code/credit")[1]["developers"][0]["merged"] == 0
+    closed = call(server, "POST", "/pipeline/code-check", {"version": 1, "repository": "acme/shop", "pull_request": 7, "author": "asha", "event": "closed", "merged": True}, key)
+    assert closed[0] == 200 and closed[1] == {"result": "pass", "closed": True, "merged": True, "markdown": "", "annotations": []}
+    view = call(server, "GET", "/api/govern/code/credit")[1]
+    assert [(d["developer"], d["merged"], d["avoided"], d["fixed"], d["saved_display"]) for d in view["developers"]] == [("asha", 1, 1, 1, "$9.12")] and view["pulls"][0]["state"] == "merged"

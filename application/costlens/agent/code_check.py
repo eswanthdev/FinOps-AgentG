@@ -755,7 +755,7 @@ PATH = re.compile(r"[A-Za-z0-9_./ @+=,-]{1,300}")
 
 def request(data) -> tuple[str, int | None, dict, dict]:
     """(repository, pull request number, files before, files after) of what a pipeline sent, checked. The files are data, never run."""
-    if not isinstance(data, dict) or set(data) - {"version", "repository", "pull_request", "base", "head"} or data.get("version") != 1:
+    if not isinstance(data, dict) or set(data) - {"version", "repository", "pull_request", "base", "head", "author", "event", "merged"} or data.get("version") != 1:
         raise ValueError("This request is not one the code check knows. Update the CostLens action.")
     repository, number = data.get("repository"), data.get("pull_request")
     if not isinstance(repository, str) or not REPOSITORY.fullmatch(repository) or not (number is None or type(number) is int and 0 < number < 10**9):
@@ -772,6 +772,29 @@ def request(data) -> tuple[str, int | None, dict, dict]:
             raise ValueError("The code is too large to check in one request.")
         sides.append(files)
     return repository, number, sides[0], sides[1]
+
+
+AUTHOR = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?")
+
+
+def who(data) -> tuple[str, str, bool]:
+    """(GitHub name of who opened the pull request or "", "check" or "closed", merged) from what a pipeline sent."""
+    if not isinstance(data, dict):
+        raise ValueError("This request is not one the code check knows. Update the CostLens action.")
+    author, event, merged = data.get("author", ""), data.get("event", "check"), data.get("merged", False)
+    if not isinstance(author, str) or (author and not AUTHOR.fullmatch(author)) or event not in ("check", "closed") or not isinstance(merged, bool):
+        raise ValueError("The request names its author or its event in a way the code check does not take.")
+    return author, event, merged
+
+
+def closed(data) -> tuple[str, int]:
+    """(repository, pull request number) of a pull request that was closed or merged. No files are sent for this."""
+    if set(data) - {"version", "repository", "pull_request", "author", "event", "merged"} or data.get("version") != 1:
+        raise ValueError("This request is not one the code check knows. Update the CostLens action.")
+    repository, number = data.get("repository"), data.get("pull_request")
+    if not isinstance(repository, str) or not REPOSITORY.fullmatch(repository) or type(number) is not int or not 0 < number < 10**9:
+        raise ValueError("The request needs the repository as owner/name and the number of the pull request.")
+    return repository, number
 
 
 def _place(item: dict) -> tuple:
@@ -793,7 +816,7 @@ def pull_request(base_rows: list[dict], head_rows: list[dict], rules: list[dict]
                 standing += 1
             else:
                 added.append({"id": item["id"], "what": item["what"], "file": item["file"], "line": item["line"], "text": breach["text"], "key": breach["key"],
-                              "block": modes.get(breach["key"]) == "block", "suggestion": item["suggestion"]})
+                              "block": modes.get(breach["key"]) == "block", "suggestion": item["suggestion"], "place": "|".join(place), "nanos": item["monthly_nanos"]})
         missed = {u["key"] for u in was["unknown"]} if was else set()
         unknown += [{"id": item["id"], "file": item["file"], "line": item["line"], "text": u["text"], "missing": u["missing"]} for u in item["unknown"] if u["key"] not in missed]
         if was is None and item["monthly_nanos"] is None:
@@ -807,7 +830,8 @@ def pull_request(base_rows: list[dict], head_rows: list[dict], rules: list[dict]
     for place, was in old.items():
         item = new.get(place)
         still = {b["key"] for b in item["breaches"]} if item else set()
-        fixed += [{"id": was["id"], "text": b["text"], "removed": item is None} for b in was["breaches"] if b["key"] not in still]
+        fixed += [{"id": was["id"], "text": b["text"], "removed": item is None, "place": "|".join(place), "before": was["monthly_nanos"], "after": item["monthly_nanos"] if item else 0}
+                  for b in was["breaches"] if b["key"] not in still]
         if item is None and was["monthly_nanos"]:
             delta -= was["monthly_nanos"]
             items.append({"id": was["id"], "what": was["what"], "file": was["file"], "line": was["line"], "before": money(was["monthly_nanos"]), "after": None, "nanos": -was["monthly_nanos"]})
@@ -816,6 +840,8 @@ def pull_request(base_rows: list[dict], head_rows: list[dict], rules: list[dict]
     sign = "+" if delta > 0 else "-" if delta < 0 else ""
     return {"result": result, "new_breaches": added, "fixed": fixed, "standing": standing, "unknown": unknown, "resources": after["totals"]["resources"],
             "later": sum(1 for p in after["policies"] if p["later"]), "priced": prices is not None,
+            "head_costs": {"|".join(place): item["monthly_nanos"] for place, item in new.items()},
+            "head_breaches": sorted("|".join(place) + "|" + b["key"] for place, item in new.items() for b in item["breaches"]),
             "cost": {"nanos": delta, "display": sign + money(abs(delta)), "items": items, "unpriced": unpriced, "by_use": by_use}}
 
 
@@ -829,7 +855,7 @@ def _words(text) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[`|<>\[\]\\*_#!]", " ", str(text))).strip()[:240]
 
 
-def comment(found: dict) -> str:
+def comment(found: dict, credit: dict | None = None) -> str:
     """The pull request comment, in Markdown. One comment per pull request: the mark at its top is how the action finds it again."""
     added, cost = found["new_breaches"], found["cost"]
     count = lambda n, one, many: f"{n} {one if n == 1 else many}"
@@ -857,6 +883,10 @@ def comment(found: dict) -> str:
         lines += [f"| **All priced resources** | | | **{cost['display']}** |", ""]
     if found["fixed"]:
         lines += ["#### Fixed by this change", ""] + [f"- {_code(f['id'])}{' (removed)' if f['removed'] else ''}: {_words(f['text'])}" for f in found["fixed"][:MAX_LISTED]] + [""]
+    if credit and credit["avoided"]:
+        saved = f" That is about **{_usd(credit['saved_nanos'])} a month** less at AWS list price." if credit["saved_nanos"] else ""
+        lines += ["#### Avoided since the first check", "", f"CostLens flagged {count(len(credit['avoided']), 'breach', 'breaches')} on this pull request that a later push removed.{saved}", ""]
+        lines += [f"- {_code(a['id'])}: {_words(a['text'])}" for a in credit["avoided"][:MAX_LISTED]] + [""]
     if found["unknown"]:
         lines += ["#### Not known from the code", "", "These are not counted as passing.", ""]
         lines += [f"- {_code(u['id'])}, {_code(u['file'])} line {u['line']}: {_words(u['text'])}" + (f" (the code does not give {', '.join(_code(m) for m in u['missing'])})" if u["missing"] else "") for u in found["unknown"][:MAX_LISTED]] + [""]
