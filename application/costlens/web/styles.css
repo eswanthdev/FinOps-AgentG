@@ -426,6 +426,9 @@ details.calc summary::-webkit-details-marker { display: none; }
 .gov-rule-body { padding: 0 20px 18px; font-size: 13px; color: var(--ink-2); overflow-wrap: anywhere; }
 .gov-expression { background: var(--surface-2); padding: 10px 12px; border-radius: 8px; font-family: var(--mono); font-size: 12px; }
 .gov-rule-body ul { padding-left: 18px; }
+/* The owner asked for non-compliant resources in light red (20 December 2026): the one place a list is tinted. */
+.gov-rule-body ul.gov-marked { display: grid; gap: 6px; padding-left: 0; list-style: none; }
+.gov-marked li { padding: 8px 12px; border: 1px solid var(--err-line); border-radius: 9px; background: var(--err-bg); color: var(--err-ink); }
 .gov-rule[open] > summary, .gov-draft[open] > summary { color: var(--accent); }
 .gov-draft { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
 .gov-draft .card { border: 0; box-shadow: none; }
