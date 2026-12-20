@@ -397,7 +397,7 @@ details.calc summary::-webkit-details-marker { display: none; }
 .gov-editor-actions { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .gov-editor-actions .muted { font-size: 12px; }
 .gov-editor [role="status"]:empty { display: none; }
-.gov-overview { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; margin-bottom: 24px; }
+.gov-overview { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; margin-bottom: 24px; }
 .gov-overview .kpi { padding: 18px 20px; }
 .gov-overview .kpi + .kpi { border-left: 1px solid var(--line); }
 .gov-tabs { display: flex; gap: 24px; border-bottom: 1px solid var(--line); margin-bottom: 20px; overflow-x: auto; }
@@ -429,6 +429,25 @@ details.calc summary::-webkit-details-marker { display: none; }
 /* The owner asked for non-compliant resources in light red (20 December 2026): the one place a list is tinted. */
 .gov-rule-body ul.gov-marked { display: grid; gap: 6px; padding-left: 0; list-style: none; }
 .gov-marked li { padding: 8px 12px; border: 1px solid var(--err-line); border-radius: 9px; background: var(--err-bg); color: var(--err-ink); }
+.gov-rule-side { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
+.gov-rule-cost { font-size: 13px; color: var(--ink-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.gov-row-head { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.gov-row-cost { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.gov-row-note, .gov-row-error { margin: 4px 0 0; font-size: 12px; }
+.gov-row-error:empty { display: none; }
+.gov-except { margin-top: 6px; font-size: 12px; }
+.gov-except > summary { cursor: pointer; width: fit-content; }
+.gov-excepted li { margin-bottom: 4px; }
+.gov-apps { margin: 20px 0 8px; }
+.gov-apps:empty { display: none; }
+.gov-apps-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 8px 16px; margin-bottom: 8px; }
+.gov-apps-table { width: 100%; table-layout: fixed; }
+.gov-apps-table th, .gov-apps-table td { white-space: normal; padding-left: 8px; padding-right: 8px; }
+.gov-apps-table td { overflow-wrap: anywhere; }
+.gov-apps-table th:first-child { width: 30%; }
+.gov-apps .muted { font-size: 12px; margin-top: 8px; }
+.gov-apps-pick { display: grid; gap: 4px; font-size: 12px; color: var(--ink-2); }
+.gov-apps-pick select { padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; }
 .gov-rule[open] > summary, .gov-draft[open] > summary { color: var(--accent); }
 .gov-draft { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
 .gov-draft .card { border: 0; box-shadow: none; }

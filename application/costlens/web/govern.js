@@ -152,33 +152,89 @@
       const b = el("button", { class: "btn-ghost", type: "button", text: "Remove this policy", onclick: async () => {
         if (!sure) { sure = true; b.textContent = "Remove it for everybody?"; b.setAttribute("aria-label", "Remove this policy for everybody?"); return; }
         b.disabled = true;
-        try { const response = await U().api("/api/govern/rules/remove", { method: "POST", body: { rule_key: r.rule_key } }); show(response.authored_rules); onSaved(response.authored_rules); U().toast("Policy removed"); }
+        try { changed(await U().api("/api/govern/rules/remove", { method: "POST", body: { rule_key: r.rule_key } })); U().toast("Policy removed"); }
         catch (e) { b.disabled = false; U().toast(e.message); }
       } });
       return b;
     }
+    // One policy's cards are drawn again when a figure arrives or an exception changes; the cards that were open stay open.
+    const state = { items: rules, costs: null };
+    function redraw(items, opened) {
+      if (items) state.items = items;
+      const open = new Set([...list.querySelectorAll("details.gov-rule[open]")].map(d => d.dataset.key));
+      if (opened) open.add(opened);
+      show(state.items);
+      list.querySelectorAll("details.gov-rule").forEach(d => { if (open.has(d.dataset.key)) d.open = true; });
+    }
+    function changed(response, opened) { redraw(response.authored_rules, opened); onSaved(response.authored_rules); }
+    function label(i) { return i.text || `${i.id} (${i.account}, ${i.region})`; }
+    function price(r, i) {
+      const c = state.costs && state.costs.rules && state.costs.rules[r.rule_key];
+      if (!c) return null;
+      return i ? c.items[[i.account, i.region, i.id].join("|")] || null : c;
+    }
+    // An exception lets one resource break one policy until a date. It needs an owner and a reason.
+    function exceptionBox(r, i) {
+      const owner = el("input", { type: "text", maxlength: "120", "aria-label": "Owner of the exception", placeholder: "Owner" });
+      const reason = el("input", { type: "text", maxlength: "500", "aria-label": "Reason for the exception", placeholder: "Reason" });
+      const until = el("input", { type: "date", "aria-label": "The exception ends on" });
+      const error = el("p", { class: "gov-row-error", role: "status" });
+      const save = el("button", { class: "btn", type: "button", text: "Save exception", onclick: async () => {
+        save.disabled = true; error.textContent = "";
+        try {
+          changed(await U().api("/api/govern/rules/exception", { method: "POST", body: { rule_key: r.rule_key, id: String(i.id), account: String(i.account), region: String(i.region),
+            owner: owner.value, reason: reason.value, expires_on: until.value } }), r.rule_key);
+          U().toast("Exception saved");
+        } catch (e) { error.textContent = e.message; save.disabled = false; }
+      } });
+      return el("details", { class: "gov-except" }, el("summary", { text: "Add an exception" }), el("div", { class: "gov-form" }, owner, reason, until, save), error);
+    }
+    function endButton(r, x) {
+      const b = el("button", { class: "btn-ghost", type: "button", text: "End now", onclick: async () => {
+        b.disabled = true;
+        try { changed(await U().api("/api/govern/rules/exception/end", { method: "POST", body: { id: x.exception_id } }), r.rule_key); U().toast("Exception ended"); }
+        catch (e) { b.disabled = false; U().toast(e.message); }
+      } });
+      return b;
+    }
+    function failedRow(r, i) {
+      const c = price(r, i);
+      const facts = [state.costs && state.costs.rules ? (c && c.display ? c.display + " in 30 days" : "not on the bill") : null, c && c.application ? c.application : null].filter(Boolean);
+      return el("li", {}, el("div", { class: "gov-row-head" }, el("span", { text: label(i) + " · Non-compliant" }), facts.length ? el("span", { class: "gov-row-cost", text: facts.join(" · ") }) : null),
+        i.ended ? el("p", { class: "gov-row-note", text: `Its exception ended on ${i.ended.expires_on} (owner: ${i.ended.owner}).` }) : null,
+        i.account && i.region ? exceptionBox(r, i) : null);
+    }
     function show(items) {
-      list.replaceChildren(...items.map(r => el("details", { class: "gov-rule card" },
+      list.replaceChildren(...items.map(r => {
+        const failed = r.failed_items || (r.failed || []).map(text => ({ text })), excepted = r.excepted || [], cost = price(r);
+        return el("details", { class: "gov-rule card", "data-key": r.rule_key || "" },
         el("summary", {}, el("span", { class: "gov-rule-title", text: r.instruction }),
-          pill(r.failed.length ? "gov_open" : !r.checked || r.unknown || r.truncated ? "warning" : "on_track",
-            r.failed.length ? r.failed.length + " non-compliant" : !r.checked ? (r.status === "evaluated" ? "No resources" : "Awaiting evidence") : r.unknown ? r.unknown + " not known" : r.truncated ? "Partial coverage" : "All compliant")),
+          el("span", { class: "gov-rule-side" }, cost && failed.length && cost.nanos ? el("span", { class: "gov-rule-cost", text: cost.display + " in 30 days" }) : null,
+          pill(failed.length ? "gov_open" : !r.checked || r.unknown || r.truncated ? "warning" : "on_track",
+            failed.length ? failed.length + " non-compliant" : !r.checked ? (r.status === "evaluated" ? "No resources" : "Awaiting evidence") : r.unknown ? r.unknown + " not known" : r.truncated ? "Partial coverage" : "All compliant"))),
         el("div", { class: "gov-rule-body" },
         r.policy ? el("p", { class: "gov-expression", text: r.policy.service + " · " + r.policy.any_of.map(g =>
           g.map(a => a.field + " " + ({eq:"=", ne:"≠", lt:"<", le:"≤", gt:">", ge:"≥", contains:"contains", not_contains:"does not contain", starts_with:"starts with", ends_with:"ends with"})[a.op] + " " +
             (a.other_field || JSON.stringify(a.value))).join(" AND ")).join(" OR ") }) : null,
-        el("p", { text: r.checked ? `${r.failed.length} non-compliant · ${r.passed === undefined ? r.checked - r.failed.length - r.unknown : r.passed} compliant · ${r.unknown} not known · ${r.checked} resources checked`
+        el("p", { text: r.checked ? [`${failed.length} non-compliant`, excepted.length ? `${excepted.length} with an exception` : null,
+            `${r.passed === undefined ? r.checked - failed.length - r.unknown : r.passed} compliant`, `${r.unknown} not known`, `${r.checked} resources checked`].filter(Boolean).join(" · ")
           : r.status === "evaluated" ? "No resources found in the registered scope." : "Awaiting resource evidence" }),
+        cost && failed.length ? el("p", { class: "muted", text: `The non-compliant resources cost ${cost.display} in the last 30 days, before credits.` +
+          (cost.unpriced ? ` ${cost.unpriced} of them ${cost.unpriced === 1 ? "is" : "are"} not on the bill in that time.` : "") + " This is their cost, not a saving." }) : null,
         r.required_fields && (!r.checked || r.unknown) ? el("p", { text: "Evidence required: " + r.required_fields.join(", ") }) : null,
         r.source ? el("p", { class: "muted", text: [r.source, r.account, r.region, r.as_of].filter(Boolean).join(" · ") }) : null,
         r.truncated ? el("p", { class: "notice", text: r.total_observed
           ? `Only ${r.checked} of ${r.total_observed} volumes were evaluated because the result limit was reached.`
           : "Inventory coverage is incomplete; results may be missing." }) : null,
         r.limitation ? el("p", { class: "muted", text: r.limitation }) : null,
-        r.failed.length ? el("ul", { class: "gov-marked" }, r.failed.map(id => el("li", { text: id + " · Non-compliant" }))) : null,
+        failed.length ? el("ul", { class: "gov-marked" }, failed.map(i => failedRow(r, i))) : null,
+        excepted.length ? el("details", { class: "gov-compliant gov-excepted" }, el("summary", { text: `${excepted.length} with an exception` }),
+          el("ul", {}, excepted.map(x => el("li", {}, el("span", { text: `${label(x)} · until ${x.expires_on} · ${x.owner} · ${x.reason} ` }), endButton(r, x))))) : null,
         (r.compliant || []).length ? el("details", { class: "gov-compliant" }, el("summary", { text: `${r.passed} compliant` }),
           el("ul", {}, r.compliant.map(id => el("li", { text: id + " · Compliant" }))),
           r.passed > r.compliant.length ? el("p", { class: "muted", text: `The first ${r.compliant.length} are listed.` }) : null) : null,
-        el("div", { class: "card-foot" }, removeButton(r))))));
+        el("div", { class: "card-foot" }, removeButton(r))));
+      }));
       if (!items.length) list.appendChild(el("p", { class: "gov-empty", text: "Your saved guardrails will appear here." }));
     }
     show(rules);
@@ -188,9 +244,8 @@
       feedback.textContent = "Evaluating the guardrail…";
       try {
         const response = await U().api("/api/govern/rules", { method: "POST", body: { instruction: input.value } });
-        show(response.authored_rules);
-        list.querySelector("details:last-child")?.setAttribute("open", "");
-        onSaved(response.authored_rules);
+        const last = response.authored_rules[response.authored_rules.length - 1];
+        changed(response, last && last.rule_key);
         input.value = "";
         feedback.textContent = "Guardrail saved.";
       } catch (error) { feedback.textContent = error.message; }
@@ -198,7 +253,7 @@
     } }, el("label", {}, "Describe your guardrail", input),
       el("div", { class: "gov-editor-actions" }, el("span", { class: "muted", text: "Include the service, condition, and any exceptions." }), submit), feedback);
     const editor = el("details", { class: "gov-editor card" }, el("summary", { text: "Create a guardrail" }), form);
-    return { editor, list, input };
+    return { editor, list, input, costs: found => { state.costs = found; redraw(); } };
   }
 
 
@@ -280,11 +335,57 @@
     }
     const savedHeading = el("h3", { text: "Workspace guardrails" });
     const savedMetric = U().kpi("Saved guardrails", String((s.authored_rules || []).length), "Workspace policies");
+    // What the non-compliant resources of the written policies cost. It arrives after the page, so the page is not kept waiting.
+    const costMetric = U().kpi("Cost of non-compliant resources", "…", "Written policies, last 30 days");
+    const byApplication = el("div", { class: "gov-apps" });
+    async function loadCosts(group) {
+      let c;
+      try { c = await U().api("/api/govern/costs" + (group ? "?group=" + encodeURIComponent(group) : "")); }
+      catch (e) { c = { state: "error", reason: e.message }; }
+      if (!page.contains(costMetric)) return;
+      const value = costMetric.querySelector(".kpi-value"), sub = costMetric.querySelector(".kpi-sub");
+      if (c.state !== "ok") {
+        value.textContent = "—";
+        sub.textContent = c.state === "error" ? "The cost could not be read: " + c.reason : "Needs the cloud data lake";
+        byApplication.replaceChildren();
+        return;
+      }
+      value.textContent = c.total.display;
+      value.classList.toggle("up", c.total.nanos > 0);
+      sub.textContent = [`${c.total.resources} ${c.total.resources === 1 ? "resource" : "resources"} in 30 days`,
+        c.total.unpriced ? `${c.total.unpriced} more not on the bill` : null, c.left_out ? `${c.left_out} not looked up` : null].filter(Boolean).join(", ");
+      authored.costs(c);
+      applications(c);
+    }
+    function applications(c) {
+      if (!c.group || !c.applications.length) { byApplication.replaceChildren(); return; }
+      let all = false;
+      const body = el("tbody", {});
+      const more = el("button", { class: "btn-ghost", type: "button", onclick: () => { all = !all; draw(); } });
+      function draw() {
+        const lines = all ? c.applications : c.applications.slice(0, 5);
+        body.replaceChildren(...lines.map(a => el("tr", {}, el("td", { text: a.name }), el("td", { class: "num", text: a.percent === null ? "—" : a.percent + "%" }),
+          el("td", { class: "num", text: String(a.non_compliant) }), el("td", { class: "num", text: a.non_compliant ? a.display : "—" }))));
+        more.hidden = c.applications.length <= 5;
+        more.textContent = all ? "Show the first five" : `Show all ${c.applications.length}`;
+      }
+      draw();
+      let pick = null;
+      if (c.groups.length > 1) {
+        const choice = el("select", { "aria-label": "Business group", onchange: e => loadCosts(e.target.value) }, c.groups.map(g => el("option", { value: g, text: g })));
+        choice.value = c.group;
+        pick = el("label", { class: "gov-apps-pick" }, "Business group", choice);
+      }
+      byApplication.replaceChildren(el("div", { class: "gov-apps-head" }, el("h3", { text: "By " + c.group.toLowerCase() }), pick),
+        el("div", { class: "tbl-wrap" }, el("table", { class: "tbl gov-apps-table" }, el("thead", {}, el("tr", {}, [c.group, "In policy", "Non-compliant", "Cost, 30 days"].map((t, n) => el("th", { class: n ? "num" : "", text: t })))), body)),
+        more, el("p", { class: "muted", text: "A resource belongs to the application its cost is billed in. In policy counts checks that are compliant or have an exception. Cost is that of the non-compliant resources, before credits." }));
+    }
     const authored = ruleEditor(s.authored_rules || [], rules => {
       s.authored_rules = rules;
       savedHeading.textContent = "Workspace guardrails (" + rules.length + ")";
       savedMetric.querySelector(".kpi-value").textContent = String(rules.length);
       selectTab("policies");
+      loadCosts();
     });
     const newRule = el("button", { class: "btn primary", text: "New guardrail", onclick: () => {
       authored.editor.open = true;
@@ -304,7 +405,7 @@
     }
     const uniqueCount = status => new Set(rows.filter(r => r.status === status)
       .map(r => [r.service, r.account, r.region, r.resource].join("|"))).size;
-    page.appendChild(el("div", { class: "gov-overview", "aria-label": "Governance status" },
+    page.appendChild(el("div", { class: "gov-overview", "aria-label": "Governance status" }, costMetric,
       U().kpi("Non-compliant resources", String(uniqueCount("Non-compliant")), "Built-in checks", "up"),
       U().kpi("Resources with unknown checks", String(uniqueCount("Unknown")), "Evidence needed"),
       savedMetric));
@@ -326,7 +427,7 @@
     }
     for (const volumeEvidenceNote of (s.window?.notes || []).filter(note => note.includes("could not be read"))) panels.resources.appendChild(el("div", { class: "notice", text: volumeEvidenceNote }));
     panels.resources.appendChild(resourcesView(rows));
-    panels.policies.append(savedHeading, authored.list, el("h3", { text: "Built-in policies" }), ...(s.policies.length ? s.policies.map(policyRow) : [el("p", { class: "gov-empty", text: "None are set up yet. Use New guardrail to write one." })]));
+    panels.policies.append(savedHeading, authored.list, byApplication, el("h3", { text: "Built-in policies" }), ...(s.policies.length ? s.policies.map(policyRow) : [el("p", { class: "gov-empty", text: "None are set up yet. Use New guardrail to write one." })]));
     panels.violations.appendChild(el("p", { class: "muted",
       text: s.totals.open_count + " open policy violations · " + s.totals.excepted_count + " excepted · " + s.totals.spend_display + " affected spend" }));
     panels.violations.append(...s.violations.map(v => violationCard(v, {})));
@@ -339,6 +440,7 @@
     catalogueRules(panels.catalogue);
     page.append(nav, ...Object.values(panels));
     selectTab(panels[local.tab] ? local.tab : "resources");
+    loadCosts();
     page.appendChild(el("details", { class: "gov-assistant panel" }, el("summary", { text: "Ask about governance" }), chatBox()));
     page.appendChild(el("details", { class: "calc panel gov-method" }, el("summary", { text: "Data sources and calculation" }),
       el("div", { class: "calc-body" }, el("p", { text: s.policy_origin || "Policies evaluated against the available data." }),

@@ -331,6 +331,19 @@ CREATE TABLE IF NOT EXISTS gov_authored_rules (
     instruction TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS gov_rule_exceptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    rule_key TEXT NOT NULL,
+    account TEXT NOT NULL,
+    region TEXT NOT NULL,
+    resource_id TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    expires_on TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    ended_at TEXT
+);
 CREATE TABLE IF NOT EXISTS rec_investigations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     recommendation_id TEXT NOT NULL,

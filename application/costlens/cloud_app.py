@@ -490,6 +490,23 @@ def safety(ids, outcomes=None):
     return rules.verdicts(result["known"], result["checks"], outcomes, result["why"], bool(result.get("read")))
 
 
+def resource_costs(resources, group=""):
+    """What the resources cost on the bill over the last 30 days. group: the business group whose values are the applications."""
+    more = {}
+    if group:
+        from .query import virtual_tags
+        known = virtual_tags.CURRENT.get()
+        if group not in known:
+            raise ValueError("This business group no longer exists.")
+        more = {"virtual": {group: known[group]}}
+    result = Client().invoke("resource_costs", resources=resources, **more)
+    if result.get("status") == "rejected":
+        raise ValueError(result.get("reason", "Invalid resources"))
+    if result.get("status") != "ok":
+        raise CloudUnavailable("The cost of these resources is unavailable")
+    return result
+
+
 def governance():
     result = Client().invoke("governance")
     if result.get("status") != "ok":

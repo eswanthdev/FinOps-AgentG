@@ -37,6 +37,9 @@ SPECS += [
         "view":{"type":"string","description":"overview | commitments | section:<id> (compute, storage, network, databases, ai, monitoring, security, analytics, other) | service:<key> (for example service:ec2, service:rds, service:s3) | applications, application, unplaced (by business group; these need virtual)"},
         "virtual":{"type":"object","description":"One business group, as {key: definition}: its values are the applications"},
         "value":{"type":"string","description":"For view application: the application, a value of the business group"}},"required":[]}},
+    {"name":"dashboard_resource_costs","description":"What named resources cost on the bill over the last 30 days, and the application each is billed in. Read-only; up to 2000 resources.","input_schema":{"type":"object","additionalProperties":False,"properties":{
+        "resources":{"type":"array","minItems":1,"maxItems":2000,"items":{"type":"object","additionalProperties":False,"properties":{"kind":{"type":"string"},"account":{"type":"string"},"id":{"type":"string"}},"required":["kind","account","id"]}},
+        "virtual":{"type":"object"}},"required":["resources"]}},
     {"name":"dashboard_safety","description":"Whether acting on Optimize recommendations is safe: a live read-only check of what uses each resource, for up to 12 recommendation IDs.","input_schema":{"type":"object","additionalProperties":False,"properties":{
         "ids":{"type":"array","items":{"type":"string"},"description":"Recommendation IDs from the Optimize report"}},"required":["ids"]}},
     {"name":"dashboard_query","description":"Render a validated dashboard query for the application.","input_schema":{
@@ -487,6 +490,27 @@ def _by_application(backend, report, view, definitions, value):
     return optimize_lake._bounded({**base, **found}, "recommendations")
 
 
+def _resource_costs(backend, resources, definitions):
+    """The cost of each named resource over the last 30 days, in the accounts of this scope only."""
+    import hashlib
+    from ..query import policy_costs, virtual_tags
+    if (not isinstance(resources, list) or not 1 <= len(resources) <= 2000 or any(
+            not isinstance(r, dict) or set(r) != {"kind", "account", "id"} or r["kind"] not in policy_costs.MARKS
+            or not isinstance(r["account"], str) or not re.fullmatch(r"\d{12}", r["account"])
+            or not isinstance(r["id"], str) or not policy_costs.ID.fullmatch(r["id"]) for r in resources)):
+        raise ValueError("give 1 to 2000 resources, each with a kind, an account and an ID")
+    definition = None
+    if definitions:
+        if not isinstance(definitions, dict) or len(definitions) != 1:
+            raise ValueError("choose one business group")
+        definition = virtual_tags.validate(next(iter(definitions.values())))
+    today = date.fromisoformat(backend.scope.reference_date)
+    start = today - timedelta(days=30)
+    mark = hashlib.sha256(json.dumps([definition, resources], sort_keys=True).encode()).hexdigest()[:20]
+    return _cached(backend, "resource_costs" + mark, lambda: {"status": "ok", "window": {"start": start.isoformat(), "end": today.isoformat()},
+                                                              **policy_costs.athena_costs(backend, resources, start, today, definition)})
+
+
 _SAFE, SAFE_SECONDS = {}, 900
 
 
@@ -589,6 +613,8 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             return {"status": "ok", "summary": optimize_lake.view(report, view)}
         if name == "dashboard_safety":
             return _safety(backend, arguments["ids"])
+        if name == "dashboard_resource_costs":
+            return _resource_costs(backend, arguments.get("resources"), arguments.get("virtual"))
         if name == "dashboard_commitments":
             from ..query import commitments_console
             return commitments_console.dashboard(backend, arguments.get("page"), arguments.get("params") or {})

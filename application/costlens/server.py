@@ -353,6 +353,24 @@ def make_handler(db_path: str, source_label: str):
                     governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
                     report["authored_rules"] = authored_rules.results(conn, report)
                     return self._json(200, report)
+                if path == "/api/govern/costs":  # what the non-compliant resources of the written policies cost, and per application
+                    self._user()
+                    if not cloud_app.enabled():
+                        return self._json(200, {"state": "unavailable"})
+                    from .query import policy_costs
+                    groups = sorted(virtual_tags.CURRENT.get())
+                    group = (parse_qs(urlparse(self.path).query).get("group") or [groups[0] if groups else ""])[0]
+                    if group and group not in groups:
+                        raise ApiError(400, "This business group no longer exists.")
+                    report = cloud_app.governance()
+                    governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
+                    rules = authored_rules.results(conn, report, detail=True)
+                    wanted = policy_costs.wanted(rules)
+                    asked = wanted[:2000]
+                    found = cloud_app.resource_costs(asked, group) if asked else {"costs": [], "left_out": 0, "window": None}
+                    priced = policy_costs.priced(rules, asked, found, bool(group))
+                    priced["left_out"] += len(wanted) - len(asked)
+                    return self._json(200, {"state": "ok", "window": found.get("window"), "group": group, "groups": groups, **priced})
                 if path == "/api/recommendations/reviews":
                     self._user()
                     services = parse_qs(urlparse(self.path).query).get("service", [])
@@ -525,6 +543,24 @@ def make_handler(db_path: str, source_label: str):
                     report = cloud_app.governance() if cloud_app.enabled() else govern.summary(conn)
                     authored_rules.save(conn, data["instruction"], key)
                     governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
+                    return self._json(200, {"authored_rules": authored_rules.results(conn, report)})
+                if path in ("/api/govern/rules/exception", "/api/govern/rules/exception/end"):
+                    report = cloud_app.governance() if cloud_app.enabled() else govern.summary(conn)
+                    governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
+                    if path.endswith("/end"):
+                        if type(data.get("id")) is not int or not authored_rules.end_exception(conn, data["id"]):
+                            raise ApiError(400, "This exception has already ended.")
+                        orch.audit.record("govern.rule_exception_ended", {"user": user, "id": data["id"]})
+                    else:
+                        key, place = data.get("rule_key"), {k: data.get(k) for k in ("id", "account", "region")}
+                        rule = next((r for r in authored_rules.results(conn, report) if r["rule_key"] == key), None) if isinstance(key, str) else None
+                        if rule is None or not any({k: str(i[k]) for k in place} == place for i in rule["failed_items"]):
+                            raise ApiError(400, "This resource is no longer non-compliant with this policy.")
+                        try:
+                            until = authored_rules.add_exception(conn, key, place, data.get("owner"), data.get("reason"), data.get("expires_on"), user)
+                        except ValueError as exc:
+                            raise ApiError(400, str(exc)) from exc
+                        orch.audit.record("govern.rule_exception", {"user": user, "rule_key": key[:300], "resource": place["id"][:300], "account": place["account"], "expires_on": until})
                     return self._json(200, {"authored_rules": authored_rules.results(conn, report)})
                 if path == "/api/govern/rules/remove":
                     key = data.get("rule_key")
