@@ -1,4 +1,4 @@
-// The CostLens code check for a pull request. No packages: Node 20 only.
+// The CostLens code check for a pull request. No packages: Node 20 or newer.
 //
 // It sends the Terraform files and CloudFormation templates of the pull request, before and after the change, to your CostLens.
 // CostLens answers with the policy breaches the change adds and the change in monthly cost. Nothing is run and no plan or state is read.
