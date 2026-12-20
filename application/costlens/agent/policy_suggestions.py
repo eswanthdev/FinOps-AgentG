@@ -54,9 +54,13 @@ def _offer(kind: str, rows: list[dict], atom: dict, known: int, rule: str, does:
             "outliers": [dict(id=str(r["resource_id"]), account=str(r["account"]), region=str(r["region"])) for r in outliers]}
 
 
-def find(inventory: dict, taken=()) -> list[dict]:
-    """The habits of each kind of resource, strongest first. taken: the keys of policies that are saved or were turned down."""
-    taken, offers = set(taken), []
+def find(inventory: dict, taken=(), covered=()) -> list[dict]:
+    """The habits of each kind of resource, strongest first.
+
+    taken: the keys of policies that are saved or were turned down. covered: (kind, fact) pairs a saved policy already compares, so a
+    habit about the same fact is not offered a second time in other words.
+    """
+    taken, covered, offers = set(taken), set(covered), []
     for kind in sorted(inventory):
         rows = (inventory[kind] or {}).get("records") or []
         if kind not in WHAT or len(rows) < MIN_RESOURCES:
@@ -79,6 +83,6 @@ def find(inventory: dict, taken=()) -> list[dict]:
             read = [r for r in rows if r.get("tags_read") is True]
             for tag in sorted({k for r in read for k in r if k.startswith("tag_") and not k.startswith("tag_aws_") and policy_language.IDENT.fullmatch(k)}):
                 offers.append(_offer(kind, read, {"field": tag, "op": "missing", "value": "true"}, len(read), f"without the tag {tag[4:]}", f"have the tag {tag[4:]}"))
-    found = [offer for offer in offers if offer and offer["key"] not in taken]
+    found = [offer for offer in offers if offer and offer["key"] not in taken and (offer["kind"], offer["policy"]["any_of"][0][0]["field"]) not in covered]
     found.sort(key=lambda o: (-o["share"], -o["outlier_count"], o["instruction"]))
     return found[:MAX_SUGGESTIONS]

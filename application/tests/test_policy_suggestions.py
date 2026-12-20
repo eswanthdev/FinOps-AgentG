@@ -20,6 +20,8 @@ def test_a_habit_of_eight_in_ten_is_offered_with_the_resources_that_break_it():
     spec = found[0]["policy"]
     assert found[0]["key"] == policy_language.key_for(spec) and [policy_language.matches(r, spec) for r in buckets["records"]] == [False] * 8 + [True, True]  # the same comparison that will check it
     assert policy_suggestions.find({"s3": buckets}, taken=[found[0]["key"]]) == []  # saved or turned down: not offered again
+    assert policy_suggestions.find({"s3": buckets}, covered=[("s3", "versioning")]) == []  # a saved policy already compares this fact, in whatever words
+    assert len(policy_suggestions.find({"s3": buckets}, covered=[("ec2", "versioning"), ("s3", "storage_gib")])) == 1
 
 
 def test_two_of_three_is_not_a_habit_and_a_better_choice_is_never_flagged():
