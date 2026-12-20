@@ -367,6 +367,26 @@ CREATE TABLE IF NOT EXISTS gov_ledger_days (
     cost_nanos INTEGER,
     PRIMARY KEY (day, rule_key)
 );
+CREATE TABLE IF NOT EXISTS pipeline_keys (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    key_hash TEXT NOT NULL UNIQUE,
+    hint TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    revoked_at TEXT
+);
+CREATE TABLE IF NOT EXISTS pipeline_key_uses (
+    key_hash TEXT NOT NULL,
+    used_at TEXT NOT NULL,
+    repository TEXT NOT NULL,
+    result TEXT NOT NULL,
+    PRIMARY KEY (key_hash, used_at)
+);
+CREATE TABLE IF NOT EXISTS gov_rule_pull_requests (
+    rule_key TEXT PRIMARY KEY,
+    mode TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS gov_suggestions_dismissed (
     rule_key TEXT PRIMARY KEY,
     dismissed_by TEXT NOT NULL,

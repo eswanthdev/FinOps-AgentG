@@ -46,6 +46,7 @@ STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "explo
           "shell.js": "text/javascript", "design.css": "text/css", "module-design.css": "text/css", "visualize.css": "text/css", "onest.woff2": "font/woff2",
           "gradientm.png": "image/png", "gradientm-dark.png": "image/png"}
 MAX_BODY = 64 * 1024
+PIPELINE_MAX_BODY = 4 * 1024 * 1024  # the files of a pull request, before and after
 _HOST_RE = re.compile(r"^(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$")
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
        "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
@@ -203,6 +204,76 @@ def make_handler(db_path: str, source_label: str):
                 for rule in rules:
                     rule.pop("resources", None)
             return rules
+
+        def _code_rules(self, conn) -> tuple[list, dict]:
+            """The written policies the code check can use, and what a new breach of each does to a pull request."""
+            from .agent import code_check, policy_language
+            rules = []
+            for saved in conn.execute("SELECT rule_key, instruction FROM gov_authored_rules ORDER BY created_at, rule_key"):
+                if saved["rule_key"].startswith("v1:") or saved["rule_key"] in code_check.OLDER:
+                    spec = code_check.OLDER.get(saved["rule_key"]) or json.loads(saved["rule_key"][3:])
+                    rules.append({"key": saved["rule_key"], "text": saved["instruction"], "spec": policy_language.validate(spec)})
+            modes = {r["rule_key"]: r["mode"] for r in conn.execute("SELECT rule_key, mode FROM gov_rule_pull_requests") if r["mode"] in code_check.MODES}
+            return rules, modes
+
+        def _code_prices(self, rows, notes) -> dict | None:
+            from .agent import code_check
+            asks = code_check.asks(rows, os.environ.get("AWS_REGION") or "")
+            if not asks:
+                return {}
+            if cloud_app.enabled():
+                try:
+                    return dict(zip((tuple(sorted(a.items())) for a in asks), cloud_app.code_prices(asks)))
+                except cloud_app.CloudUnavailable:
+                    notes.append("The AWS price list could not be read, so nothing is priced.")
+            return None
+
+        def _pipeline(self) -> None:
+            """The one route a pipeline key opens: would the code of this pull request pass, and what would it cost. No session is used or made."""
+            from .agent import code_check
+            from .agent.orchestrator import AuditLog
+            from .query import policy_costs
+            from .workflow import pipeline_keys
+            conn = None
+            try:
+                self._check_host()
+                if not self.headers.get("Content-Type", "").startswith("application/json"):
+                    raise ApiError(415, "Content-Type must be application/json")
+                length = int(self.headers.get("Content-Length") or 0)
+                if not 0 < length <= PIPELINE_MAX_BODY:
+                    raise ApiError(413, "The request is empty or too large.")
+                conn = self.conn = connect(db_path)
+                sent = self.headers.get("Authorization", "")
+                key = pipeline_keys.verify(conn, sent[7:].strip() if sent.startswith("Bearer ") else None)
+                if key is None:
+                    raise ApiError(401, "This key is not valid. Make a pipeline key in CostLens: Govern, Code, Pull requests.")
+                if not pipeline_keys.within_limit(conn, key):
+                    raise ApiError(429, "This key was used too often in the last hour. Try again later.")
+                try:
+                    data = json.loads(self.rfile.read(length))
+                except ValueError as exc:
+                    raise ApiError(400, "The request is not JSON.") from exc
+                repository, number, before, after = code_check.request(data)
+                base, head = code_check.read(before)[0], code_check.read(after)
+                rules, modes = self._code_rules(conn)
+                notes = list(head[1])
+                found = code_check.pull_request(base, head[0], rules, modes, self._code_prices(base + head[0], notes), os.environ.get("AWS_REGION") or "", policy_costs.money)
+                pipeline_keys.used(conn, key, repository, found["result"])
+                AuditLog(conn).record("pipeline.code_check", {"key": key["name"], "repository": repository, "pull_request": number, "result": found["result"],
+                                                              "new_breaches": len(found["new_breaches"]), "resources": found["resources"]})
+                self._json(200, {"result": found["result"], "markdown": code_check.comment(found), "annotations": code_check.annotations(found),
+                                 "summary": {"new_breaches": len(found["new_breaches"]), "fixed": len(found["fixed"]), "not_known": len(found["unknown"]),
+                                             "monthly_change": found["cost"]["display"] if found["priced"] else None, "resources": found["resources"]}, "notes": [str(n)[:300] for n in notes][:10]})
+            except ApiError as exc:
+                self._json(exc.status, {"error": exc.message})
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+            except Exception:  # noqa: BLE001
+                log.error("unhandled pipeline error: %s", traceback.format_exc(limit=3))
+                self._json(500, {"error": "Internal error. Check the server log."})
+            finally:
+                if conn is not None:
+                    conn.close()
 
         def _suggestions(self, conn) -> dict:
             """Policies the account's own habits suggest, without the ones that are saved or were turned down."""
@@ -401,7 +472,7 @@ def make_handler(db_path: str, source_label: str):
                     return self._json(200, found)
                 if path == "/api/govern/code":  # would the code of the connected repositories pass the written policies, and what would it cost
                     self._user()
-                    from .agent import code_check, policy_language
+                    from .agent import code_check
                     from .query import policy_costs
                     repos = [dict(r) for r in conn.execute("SELECT id, owner, name, branch, folder FROM repositories ORDER BY id")]
                     if not repos:
@@ -414,23 +485,21 @@ def make_handler(db_path: str, source_label: str):
                         notes += [f"{one['repository']}: {note}" for note in said]
                         sources.append({"name": one["repository"], "files": len(one["files"]), "resources": len(found)})
                     rows = rows[:code_check.MAX_ROWS]
-                    rules = []
-                    for saved in conn.execute("SELECT rule_key, instruction FROM gov_authored_rules ORDER BY created_at, rule_key"):
-                        if saved["rule_key"].startswith("v1:") or saved["rule_key"] in code_check.OLDER:
-                            spec = code_check.OLDER.get(saved["rule_key"]) or json.loads(saved["rule_key"][3:])
-                            rules.append({"key": saved["rule_key"], "text": saved["instruction"], "spec": policy_language.validate(spec)})
-                    home, prices = os.environ.get("AWS_REGION") or "", None
-                    asks = code_check.asks(rows, home)
-                    if cloud_app.enabled() and asks:
-                        try:
-                            prices = dict(zip((tuple(sorted(a.items())) for a in asks), cloud_app.code_prices(asks)))
-                        except cloud_app.CloudUnavailable:
-                            notes.append("The AWS price list could not be read, so nothing is priced.")
-                    elif not asks:
-                        prices = {}
+                    rules, modes = self._code_rules(conn)
+                    home = os.environ.get("AWS_REGION") or ""
+                    prices = self._code_prices(rows, notes)
+                    made = code_check.evaluate(rows, rules, prices, home, policy_costs.money)
+                    later = {p["key"]: p["later"] for p in made["policies"]}
+                    context = workflow_access.CURRENT.get()
                     text = lambda value, size: str(value)[:size]
-                    return self._json(200, {"state": "ready", **code_check.evaluate(rows, rules, prices, home, policy_costs.money), "policies_saved": len(rules),
-                                            "repositories": sources, "unknown": [text(u, 300) for u in unknown][:20], "notes": [text(n, 300) for n in notes][:20]})
+                    return self._json(200, {"state": "ready", **made, "policies_saved": len(rules), "repositories": sources,
+                                            "saved": [{"key": r["key"], "text": text(r["text"], 300), "kind": r["spec"]["service"], "mode": modes.get(r["key"], "warn"), "later": later.get(r["key"], False)} for r in rules],
+                                            "can_edit": context is None or "admin" in workflow_access.ROLES[context.role],
+                                            "unknown": [text(u, 300) for u in unknown][:20], "notes": [text(n, 300) for n in notes][:20]})
+                if path == "/api/govern/code/keys":  # the pipeline keys, without their secrets
+                    self._user()
+                    from .workflow import pipeline_keys
+                    return self._json(200, {"keys": pipeline_keys.listing(conn), "per_hour": pipeline_keys.PER_HOUR})
                 if path == "/api/govern/ledger":  # what was fixed, and what the bill says the fixes were worth
                     self._user()
                     from .query import policy_costs
@@ -624,6 +693,8 @@ def make_handler(db_path: str, source_label: str):
 
         def do_POST(self):
             path = urlparse(self.path).path
+            if path == "/pipeline/code-check":
+                return self._pipeline()
 
             def route(conn):
                 data = self._body()
@@ -638,6 +709,27 @@ def make_handler(db_path: str, source_label: str):
                     authored_rules.save(conn, data["instruction"], key)
                     governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
                     return self._json(200, {"authored_rules": self._rules(conn, report)})
+                if path in ("/api/govern/code/keys", "/api/govern/code/keys/revoke", "/api/govern/code/modes"):
+                    from .agent import code_check
+                    from .workflow import pipeline_keys
+                    if path.endswith("/modes"):
+                        known = {r["key"] for r in self._code_rules(conn)[0]}
+                        if data.get("rule_key") not in known or data.get("mode") not in code_check.MODES:
+                            raise ApiError(400, "Choose warn, block or ignore for one of the written policies.")
+                        conn.execute("INSERT INTO gov_rule_pull_requests VALUES (?, ?) ON CONFLICT(rule_key) DO UPDATE SET mode = excluded.mode", (data["rule_key"], data["mode"]))
+                        orch.audit.record("govern.pull_request_mode", {"user": user, "rule_key": data["rule_key"][:300], "mode": data["mode"]})
+                        return self._json(200, {"mode": data["mode"]})
+                    if path.endswith("/revoke"):
+                        if not pipeline_keys.revoke(conn, data.get("id")):
+                            raise ApiError(400, "This key is already revoked.")
+                        orch.audit.record("pipeline.key_revoked", {"user": user, "id": data["id"]})
+                        return self._json(200, {"keys": pipeline_keys.listing(conn)})
+                    try:
+                        made = pipeline_keys.create(conn, data.get("name"), user)
+                    except pipeline_keys.KeyError_ as exc:
+                        raise ApiError(400, str(exc)) from exc
+                    orch.audit.record("pipeline.key_created", {"user": user, "name": made["name"], "hint": made["hint"]})
+                    return self._json(201, {**made, "keys": pipeline_keys.listing(conn)})
                 if path in ("/api/govern/suggestions/accept", "/api/govern/suggestions/dismiss"):
                     key = data.get("key")
                     offer = next((s for s in self._suggestions(conn)["suggestions"] if s["key"] == key), None) if isinstance(key, str) else None

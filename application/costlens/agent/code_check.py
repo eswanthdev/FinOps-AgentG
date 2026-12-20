@@ -743,3 +743,140 @@ def evaluate(rows: list[dict], rules: list[dict], prices: dict | None, home: str
                        "unknown": sum(i["outcome"] == "unknown" for i in out), "passing": sum(i["outcome"] == "pass" for i in out),
                        "no_policy": sum(i["outcome"] == "no_policy" for i in out), "later": sum(bool(i["later"]) for i in out), "monthly_nanos": total, "monthly_display": money(total),
                        "priced": sum(i["monthly_nanos"] is not None for i in out), "unpriced": unpriced, "by_use": by_use}}
+
+
+# ---- a pull request: what a change adds and removes ----
+MODES = ("warn", "block", "ignore")  # what a new breach of a policy does to a pull request; warn when nothing is set
+MARK = "<!-- costlens-code-check -->"
+MAX_SIDE_CHARS, MAX_LISTED = 1_500_000, 20
+REPOSITORY = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
+PATH = re.compile(r"[A-Za-z0-9_./ @+=,-]{1,300}")
+
+
+def request(data) -> tuple[str, int | None, dict, dict]:
+    """(repository, pull request number, files before, files after) of what a pipeline sent, checked. The files are data, never run."""
+    if not isinstance(data, dict) or set(data) - {"version", "repository", "pull_request", "base", "head"} or data.get("version") != 1:
+        raise ValueError("This request is not one the code check knows. Update the CostLens action.")
+    repository, number = data.get("repository"), data.get("pull_request")
+    if not isinstance(repository, str) or not REPOSITORY.fullmatch(repository) or not (number is None or type(number) is int and 0 < number < 10**9):
+        raise ValueError("The request needs the repository as owner/name.")
+    sides = []
+    for side in ("base", "head"):
+        files = data.get(side, {}).get("files") if isinstance(data.get(side), dict) and set(data[side]) == {"files"} else None
+        if not isinstance(files, dict) or len(files) > MAX_FILES:
+            raise ValueError(f"The request needs the files before and after the change, {MAX_FILES} at most on each side.")
+        for path, text in files.items():
+            if not isinstance(path, str) or not PATH.fullmatch(path) or ".." in path or path.startswith("/") or not isinstance(text, str) or len(text) > MAX_FILE_CHARS:
+                raise ValueError("A file in the request has a name or a size the code check does not take.")
+        if sum(len(t) for t in files.values()) > MAX_SIDE_CHARS:
+            raise ValueError("The code is too large to check in one request.")
+        sides.append(files)
+    return repository, number, sides[0], sides[1]
+
+
+def _place(item: dict) -> tuple:
+    """Which resource this is in both versions of the code: its folder and its name. Moving lines within a file changes nothing."""
+    return (item["file"].rsplit("/", 1)[0] if "/" in item["file"] else "", item["source"], item["id"])
+
+
+def pull_request(base_rows: list[dict], head_rows: list[dict], rules: list[dict], modes: dict, prices: dict | None, home: str, money) -> dict:
+    """What a change does: the policy breaches it adds and removes, what stays not known, and what it adds to the monthly list price."""
+    rules = [r for r in rules if modes.get(r["key"], "warn") != "ignore"]
+    before, after = evaluate(base_rows, rules, prices, home, money), evaluate(head_rows, rules, prices, home, money)
+    old, new = {_place(i): i for i in before["resources"]}, {_place(i): i for i in after["resources"]}
+    added, fixed, unknown, items, standing, delta, unpriced, by_use = [], [], [], [], 0, 0, 0, 0
+    for place, item in new.items():
+        was = old.get(place)
+        had = {b["key"] for b in was["breaches"]} if was else set()
+        for breach in item["breaches"]:
+            if breach["key"] in had:
+                standing += 1
+            else:
+                added.append({"id": item["id"], "what": item["what"], "file": item["file"], "line": item["line"], "text": breach["text"], "key": breach["key"],
+                              "block": modes.get(breach["key"]) == "block", "suggestion": item["suggestion"]})
+        missed = {u["key"] for u in was["unknown"]} if was else set()
+        unknown += [{"id": item["id"], "file": item["file"], "line": item["line"], "text": u["text"], "missing": u["missing"]} for u in item["unknown"] if u["key"] not in missed]
+        if was is None and item["monthly_nanos"] is None:
+            unpriced, by_use = unpriced + (item["price_note"] == "not priced"), by_use + (item["price_note"] == "depends on usage")
+        then, now = (was["monthly_nanos"] if was else 0), item["monthly_nanos"]
+        if then is not None and now is not None and then != now:
+            delta += now - then
+            items.append({"id": item["id"], "what": item["what"], "file": item["file"], "line": item["line"], "before": money(then) if was else None, "after": money(now), "nanos": now - then})
+        elif was is not None and (then is None) != (now is None):
+            unpriced += 1  # it could be priced on one side only: its change is not known
+    for place, was in old.items():
+        item = new.get(place)
+        still = {b["key"] for b in item["breaches"]} if item else set()
+        fixed += [{"id": was["id"], "text": b["text"], "removed": item is None} for b in was["breaches"] if b["key"] not in still]
+        if item is None and was["monthly_nanos"]:
+            delta -= was["monthly_nanos"]
+            items.append({"id": was["id"], "what": was["what"], "file": was["file"], "line": was["line"], "before": money(was["monthly_nanos"]), "after": None, "nanos": -was["monthly_nanos"]})
+    items.sort(key=lambda i: -abs(i["nanos"]))
+    result = "fail" if any(b["block"] for b in added) else "warn" if added else "pass"
+    sign = "+" if delta > 0 else "-" if delta < 0 else ""
+    return {"result": result, "new_breaches": added, "fixed": fixed, "standing": standing, "unknown": unknown, "resources": after["totals"]["resources"],
+            "later": sum(1 for p in after["policies"] if p["later"]), "priced": prices is not None,
+            "cost": {"nanos": delta, "display": sign + money(abs(delta)), "items": items, "unpriced": unpriced, "by_use": by_use}}
+
+
+def _code(text) -> str:
+    """A name or a path from the code, safe inside a comment: only plain characters, shown as code."""
+    return "`" + re.sub(r"[^A-Za-z0-9_./ :@+=,-]", "?", str(text))[:160] + "`"
+
+
+def _words(text) -> str:
+    """A sentence a person wrote in CostLens, safe inside a table of a comment."""
+    return re.sub(r"\s+", " ", re.sub(r"[`|<>\[\]\\*_#!]", " ", str(text))).strip()[:240]
+
+
+def comment(found: dict) -> str:
+    """The pull request comment, in Markdown. One comment per pull request: the mark at its top is how the action finds it again."""
+    added, cost = found["new_breaches"], found["cost"]
+    count = lambda n, one, many: f"{n} {one if n == 1 else many}"
+    lines = [MARK, "### CostLens code check: " + {"pass": "passed", "warn": "warning", "fail": "failed"}[found["result"]], ""]
+    first = f"This change adds {count(len(added), 'policy breach', 'policy breaches')}." if added else "This change adds no policy breach."
+    if not found["priced"]:
+        second = "The AWS price list could not be read, so the cost is not estimated."
+    elif cost["nanos"] > 0:
+        second = f"It adds about **{cost['display'].lstrip('+')} a month** at AWS list price."
+    elif cost["nanos"] < 0:
+        second = f"It lowers the monthly cost by about **{cost['display'].lstrip('-')}** at AWS list price."
+    else:
+        second = "It does not change the monthly cost of what can be priced."
+    lines += [f"**{first}** {second}", ""]
+    if added:
+        lines += ["#### New policy breaches", "", "| Resource | Where | Policy |", "|---|---|---|"]
+        lines += [f"| {_code(b['id'])} ({b['what']}) | {_code(b['file'])}, line {b['line']} | {_words(b['text'])}{' **Blocks the merge.**' if b['block'] else ''} |" for b in added[:MAX_LISTED]]
+        if len(added) > MAX_LISTED:
+            lines.append(f"\nAnd {len(added) - MAX_LISTED} more.")
+        tips = list(dict.fromkeys(f"- {_code(b['id'])}: {_words(b['suggestion'])}" for b in added if b["suggestion"]))
+        lines += [""] + (tips[:MAX_LISTED] + [""] if tips else [])
+    if cost["items"]:
+        lines += ["#### Monthly cost", "", "| Resource | Before | After | Change |", "|---|---:|---:|---:|"]
+        lines += [f"| {_code(i['id'])} ({i['what']}) | {i['before'] or 'new'} | {i['after'] or 'removed'} | {'+' if i['nanos'] > 0 else '-'}{_usd(abs(i['nanos']))} |" for i in cost["items"][:MAX_LISTED]]
+        lines += [f"| **All priced resources** | | | **{cost['display']}** |", ""]
+    if found["fixed"]:
+        lines += ["#### Fixed by this change", ""] + [f"- {_code(f['id'])}{' (removed)' if f['removed'] else ''}: {_words(f['text'])}" for f in found["fixed"][:MAX_LISTED]] + [""]
+    if found["unknown"]:
+        lines += ["#### Not known from the code", "", "These are not counted as passing.", ""]
+        lines += [f"- {_code(u['id'])}, {_code(u['file'])} line {u['line']}: {_words(u['text'])}" + (f" (the code does not give {', '.join(_code(m) for m in u['missing'])})" if u["missing"] else "") for u in found["unknown"][:MAX_LISTED]] + [""]
+    notes = ["The cost is the AWS on-demand list price for a full month, before discounts, Savings Plans and the free tier."]
+    if cost["by_use"]:
+        notes.append(f"{count(cost['by_use'], 'new resource is', 'new resources are')} billed by use and not priced.")
+    if cost["unpriced"]:
+        notes.append(f"{count(cost['unpriced'], 'resource', 'resources')} could not be priced.")
+    if found["standing"]:
+        notes.append(f"{count(found['standing'], 'breach was', 'breaches were')} already there before this change.")
+    if found["later"]:
+        notes.append(f"{count(found['later'], 'policy needs', 'policies need')} a running resource and {'is' if found['later'] == 1 else 'are'} checked after deployment.")
+    lines.append("<sub>" + " ".join(notes) + f" {count(found['resources'], 'resource', 'resources')} read from the files; a value set by a variable uses its default.</sub>")
+    return "\n".join(lines)
+
+
+def _usd(nanos: int) -> str:
+    return f"${(Decimal(nanos) / 10**9).quantize(Decimal('0.01'), ROUND_HALF_EVEN):,}"
+
+
+def annotations(found: dict) -> list[dict]:
+    """One note per new breach, for the line of the file it is on."""
+    return [{"file": b["file"], "line": b["line"], "level": "error" if b["block"] else "warning", "message": f"{b['id']}: {_words(b['text'])}"} for b in found["new_breaches"][:MAX_LISTED]]

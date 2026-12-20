@@ -605,7 +605,70 @@
           + (cannot ? ` ${cannot} ${cannot === 1 ? "policy needs" : "policies need"} a running resource, such as usage or age, and can only be checked after deployment.` : ""),
         "The cost is the AWS on-demand list price for a full month (730 hours), before discounts, Savings Plans and the free tier. Functions, buckets and on-demand tables are billed by use and are not priced.",
         "Servers, disks, databases, functions, tables, buckets, public addresses, NAT gateways and load balancers are read. Resources inside a Terraform module are not."),
+      pullRequests(g),
       el("details", { class: "calc panel" }, el("summary", { text: "Connect another repository" }), connect, said));
+  }
+  // Pull requests: the same check in GitHub, before the code is merged. A pipeline key is the only thing the repository needs from CostLens.
+  const WORKFLOW = `name: CostLens code check
+on: pull_request
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: eswanthdev/FinOps-AgentG/application/pull-request-check@feature/visualize-live-dashboards
+        with:
+          costlens-url: ADDRESS
+          costlens-key: \${{ secrets.COSTLENS_KEY }}`;
+  function pullRequests(g) {
+    const keys = el("ul", { class: "gov-ledger" }), shown = el("div", { class: "gov-code-new" }), said = el("p", { class: "gov-row-error", role: "alert" });
+    const name = el("input", { type: "text", placeholder: "A name, such as the repository it is for", "aria-label": "Name of the new key", class: "gov-code-find", maxlength: "60" });
+    function drawKeys(list) {
+      const live = list.filter(k => !k.revoked_at);
+      keys.replaceChildren(...(live.length ? live : [null]).map(k => !k ? el("li", { text: "No key yet." })
+        : el("li", {}, el("div", { class: "gov-row-head" }, el("span", {}, el("strong", { text: k.name }), ` · ends in ${k.hint}`),
+            g.can_edit ? el("button", { class: "btn-ghost", type: "button", text: "Revoke", onclick: async () => {
+              said.textContent = "";
+              try { drawKeys((await U().api("/api/govern/code/keys/revoke", { method: "POST", body: { id: k.id } })).keys); }
+              catch (e) { said.textContent = e.message; }
+            } }) : null),
+          el("p", { class: "gov-row-note", text: `Made by ${k.created_by} on ${U().fmtDate(k.created_at.slice(0, 10))}. ` + (k.last_used_at ? `Used ${k.uses_30_days} ${k.uses_30_days === 1 ? "time" : "times"} in 30 days, last on ${U().fmtDate(k.last_used_at.slice(0, 10))}.` : "Not used yet.") }))));
+    }
+    const make = el("form", { class: "gov-code-connect", onsubmit: async e => {
+      e.preventDefault();
+      said.textContent = "";
+      try {
+        const made = await U().api("/api/govern/code/keys", { method: "POST", body: { name: name.value } });
+        const field = el("input", { type: "text", readonly: true, value: made.key, "aria-label": "The new key", class: "gov-code-find" });
+        shown.replaceChildren(el("p", { class: "gov-row-note", text: "Copy this key now. It is not shown again. In GitHub, open the repository's Settings, Secrets and variables, Actions, and save it as a secret named COSTLENS_KEY." }),
+          el("div", { class: "gov-code-connect" }, field, el("button", { class: "btn-ghost", type: "button", text: "Copy", onclick: e2 => { field.select(); navigator.clipboard.writeText(made.key).then(() => { e2.target.textContent = "Copied"; }, () => {}); } })));
+        name.value = "";
+        drawKeys(made.keys);
+      } catch (err) { said.textContent = err.message; }
+    } }, name, el("button", { class: "btn-ghost", type: "submit", text: "Make a key" }));
+    const modes = el("ul", { class: "gov-ledger" }, g.saved.filter(p => !p.later).map(p => {
+      const note = el("span", { class: "gov-row-cost" });
+      const pick = el("select", { "aria-label": "In a pull request: " + p.text, disabled: !g.can_edit, onchange: async e => {
+        note.textContent = "";
+        try { await U().api("/api/govern/code/modes", { method: "POST", body: { rule_key: p.key, mode: e.target.value } }); note.textContent = "Saved"; }
+        catch (err) { note.textContent = err.message; }
+      } }, [["warn", "Warn"], ["block", "Block the merge"], ["ignore", "Ignore"]].map(o => el("option", { value: o[0], text: o[1], selected: p.mode === o[0] })));
+      return el("li", {}, el("div", { class: "gov-row-head" }, el("span", { text: p.text }), el("span", { class: "gov-code-mode" }, note, pick)));
+    }));
+    const body = el("div", { class: "calc-body" },
+      el("p", { text: "The same check can run on every pull request in GitHub. It writes one comment with the new policy breaches and the change in monthly cost, and it can block the merge." }),
+      el("h4", { text: "What a new breach does" }), g.saved.some(p => !p.later) ? modes : el("p", { class: "gov-empty", text: "No written policy can be checked in code yet." }),
+      el("h4", { text: "Pipeline keys" }),
+      el("p", { class: "muted", text: "A key lets a pipeline ask this one question. It cannot read costs, policies or any page, and every use is recorded." }),
+      keys, g.can_edit ? make : el("p", { class: "muted", text: "An administrator can make and revoke keys." }), shown, said,
+      el("h4", { text: "The workflow file" }),
+      el("p", { class: "muted", text: "Save this in the repository as .github/workflows/costlens.yml." }),
+      el("pre", { class: "gov-code-file", text: WORKFLOW.replace("ADDRESS", location.origin) }));
+    U().api("/api/govern/code/keys").then(r => drawKeys(r.keys), e => { said.textContent = e.message; });
+    return el("details", { class: "calc panel" }, el("summary", { text: "Pull requests" }), body);
   }
 
   // Governance rules from the optimization catalogue (DynamoDB rules table) and their findings, e.g. Compute Optimizer coverage.

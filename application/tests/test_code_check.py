@@ -335,3 +335,125 @@ def test_the_route_checks_the_connected_repositories_against_the_saved_policies(
     monkeypatch.setattr(app.cloud_app, "code_prices", lambda asks: (_ for _ in ()).throw(app.cloud_app.CloudUnavailable("no")))
     unpriced = call(server, "GET", "/api/govern/code")[1]
     assert unpriced["totals"]["priced"] == 0 and unpriced["notes"][-1] == "The AWS price list could not be read, so nothing is priced." and unpriced["totals"]["breaching"] == 4
+
+
+# ---- pull requests ----
+from datetime import datetime, timedelta, timezone  # noqa: E402
+
+from costlens import store  # noqa: E402
+from costlens.workflow import pipeline_keys  # noqa: E402
+
+BEFORE = {"infra/main.tf": TF.replace("memory_size   = 1024", "memory_size   = 256").replace("size              = 200   # GiB", 'size              = 200\n  type = "gp3"').replace('resource "aws_eip" "spare" { domain = "vpc" }', "")}
+AFTER = {"infra/main.tf": TF.replace("instance_type = var.api_size", 'instance_type = "m5.2xlarge"').replace('resource "aws_lb" "web" {\n  internal = true\n  load_balancer_type = "network"\n}', "")}
+PR_RULES = [rule("Mark all gp2 volumes as non-compliant", "ebs", ("volume_type", "eq", "gp2")), rule("Functions over 512 MB", "lambda", ("memory_size", "gt", "512")),
+            rule("Idle functions", "lambda", ("invocations_30d", "eq", "0")), rule("Disks need an owner | <b>tag</b> `x`", "ebs", ("tag_owner", "missing", "true"))]
+
+
+def priced(*sides):
+    found = [r for side in sides for r in code_check.read(side)[0]]
+    table = {**PRICES, ("ec2", "ap-south-1", "m5.2xlarge"): "0.404"}
+    return {tuple(sorted(a.items())): table.get((a["what"], a["region"], a.get("size", ""))) for a in code_check.asks(found, "us-east-1")}
+
+
+def test_a_pull_request_is_judged_by_what_it_adds_not_by_what_was_already_there():
+    base, head = code_check.read(BEFORE)[0], code_check.read(AFTER)[0]
+    found = code_check.pull_request(base, head, PR_RULES, {PR_RULES[1]["key"]: "block", PR_RULES[3]["key"]: "ignore"}, priced(BEFORE, AFTER), "us-east-1", policy_costs.money)
+    assert found["result"] == "fail" and [(b["id"], b["text"], b["block"], b["line"]) for b in found["new_breaches"]] == [
+        ("aws_ebs_volume.data", "Mark all gp2 volumes as non-compliant", False, 29), ("aws_lambda_function.resize", "Functions over 512 MB", True, 57)]
+    assert found["standing"] == 1 and found["later"] == 1 and found["unknown"] == [] and found["fixed"] == []  # the server's gp2 disk was there before; the ignored policy is not asked
+    cost = found["cost"]
+    assert [(i["id"], i["before"], i["after"]) for i in cost["items"]] == [("aws_instance.api", "$130.82", "$589.84"), ("aws_lb.web", "$17.45", None), ("aws_ebs_volume.data", "$18.24", "$22.80"), ("aws_eip.spare", None, "$3.65")]
+    assert cost["nanos"] == sum(i["nanos"] for i in cost["items"]) == 449_787_000_000 and cost["display"] == "+$449.79"
+    warned = code_check.pull_request(base, head, PR_RULES, {}, None, "us-east-1", policy_costs.money)
+    assert warned["result"] == "warn" and warned["priced"] is False and warned["cost"]["items"] == [] and len(warned["new_breaches"]) == 2 and warned["standing"] == 2  # the disk had no owner tag before either
+    back = code_check.pull_request(head, base, PR_RULES, {}, priced(BEFORE, AFTER), "us-east-1", policy_costs.money)
+    assert back["result"] == "pass" and back["cost"]["display"] == "-$449.79" and [(f["id"], f["text"]) for f in back["fixed"]][:2] == [
+        ("aws_ebs_volume.data", "Mark all gp2 volumes as non-compliant"), ("aws_lambda_function.resize", "Functions over 512 MB")]
+    same = code_check.pull_request(head, head, PR_RULES, {}, priced(AFTER), "us-east-1", policy_costs.money)
+    assert same["result"] == "pass" and same["new_breaches"] == [] and same["cost"]["nanos"] == 0 and same["standing"] == 4
+
+
+def test_the_comment_says_it_in_plain_words_and_nothing_from_the_code_can_change_its_shape():
+    base, head = code_check.read(BEFORE)[0], code_check.read(AFTER)[0]
+    found = code_check.pull_request(base, head, PR_RULES, {PR_RULES[1]["key"]: "block"}, priced(BEFORE, AFTER), "us-east-1", policy_costs.money)
+    text = code_check.comment(found)
+    assert text.startswith(code_check.MARK + "\n### CostLens code check: failed\n") and "**This change adds 2 policy breaches.** It adds about **$449.79 a month** at AWS list price." in text
+    assert "| `aws_lambda_function.resize` (function) | `infra/main.tf`, line 57 | Functions over 512 MB **Blocks the merge.** |" in text
+    assert "| `aws_lb.web` (load balancer) | $17.45 | removed | -$17.45 |" in text and "| **All priced resources** | | | **+$449.79** |" in text
+    assert "- `aws_ebs_volume.data`: gp3 at the same size is about $4.56 a month less." in text and "1 policy needs a running resource and is checked after deployment." in text
+    odd = {**found, "new_breaches": [{**found["new_breaches"][0], "id": "a`|b\n<script>", "file": "x/[click](http://bad)|.tf", "text": PR_RULES[3]["text"]}]}
+    row = [line for line in code_check.comment(odd).split("\n") if line.startswith("| `a")][0]
+    assert row.count("|") == 4 and "<" not in row and "](" not in row and "Disks need an owner b tag /b x" in row  # neither the code nor a policy's words can add a column, a link or a tag
+    quiet = code_check.comment(code_check.pull_request(head, head, [], {}, priced(AFTER), "us-east-1", policy_costs.money))
+    assert "passed" in quiet and "**This change adds no policy breach.** It does not change the monthly cost of what can be priced." in quiet and "####" not in quiet
+    assert code_check.annotations(found)[1] == {"file": "infra/main.tf", "line": 57, "level": "error", "message": "aws_lambda_function.resize: Functions over 512 MB"}
+
+
+def test_what_a_pipeline_sends_is_checked_before_it_is_read():
+    good = {"version": 1, "repository": "acme/shop", "pull_request": 7, "base": {"files": BEFORE}, "head": {"files": AFTER}}
+    assert code_check.request(good) == ("acme/shop", 7, BEFORE, AFTER) and code_check.request({**good, "pull_request": None})[1] is None
+    for wrong in ("x", {**good, "version": 2}, {**good, "repository": "acme"}, {**good, "repository": "acme/shop/../x"}, {**good, "pull_request": "7"}, {**good, "extra": 1}, {**good, "head": {}},
+                  {**good, "head": {"files": {"../etc/passwd": "x"}}}, {**good, "head": {"files": {"/abs.tf": "x"}}}, {**good, "head": {"files": {"a.tf": 5}}}, {**good, "base": {"files": {"a.tf": "x" * 300_001}}},
+                  {**good, "head": {"files": {f"{n}.tf": "x" * 200_000 for n in range(8)}}}, {**good, "head": {"files": {f"{n}.tf": "" for n in range(401)}}}, {**good, "head": {"files": {}, "plan": {}}}):
+        with pytest.raises(ValueError):
+            code_check.request(wrong)
+
+
+def test_a_key_is_shown_once_kept_as_a_hash_limited_and_gone_when_revoked(tmp_path):
+    conn = store.connect(str(tmp_path / "keys.sqlite"))
+    now = datetime(2026, 12, 20, 10, tzinfo=timezone.utc)
+    made = pipeline_keys.create(conn, " terraformcodeblocks ", "eswanth", now)
+    key = made["key"]
+    assert key.startswith("clk_") and len(key) >= 44 and made["name"] == "terraformcodeblocks" and made["hint"] == key[-4:]
+    assert key not in repr([dict(r) for r in conn.execute("SELECT * FROM pipeline_keys")]) and key[4:] not in repr([dict(r) for r in conn.execute("SELECT * FROM pipeline_keys")])
+    found = pipeline_keys.verify(conn, key)
+    assert found["name"] == "terraformcodeblocks" and all(pipeline_keys.verify(conn, wrong) is None for wrong in (key + "x", key[:-1] + ("a" if key[-1] != "a" else "b"), "clk_", "", None, 5, key.upper()))
+    for minute in range(pipeline_keys.PER_HOUR):
+        assert pipeline_keys.within_limit(conn, found, now + timedelta(seconds=minute))
+        pipeline_keys.used(conn, found, "acme/shop", "pass", now + timedelta(seconds=minute))
+    assert not pipeline_keys.within_limit(conn, found, now + timedelta(minutes=30)) and pipeline_keys.within_limit(conn, found, now + timedelta(minutes=61))
+    listed = pipeline_keys.listing(conn, now + timedelta(hours=1))
+    assert (listed[0]["uses_30_days"], listed[0]["last_used_at"][:13], listed[0]["created_by"], "key" in listed[0], "key_hash" in listed[0]) == (pipeline_keys.PER_HOUR, "2026-12-20T10", "eswanth", False, False)
+    pipeline_keys.used(conn, found, "acme/shop", "pass", now + timedelta(days=pipeline_keys.KEEP_DAYS + 1))
+    assert conn.execute("SELECT count(*) FROM pipeline_key_uses").fetchone()[0] == 1  # older uses are dropped
+    assert pipeline_keys.revoke(conn, listed[0]["id"]) and not pipeline_keys.revoke(conn, listed[0]["id"]) and not pipeline_keys.revoke(conn, "1") and pipeline_keys.verify(conn, key) is None
+    for wrong in ("", "x" * 61, "bad\nname", None, "<b>"):
+        with pytest.raises(pipeline_keys.KeyError_):
+            pipeline_keys.create(conn, wrong, "eswanth")
+    for n in range(pipeline_keys.MAX_KEYS):
+        pipeline_keys.create(conn, f"key {n}", "eswanth")
+    with pytest.raises(pipeline_keys.KeyError_):
+        pipeline_keys.create(conn, "one too many", "eswanth")
+
+
+def test_the_pipeline_route_takes_a_key_and_the_key_opens_nothing_else(server, monkeypatch):  # noqa: F811
+    from costlens import server as app
+    body = {"version": 1, "repository": "acme/shop", "pull_request": 7, "base": {"files": BEFORE}, "head": {"files": AFTER}}
+    assert call(server, "POST", "/pipeline/code-check", body)[0] == 401 and call(server, "POST", "/pipeline/code-check", body, {"Authorization": "Bearer clk_" + "a" * 48})[0] == 401
+    status, made, _ = call(server, "POST", "/api/govern/code/keys", {"name": "shop"})
+    assert status == 201 and made["keys"][0]["name"] == "shop" and "key" not in made["keys"][0]
+    key = {"Authorization": "Bearer " + made["key"]}
+    assert call(server, "POST", "/api/govern/code/keys", {"name": ""})[0] == 400 and call(server, "GET", "/api/govern/code/keys")[1]["keys"][0]["hint"] == made["key"][-4:]
+    spec = {"service": "lambda", "any_of": [[{"field": "memory_size", "op": "gt", "value": "512"}]]}
+    monkeypatch.setattr(app.cloud_app, "enabled", lambda: True)
+    monkeypatch.setattr(app.cloud_app, "governance", lambda: {"state": "ok", "registered_accounts": [], "violations": [], "guardrails": [], "policies": [], "totals": {}})
+    monkeypatch.setattr(app.cloud_app, "compile_policy", lambda text: spec)
+    monkeypatch.setattr(app.cloud_app, "code_prices", lambda asks: [{**PRICES, ("ec2", "ap-south-1", "m5.2xlarge"): "0.404"}.get((a["what"], a["region"], a.get("size", ""))) for a in asks])
+    monkeypatch.setenv("AWS_REGION", "us-east-1")
+    assert call(server, "POST", "/api/govern/rules", {"instruction": "Functions over 512 MB"})[0] == 200
+    monkeypatch.setattr(app.login, "enabled", lambda: True)  # from here on sign-in is required and nobody is signed in, as in a pipeline
+    monkeypatch.setattr(app.login, "claims", lambda headers: None)
+    assert call(server, "GET", "/api/govern/code", headers=key)[0] == 401 and call(server, "GET", "/api/govern/code/keys", headers=key)[0] == 401  # the key opens no page and no other route
+    status, found, _ = call(server, "POST", "/pipeline/code-check", body, key)
+    assert status == 200 and found["result"] == "warn" and found["summary"] == {"new_breaches": 1, "fixed": 0, "not_known": 0, "monthly_change": "+$449.79", "resources": 13}
+    assert found["markdown"].startswith(code_check.MARK) and found["annotations"] == [{"file": "infra/main.tf", "line": 57, "level": "warning", "message": "aws_lambda_function.resize: Functions over 512 MB"}]
+    assert "hunter2" not in repr(found) and call(server, "POST", "/pipeline/code-check", {**body, "version": 9}, key)[0] == 400
+    assert call(server, "POST", "/pipeline/code-check", body, {**key, "Content-Type": "text/plain"})[0] == 415
+    monkeypatch.undo()
+    rule_key = policy_language.key_for(spec)
+    assert call(server, "POST", "/api/govern/code/modes", {"rule_key": rule_key, "mode": "stop"})[0] == 400 and call(server, "POST", "/api/govern/code/modes", {"rule_key": "v1:nobody", "mode": "block"})[0] == 400
+    assert call(server, "POST", "/api/govern/code/modes", {"rule_key": rule_key, "mode": "block"})[1] == {"mode": "block"}
+    assert call(server, "POST", "/pipeline/code-check", body, key)[1]["result"] == "fail"
+    listed = call(server, "GET", "/api/govern/code/keys")[1]["keys"]
+    assert listed[0]["uses_30_days"] == 2 and call(server, "POST", "/api/govern/code/keys/revoke", {"id": listed[0]["id"]})[1]["keys"][0]["revoked_at"]
+    assert call(server, "POST", "/pipeline/code-check", body, key)[0] == 401 and call(server, "POST", "/api/govern/code/keys/revoke", {"id": listed[0]["id"]})[0] == 400
