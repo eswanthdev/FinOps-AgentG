@@ -32,7 +32,7 @@ from .query.athena import display
 from .query.model import CostQuery, QueryError
 from .status import data_status
 from .store import connect, utc_now
-from .agent import authored_rules, governance_inventory
+from .agent import authored_rules, governance_inventory, policy_ledger
 from .workflow import enabled as workflow_enabled, stages as workflow_stages
 from .workflow import api as workflow_api, access as workflow_access, storage as workflow_storage
 from .workflow import purchases, repositories
@@ -188,6 +188,20 @@ def make_handler(db_path: str, source_label: str):
             if not isinstance(data, dict):
                 raise ApiError(400, "Body must be a JSON object.")
             return data
+
+        def _rules(self, conn, report, priced=None, detail=False) -> list:
+            """The written policies with what they decided. An evaluation of the whole workspace is also written to the ledger."""
+            rules = authored_rules.results(conn, report, detail=True)
+            context = workflow_access.CURRENT.get()
+            if context is None or (context.unrestricted and not context.teams):  # a person who sees some accounts only would make the others look removed
+                try:
+                    policy_ledger.record(conn, rules, priced)
+                except Exception:  # noqa: BLE001 - the ledger must never keep the policies from being shown
+                    log.error("ledger not written: %s", traceback.format_exc(limit=3))
+            if not detail:
+                for rule in rules:
+                    rule.pop("resources", None)
+            return rules
 
         def _suggestions(self, conn) -> dict:
             """Policies the account's own habits suggest, without the ones that are saved or were turned down."""
@@ -366,7 +380,7 @@ def make_handler(db_path: str, source_label: str):
                     self._user()
                     report = cloud_app.governance() if cloud_app.enabled() else govern.summary(conn)
                     governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
-                    report["authored_rules"] = authored_rules.results(conn, report)
+                    report["authored_rules"] = self._rules(conn, report)
                     return self._json(200, report)
                 if path == "/api/govern/suggestions":  # the habits of the account, offered as policies; with costs=1 also what the outliers cost
                     self._user()
@@ -384,6 +398,19 @@ def make_handler(db_path: str, source_label: str):
                     for offer in found["suggestions"]:
                         offer["outliers"] = offer["outliers"][:5]
                     return self._json(200, found)
+                if path == "/api/govern/ledger":  # what was fixed, and what the bill says the fixes were worth
+                    self._user()
+                    from .query import policy_costs
+                    today, measured = datetime.now(timezone.utc).date(), {}
+                    events = [e for e in policy_ledger.closed(conn, today) if policy_costs.ID.fullmatch(e["resource_id"]) and e["kind"] in policy_costs.MARKS]
+                    if cloud_app.enabled() and events:
+                        asked = [dict(pairs) for pairs in dict.fromkeys(tuple(dict(kind=e["kind"], account=e["account"], id=e["resource_id"]).items()) for e in events)]
+                        try:
+                            days = dict(zip((tuple(a.items()) for a in asked), cloud_app.resource_days(asked)))
+                            measured = {(e["kind"], e["account"], e["resource_id"], e["day"]): policy_ledger.measure(e, days.get(tuple(dict(kind=e["kind"], account=e["account"], id=e["resource_id"]).items())), today) for e in events}
+                        except cloud_app.CloudUnavailable:
+                            measured = {}  # the lines are still shown, without what the bill says
+                    return self._json(200, policy_ledger.view(conn, measured, today, policy_costs.money))
                 if path == "/api/govern/costs":  # what the non-compliant resources of the written policies cost, and per application
                     self._user()
                     if not cloud_app.enabled():
@@ -401,6 +428,9 @@ def make_handler(db_path: str, source_label: str):
                     found = cloud_app.resource_costs(asked, group) if asked else {"costs": [], "left_out": 0, "window": None}
                     priced = policy_costs.priced(rules, asked, found, bool(group))
                     priced["left_out"] += len(wanted) - len(asked)
+                    self._rules(conn, report, priced)  # the ledger keeps today's cost with today's counts
+                    for rule in priced["rules"].values():
+                        rule.pop("item_nanos", None)
                     return self._json(200, {"state": "ok", "window": found.get("window"), "group": group, "groups": groups, **priced})
                 if path == "/api/recommendations/reviews":
                     self._user()
@@ -574,7 +604,7 @@ def make_handler(db_path: str, source_label: str):
                     report = cloud_app.governance() if cloud_app.enabled() else govern.summary(conn)
                     authored_rules.save(conn, data["instruction"], key)
                     governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
-                    return self._json(200, {"authored_rules": authored_rules.results(conn, report)})
+                    return self._json(200, {"authored_rules": self._rules(conn, report)})
                 if path in ("/api/govern/suggestions/accept", "/api/govern/suggestions/dismiss"):
                     key = data.get("key")
                     offer = next((s for s in self._suggestions(conn)["suggestions"] if s["key"] == key), None) if isinstance(key, str) else None
@@ -588,7 +618,7 @@ def make_handler(db_path: str, source_label: str):
                     orch.audit.record("govern.suggestion_accepted", {"user": user, "rule_key": key[:300]})
                     report = cloud_app.governance() if cloud_app.enabled() else govern.summary(conn)
                     governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
-                    return self._json(200, {"authored_rules": authored_rules.results(conn, report)})
+                    return self._json(200, {"authored_rules": self._rules(conn, report)})
                 if path in ("/api/govern/rules/exception", "/api/govern/rules/exception/end"):
                     report = cloud_app.governance() if cloud_app.enabled() else govern.summary(conn)
                     governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
@@ -606,7 +636,7 @@ def make_handler(db_path: str, source_label: str):
                         except ValueError as exc:
                             raise ApiError(400, str(exc)) from exc
                         orch.audit.record("govern.rule_exception", {"user": user, "rule_key": key[:300], "resource": place["id"][:300], "account": place["account"], "expires_on": until})
-                    return self._json(200, {"authored_rules": authored_rules.results(conn, report)})
+                    return self._json(200, {"authored_rules": self._rules(conn, report)})
                 if path == "/api/govern/rules/remove":
                     key = data.get("rule_key")
                     if not isinstance(key, str) or not 0 < len(key) <= 20000 or not authored_rules.remove(conn, key):
@@ -614,7 +644,7 @@ def make_handler(db_path: str, source_label: str):
                     orch.audit.record("govern.rule_removed", {"user": user, "rule_key": key[:300]})
                     report = cloud_app.governance() if cloud_app.enabled() else govern.summary(conn)
                     governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
-                    return self._json(200, {"authored_rules": authored_rules.results(conn, report)})
+                    return self._json(200, {"authored_rules": self._rules(conn, report)})
                 if cloud_app.enabled() and path in ("/api/budgets/create", "/api/budgets/update", "/api/budgets/settings", "/api/budgets/subscribers", "/api/budgets/alerts", "/api/budgets/forecast"):
                     if path != "/api/budgets/forecast" and not cloud_app.aws_writes_enabled():
                         raise ApiError(403, "Read-only: CostLens does not create or change AWS Budgets.")

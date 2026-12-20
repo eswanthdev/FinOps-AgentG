@@ -271,6 +271,7 @@
     const buttons = {};
     function selectTab(key) {
       local.tab = key;
+      if (key === "ledger" && panels.ledger) ledger(panels.ledger);
       for (const name of Object.keys(panels)) {
         panels[name].hidden = name !== key;
         buttons[name].classList.toggle("on", name === key);
@@ -422,7 +423,7 @@
       return;
     }
     page.appendChild(el("div", { class: "gov-overview", "aria-label": "Governance status" }, costMetric, brokenMetric, unknownMetric, savedMetric));
-    const tabs = [["policies", "Policies"],
+    const tabs = [["policies", "Policies"], ["ledger", "Ledger"],
       ["violations", "Violations (" + s.violations.length + ")"], ["guardrails", "Guardrail drafts (" + s.guardrails.length + ")"],
       ["catalogue", "Catalogue rules"]];
     const nav = el("div", { class: "gov-tabs", role: "tablist", "aria-label": "Governance views" });
@@ -451,6 +452,77 @@
     page.appendChild(el("details", { class: "calc panel gov-method" }, el("summary", { text: "Data sources and calculation" }),
       el("div", { class: "calc-body" }, el("p", { text: s.policy_origin || "Policies evaluated against the available data." }),
         el("dl", {}, Object.entries(s.method || {}).map(([k, v]) => [el("dt", { text: k }), el("dd", { text: v })])))));
+  }
+
+  // The ledger: how many resources break a policy day by day, what was fixed, and what the bill says the fixes were worth.
+  const SVG = "http://www.w3.org/2000/svg";
+  function svg(tag, attrs, parent) {
+    const n = document.createElementNS(SVG, tag);
+    for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, v);
+    if (parent) parent.appendChild(n);
+    return n;
+  }
+  function trendChart(days) {
+    const narrow = typeof window !== "undefined" && window.innerWidth < 700;  // drawn at the size it is shown, so the figures stay readable on a phone
+    const W = narrow ? 360 : 920, H = narrow ? 170 : 180, L = 30, R = 12, T = 14, B = 26, top = Math.max(1, ...days.map(d => d.non_compliant));
+    const x = i => L + (days.length > 1 ? i / (days.length - 1) : 0.5) * (W - L - R), y = v => T + (1 - v / top) * (H - T - B);
+    const root = svg("svg", { viewBox: `0 0 ${W} ${H}`, class: "gov-trend", role: "img",
+      "aria-label": `Non-compliant resources per day, from ${days[0].day} to ${days[days.length - 1].day}` });
+    [0, top].forEach(v => {
+      svg("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), class: "gov-trend-grid" }, root);
+      svg("text", { x: L - 8, y: y(v) + 4, "text-anchor": "end", class: "gov-trend-tick" }, root).textContent = String(v);
+    });
+    [0, days.length - 1].filter((n, i, all) => all.indexOf(n) === i).forEach(i => {
+      svg("text", { x: x(i), y: H - 8, "text-anchor": i ? "end" : "start", class: "gov-trend-tick" }, root).textContent = U().fmtDate(days[i].day);
+    });
+    if (days.length > 1) svg("path", { d: days.map((d, i) => `${i ? "L" : "M"}${x(i).toFixed(1)} ${y(d.non_compliant).toFixed(1)}`).join(" "), class: "gov-trend-line" }, root);
+    days.forEach((d, i) => {
+      const dot = svg("circle", { cx: x(i), cy: y(d.non_compliant), r: days.length > 40 ? 2 : narrow ? 3 : 4, class: "gov-trend-dot" }, root);
+      svg("title", {}, dot).textContent = `${U().fmtDate(d.day)}: ${d.non_compliant} non-compliant` + (d.cost_display ? `, ${d.cost_display} in 30 days` : "");
+    });
+    return root;
+  }
+  async function ledger(panel) {
+    if (!panel.children.length) panel.replaceChildren(el("p", { class: "thinking", text: "Reading the ledger…" }));
+    let g;
+    try { g = await U().api("/api/govern/ledger"); }
+    catch (e) { panel.replaceChildren(el("div", { class: "notice error", text: e.message })); return; }
+    if (!g.since) { panel.replaceChildren(el("p", { class: "gov-empty", text: "The ledger starts with the first evaluation of a written policy. Add a policy, then come back." })); return; }
+    const closed = g.fixed + g.removed, last = g.trend[g.trend.length - 1];
+    const worth = g.measured ? (g.measured.more ? "+" : "−") + g.measured.less : "—";
+    const tiles = el("div", { class: "gov-overview gov-ledger-tiles" },
+      U().kpi("Resources fixed or removed", String(closed), "Since " + U().fmtDate(g.since)),
+      U().kpi("Change on the bill", worth, g.measured ? `${g.measured.resources} ${g.measured.resources === 1 ? "resource" : "resources"} measured` + (g.waiting ? `, ${g.waiting} too early` : "")
+        : g.waiting ? `${g.waiting} too early to measure` : "Measured after a fix"),
+      U().kpi("New breaches", String(g.new), "After a policy's first day"),
+      U().kpi("Non-compliant now", String(last.non_compliant), last.cost_display ? last.cost_display + " in 30 days" : "Resources"));
+    let all = false;
+    const list = el("ul", { class: "gov-ledger" });
+    const more = el("button", { class: "btn-ghost", type: "button", onclick: () => { all = !all; draw(); } });
+    const WORD = { fixed: "Fixed", removed: "Removed", "new": "New breach" };
+    function row(l) {
+      const days = l.open_days === null || l.change === "new" ? "" : l.open_days === 0 ? " the same day" : ` after ${l.open_days} ${l.open_days === 1 ? "day" : "days"}`;
+      const m = l.measured;
+      const bill = !m ? (l.cost_display ? `It cost ${l.cost_display} in the 30 days before.` : "")
+        : m.too_early ? (l.cost_display ? `It cost ${l.cost_display} in the 30 days before. ` : "") + "Too early to measure: the bill needs 3 days after the change."
+        : `In the ${m.days} days after: ${m.after}. In the ${m.days} days before: ${m.before}. That is ${m.less} ${m.more ? "more" : "less"}.`;
+      return el("li", { class: "gov-ledger-" + l.change }, el("div", { class: "gov-row-head" }, el("span", { text: `${l.id} (${l.account}, ${l.region})` }),
+          el("span", { class: "gov-row-cost", text: `${WORD[l.change]}${days} · ${U().fmtDate(l.day)}` })),
+        el("p", { class: "gov-row-note", text: l.instruction }), bill ? el("p", { class: "gov-row-note", text: bill }) : null);
+    }
+    function draw() {
+      list.replaceChildren(...(all ? g.lines : g.lines.slice(0, 5)).map(row));
+      more.hidden = g.lines.length <= 5;
+      more.textContent = all ? "Show the first five" : `Show all ${g.lines.length}`;
+    }
+    draw();
+    panel.replaceChildren(tiles,
+      el("div", { class: "card gov-trend-card" }, el("h3", { text: "Non-compliant resources per day" }), trendChart(g.trend),
+        g.trend.length < 2 ? el("p", { class: "muted", text: `The record started on ${U().fmtDate(g.since)}. A line appears from the second day.` }) : null),
+      el("h3", { text: `What changed (${g.lines.length})` }),
+      g.lines.length ? list : el("p", { class: "gov-empty", text: "Nothing has changed yet. A line is written when a non-compliant resource is fixed or removed, or when a new one breaks a policy." }),
+      more,
+      el("p", { class: "muted gov-ledger-how", text: "The change on the bill is measured, not estimated: a resource's cost in the days after its line (30 at most) next to its cost in as many days before, before credits. A resource counts once." }));
   }
 
   // Governance rules from the optimization catalogue (DynamoDB rules table) and their findings, e.g. Compute Optimizer coverage.

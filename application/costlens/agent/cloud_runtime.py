@@ -124,7 +124,7 @@ def _invoke(payload: dict, *, tools=None, client=None):
     allowed = {"ask":{"question","previous","operation","history","notes"},"health":{"operation"},
                "query":{"operation","query","virtual"},"virtual":{"operation","definition"},"sections":{"operation","account"},"stopped":{"operation"},"whatif":{"operation","filters","words","topic","section","kind","find","page","virtual"},"prices":{"operation","wanted"},"checks":{"operation","items","action","off","zone","lines","trails"},"names":{"operation","places"},"whatif_ask":{"operation","question","context","history"},"audit_ask":{"operation","question","context","history"},"audit":{"operation","filters"},"aicost":{"operation","days","virtual"},"azure":{"operation","period"},"dimensions":{"operation"},"status":{"operation"},"kpis":{"operation","virtual","group","goals"},"optimization":{"operation","view","virtual","value"},"safety":{"operation","ids"},"governance":{"operation"},"opportunities":{"operation","account"}}
     allowed["compile_policy"] = {"operation", "instruction"}
-    allowed["resource_costs"] = {"operation", "resources", "virtual"}
+    allowed["resource_costs"] = {"operation", "resources", "virtual", "daily"}
     allowed["compile_goal"] = {"operation", "instruction"}
     allowed["suggest_groups"] = {"operation", "refine"}
     allowed["belonging"] = {"operation"}

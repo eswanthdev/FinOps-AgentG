@@ -32,6 +32,8 @@ def compile_rule(text, compiler=None):
 def remove(conn, key):
     """Takes one written policy away, with its exceptions. False when it was not there."""
     conn.execute("DELETE FROM gov_rule_exceptions WHERE rule_key = ?", (key,))
+    for table in ("gov_ledger_state", "gov_ledger_days"):  # what the ledger already wrote about fixed resources stays
+        conn.execute(f"DELETE FROM {table} WHERE rule_key = ?", (key,))
     return conn.execute("DELETE FROM gov_authored_rules WHERE rule_key = ?", (key,)).rowcount == 1
 
 

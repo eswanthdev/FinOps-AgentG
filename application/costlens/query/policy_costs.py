@@ -61,6 +61,34 @@ def athena_costs(backend, resources: list[dict], start: date, end: date, definit
     return {"costs": costs, "left_out": sum(1 for r in resources if tail(r["id"]) in left)}
 
 
+def athena_days(backend, resources: list[dict], start: date, end: date) -> list[dict | None]:
+    """The cost of each resource day by day: [{day: nanos} or None]. For what a fix was worth on the bill."""
+    names = list(dict.fromkeys(tail(r["id"]) for r in resources if tail(r["id"])))[:MAX_RESOURCES]
+    where, params = _period(backend, start, end)
+    d, cost = backend._dimension, backend._nanos("line_item_unblended_cost")
+
+    def read(part):
+        sql = (f"SELECT resource, account, day, CAST(SUM(n) AS VARCHAR) AS nanos FROM (SELECT lower({d('resource')}) AS resource, {d('account')} AS account, "
+               f"substr(CAST(line_item_usage_start_date AS VARCHAR), 1, 10) AS day, {cost} AS n FROM {backend._table('cur')} "
+               f"WHERE {where} AND regexp_extract(lower({d('resource')}), '[^/:]+$') IN ({', '.join('?' for _ in part)})) x GROUP BY 1, 2, 3 ORDER BY 1, 2, 3 LIMIT {backend.scope.max_rows}")
+        return backend._execute("cur", sql, [*params, *map(_literal, part)])[0]
+
+    parts = [names[n:n + 40] for n in range(0, len(names), 40)]
+    with ThreadPoolExecutor(4) as pool:
+        rows = [r for found in pool.map(read, parts) for r in found] if parts else []
+    billed = {}
+    for r in rows:
+        billed.setdefault((tail(r["resource"]), str(r["account"])), []).append(r)
+    out = []
+    for r in resources:
+        mark, days = MARKS.get(r["kind"]), {}
+        for b in billed.get((tail(r["id"]), r["account"]), []):
+            if mark and re.search(mark, b["resource"]):
+                days[b["day"]] = days.get(b["day"], 0) + int(b["nanos"])
+        out.append(days or None)
+    return out
+
+
 def wanted(rules: list[dict]) -> list[dict]:
     """Every resource the policies decided on, once, the non-compliant ones first so that they are priced when the list is long."""
     order = {"non_compliant": 0, "excepted": 1, "compliant": 2}
@@ -82,7 +110,7 @@ def priced(rules: list[dict], resources: list[dict], found: dict, grouped: bool)
 
     per_rule, outside, apps = {}, {}, {}
     for rule in rules:
-        items, total, unpriced = {}, 0, 0
+        items, total, unpriced, nanos = {}, 0, 0, {}
         for item in rule.get("resources", []):
             key = (item["kind"], item["account"], item["id"])
             c = cost.get(key)
@@ -95,13 +123,15 @@ def priced(rules: list[dict], resources: list[dict], found: dict, grouped: bool)
             if item["outcome"] not in ("non_compliant", "excepted"):
                 continue
             items["|".join((item["account"], item["region"], item["id"]))] = {"display": money(c["nanos"]) if c else None, "application": place(c)}
+            if c:
+                nanos["|".join((item["account"], item["region"], item["id"]))] = c["nanos"]
             if item["outcome"] == "non_compliant":
                 if c:
                     total += c["nanos"]
                     outside[key] = c["nanos"]
                 else:
                     unpriced += 1
-        per_rule[rule["rule_key"]] = {"nanos": total, "display": money(total), "unpriced": unpriced, "items": items}
+        per_rule[rule["rule_key"]] = {"nanos": total, "display": money(total), "unpriced": unpriced, "items": items, "item_nanos": nanos}
     lines = [{"name": name, "checks": a["checks"], "compliant": a["compliant"], "non_compliant": a["non_compliant"], "excepted": a["excepted"],
               "percent": round(100 * (a["compliant"] + a["excepted"]) / a["checks"]) if a["checks"] else None,
               "nanos": sum(a["keys"].values()), "display": money(sum(a["keys"].values()))} for name, a in apps.items()]

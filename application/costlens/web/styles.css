@@ -435,6 +435,18 @@ details.calc summary::-webkit-details-marker { display: none; }
 .gov-offer-head { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; }
 .gov-offer ul.gov-marked { display: grid; gap: 6px; padding-left: 0; list-style: none; }
 .gov-offer-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.gov-trend-card { padding: 16px 20px; margin-bottom: 20px; }
+.gov-trend-card h3 { margin: 0 0 8px; }
+.gov-trend-card .muted { font-size: 12px; margin: 8px 0 0; }
+.gov-trend { display: block; width: 100%; height: auto; }
+.gov-trend-grid { stroke: var(--line); stroke-width: 1; }
+.gov-trend-tick { fill: var(--ink-3); font-size: 11px; }
+.gov-trend-line { fill: none; stroke: var(--up); stroke-width: 2; }
+.gov-trend-dot { fill: var(--up); }
+.gov-ledger { display: grid; gap: 6px; padding: 0; margin: 8px 0; list-style: none; font-size: 13px; }
+.gov-ledger li { padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--ink-2); overflow-wrap: anywhere; }
+.gov-ledger li.gov-ledger-new { border-color: var(--err-line); background: var(--err-bg); color: var(--err-ink); }
+.gov-ledger-how { font-size: 12px; margin-top: 12px; }
 .gov-apps { margin: 20px 0 8px; }
 .gov-apps:empty { display: none; }
 .gov-apps-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 8px 16px; margin-bottom: 8px; }

@@ -507,6 +507,14 @@ def resource_costs(resources, group=""):
     return result
 
 
+def resource_days(resources):
+    """The cost of each resource day by day over the last 95 days: [{day: nanos} or None]."""
+    result = Client().invoke("resource_costs", resources=resources, daily=True)
+    if result.get("status") != "ok":
+        raise CloudUnavailable("The cost of these resources is unavailable")
+    return result["days"]
+
+
 def governance():
     result = Client().invoke("governance")
     if result.get("status") != "ok":

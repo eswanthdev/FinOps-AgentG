@@ -30,8 +30,25 @@ def run(db: str) -> dict:
                 conn, int(os.environ.get("COSTLENS_CHAT_RETENTION_DAYS", session.DEFAULT_RETENTION_DAYS)))
         finally:
             conn.close()
+    def ledger():
+        """Once an hour the written policies are evaluated and the ledger is brought up to date, also when nobody opens Govern."""
+        if not os.environ.get("COSTLENS_READ_ROLE", "").strip():
+            return "skipped: this function has no read-only role"
+        from . import cloud_app
+        from .agent import authored_rules, governance_inventory, policy_ledger
+        from .query import policy_costs
+        conn = connect(db)
+        try:
+            report = cloud_app.governance()
+            governance_inventory.augment(conn, report, None)
+            rules = authored_rules.results(conn, report, detail=True)
+            asked = policy_costs.wanted(rules)[:2000]
+            priced = policy_costs.priced(rules, asked, cloud_app.resource_costs(asked), False) if asked else None
+            return {"policies": len(rules), "lines": policy_ledger.record(conn, rules, priced)}
+        finally:
+            conn.close()
     from .ingest import azure_export
-    steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("purge", purge)]
+    steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("purge", purge)]
     if azure_export.enabled():  # copies the Azure cost export into the lake when it changed; nothing is written to Azure
         steps.insert(0, ("azure", azure_export.run))
     for name, step in steps:

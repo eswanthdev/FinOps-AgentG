@@ -331,6 +331,42 @@ CREATE TABLE IF NOT EXISTS gov_authored_rules (
     instruction TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS gov_ledger_state (
+    rule_key TEXT NOT NULL,
+    account TEXT NOT NULL,
+    region TEXT NOT NULL,
+    resource_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    since TEXT NOT NULL,
+    cost_nanos INTEGER,
+    PRIMARY KEY (rule_key, account, region, resource_id)
+);
+CREATE TABLE IF NOT EXISTS gov_ledger_events (
+    day TEXT NOT NULL,
+    rule_key TEXT NOT NULL,
+    account TEXT NOT NULL,
+    region TEXT NOT NULL,
+    resource_id TEXT NOT NULL,
+    change TEXT NOT NULL,
+    at TEXT NOT NULL,
+    instruction TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    open_since TEXT,
+    cost_nanos INTEGER,
+    PRIMARY KEY (rule_key, account, region, resource_id, change, day)
+);
+CREATE TABLE IF NOT EXISTS gov_ledger_days (
+    day TEXT NOT NULL,
+    rule_key TEXT NOT NULL,
+    checked INTEGER NOT NULL,
+    non_compliant INTEGER NOT NULL,
+    compliant INTEGER NOT NULL,
+    excepted INTEGER NOT NULL,
+    unknown INTEGER NOT NULL,
+    cost_nanos INTEGER,
+    PRIMARY KEY (day, rule_key)
+);
 CREATE TABLE IF NOT EXISTS gov_suggestions_dismissed (
     rule_key TEXT PRIMARY KEY,
     dismissed_by TEXT NOT NULL,
