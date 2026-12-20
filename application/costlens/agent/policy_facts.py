@@ -32,6 +32,7 @@ GUIDE = {
     "lambda": "runtime, memory_size (MB), timeout (seconds), architecture (x86_64 or arm64), code_size, package_type, last_modified_age_days",
     "s3": "versioning (Enabled, Suspended or Off), lifecycle_rule_count, noncurrent_version_storage_percent (share of the stored bytes held by old versions), storage_gib, creation_date_age_days",
 }
+TAGGED = {"ec2", "ebs", "snapshot", "public_ip", "nat_gateway", "rds"}  # their list call gives the tags, so a tag that is not there is known to be missing
 _SNAKE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _STOPPED = re.compile(r"\((\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) GMT\)")
 
@@ -45,7 +46,7 @@ def flatten(item: dict, now: datetime) -> dict:
     row = {}
     for key, value in item.items():
         name = snake(key)
-        if key in ("Tags", "TagSet") and isinstance(value, list):
+        if key in ("Tags", "TagSet", "TagList") and isinstance(value, list):
             for tag in value:
                 if isinstance(tag, dict) and isinstance(tag.get("Key"), str):
                     row["tag_" + snake(tag["Key"])] = str(tag.get("Value") or "")
@@ -119,6 +120,8 @@ def rows(client, kind: str, account: str, region: str, now: datetime | None = No
             row = flatten(item, now)
             derive(kind, item, row, now)
             row.update(service=kind, account=account, region="global" if spec.get("once") else region, resource_id=str(item.get(spec["id"]) or item.get("PublicIp") or ""))
+            if kind in TAGGED:
+                row["tags_read"] = True
             out.append(row)
         if kind == "s3" and len(items) > MAX_BUCKETS:
             errors.append(f"Only the first {MAX_BUCKETS} buckets are checked.")

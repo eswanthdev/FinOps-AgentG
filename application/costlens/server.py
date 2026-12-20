@@ -189,6 +189,20 @@ def make_handler(db_path: str, source_label: str):
                 raise ApiError(400, "Body must be a JSON object.")
             return data
 
+        def _suggestions(self, conn) -> dict:
+            """Policies the account's own habits suggest, without the ones that are saved or were turned down."""
+            from .agent import policy_suggestions
+            report = cloud_app.governance() if cloud_app.enabled() else govern.summary(conn)
+            try:
+                inventory = governance_inventory.survey(report, workflow_access.CURRENT.get())
+            except (PermissionError, ValueError) as exc:
+                return {"state": "unavailable", "reason": "The account cannot be read here: " + str(exc), "suggestions": []}
+            taken = [r["rule_key"] for r in conn.execute("SELECT rule_key FROM gov_authored_rules")] + [r["rule_key"] for r in conn.execute("SELECT rule_key FROM gov_suggestions_dismissed")]
+            notes = list(dict.fromkeys(e for info in inventory.values() for e in info["errors"]))
+            counts = {policy_suggestions.WHAT.get(kind, (kind, kind))[1]: len(info["records"]) for kind, info in sorted(inventory.items()) if info["records"]}
+            return {"state": "ok", "suggestions": policy_suggestions.find(inventory, taken), "read": counts, "notes": notes[:5],
+                    "rule": f"A habit needs at least {policy_suggestions.MIN_RESOURCES} resources of a kind, and {round(policy_suggestions.SHARE * 10)} in 10 of them doing the same."}
+
         def _user(self) -> str:
             context = workflow_access.CURRENT.get()
             if context is not None:
@@ -353,6 +367,22 @@ def make_handler(db_path: str, source_label: str):
                     governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
                     report["authored_rules"] = authored_rules.results(conn, report)
                     return self._json(200, report)
+                if path == "/api/govern/suggestions":  # the habits of the account, offered as policies; with costs=1 also what the outliers cost
+                    self._user()
+                    found = self._suggestions(conn)
+                    if "costs=1" in urlparse(self.path).query.split("&") and cloud_app.enabled() and found["suggestions"]:
+                        from .query import policy_costs
+                        asked = [dict(kind=offer["kind"], account=o["account"], id=o["id"]) for offer in found["suggestions"] for o in offer["outliers"]
+                                 if policy_costs.ID.fullmatch(o["id"]) and re.fullmatch(r"\d{12}", o["account"])]
+                        asked = [dict(pairs) for pairs in dict.fromkeys(tuple(a.items()) for a in asked)][:2000]
+                        costs = dict(zip((tuple(a.items()) for a in asked), cloud_app.resource_costs(asked)["costs"])) if asked else {}
+                        for offer in found["suggestions"]:
+                            known = [costs.get(tuple(dict(kind=offer["kind"], account=o["account"], id=o["id"]).items())) for o in offer["outliers"]]
+                            offer["cost_display"] = policy_costs.money(sum(c["nanos"] for c in known if c))
+                            offer["unpriced"] = sum(1 for c in known if not c)
+                    for offer in found["suggestions"]:
+                        offer["outliers"] = offer["outliers"][:5]
+                    return self._json(200, found)
                 if path == "/api/govern/costs":  # what the non-compliant resources of the written policies cost, and per application
                     self._user()
                     if not cloud_app.enabled():
@@ -542,6 +572,20 @@ def make_handler(db_path: str, source_label: str):
                         raise ApiError(400, str(exc)) from exc
                     report = cloud_app.governance() if cloud_app.enabled() else govern.summary(conn)
                     authored_rules.save(conn, data["instruction"], key)
+                    governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
+                    return self._json(200, {"authored_rules": authored_rules.results(conn, report)})
+                if path in ("/api/govern/suggestions/accept", "/api/govern/suggestions/dismiss"):
+                    key = data.get("key")
+                    offer = next((s for s in self._suggestions(conn)["suggestions"] if s["key"] == key), None) if isinstance(key, str) else None
+                    if offer is None:
+                        raise ApiError(400, "This suggestion is no longer offered. Ask for the suggestions again.")
+                    if path.endswith("/dismiss"):
+                        conn.execute("INSERT INTO gov_suggestions_dismissed VALUES (?, ?, ?) ON CONFLICT(rule_key) DO NOTHING", (key, user, utc_now()))
+                        orch.audit.record("govern.suggestion_dismissed", {"user": user, "rule_key": key[:300]})
+                        return self._json(200, {"dismissed": True})
+                    authored_rules.save(conn, offer["instruction"], key)
+                    orch.audit.record("govern.suggestion_accepted", {"user": user, "rule_key": key[:300]})
+                    report = cloud_app.governance() if cloud_app.enabled() else govern.summary(conn)
                     governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
                     return self._json(200, {"authored_rules": authored_rules.results(conn, report)})
                 if path in ("/api/govern/rules/exception", "/api/govern/rules/exception/end"):

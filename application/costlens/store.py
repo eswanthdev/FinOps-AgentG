@@ -331,6 +331,11 @@ CREATE TABLE IF NOT EXISTS gov_authored_rules (
     instruction TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS gov_suggestions_dismissed (
+    rule_key TEXT PRIMARY KEY,
+    dismissed_by TEXT NOT NULL,
+    dismissed_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS gov_rule_exceptions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     rule_key TEXT NOT NULL,

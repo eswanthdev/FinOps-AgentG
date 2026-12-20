@@ -10,6 +10,7 @@ OPS = {"eq": operator.eq, "ne": operator.ne, "gt": operator.gt,
 TEXT_OPS = {"contains": lambda text, part: part in text, "not_contains": lambda text, part: part not in text,
             "starts_with": str.startswith, "ends_with": str.endswith}
 OPS.update(TEXT_OPS)
+OPS["missing"] = None  # a tag that is not on the resource; decided only where the tags were read
 ATOM = {"type": "object", "properties": {
     "field": {"type": "string"}, "op": {"type": "string", "enum": list(OPS)},
     "value": {"type": "string"}, "other_field": {"type": "string"}},
@@ -47,6 +48,8 @@ def _guide():
             "\nFor these kinds, any other attribute AWS returns for the resource can be used under its AWS name in snake_case (InstanceType is instance_type), "
             "and a tag is tag_<key> in lower case (the Name tag is tag_name). A date has <name>_age_days. Use days for durations." + policy_usage.guide() +
             "\nFor text, the op can also be contains, not_contains, starts_with or ends_with; these ignore upper and lower case. "
+            "A resource without a tag: op missing with value true on tag_<key> (value false means the tag is there). "
+            "This works for ec2, ebs, snapshot, public_ip, nat_gateway and rds. "
             "Never write the policy as text: call define_policy.")
 
 
@@ -102,6 +105,10 @@ def translate(text, client):
 
 
 def compare(row, atom):
+    if atom["op"] == "missing":
+        if "value" not in atom or atom["value"].lower() not in ("true", "false") or not atom["field"].startswith("tag_") or row.get("tags_read") is not True:
+            return None
+        return (row.get(atom["field"]) in (None, "")) == (atom["value"].lower() == "true")
     left = row.get(atom["field"])
     right = row.get(atom["other_field"]) if "other_field" in atom else atom["value"]
     if left is None or right is None:

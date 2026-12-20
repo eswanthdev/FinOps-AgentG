@@ -4,7 +4,7 @@ import json
 from datetime import date, datetime, timedelta, timezone
 
 from ..store import utc_now
-from . import policy_language
+from . import policy_language, policy_usage
 
 
 MAX_LISTED = 500  # compliant resources named in one answer; the count is always complete
@@ -119,9 +119,13 @@ def results(conn, report, detail=False, today=None):
             if live and live.get("covered"):
                 scope_note = " ".join(filter(None, [scope_note, where(live["covered"])]))
             known = {k for r in rows for k in r}
-            missing = [f for f in fields if rows and f not in known]
+            usage = [f for f in fields if policy_usage.wanted(kind, [f])]
+            missing = [f for f in fields if rows and f not in known and f not in usage]
             if missing and unknown:
                 scope_note += f" No resource has the fact {', '.join(missing)}, so this policy cannot be decided yet."
+            if usage and unknown:
+                scope_note += (f" {unknown} not known: usage over a period is known only for a resource that is at least as old as the period"
+                               " and, for an average or a maximum, was measured in it.")
             ebs = bool(inventory and kind == "ebs")
             more = dict(policy=spec, required_fields=fields, as_of=live["as_of"] if live else report.get("source_snapshot_as_of"),
                         source=live["source"] if live else inventory.get("source") if ebs else None,

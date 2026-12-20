@@ -211,13 +211,15 @@
         el("summary", {}, el("span", { class: "gov-rule-title", text: r.instruction }),
           el("span", { class: "gov-rule-side" }, cost && failed.length && cost.nanos ? el("span", { class: "gov-rule-cost", text: cost.display + " in 30 days" }) : null,
           pill(failed.length ? "gov_open" : !r.checked || r.unknown || r.truncated ? "warning" : "on_track",
-            failed.length ? failed.length + " non-compliant" : !r.checked ? (r.status === "evaluated" ? "No resources" : "Awaiting evidence") : r.unknown ? r.unknown + " not known" : r.truncated ? "Partial coverage" : "All compliant"))),
+            failed.length ? failed.length + " non-compliant" : !r.checked ? (r.status === "evaluated" ? "No resources" : "Awaiting evidence") : r.unknown ? r.unknown + " not known" : r.truncated ? "Partial coverage"
+              : excepted.length ? excepted.length + (excepted.length === 1 ? " exception" : " exceptions") : "All compliant"))),
         el("div", { class: "gov-rule-body" },
         r.policy ? el("p", { class: "gov-expression", text: r.policy.service + " · " + r.policy.any_of.map(g =>
-          g.map(a => a.field + " " + ({eq:"=", ne:"≠", lt:"<", le:"≤", gt:">", ge:"≥", contains:"contains", not_contains:"does not contain", starts_with:"starts with", ends_with:"ends with"})[a.op] + " " +
+          g.map(a => a.op === "missing" ? a.field + (a.value === "false" ? " is there" : " is missing") :
+            a.field + " " + ({eq:"=", ne:"≠", lt:"<", le:"≤", gt:">", ge:"≥", contains:"contains", not_contains:"does not contain", starts_with:"starts with", ends_with:"ends with"})[a.op] + " " +
             (a.other_field || JSON.stringify(a.value))).join(" AND ")).join(" OR ") }) : null,
         el("p", { text: r.checked ? [`${failed.length} non-compliant`, excepted.length ? `${excepted.length} with an exception` : null,
-            `${r.passed === undefined ? r.checked - failed.length - r.unknown : r.passed} compliant`, `${r.unknown} not known`, `${r.checked} resources checked`].filter(Boolean).join(" · ")
+            `${r.passed === undefined ? r.checked - failed.length - r.unknown : r.passed} compliant`, `${r.unknown} not known`, `${r.checked} ${r.checked === 1 ? "resource" : "resources"} checked`].filter(Boolean).join(" · ")
           : r.status === "evaluated" ? "No resources found in the registered scope." : "Awaiting resource evidence" }),
         cost && failed.length ? el("p", { class: "muted", text: `The non-compliant resources cost ${cost.display} in the last 30 days, before credits.` +
           (cost.unpriced ? ` ${cost.unpriced} of them ${cost.unpriced === 1 ? "is" : "are"} not on the bill in that time.` : "") + " This is their cost, not a saving." }) : null,
@@ -253,7 +255,7 @@
     } }, el("label", {}, "Describe your guardrail", input),
       el("div", { class: "gov-editor-actions" }, el("span", { class: "muted", text: "Include the service, condition, and any exceptions." }), submit), feedback);
     const editor = el("details", { class: "gov-editor card" }, el("summary", { text: "Create a guardrail" }), form);
-    return { editor, list, input, costs: found => { state.costs = found; redraw(); } };
+    return { editor, list, input, costs: found => { state.costs = found; redraw(); }, changed };
   }
 
 
@@ -380,6 +382,70 @@
         el("div", { class: "tbl-wrap" }, el("table", { class: "tbl gov-apps-table" }, el("thead", {}, el("tr", {}, [c.group, "In policy", "Non-compliant", "Cost, 30 days"].map((t, n) => el("th", { class: n ? "num" : "", text: t })))), body)),
         more, el("p", { class: "muted", text: "A resource belongs to the application its cost is billed in. In policy counts checks that are compliant or have an exception. Cost is that of the non-compliant resources, before credits." }));
     }
+    // Policies suggested from the account's own habits. Nothing is saved until the person adds one.
+    const suggested = el("div", { class: "gov-suggested" });
+    const suggest = el("button", { class: "btn", type: "button", text: "Suggest policies from my account", onclick: () => loadSuggestions() });
+    async function loadSuggestions() {
+      suggest.disabled = true;
+      suggested.replaceChildren(el("p", { class: "thinking", text: "Reading your account in every Region…" }));
+      let found;
+      try { found = await U().api("/api/govern/suggestions"); }
+      catch (e) { suggested.replaceChildren(el("div", { class: "notice error", text: e.message })); suggest.disabled = false; return; }
+      suggest.disabled = false;
+      drawSuggestions(found);
+      if (found.state === "ok" && found.suggestions.length) {
+        try { const priced = await U().api("/api/govern/suggestions?costs=1"); if (suggested.dataset.open === "yes") drawSuggestions(priced); } catch (e) { /* the suggestions stay without a cost */ }
+      }
+    }
+    function drawSuggestions(found) {
+      suggested.dataset.open = "yes";
+      const close = el("button", { class: "btn-ghost", type: "button", text: "Close", onclick: () => { suggested.dataset.open = ""; suggested.replaceChildren(); } });
+      if (found.state !== "ok") { suggested.replaceChildren(el("div", { class: "notice", text: found.reason || "Suggestions are not available here." }), close); return; }
+      const read = Object.entries(found.read || {}).map(([kind, n]) => `${n} ${kind}`).join(", ");
+      let all = false;
+      const cards = el("div", { class: "gov-rule-list" });
+      const more = el("button", { class: "btn-ghost", type: "button", onclick: () => { all = !all; draw(); } });
+      function gone(o) { found.suggestions = found.suggestions.filter(x => x.key !== o.key); draw(); }
+      function card(o) {
+        const error = el("p", { class: "gov-row-error", role: "status" });
+        const add = el("button", { class: "btn primary", type: "button", text: "Add this policy", onclick: async () => {
+          add.disabled = true; error.textContent = "";
+          try { authored.changed(await U().api("/api/govern/suggestions/accept", { method: "POST", body: { key: o.key } }), o.key); U().toast("Policy added"); gone(o); }
+          catch (e) { error.textContent = e.message; add.disabled = false; }
+        } });
+        const edit = el("button", { class: "btn-ghost", type: "button", text: "Change the wording first", onclick: () => {
+          authored.editor.open = true; authored.input.value = o.instruction; authored.input.focus();
+          authored.editor.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        } });
+        const no = el("button", { class: "btn-ghost", type: "button", text: "Not for us", onclick: async () => {
+          no.disabled = true;
+          try { await U().api("/api/govern/suggestions/dismiss", { method: "POST", body: { key: o.key } }); gone(o); }
+          catch (e) { error.textContent = e.message; no.disabled = false; }
+        } });
+        const names = o.outliers.map(i => `${i.id} (${i.account}, ${i.region})`);
+        return el("div", { class: "card gov-offer" },
+          el("div", { class: "gov-offer-head" }, el("span", { class: "gov-rule-title", text: o.instruction }), el("span", { class: "gov-rule-cost", text: o.share + "% already do" })),
+          el("p", { text: o.evidence + (o.cost_display ? ` ${o.outlier_count === 1 ? "It cost" : "They cost"} ${o.cost_display} in 30 days` +
+            (o.unpriced ? `; ${o.unpriced} ${o.unpriced === 1 ? "is" : "are"} not on the bill.` : ".") : "") }),
+          el("ul", { class: "gov-marked" }, names.map(n => el("li", { text: n }))),
+          o.outlier_count > names.length ? el("p", { class: "muted", text: `and ${o.outlier_count - names.length} more.` }) : null,
+          el("div", { class: "gov-offer-actions" }, add, edit, no), error);
+      }
+      function draw() {
+        const shown = all ? found.suggestions : found.suggestions.slice(0, 5);
+        cards.replaceChildren(...shown.map(card));
+        more.hidden = found.suggestions.length <= 5;
+        more.textContent = all ? "Show the first five" : `Show all ${found.suggestions.length}`;
+        head.textContent = found.suggestions.length ? `Suggested from your account (${found.suggestions.length})` : "Suggested from your account";
+        empty.hidden = found.suggestions.length > 0;
+      }
+      const head = el("h3", {});
+      const empty = el("p", { class: "gov-empty", text: "Nothing stands out. No kind of resource has a habit that only a few resources break." });
+      suggested.replaceChildren(el("div", { class: "gov-apps-head" }, head, close),
+        el("p", { class: "muted", text: `${found.rule} These come from counting, not from AI.${read ? " Read: " + read + "." : ""}` }),
+        ...(found.notes || []).map(n => el("p", { class: "muted", text: n })), cards, empty, more);
+      draw();
+    }
     const authored = ruleEditor(s.authored_rules || [], rules => {
       s.authored_rules = rules;
       savedHeading.textContent = "Workspace guardrails (" + rules.length + ")";
@@ -427,7 +493,7 @@
     }
     for (const volumeEvidenceNote of (s.window?.notes || []).filter(note => note.includes("could not be read"))) panels.resources.appendChild(el("div", { class: "notice", text: volumeEvidenceNote }));
     panels.resources.appendChild(resourcesView(rows));
-    panels.policies.append(savedHeading, authored.list, byApplication, el("h3", { text: "Built-in policies" }), ...(s.policies.length ? s.policies.map(policyRow) : [el("p", { class: "gov-empty", text: "None are set up yet. Use New guardrail to write one." })]));
+    panels.policies.append(el("div", { class: "gov-apps-head" }, savedHeading, suggest), suggested, authored.list, byApplication, el("h3", { text: "Built-in policies" }), ...(s.policies.length ? s.policies.map(policyRow) : [el("p", { class: "gov-empty", text: "None are set up yet. Use New guardrail to write one." })]));
     panels.violations.appendChild(el("p", { class: "muted",
       text: s.totals.open_count + " open policy violations · " + s.totals.excepted_count + " excepted · " + s.totals.spend_display + " affected spend" }));
     panels.violations.append(...s.violations.map(v => violationCard(v, {})));

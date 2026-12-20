@@ -438,6 +438,13 @@ details.calc summary::-webkit-details-marker { display: none; }
 .gov-except { margin-top: 6px; font-size: 12px; }
 .gov-except > summary { cursor: pointer; width: fit-content; }
 .gov-excepted li { margin-bottom: 4px; }
+.gov-suggested { margin-bottom: 20px; }
+.gov-suggested:empty { display: none; }
+.gov-suggested > .muted { font-size: 12px; margin: 0 0 12px; }
+.gov-offer { padding: 16px 20px; font-size: 13px; color: var(--ink-2); overflow-wrap: anywhere; }
+.gov-offer-head { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; }
+.gov-offer ul.gov-marked { display: grid; gap: 6px; padding-left: 0; list-style: none; }
+.gov-offer-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .gov-apps { margin: 20px 0 8px; }
 .gov-apps:empty { display: none; }
 .gov-apps-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 8px 16px; margin-bottom: 8px; }

@@ -113,7 +113,7 @@ def _regions(reader, account, fallback, errors):
 
 def _volume(item, account, region, now):
     check = volume_checks.evaluate(item)["attachment_rule"]
-    return {**policy_facts.flatten(item, now), "service": "ebs", "account": account, "region": region,
+    return {**policy_facts.flatten(item, now), "tags_read": True, "service": "ebs", "account": account, "region": region,
             "resource_id": item["VolumeId"], "volume_type": item.get("VolumeType"), "state": item.get("State"),
             "attached": {"Pass": True, "Non-compliant": False}.get(check), "attachments": item.get("Attachments"),
             "size_gib": item.get("Size"), "iops": item.get("Iops"), "throughput_mibps": item.get("Throughput")}
@@ -314,6 +314,26 @@ def _with_storage(records, buckets):
             r["noncurrent_version_storage_percent"] = round(old / stored * 100, 2)
 
 
+def survey(report, context=None, reader=None, kinds=None):
+    """Every resource of every kind CostLens can read, in the accounts this person may see: for suggesting policies. Read-only."""
+    accounts = report.get("registered_accounts") or []
+    if not isinstance(accounts, (list, tuple)) or any(not isinstance(a, str) or not re.fullmatch(r"\d{12}", a) for a in accounts):
+        raise ValueError("Invalid account scope.")
+    if context is not None:
+        context.require("read")
+        if context.teams:
+            raise PermissionError("Live inventory cannot enforce team-scoped access.")
+        if not context.unrestricted:
+            accounts = [account for account in accounts if account in context.accounts]
+    reader = reader or _read_role()
+    if reader is None or not accounts:
+        raise PermissionError("No read-only role or no account is set up for live checks.")
+    found = collect(set(kinds or SUPPORTED), list(accounts), None, [], reader, {})
+    if "s3" in found:
+        _with_storage(found["s3"]["records"], report.get("bucket_storage"))
+    return found
+
+
 def augment(conn, report, context=None, collector_factory=None, reader=None):
     fields = requested(conn)
     services = set(fields)
@@ -384,7 +404,7 @@ def augment(conn, report, context=None, collector_factory=None, reader=None):
         billing, fallback = _billing_records(report, set(authorized), info["covered"])
         fallback = [(r, v) for r, v in fallback if (r["account"], r["region"], r["resource_id"]) not in live_ids]
         live_note = f"Live AWS inventory covered {len(info['covered'])} account/region pair(s)."
-        if billing is not None:
+        if billing is not None and (fallback or not info["covered"]):
             info["records"].extend(r for r, _ in fallback)
             volumes.extend(v for _, v in fallback)
             info["errors"] = [e for e in info["errors"] if "not registered" not in e and "No registered" not in e
