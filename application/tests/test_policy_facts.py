@@ -21,6 +21,9 @@ class Aws:
     def describe_instances(self, **kw):
         return {"Reservations": SERVERS}
 
+    def describe_regions(self, **kw):
+        return {"Regions": [{"RegionName": "us-east-1"}]}
+
     def describe_addresses(self, **kw):
         return {"Addresses": [{"AllocationId": "eipalloc-1", "PublicIp": "1.2.3.4", "AssociationId": "a-1"}, {"AllocationId": "eipalloc-2", "PublicIp": "1.2.3.5"}]}
 
@@ -120,3 +123,91 @@ def test_a_policy_can_be_removed(tmp_path):
     saved(conn, "old python", "lambda", [{"field": "runtime", "op": "eq", "value": "python3.9"}])
     key = conn.execute("SELECT rule_key FROM gov_authored_rules").fetchone()["rule_key"]
     assert authored_rules.remove(conn, key) and not authored_rules.remove(conn, key) and authored_rules.results(conn, {}) == []
+
+
+class Place:
+    """One account and Region of a pretend organisation: what lives there, and what CloudWatch says about it."""
+    REGIONS = ["ap-south-1", "eu-west-1", "us-east-1"]
+    seen, windows = [], set()
+
+    def __init__(self, api, account, region):
+        self.api, self.account, self.region = api, account, region
+        Place.seen.append((api, account, region))
+
+    def describe_regions(self, **kw):
+        return {"Regions": [{"RegionName": r} for r in self.REGIONS]}
+
+    def describe_instances(self, **kw):
+        if self.region == "eu-west-1":
+            raise PermissionError("this Region is closed")
+        old = datetime(2026, 10, 1, tzinfo=timezone.utc)
+        return {"Reservations": [{"Instances": {
+            "us-east-1": [{"InstanceId": "i-busy", "InstanceType": "m5.large", "State": {"Name": "running"}, "LaunchTime": old, "Tags": [{"Key": "Name", "Value": "Shop-API"}]},
+                          {"InstanceId": "i-idle", "InstanceType": "m5.large", "State": {"Name": "running"}, "LaunchTime": old, "Tags": [{"Key": "Name", "Value": "dev-box"}]},
+                          {"InstanceId": "i-young", "InstanceType": "m5.large", "State": {"Name": "running"}, "LaunchTime": datetime(2026, 12, 16, tzinfo=timezone.utc)},
+                          {"InstanceId": "i-off", "InstanceType": "m5.large", "State": {"Name": "stopped"}, "LaunchTime": old}],
+            "ap-south-1": [{"InstanceId": "i-far", "InstanceType": "t3.micro", "State": {"Name": "running"}, "LaunchTime": old, "Tags": [{"Key": "Name", "Value": "DEV-far"}]}]}[self.region]}]}
+
+    def describe_volumes(self, **kw):
+        return {"Volumes": [{"VolumeId": "vol-" + self.region, "VolumeType": "gp2" if self.region == "ap-south-1" else "gp3", "State": "available", "Attachments": [],
+                             "Encrypted": self.region == "us-east-1", "Size": 100, "CreateTime": datetime(2026, 1, 1, tzinfo=timezone.utc)}]}
+
+    def list_functions(self, **kw):
+        return {"Functions": [{"FunctionName": "nightly", "Runtime": "python3.12", "MemorySize": 128, "LastModified": "2026-01-01T00:00:00.000+0000"}] if self.region == "us-east-1" else []}
+
+    def get_metric_data(self, MetricDataQueries, StartTime, EndTime, **kw):
+        length = (EndTime - StartTime).days
+        days = [StartTime + (EndTime - StartTime) * n / length for n in range(length)]
+        figures = {"i-busy": [60.0] * 30, "i-idle": [2.0] * 22 + [90.0] + [1.0] * 7, "i-young": [1.0] * 30, "i-far": [3.0] * 30}  # one figure per day, the newest last
+        out = []
+        for q in MetricDataQueries:
+            metric, name = q["MetricStat"]["Metric"], q["MetricStat"]["Metric"]["Dimensions"][0]["Value"]
+            Place.windows.add((metric["Namespace"], q["MetricStat"]["Period"], length))
+            values = figures.get(name, [])[-length:]
+            out.append({"Id": q["Id"], "StatusCode": "Complete", "Timestamps": days[length - len(values):], "Values": values})
+        return {"MetricDataResults": out}
+
+
+def test_every_enabled_region_is_read_and_usage_is_known_only_where_it_was_measured(tmp_path):
+    conn = store.connect(tmp_path / "t.sqlite")
+    saved(conn, "idle for a week", "ec2", [{"field": "cpu_max_percent_7d", "op": "lt", "value": "5"}])
+    saved(conn, "quiet for a month", "ec2", [{"field": "cpu_average_percent_30d", "op": "lt", "value": "10"}])
+    saved(conn, "never ran in 30 days", "lambda", [{"field": "invocations_30d", "op": "eq", "value": "0"}])
+    saved(conn, "dev servers", "ec2", [{"field": "tag_name", "op": "starts_with", "value": "dev"}])
+    saved(conn, "disks not encrypted", "ebs", [{"field": "encrypted", "op": "eq", "value": "false"}])
+    saved(conn, "disks nobody used", "ebs", [{"field": "read_operations_14d", "op": "eq", "value": "0"}, {"field": "write_operations_14d", "op": "eq", "value": "0"}])
+    Place.seen.clear()
+    report = {"registered_accounts": [ONE]}
+    governance_inventory.augment(conn, report, None, lambda: None, lambda api, account, region: Place(api, account, region))
+    found = {r["instruction"]: r for r in authored_rules.results(conn, report)}
+    week, month = found["idle for a week"], found["quiet for a month"]
+    # i-idle had one busy day 8 days ago, outside the last 7 days; i-young is 3 days old and i-off was never measured: both are not known
+    assert week["failed"] == [f"i-far ({ONE}, ap-south-1)", f"i-idle ({ONE}, us-east-1)"] and week["compliant"] == [f"i-busy ({ONE}, us-east-1)"] and week["unknown"] == 2
+    assert month["failed"] == [f"i-far ({ONE}, ap-south-1)", f"i-idle ({ONE}, us-east-1)"] and month["unknown"] == 2  # (22*2 + 90 + 7) / 30 = 4.7
+    assert "Checked in 2 Regions of account " + ONE in week["limitation"] and ONE + "/eu-west-1 could not be read (PermissionError)" in week["limitation"] and week["truncated"]
+    assert found["never ran in 30 days"]["failed"] == [f"nightly ({ONE}, us-east-1)"]  # a count with no measurement is zero
+    assert found["dev servers"]["failed"] == [f"i-far ({ONE}, ap-south-1)", f"i-idle ({ONE}, us-east-1)"] and found["dev servers"]["passed"] == 1 and found["dev servers"]["unknown"] == 2
+    assert found["disks not encrypted"]["failed"] == [f"vol-ap-south-1 ({ONE}, ap-south-1)", f"vol-eu-west-1 ({ONE}, eu-west-1)"] and found["disks not encrypted"]["passed"] == 1
+    assert len(found["disks nobody used"]["failed"]) == 3 and "Checked in 3 Regions" in found["disks nobody used"]["limitation"]
+    assert {("ec2", ONE, r) for r in Place.REGIONS} <= set(Place.seen) and ("cloudwatch", ONE, "eu-west-1") in Place.seen
+    # one read of 30 days serves the 7-day and the 30-day policy about servers
+    assert Place.windows == {("AWS/EC2", 86400, 30), ("AWS/Lambda", 86400, 30), ("AWS/EBS", 86400, 14)}
+
+
+def test_the_operator_can_name_the_regions_and_usage_facts_are_told_to_the_model(monkeypatch, tmp_path):
+    conn = store.connect(tmp_path / "t.sqlite")
+    saved(conn, "old python", "lambda", [{"field": "runtime", "op": "eq", "value": "python3.9"}])
+    monkeypatch.setenv("COSTLENS_LIVE_REGIONS", "us-east-1, not a region")
+    Place.seen.clear()
+    report = {"registered_accounts": [ONE]}
+    governance_inventory.augment(conn, report, None, lambda: None, lambda api, account, region: Place(api, account, region))
+    assert Place.seen == [("lambda", ONE, "us-east-1")]  # no call for the list of Regions, and no CloudWatch call when no policy asks for usage
+    assert "Checked in " + ONE + "/us-east-1." in authored_rules.results(conn, report)[0]["limitation"]
+    guide = policy_language._guide()
+    assert "cpu_max_percent_14d" in guide and "starts_with" in guide and "use 14 days" in guide
+    row = {"name": "Shop-API", "size": 3}
+    assert policy_language.compare(row, {"field": "name", "op": "contains", "value": "api"}) is True
+    assert policy_language.compare(row, {"field": "name", "op": "not_contains", "value": "api"}) is False
+    assert policy_language.compare(row, {"field": "name", "op": "ends_with", "value": "shop"}) is False
+    assert policy_language.compare(row, {"field": "size", "op": "contains", "value": "3"}) is None  # text comparisons are for text only
+    assert policy_language.compare(row, {"field": "missing", "op": "contains", "value": "x"}) is None

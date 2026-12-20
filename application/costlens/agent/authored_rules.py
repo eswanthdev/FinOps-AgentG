@@ -75,8 +75,9 @@ def results(conn, report):
             incomplete = bool(live and not live["complete"])
             scope_note = ("Only ELBv2 load balancers are included; Classic Load Balancers are excluded."
                           if spec["service"] == "elb" and live and live.get("covered") else "")
-            if live and spec["service"] in policy_facts.KINDS and live.get("covered"):
-                scope_note = "Checked in " + ", ".join(live["covered"]) + "."
+            if live and live.get("covered"):
+                from .governance_inventory import where
+                scope_note = " ".join(filter(None, [scope_note, where(live["covered"])]))
             known = {k for r in rows for k in r}
             missing = [f for f in sorted({a[k] for group in spec["any_of"] for a in group for k in ("field", "other_field") if k in a}) if rows and f not in known]
             if missing and unknown:

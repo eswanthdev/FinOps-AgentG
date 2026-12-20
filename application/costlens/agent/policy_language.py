@@ -6,6 +6,10 @@ import re
 IDENT = re.compile(r"[a-z][a-z0-9_]{0,63}")
 OPS = {"eq": operator.eq, "ne": operator.ne, "gt": operator.gt,
        "ge": operator.ge, "lt": operator.lt, "le": operator.le}
+# Comparisons of text only. Upper and lower case count as the same, because names in AWS are written both ways.
+TEXT_OPS = {"contains": lambda text, part: part in text, "not_contains": lambda text, part: part not in text,
+            "starts_with": str.startswith, "ends_with": str.endswith}
+OPS.update(TEXT_OPS)
 ATOM = {"type": "object", "properties": {
     "field": {"type": "string"}, "op": {"type": "string", "enum": list(OPS)},
     "value": {"type": "string"}, "other_field": {"type": "string"}},
@@ -38,10 +42,12 @@ should pass and one that should fail. Never drop a restriction to fit an example
 
 
 def _guide():
-    from . import policy_facts
+    from . import policy_facts, policy_usage
     return ("\nThese kinds of resource are read live from AWS. Use the service name before the bracket, and these fact names:\n" + policy_facts.guide() +
             "\nFor these kinds, any other attribute AWS returns for the resource can be used under its AWS name in snake_case (InstanceType is instance_type), "
-            "and a tag is tag_<key> in lower case. A date has <name>_age_days. Use days for durations. Never write the policy as text: call define_policy.")
+            "and a tag is tag_<key> in lower case (the Name tag is tag_name). A date has <name>_age_days. Use days for durations." + policy_usage.guide() +
+            "\nFor text, the op can also be contains, not_contains, starts_with or ends_with; these ignore upper and lower case. "
+            "Never write the policy as text: call define_policy.")
 
 
 def _written_out(text):
@@ -110,6 +116,8 @@ def compare(row, atom):
                 right = float(right)
             except ValueError:
                 return None
+    if atom["op"] in TEXT_OPS:
+        return TEXT_OPS[atom["op"]](left.lower(), right.lower()) if isinstance(left, str) and isinstance(right, str) else None
     if isinstance(left, str) and atom["op"] not in {"eq", "ne"}:
         return None
     if type(left) is not type(right) and not (type(left) in (int, float) and type(right) in (int, float)):

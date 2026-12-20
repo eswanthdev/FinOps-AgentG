@@ -164,7 +164,7 @@
             r.failed.length ? r.failed.length + " non-compliant" : !r.checked ? (r.status === "evaluated" ? "No resources" : "Awaiting evidence") : r.unknown ? r.unknown + " not known" : r.truncated ? "Partial coverage" : "All compliant")),
         el("div", { class: "gov-rule-body" },
         r.policy ? el("p", { class: "gov-expression", text: r.policy.service + " · " + r.policy.any_of.map(g =>
-          g.map(a => a.field + " " + ({eq:"=", ne:"≠", lt:"<", le:"≤", gt:">", ge:"≥"})[a.op] + " " +
+          g.map(a => a.field + " " + ({eq:"=", ne:"≠", lt:"<", le:"≤", gt:">", ge:"≥", contains:"contains", not_contains:"does not contain", starts_with:"starts with", ends_with:"ends with"})[a.op] + " " +
             (a.other_field || JSON.stringify(a.value))).join(" AND ")).join(" OR ") }) : null,
         el("p", { text: r.checked ? `${r.failed.length} non-compliant · ${r.passed === undefined ? r.checked - r.failed.length - r.unknown : r.passed} compliant · ${r.unknown} not known · ${r.checked} resources checked`
           : r.status === "evaluated" ? "No resources found in the registered scope." : "Awaiting resource evidence" }),

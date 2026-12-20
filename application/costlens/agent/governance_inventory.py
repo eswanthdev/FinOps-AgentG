@@ -1,14 +1,26 @@
-"""Read-only, bounded live inventory for supported governance predicates."""
+"""Read-only, bounded live inventory for supported governance predicates.
+
+With the read-only role, every kind is read in every enabled Region of every account in scope, many places at a time. The operator can
+name the Regions instead (COSTLENS_LIVE_REGIONS). Without the role, disks and load balancers are read through the registered collector.
+"""
 import json
 import os
 import re
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 
-from . import policy_facts, policy_language, volume_checks
+from . import policy_facts, policy_language, policy_usage, volume_checks
 
 SUPPORTED = {"ebs", "elb"} | set(policy_facts.KINDS)
 MAX_RESOURCES = 10000
 MAX_PAGES = 100
+WORKERS, BUDGET_SECONDS = 24, 20  # the page must answer within the gateway's 29 seconds
+CLIENT_SECONDS, REGION_SECONDS, PLACE_SECONDS = 240, 3600, 90  # how long a warm function reuses a client, a list of Regions, one place's answer
+_REGION = re.compile(r"[a-z]{2}(?:-[a-z0-9]+)+-\d")
+_LOCK = threading.Lock()
+_READERS, _CLIENTS, _REGIONS, _PLACES = {}, {}, {}, {}
 
 
 class InventoryLimit(ValueError):
@@ -25,15 +37,21 @@ def _failure(exc):
     return type(exc).__name__
 
 
-def requested_services(conn):
-    services = set()
+def requested(conn):
+    """The kinds of resource the saved policies are about, and the facts each one compares."""
+    fields = {}
     for row in conn.execute("SELECT rule_key FROM gov_authored_rules"):
         key = row["rule_key"]
         if key in ("gp2_rule", "attachment_rule"):
-            services.add("ebs")
+            fields.setdefault("ebs", set())
         elif key.startswith("v1:"):
-            services.add(policy_language.validate(json.loads(key[3:]))["service"])
-    return services
+            spec = policy_language.validate(json.loads(key[3:]))
+            fields.setdefault(spec["service"], set()).update(a[k] for group in spec["any_of"] for a in group for k in ("field", "other_field") if k in a)
+    return fields
+
+
+def requested_services(conn):
+    return set(requested(conn))
 
 
 def _pages(client, operation, result_key, **arguments):
@@ -56,104 +74,214 @@ def _read_role():
     role = os.environ.get("COSTLENS_READ_ROLE", "").strip()
     if not role:
         return None
-    from ..query.dependencies import role_clients
-    return role_clients(role)
+    if role not in _READERS:
+        from ..query.dependencies import role_clients
+        _READERS[role] = role_clients(role)
+
+    def client(api, account, region):
+        key, now = (role, api, account, region), time.monotonic()
+        with _LOCK:  # one client is built at a time; a built client is safe to share between threads
+            held = _CLIENTS.get(key)
+            if held is None or now - held[0] > CLIENT_SECONDS:
+                held = _CLIENTS[key] = (now, _READERS[role](api, account, region))
+            return held[1]
+    client.remembers = role
+    return client
 
 
-def _facts(service, accounts, regions, reader, info, failures):
-    """One kind of resource from policy_facts: every resource in the accounts and Regions, as rows of facts."""
-    spec = policy_facts.KINDS[service]
-    places = [(a, "us-east-1") for a in accounts] if spec.get("once") else [(a, r) for a in accounts for r in regions]
-    if not places:
-        info.update(complete=False)
-        info["errors"].append("No account and Region are registered for live checks.")
-    for account, region in places:
+def _regions(reader, account, fallback, errors):
+    """The Regions to read in one account: the operator's list, or every Region that is enabled in the account."""
+    fixed = sorted({r.strip() for r in os.environ.get("COSTLENS_LIVE_REGIONS", "").split(",") if _REGION.fullmatch(r.strip())})
+    if fixed:
+        return fixed
+    key = (getattr(reader, "remembers", None), account)
+    held = _REGIONS.get(key) if key[0] else None
+    if held and time.monotonic() - held[0] < REGION_SECONDS:
+        return held[1]
+    try:
+        found = reader("ec2", account, os.environ.get("AWS_REGION") or "us-east-1").describe_regions()["Regions"]
+        names = sorted({r["RegionName"] for r in found if _REGION.fullmatch(str(r.get("RegionName")))})
+        if not names:
+            raise ValueError("no Region")
+    except Exception as exc:  # noqa: BLE001 - the Regions that are registered are still read, and the gap is said
+        errors.append(f"The Regions of {account} could not be listed ({_failure(exc)}), so only {', '.join(fallback) or 'no Region'} was checked there.")
+        return list(fallback)
+    if key[0]:
+        _REGIONS[key] = (time.monotonic(), names)
+    return names
+
+
+def _volume(item, account, region, now):
+    check = volume_checks.evaluate(item)["attachment_rule"]
+    return {**policy_facts.flatten(item, now), "service": "ebs", "account": account, "region": region,
+            "resource_id": item["VolumeId"], "volume_type": item.get("VolumeType"), "state": item.get("State"),
+            "attached": {"Pass": True, "Non-compliant": False}.get(check), "attachments": item.get("Attachments"),
+            "size_gib": item.get("Size"), "iops": item.get("Iops"), "throughput_mibps": item.get("Throughput")}
+
+
+def _one(service, client_for, account, region, fields, failures, limit):
+    """One kind of resource in one account and Region: its rows, what could not be read, and whether the whole place was read.
+
+    Raises when nothing of the place can be read. What was read before a limit or a failure is kept, and the place then counts as not read whole.
+    """
+    now, whole = datetime.now(timezone.utc), True
+    if service in policy_facts.KINDS:
+        found, problems = policy_facts.rows(client_for(policy_facts.KINDS[service]["api"], account, region), service, account, region, now)
+    else:
+        found, problems = [], []
+        client = client_for("ec2" if service == "ebs" else "elbv2", account, region)
+        operation, result = ("describe_volumes", "Volumes") if service == "ebs" else ("describe_load_balancers", "LoadBalancers")
         try:
-            found, problems = policy_facts.rows(reader(spec["api"], account, region), service, account, region)
-            info["records"].extend(found)
-            info["errors"].extend(problems)
-            info["covered"].add((account, "all Regions" if spec.get("once") else region))
-            if problems:
-                info["complete"] = False
+            for page in _pages(client, operation, result):
+                for item in page:
+                    if len(found) >= limit:
+                        raise InventoryLimit("resource limit reached")
+                    if service == "ebs":
+                        found.append(_volume(item, account, region, now))
+                        continue
+                    arn = item["LoadBalancerArn"]
+                    record = {**policy_facts.flatten(item, now), "service": service, "account": account, "region": region, "resource_id": arn,
+                              "load_balancer_type": item.get("Type"), "state": (item.get("State") or {}).get("Code"), "attached_target_group_count": None}
+                    try:
+                        record["attached_target_group_count"] = sum(len(targets) for targets in _pages(client, "describe_target_groups", "TargetGroups", LoadBalancerArn=arn))
+                    except failures as exc:
+                        problems.append(f"Target groups unavailable for {arn} in {account}/{region} ({_failure(exc)}).")
+                    found.append(record)
         except failures as exc:
-            info["complete"] = False
-            info["errors"].append(f"{account}/{region} could not be read ({_failure(exc)}).")
-    info["errors"] = list(dict.fromkeys(info["errors"]))
+            if not found:
+                raise
+            whole = False
+            problems.append(f"Inventory incomplete for {account}/{region} ({_failure(exc)}).")
+    problems.extend(policy_usage.attach(lambda: client_for("cloudwatch", account, region), service, found, fields, now))
+    return found, problems, whole
 
 
-def collect(services, accounts, collector, errors, reader=None):
-    """Collect all pages in registered scope, marking incomplete partitions explicitly."""
+def _remembered(reader, service, account, region, fields, work):
+    """One place's answer, kept for a short while in a warm function so that opening the page twice does not read AWS twice."""
+    role = getattr(reader, "remembers", None)
+    if not role:
+        return work()
+    key = (role, service, account, region, tuple(sorted(f for f in fields if policy_usage.wanted(service, [f]))))
+    held = _PLACES.get(key)
+    if held is None or time.monotonic() - held[0] > PLACE_SECONDS:
+        held = _PLACES[key] = (time.monotonic(), *work())
+    return [dict(row) for row in held[1]], list(held[2]), held[3]
+
+
+def _unread(places):
+    """One line for the places that could not be read, however many there are."""
+    lines = []
+    for reason in dict.fromkeys(r for _, r in places):
+        names = [name for name, why in places if why == reason]
+        lines.append(f"{names[0]} could not be read ({reason})." if len(names) == 1 else
+                     f"{len(names)} places could not be read ({reason}): {', '.join(names[:3])}{f' and {len(names) - 3} more' if len(names) > 3 else ''}.")
+    return lines
+
+
+def where(covered):
+    """In words, where a kind of resource was read: "account/Region" for one place, a count for many."""
+    pairs = sorted({tuple(c.split("/", 1)) if isinstance(c, str) else tuple(c) for c in covered or ()})
+    if not pairs:
+        return ""
+    if len(pairs) == 1:
+        return f"Checked in {pairs[0][0]}/{pairs[0][1]}."
+    accounts = sorted({a for a, _ in pairs})
+    if all(region == "all Regions" for _, region in pairs):
+        return f"Checked in all Regions of {len(accounts)} accounts."
+    return (f"Checked in {len(pairs)} Regions of account {accounts[0]}." if len(accounts) == 1
+            else f"Checked in {len(accounts)} accounts, {len(pairs)} account and Region pairs in all.")
+
+
+def collect(services, accounts, collector, errors, reader=None, fields=None):
+    """Collect all pages in scope, marking places that could not be read explicitly."""
     try:
         from botocore.exceptions import BotoCoreError, ClientError
     except ImportError:
         BotoCoreError = ClientError = RuntimeError
     failures = (BotoCoreError, ClientError, PermissionError, ValueError, OSError)
     observed_at = datetime.now(timezone.utc).isoformat()
-    results = {}
-    for service in services:
+    fields = fields or {}
+    results, jobs, regions = {}, [], {}
+    for service in sorted(services):
         info = {"source": "AWS live configuration", "as_of": observed_at, "complete": True,
                 "errors": [], "records": [], "covered": set()}
         results[service] = info
         if service not in SUPPORTED:
             info.update(complete=False, errors=[f"CostLens cannot read {service} resources yet. It can check: " + ", ".join(sorted(SUPPORTED)) + "."])
             continue
-        if service in policy_facts.KINDS:
-            if reader is None:
-                info.update(complete=False, errors=["No read-only role is set up, so these resources cannot be read."])
-                continue
-            _facts(service, sorted(accounts), sorted(collector.regions) if collector else [], reader, info, failures + (Exception,))
+        facts = service in policy_facts.KINDS
+        if reader is not None:
+            source, client_for = sorted(accounts), reader
+            for account in source:
+                if account not in regions:
+                    listing = []
+                    regions[account] = _regions(reader, account, sorted(collector.regions) if collector else [], listing), listing
+                if regions[account][1]:
+                    info.update(complete=False)
+                    info["errors"].extend(regions[account][1])
+            places = ([(a, os.environ.get("AWS_REGION") or "us-east-1") for a in source] if facts and policy_facts.KINDS[service].get("once")
+                      else [(a, r) for a in source for r in regions[a][0]])
+        elif facts:
+            info.update(complete=False, errors=["No read-only role is set up, so these resources cannot be read."])
             continue
-        if collector is None:
+        elif collector is None:
             info.update(complete=False, errors=list(errors))
             continue
-        selected = sorted(set(accounts) & collector.accounts)
-        missing = sorted(set(accounts) - collector.accounts)
-        if missing:
+        else:
+            client_for = collector.client
+            source = sorted(set(accounts) & collector.accounts)
+            missing = sorted(set(accounts) - collector.accounts)
+            if missing:
+                info["complete"] = False
+                info["errors"].append(f"{len(missing)} scoped account(s) are not registered with the collector.")
+            places = [(a, r) for a in source for r in sorted(collector.regions)]
+        if not places:
             info["complete"] = False
-            info["errors"].append(f"{len(missing)} scoped account(s) are not registered with the collector.")
-        if not selected or not collector.regions:
+            info["errors"].append("No account and Region are registered for live checks." if facts else "No registered account and region scope is available.")
+        for account, region in places:
+            wanted = fields.get(service) or ()
+            jobs.append((service, account, region, lambda s=service, a=account, r=region, w=wanted, c=client_for: _remembered(
+                reader, s, a, r, w, lambda: _one(s, c, a, r, w, failures, MAX_RESOURCES))))
+    answers, started = {}, time.monotonic()
+    if reader is None or len(jobs) < 2:  # the collector answers one place at a time, in order
+        for service, account, region, work in jobs:
+            try:
+                answers[service, account, region] = work()
+            except failures + ((Exception,) if reader is not None else ()) as exc:
+                answers[service, account, region] = exc
+    else:
+        pool = ThreadPoolExecutor(max_workers=WORKERS)
+        running = {pool.submit(work): (service, account, region) for service, account, region, work in jobs}
+        wait(running, timeout=BUDGET_SECONDS)
+        for future, key in running.items():
+            answers[key] = (TimeoutError("no answer in time") if not future.done() else future.exception() or future.result())
+        pool.shutdown(wait=False, cancel_futures=True)
+    unread = {}
+    for service, account, region, _ in jobs:
+        info, answer = results[service], answers[service, account, region]
+        once = service in policy_facts.KINDS and policy_facts.KINDS[service].get("once")
+        if isinstance(answer, BaseException):
             info["complete"] = False
-            info["errors"].append("No registered account and region scope is available.")
-        for account in selected:
-            for region in sorted(collector.regions):
-                partition = []
-                try:
-                    client = collector.client("ec2" if service == "ebs" else "elbv2", account, region)
-                    operation, result = ("describe_volumes", "Volumes") if service == "ebs" else ("describe_load_balancers", "LoadBalancers")
-                    for page in _pages(client, operation, result):
-                        for item in page:
-                            if len(info["records"]) + len(partition) >= MAX_RESOURCES:
-                                raise InventoryLimit("resource limit reached")
-                            if service == "ebs":
-                                attachments = item.get("Attachments")
-                                check = volume_checks.evaluate(item)["attachment_rule"]
-                                attached = {"Pass": True, "Non-compliant": False}.get(check)
-                                record = {"service": service, "account": account, "region": region,
-                                          "resource_id": item["VolumeId"], "volume_type": item.get("VolumeType"),
-                                          "state": item.get("State"), "attached": attached,
-                                          "attachments": attachments,
-                                          "size_gib": item.get("Size"), "iops": item.get("Iops"),
-                                          "throughput_mibps": item.get("Throughput")}
-                            else:
-                                arn = item["LoadBalancerArn"]
-                                record = {"service": service, "account": account, "region": region,
-                                          "resource_id": arn, "load_balancer_type": item.get("Type"),
-                                          "state": (item.get("State") or {}).get("Code"),
-                                          "attached_target_group_count": None}
-                                try:
-                                    count = 0
-                                    for targets in _pages(client, "describe_target_groups", "TargetGroups", LoadBalancerArn=arn):
-                                        count += len(targets)
-                                    record["attached_target_group_count"] = count
-                                except failures as exc:
-                                    info["complete"] = False
-                                    info["errors"].append(f"Target groups unavailable for {arn} in {account}/{region} ({_failure(exc)}).")
-                            partition.append(record)
-                    info["covered"].add((account, region))
-                except failures as exc:
-                    info["complete"] = False
-                    info["errors"].append(f"Inventory incomplete for {account}/{region} ({_failure(exc)}).")
-                info["records"].extend(partition)
+            if service in policy_facts.KINDS or reader is not None:
+                unread.setdefault(service, []).append((f"{account}/{'all Regions' if once else region}", "no answer in time" if isinstance(answer, TimeoutError) else _failure(answer)))
+            else:
+                info["errors"].append(f"Inventory incomplete for {account}/{region} ({_failure(answer)}).")
+            continue
+        found, problems, whole = answer
+        room = MAX_RESOURCES - len(info["records"])
+        if len(found) > room:
+            found, whole = found[:room], False
+            problems = problems + [f"Inventory incomplete for {account}/{region} (resource limit reached)."]
+        info["records"].extend(found)
+        info["errors"].extend(problems)
+        if whole:
+            info["covered"].add((account, "all Regions" if once else region))
+        if problems or not whole:
+            info["complete"] = False
+    for service, places in unread.items():
+        results[service]["errors"].extend(_unread(places))
+    for info in results.values():
+        info["errors"] = list(dict.fromkeys(info["errors"]))
     return results
 
 
@@ -187,7 +315,8 @@ def _with_storage(records, buckets):
 
 
 def augment(conn, report, context=None, collector_factory=None, reader=None):
-    services = requested_services(conn)
+    fields = requested(conn)
+    services = set(fields)
     if not services:
         return report
     try:
@@ -233,12 +362,12 @@ def augment(conn, report, context=None, collector_factory=None, reader=None):
     except (BotoCoreError, ClientError, PermissionError, ValueError, OSError, ImportError) as exc:
         errors.append(f"Live read-only access is not configured ({type(exc).__name__}).")
         accounts = []
-    if reader is None and services & set(policy_facts.KINDS):
+    if reader is None and services & SUPPORTED:
         try:
             reader = _read_role()
         except Exception as exc:  # noqa: BLE001 - without the role these kinds say that they could not be read
             errors.append(f"The read-only role could not be used ({type(exc).__name__}).")
-    inventories = collect(services, accounts, collector, errors, reader)
+    inventories = collect(services, authorized, collector, errors, reader, fields)
     if "s3" in inventories:
         _with_storage(inventories["s3"]["records"], report.get("bucket_storage"))
         if report.get("bucket_storage") is None:
@@ -270,7 +399,7 @@ def augment(conn, report, context=None, collector_factory=None, reader=None):
             if not info["covered"]:
                 info["as_of"] = billing.get("as_of")
         report["volume_checks"] = {"source": info["source"], "as_of": info["as_of"], "volumes": volumes,
-                                   "limitation": " ".join(info["errors"]) or "Live inventory covers only registered accounts and regions.",
+                                   "limitation": " ".join(info["errors"]) or where(info["covered"]) or "Live inventory covers only registered accounts and regions.",
                                    "truncated": not info["complete"],
                                    "total_observed": billing.get("total_observed") if billing and billing.get("truncated") else None}
     if "elb" in inventories and not inventories["elb"]["covered"]:

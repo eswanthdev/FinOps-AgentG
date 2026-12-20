@@ -8,6 +8,7 @@ been stopped. A fact that cannot be read is left out: a comparison with a missin
 from __future__ import annotations
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 MAX_ROWS, MAX_PAGES, MAX_BUCKETS = 5000, 50, 200
@@ -117,8 +118,6 @@ def rows(client, kind: str, account: str, region: str, now: datetime | None = No
                 return out, errors
             row = flatten(item, now)
             derive(kind, item, row, now)
-            if kind == "s3":
-                _bucket(client, item["Name"], row, errors)
             row.update(service=kind, account=account, region="global" if spec.get("once") else region, resource_id=str(item.get(spec["id"]) or item.get("PublicIp") or ""))
             out.append(row)
         if kind == "s3" and len(items) > MAX_BUCKETS:
@@ -126,6 +125,9 @@ def rows(client, kind: str, account: str, region: str, now: datetime | None = No
         token = page.get(answer) if spec.get("paged", True) else None
         if not token:
             break
+    if kind == "s3" and out:  # two calls per bucket, several buckets at a time
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(lambda row: _bucket(client, row["resource_id"], row, errors), out))
     return out, list(dict.fromkeys(errors))
 
 
