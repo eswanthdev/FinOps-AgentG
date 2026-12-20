@@ -103,6 +103,7 @@ AWSTemplateFormatVersion: 2010-09-09
 Parameters:
   Size: {Type: String, Default: m5.xlarge}
   Stage: {Type: String}
+  Image: {Type: "AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>", Default: /aws/service/ami/latest}
 Conditions:
   IsProd: !Equals [!Ref Stage, prod]
 Globals:
@@ -193,8 +194,8 @@ def test_cloudformation_and_sam_are_read_the_same_way():
     by, _ = rows()
     web, disk = by["Web"], by["Web disk 1"]
     assert (web["service"], web["instance_type"], web["instance_family"], web["assumed"], web["tag_owner"], web["tags_read"], web["source"]) == ("ec2", "m5.xlarge", "m5", ["Size"], "web", True, "CloudFormation")
-    assert (disk["volume_type"], disk["size_gib"], disk["attached"]) == ("gp2", 30, True) and "user_data" not in web
-    assert (by["Scratch"]["volume_type"], by["Scratch"]["size_gib"], by["Scratch"]["conditional"], by["Scratch"]["line"]) == ("gp2", 500, True, 22)
+    assert (disk["volume_type"], disk["size_gib"], disk["attached"]) == ("gp2", 30, True) and "user_data" not in web and "image_id" not in web  # a default that is a lookup path is not the value
+    assert (by["Scratch"]["volume_type"], by["Scratch"]["size_gib"], by["Scratch"]["conditional"], by["Scratch"]["line"]) == ("gp2", 500, True, 23)
     orders = by["Orders"]
     assert (orders["billing_mode"], orders["point_in_time_recovery"], orders["tags_read"]) == ("PAY_PER_REQUEST", "Enabled", False) and "tag_owner" not in orders  # a tag set from a parameter without a default
     thumb = by["Thumb"]
@@ -322,7 +323,7 @@ def test_the_route_checks_the_connected_repositories_against_the_saved_policies(
     status, made, _ = call(server, "GET", "/api/govern/code")
     assert status == 200 and made["state"] == "ready" and made["repositories"] == [{"name": "acme/shop", "files": 4, "resources": 24}] and made["policies_saved"] == 1
     first = made["resources"][0]
-    assert (first["id"], first["file"], first["line"], first["outcome"], first["breaches"][0]["text"], first["monthly_display"]) == ("Web disk 1", "acme/shop/cfn/stack.yaml", 11, "breach", "No gp2 disks", "$3.00")
+    assert (first["id"], first["file"], first["line"], first["outcome"], first["breaches"][0]["text"], first["monthly_display"]) == ("Web disk 1", "acme/shop/cfn/stack.yaml", 12, "breach", "No gp2 disks", "$3.00")
     assert made["totals"]["breaching"] == 4 and made["notes"] == ["acme/shop: 1 Terraform module is not read: what a module creates is not in these files."] and len(asked) == 1
     assert "hunter2" not in repr(made) and "orders-uploads" not in repr(made)  # nothing of the code's text comes back, only where and what
     monkeypatch.setattr(app.cloud_app, "code_prices", lambda asks: (_ for _ in ()).throw(app.cloud_app.CloudUnavailable("no")))

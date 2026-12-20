@@ -530,7 +530,7 @@ def cloudformation(files: dict[str, str], now: datetime | None = None) -> tuple[
         if not isinstance(resources, dict):
             continue
         parameters = doc.get("Parameters") if isinstance(doc.get("Parameters"), dict) else {}
-        scope = {"param": {name: p["Default"] for name, p in parameters.items() if isinstance(p, dict) and _plain(p.get("Default"))}}
+        scope = {"param": {name: p["Default"] for name, p in parameters.items() if isinstance(p, dict) and _plain(p.get("Default")) and not str(p.get("Type", "")).startswith("AWS::")}}  # a default that is a lookup path is not a value
         shared = doc.get("Globals", {}).get("Function", {}) if isinstance(doc.get("Globals"), dict) else {}
         logicals = [name for name, r in resources.items() if isinstance(name, str) and isinstance(r, dict)]
         try:
