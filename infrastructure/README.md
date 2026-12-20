@@ -4,7 +4,7 @@ What exists in AWS for CostLens. The program itself is in [`../application`](../
 
 ## Live: `us-east-1/`
 
-Five CloudFormation stacks. The first three are CostLens, deployed in this order. Nothing else in this folder is deployed.
+Eight CloudFormation stacks from six files. The first three are CostLens, deployed in this order. Nothing else in this folder is deployed.
 
 | # | Stack | File | Creates | Deploy it again when |
 |---|---|---|---|---|
@@ -13,6 +13,7 @@ Five CloudFormation stacks. The first three are CostLens, deployed in this order
 | 3 | `costlens` | [`us-east-1/costlens-app.yaml`](us-east-1/costlens-app.yaml) | The site: API Gateway, 2 functions, sign-in, state bucket, hourly job, alerts, budget | Settings, permissions or the released image change |
 | 4 | `costlens-testbed` | [`us-east-1/costlens-testbed.yaml`](us-east-1/costlens-testbed.yaml) | Development only: small real workloads so the bill has teams, tags and waste to show. About 21 USD a month | The test workloads change. Delete it to stop the cost |
 | 5 | `costlens-audit` | [`us-east-1/costlens-audit.yaml`](us-east-1/costlens-audit.yaml) | The organisation trail for every account and Region, its bucket (kept 400 days) and the two tables CostLens searches | An account joins the organisation: add it to `Accounts` |
+| 6 | `demo-shop`, `demo-events`, `demo-notify` | [`us-east-1/costlens-testbed-apps.yaml`](us-east-1/costlens-testbed-apps.yaml) | Development only, created on 20 December 2026: three small serverless applications (12 functions, 8 tables, 3 buckets, a queue, a topic, hourly schedules) so Govern has more resources of each kind, with a few deliberate outliers. One file, one stack per application (parameter `App`). Under 1 USD a month for all three | The test applications change. Delete the three stacks to stop the cost (empty the buckets first) |
 
 The agents (Coordinator, Visualize, Optimize and Operate) have no resources of their own here. They run inside the site's function.
 

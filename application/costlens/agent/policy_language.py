@@ -49,7 +49,7 @@ def _guide():
             "and a tag is tag_<key> in lower case (the Name tag is tag_name). A date has <name>_age_days. Use days for durations." + policy_usage.guide() +
             "\nFor text, the op can also be contains, not_contains, starts_with or ends_with; these ignore upper and lower case. "
             "A resource without a tag: op missing with value true on tag_<key> (value false means the tag is there). "
-            "This works for ec2, ebs, snapshot, public_ip, nat_gateway and rds. "
+            "This works for ec2, ebs, snapshot, public_ip, nat_gateway, rds and dynamodb. "
             "Never write the policy as text: call define_policy.")
 
 

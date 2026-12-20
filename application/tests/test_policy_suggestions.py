@@ -96,3 +96,33 @@ def test_the_whole_account_is_read_and_the_routes_add_or_turn_down_a_suggestion(
     assert status == 200 and rule["instruction"] == servers["instruction"] and rule["failed"] == [f"i-0 ({ONE}, us-east-1)"] and rule["passed"] == 5  # the saved policy decides as the suggestion said
     assert call(server, "POST", "/api/govern/suggestions/dismiss", {"key": buckets["key"]})[0] == 200
     assert call(server, "GET", "/api/govern/suggestions")[1]["suggestions"] == []  # one is saved and one was turned down: neither comes back
+
+
+class Tables:
+    NAMES = [f"shop-{n}" for n in range(8)] + ["old-orders"]
+
+    def list_tables(self, **kw):
+        return {"TableNames": self.NAMES[4:]} if "ExclusiveStartTableName" in kw else {"TableNames": self.NAMES[:4], "LastEvaluatedTableName": "shop-3"}
+
+    def describe_table(self, TableName):
+        return {"Table": {"TableName": TableName, "TableArn": "arn:aws:dynamodb:us-east-1:111111111111:table/" + TableName, "ItemCount": 3, "CreationDateTime": datetime(2026, 1, 1, tzinfo=timezone.utc),
+                          **({} if TableName == "shop-7" else {"BillingModeSummary": {"BillingMode": "PAY_PER_REQUEST"}}), "ProvisionedThroughput": {"ReadCapacityUnits": 1 if TableName == "shop-7" else 0}}}
+
+    def describe_continuous_backups(self, TableName):
+        return {"ContinuousBackupsDescription": {"PointInTimeRecoveryDescription": {"PointInTimeRecoveryStatus": "DISABLED" if TableName == "old-orders" else "ENABLED"}}}
+
+    def list_tags_of_resource(self, ResourceArn):
+        return {"Tags": [] if ResourceArn.endswith("shop-2") else [{"Key": "owner", "Value": "shop-team"}]}
+
+
+def test_tables_are_read_with_how_they_are_billed_whether_they_can_be_restored_and_their_tags():
+    from costlens.agent import policy_facts
+    from costlens.query import policy_costs
+    found, errors = policy_facts.rows(Tables(), "dynamodb", ONE, "us-east-1", datetime(2026, 12, 20, tzinfo=timezone.utc))
+    by = {r["resource_id"]: r for r in found}
+    assert errors == [] and len(found) == 9 and (by["shop-7"]["billing_mode"], by["shop-0"]["billing_mode"], by["old-orders"]["point_in_time_recovery"], by["shop-0"]["table_class"]) == ("PROVISIONED", "PAY_PER_REQUEST", "Disabled", "STANDARD")
+    assert by["shop-0"]["tag_owner"] == "shop-team" and by["shop-2"]["tags_read"] is True and "tag_owner" not in by["shop-2"] and by["shop-0"]["item_count"] == 3 and by["shop-0"]["region"] == "us-east-1"
+    offers = {o["instruction"]: [x["id"] for x in o["outliers"]] for o in policy_suggestions.find({"dynamodb": {"records": found}})}
+    assert offers == {"Mark tables that are not billed in the mode PAY_PER_REQUEST as non-compliant": ["shop-7"], "Mark tables without point-in-time recovery as non-compliant": ["old-orders"],
+                      "Mark tables without the tag owner as non-compliant": ["shop-2"]}
+    assert "dynamodb" in policy_costs.MARKS and "billing_mode" in policy_facts.guide() and "read_units" in policy_language._guide()

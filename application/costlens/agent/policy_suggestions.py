@@ -15,7 +15,7 @@ from . import policy_facts, policy_language
 MIN_RESOURCES, SHARE, MAX_SUGGESTIONS, NAMED = 5, 0.8, 12, 5
 WHAT = {"ebs": ("disk", "disks"), "ec2": ("server", "servers"), "rds": ("database", "databases"), "lambda": ("Lambda function", "Lambda functions"),
         "s3": ("bucket", "buckets"), "snapshot": ("disk snapshot", "disk snapshots"), "public_ip": ("fixed public IP address", "fixed public IP addresses"),
-        "nat_gateway": ("NAT gateway", "NAT gateways"), "elb": ("load balancer", "load balancers")}
+        "nat_gateway": ("NAT gateway", "NAT gateways"), "elb": ("load balancer", "load balancers"), "dynamodb": ("table", "tables")}
 # kind -> facts worth a policy. good: the only value that can be the habit. fine: values that are never the problem.
 # does / rule say it in words; {value} is the habit's value.
 FACTS = {
@@ -33,6 +33,9 @@ FACTS = {
     "lambda": [dict(field="runtime", does="use the runtime {value}", rule="that do not use the runtime {value}"),
                dict(field="architecture", does="use the processor type {value}", rule="that do not use the processor type {value}", fine=("arm64",))],
     "s3": [dict(field="versioning", good="Enabled", does="keep old versions of their objects", rule="that do not keep old versions (versioning is not Enabled)")],
+    "dynamodb": [dict(field="billing_mode", does="are billed in the mode {value}", rule="that are not billed in the mode {value}"),
+                 dict(field="point_in_time_recovery", good="Enabled", does="can be restored to any moment of the last 35 days (point-in-time recovery)", rule="without point-in-time recovery"),
+                 dict(field="deletion_protection_enabled", good=True, does="are protected from deletion", rule="that are not protected from deletion")],
     "snapshot": [dict(field="encrypted", good=True, does="are encrypted", rule="that are not encrypted")],
     "public_ip": [dict(field="associated", good=True, does="are attached to something", rule="that are not attached to anything")],
 }

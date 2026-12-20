@@ -18,7 +18,7 @@ MAX_RESOURCES, CHUNK = 1000, 200
 # How the bill writes the ID of each kind of resource, so that a function and a bucket of the same name are never mixed up.
 MARKS = {"ec2": r"(^|[/:])i-[0-9a-f]+$", "ebs": r"(^|[/:])vol-[0-9a-f]+$", "snapshot": r"(^|[/:])snap-[0-9a-f]+$", "public_ip": r"(^|[/:])eipalloc-[0-9a-f]+$",
          "nat_gateway": r"(^|[/:])nat-[0-9a-f]+$", "lambda": r":function:[^:/]+$", "rds": r":db:[^:/]+$", "s3": r"^[^:/]+$|^arn:aws[a-z-]*:s3:::[^:/]+$",
-         "elb": r"loadbalancer/"}
+         "elb": r"loadbalancer/", "dynamodb": r":table/[^:/]+$"}
 NOT_BILLED = "Not on the bill"
 
 

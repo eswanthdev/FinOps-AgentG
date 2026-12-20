@@ -35,6 +35,8 @@ KINDS = {
         "invocations": ("Invocations", "Sum", 1), "errors": ("Errors", "Sum", 1)}),
     "nat_gateway": dict(namespace="AWS/NATGateway", dimension="NatGatewayId", age="create_time_age_days", facts={
         "data_out_mb": ("BytesOutToDestination", "Sum", MB), "connections_max": ("ActiveConnectionCount", "Maximum", 1)}),
+    "dynamodb": dict(namespace="AWS/DynamoDB", dimension="TableName", age="creation_date_time_age_days", facts={
+        "read_units": ("ConsumedReadCapacityUnits", "Sum", 1), "write_units": ("ConsumedWriteCapacityUnits", "Sum", 1)}),
     "ebs": dict(namespace="AWS/EBS", dimension="VolumeId", age="create_time_age_days", facts={
         "read_operations": ("VolumeReadOps", "Sum", 1), "write_operations": ("VolumeWriteOps", "Sum", 1)}),
     "elb": dict(namespace="AWS/ApplicationELB", dimension="LoadBalancer", age="created_time_age_days", value=_balancer, facts={
@@ -45,6 +47,7 @@ GUIDE = {
     "rds": "cpu_average_percent, cpu_max_percent, connections_average, connections_max (0 means nobody connected)",
     "lambda": "invocations (0 means it never ran), errors",
     "nat_gateway": "data_out_mb, connections_max",
+    "dynamodb": "read_units, write_units (0 for both means the table was not used)",
     "ebs": "read_operations, write_operations (0 for both means the disk was not used)",
     "elb": "requests (Application Load Balancers only)",
 }

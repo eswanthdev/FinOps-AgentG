@@ -21,6 +21,7 @@ KINDS = {
     "rds": dict(api="rds", call="describe_db_instances", key="DBInstances", id="DBInstanceIdentifier", tokens=("Marker", "Marker"), what="databases (RDS instances)"),
     "lambda": dict(api="lambda", call="list_functions", key="Functions", id="FunctionName", tokens=("Marker", "NextMarker"), what="Lambda functions"),
     "s3": dict(api="s3", call="list_buckets", key="Buckets", id="Name", paged=False, once=True, what="S3 buckets"),
+    "dynamodb": dict(api="dynamodb", call="list_tables", key="TableNames", id="TableName", tokens=("ExclusiveStartTableName", "LastEvaluatedTableName"), what="DynamoDB tables"),
 }
 # The facts worked out here, and the AWS facts people ask for most. The model is told these; any other AWS attribute works too.
 GUIDE = {
@@ -30,9 +31,11 @@ GUIDE = {
     "nat_gateway": "state, create_time_age_days, connectivity_type, subnet_id",
     "rds": "engine, engine_version, db_instance_class, instance_family (t3, m5), instance_size, db_instance_status, multi_az, storage_type, allocated_storage (GiB), storage_encrypted, publicly_accessible, backup_retention_period, deletion_protection, instance_create_time_age_days",
     "lambda": "runtime, memory_size (MB), timeout (seconds), architecture (x86_64 or arm64), code_size, package_type, last_modified_age_days",
+    "dynamodb": "billing_mode (PAY_PER_REQUEST or PROVISIONED), table_class (STANDARD or STANDARD_INFREQUENT_ACCESS), point_in_time_recovery (Enabled or Disabled), deletion_protection_enabled, item_count, table_size_bytes, provisioned_throughput_read_capacity_units, provisioned_throughput_write_capacity_units, creation_date_time_age_days",
     "s3": "versioning (Enabled, Suspended or Off), lifecycle_rule_count, noncurrent_version_storage_percent (share of the stored bytes held by old versions), storage_gib, creation_date_age_days",
 }
-TAGGED = {"ec2", "ebs", "snapshot", "public_ip", "nat_gateway", "rds"}  # their list call gives the tags, so a tag that is not there is known to be missing
+INLINE_TAGS = {"ec2", "ebs", "snapshot", "public_ip", "nat_gateway", "rds"}  # their list call gives the tags, so a tag that is not there is known to be missing
+TAGGED = INLINE_TAGS | {"dynamodb"}  # a table's tags are read with one more call
 _SNAKE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _STOPPED = re.compile(r"\((\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) GMT\)")
 
@@ -104,6 +107,29 @@ def _bucket(client, name: str, row: dict, errors: list) -> None:
             errors.append(f"Lifecycle rules of some buckets could not be read ({type(exc).__name__}).")
 
 
+def _table(client, row: dict, errors: list, now: datetime) -> None:
+    """A table's facts need a call per table: how it is billed, whether it can be restored to a moment, and its tags."""
+    name = row["resource_id"]
+    try:
+        table = client.describe_table(TableName=name)["Table"]
+    except Exception as exc:  # noqa: BLE001 - the table stays in the list with no facts, which a policy counts as unknown
+        errors.append(f"Some tables could not be read ({type(exc).__name__}).")
+        return
+    row.update({**flatten(table, now), **{k: row[k] for k in ("service", "account", "region", "resource_id")}})
+    row["billing_mode"] = (table.get("BillingModeSummary") or {}).get("BillingMode") or "PROVISIONED"
+    row["table_class"] = (table.get("TableClassSummary") or {}).get("TableClass") or "STANDARD"
+    try:
+        found = client.describe_continuous_backups(TableName=name)["ContinuousBackupsDescription"]
+        row["point_in_time_recovery"] = "Enabled" if (found.get("PointInTimeRecoveryDescription") or {}).get("PointInTimeRecoveryStatus") == "ENABLED" else "Disabled"
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"Point-in-time recovery of some tables could not be read ({type(exc).__name__}).")
+    try:
+        if table.get("TableArn"):
+            row.update(flatten({"Tags": client.list_tags_of_resource(ResourceArn=table["TableArn"]).get("Tags") or []}, now), tags_read=True)
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"Tags of some tables could not be read ({type(exc).__name__}).")
+
+
 def rows(client, kind: str, account: str, region: str, now: datetime | None = None) -> tuple[list[dict], list[str]]:
     """Every resource of one kind in one account and Region, as rows of facts, and what could not be read."""
     spec, now, out, errors, token = KINDS[kind], now or datetime.now(timezone.utc), [], [], None
@@ -113,6 +139,8 @@ def rows(client, kind: str, account: str, region: str, now: datetime | None = No
         items = page.get(spec["key"]) or []
         if spec.get("inside"):
             items = [i for group in items for i in group.get(spec["inside"]) or []]
+        if kind == "dynamodb":
+            items = [{"TableName": name} for name in items]
         for item in items[:MAX_BUCKETS] if kind == "s3" else items:
             if len(out) >= MAX_ROWS:
                 errors.append(f"Only the first {MAX_ROWS} are checked.")
@@ -120,7 +148,7 @@ def rows(client, kind: str, account: str, region: str, now: datetime | None = No
             row = flatten(item, now)
             derive(kind, item, row, now)
             row.update(service=kind, account=account, region="global" if spec.get("once") else region, resource_id=str(item.get(spec["id"]) or item.get("PublicIp") or ""))
-            if kind in TAGGED:
+            if kind in INLINE_TAGS:
                 row["tags_read"] = True
             out.append(row)
         if kind == "s3" and len(items) > MAX_BUCKETS:
@@ -128,6 +156,9 @@ def rows(client, kind: str, account: str, region: str, now: datetime | None = No
         token = page.get(answer) if spec.get("paged", True) else None
         if not token:
             break
+    if kind == "dynamodb" and out:  # three calls per table, several tables at a time
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(lambda row: _table(client, row, errors, now), out))
     if kind == "s3" and out:  # two calls per bucket, several buckets at a time
         with ThreadPoolExecutor(max_workers=8) as pool:
             list(pool.map(lambda row: _bucket(client, row["resource_id"], row, errors), out))
