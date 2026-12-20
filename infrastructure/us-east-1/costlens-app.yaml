@@ -18,8 +18,14 @@ Parameters:
   AzureContainer: {Type: String, Default: "", AllowedPattern: "^([a-z0-9][a-z0-9-]{1,61}[a-z0-9])?$", Description: Container of the Azure cost export}
   AzurePrefix: {Type: String, Default: "", AllowedPattern: "^[A-Za-z0-9_.=/-]{0,200}$", Description: "Folder of the export inside the container, for example costlensstrg/CUR-costlens"}
   AzureSecretName: {Type: String, Default: costlens/azure-reader, AllowedPattern: "^[A-Za-z0-9/_+=.@-]{1,200}$", Description: "Secrets Manager secret with tenant_id, client_id and client_secret of the read-only Azure identity"}
+  CustomerAccountId: {Type: String, Default: "", AllowedPattern: "^([0-9]{12})?$", Description: "Only when this copy reads another company's account: that account. Empty means CostLens reads its own account"}
+  CustomerLakePrefix: {Type: String, Default: costlens-lake, AllowedPattern: "^[a-z][a-z0-9-]{2,24}$", Description: Prefix parameter of customer-account.yaml in the customer's account}
+  ExternalId: {Type: String, Default: "", AllowedPattern: "^([A-Za-z0-9-]{16,64})?$", Description: "The value the customer's read-only role opens with. Not a password, but unique per customer"}
+  SecondFactor: {Type: String, Default: "OFF", AllowedValues: ["OFF", "ON"], Description: "ON asks every user for a code from an authenticator app at sign-in"}
 Conditions:
   HasAzure: !Not [!Equals [!Ref AzureStorageAccount, ""]]
+  HasCustomer: !Not [!Equals [!Ref CustomerAccountId, ""]]
+  SecondFactorOn: !Equals [!Ref SecondFactor, "ON"]
 Resources:
   StateBucket:  # conversations, saved dashboards, reports and actions (one SQLite file), and the current data scope
     Type: AWS::S3::Bucket
@@ -53,6 +59,9 @@ Resources:
           - {Effect: Allow, Action: ["s3:ListBucket", "s3:GetBucketLocation"], Resource: !Sub "arn:aws:s3:::${LakePrefix}-*-${AWS::AccountId}"}
           - {Effect: Allow, Action: "s3:GetObject", Resource: !Sub "arn:aws:s3:::${LakePrefix}-*-${AWS::AccountId}/*"}
           - {Effect: Allow, Action: ["s3:PutObject", "s3:AbortMultipartUpload"], Resource: !Sub "arn:aws:s3:::${LakePrefix}-athena-${AWS::AccountId}/costlens/*"}
+          # a customer's data stays in the customer's buckets; their bucket policies let these roles read
+          - !If [HasCustomer, {Effect: Allow, Action: ["s3:ListBucket", "s3:GetBucketLocation"], Resource: !Sub "arn:aws:s3:::${CustomerLakePrefix}-*-${CustomerAccountId}"}, !Ref "AWS::NoValue"]
+          - !If [HasCustomer, {Effect: Allow, Action: "s3:GetObject", Resource: !Sub "arn:aws:s3:::${CustomerLakePrefix}-*-${CustomerAccountId}/*"}, !Ref "AWS::NoValue"]
           - Effect: Allow
             Action: ["ce:GetAnomalies", "ce:GetAnomalyMonitors", "ce:GetAnomalySubscriptions", "ce:GetCostForecast", "ce:GetUsageForecast", "ce:GetSavingsPlansUtilization", "ce:GetSavingsPlansUtilizationDetails", "ce:GetSavingsPlansCoverage", "ce:GetSavingsPlansPurchaseRecommendation", "ce:StartCommitmentPurchaseAnalysis", "ce:GetCommitmentPurchaseAnalysis", "ce:ListCommitmentPurchaseAnalyses", "ce:GetReservationUtilization", "ce:GetReservationCoverage", "ce:GetReservationPurchaseRecommendation", "savingsplans:DescribeSavingsPlans", "savingsplans:DescribeSavingsPlansOfferings", "savingsplans:CreateSavingsPlan", "pricing:GetProducts", "budgets:ViewBudget", "cost-optimization-hub:ListRecommendations", "ec2:DescribeReservedInstances", "ec2:DescribeVolumes", "rds:DescribeReservedDBInstances", "elasticloadbalancing:DescribeLoadBalancers", "elasticloadbalancing:DescribeTargetGroups"]
             Resource: "*"
@@ -70,10 +79,13 @@ Resources:
             Version: "2012-10-17"
             Statement:
               - {Effect: Allow, Action: "cognito-idp:DescribeUserPoolClient", Resource: !GetAtt UserPool.Arn}
-              - Effect: Allow  # What-if looks at live resources through the read-only role of each account in this organisation
-                Action: "sts:AssumeRole"
-                Resource: "arn:aws:iam::*:role/CostLensReadOnly"
-                Condition: {StringEquals: {"aws:ResourceOrgID": "${aws:PrincipalOrgID}"}}
+              - !If
+                - HasCustomer
+                - {Effect: Allow, Action: "sts:AssumeRole", Resource: !Sub "arn:aws:iam::${CustomerAccountId}:role/CostLensReadOnly"}  # this one customer's read-only role, nothing else
+                - Effect: Allow  # What-if looks at live resources through the read-only role of each account in this organisation
+                  Action: "sts:AssumeRole"
+                  Resource: "arn:aws:iam::*:role/CostLensReadOnly"
+                  Condition: {StringEquals: {"aws:ResourceOrgID": "${aws:PrincipalOrgID}"}}
               - Effect: Allow  # Amazon Ergo through its US profile: prompts stay in US regions
                 Action: "bedrock:InvokeModel"
                 Resource: [!Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/us.amazon.ergo-1.0", "arn:aws:bedrock:us-*::foundation-model/amazon.ergo-1.0"]
@@ -87,10 +99,13 @@ Resources:
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
-              - Effect: Allow  # the hourly ledger looks at live resources through the read-only role of each account in this organisation
-                Action: "sts:AssumeRole"
-                Resource: "arn:aws:iam::*:role/CostLensReadOnly"
-                Condition: {StringEquals: {"aws:ResourceOrgID": "${aws:PrincipalOrgID}"}}
+              - !If
+                - HasCustomer
+                - {Effect: Allow, Action: "sts:AssumeRole", Resource: !Sub "arn:aws:iam::${CustomerAccountId}:role/CostLensReadOnly"}  # this one customer's read-only role, nothing else
+                - Effect: Allow  # the hourly ledger looks at live resources through the read-only role of each account in this organisation
+                  Action: "sts:AssumeRole"
+                  Resource: "arn:aws:iam::*:role/CostLensReadOnly"
+                  Condition: {StringEquals: {"aws:ResourceOrgID": "${aws:PrincipalOrgID}"}}
   Web:
     Type: AWS::Lambda::Function
     Metadata: {com.aws.cloudformation.Context: {why: "The whole application. It checks the Cognito session on every request itself", must: "Never give it a function URL or another public trigger without the same login settings"}}
@@ -110,6 +125,8 @@ Resources:
           AWS_LWA_INVOKE_MODE: response_stream
           AWS_LWA_ASYNC_INIT: "true"
           COSTLENS_ACCOUNT: !Ref AWS::AccountId
+          COSTLENS_CUSTOMER_ACCOUNT: !Ref CustomerAccountId
+          COSTLENS_EXTERNAL_ID: !Ref ExternalId
           COSTLENS_LAKE: !Ref LakePrefix
           COSTLENS_LAKE_DATABASE: !Ref Database
           COSTLENS_STATE_URI: !Sub "s3://${StateBucket}/state/costlens.sqlite"
@@ -119,7 +136,7 @@ Resources:
           COSTLENS_WORKSPACE_ID: production
           COSTLENS_WORKFLOW_ENABLED: "true"
           COSTLENS_WORKFLOW_SNAPSHOT_URI: !Sub "s3://${LakePrefix}-athena-${AWS::AccountId}/costlens/workflow/current.json"
-          COSTLENS_COLLECTOR_CONFIG: !Sub '{"accounts":["${AWS::AccountId}"],"regions":["${AWS::Region}"]}'
+          COSTLENS_COLLECTOR_CONFIG: !If [HasCustomer, !Sub '{"accounts":["${CustomerAccountId}"],"regions":["${AWS::Region}"],"roles":{"${CustomerAccountId}":"arn:aws:iam::${CustomerAccountId}:role/CostLensReadOnly"}}', !Sub '{"accounts":["${AWS::AccountId}"],"regions":["${AWS::Region}"]}']
           COSTLENS_CE_CACHE_DIR: /tmp/ce-cache
           COSTLENS_CE_MONTHLY_USD: "5"
           COSTLENS_NATIVE_PRICING: "true"
@@ -128,7 +145,7 @@ Resources:
           COSTLENS_BEDROCK_MODEL: us.amazon.ergo-1.0
           COSTLENS_ALLOWED_HOSTS: !Ref DomainName
           COSTLENS_READ_ROLE: CostLensReadOnly
-          COSTLENS_AUDIT_LOCATION: !Sub "s3://${LakePrefix}-trail-${AWS::AccountId}/"  # written by the stack costlens-audit
+          COSTLENS_AUDIT_LOCATION: !If [HasCustomer, "", !Sub "s3://${LakePrefix}-trail-${AWS::AccountId}/"]  # written by the stack costlens-audit; a customer's trail is not read
           COSTLENS_LOGIN: cognito
           COSTLENS_LOGIN_URL: !Sub "https://${UserPoolDomain}.auth.${AWS::Region}.amazoncognito.com"
           COSTLENS_OIDC_CLIENT: !Ref UserPoolClient
@@ -152,6 +169,8 @@ Resources:
           AWS_LWA_ASYNC_INIT: "true"
           AWS_LWA_ERROR_STATUS_CODES: "500-599"
           COSTLENS_ACCOUNT: !Ref AWS::AccountId
+          COSTLENS_CUSTOMER_ACCOUNT: !Ref CustomerAccountId
+          COSTLENS_EXTERNAL_ID: !Ref ExternalId
           COSTLENS_LAKE: !Ref LakePrefix
           COSTLENS_LAKE_DATABASE: !Ref Database
           COSTLENS_STATE_URI: !Sub "s3://${StateBucket}/state/costlens.sqlite"
@@ -161,7 +180,7 @@ Resources:
           COSTLENS_WORKSPACE_ID: production
           COSTLENS_WORKFLOW_ENABLED: "true"
           COSTLENS_WORKER_CONFIG: !Sub '{"sources": [], "publication": {"uri": "s3://${LakePrefix}-athena-${AWS::AccountId}/costlens/workflow/current.json", "region": "${AWS::Region}", "account_id": "${AWS::AccountId}"}}'
-          COSTLENS_COLLECTOR_CONFIG: !Sub '{"accounts":["${AWS::AccountId}"],"regions":["${AWS::Region}"]}'
+          COSTLENS_COLLECTOR_CONFIG: !If [HasCustomer, !Sub '{"accounts":["${CustomerAccountId}"],"regions":["${AWS::Region}"],"roles":{"${CustomerAccountId}":"arn:aws:iam::${CustomerAccountId}:role/CostLensReadOnly"}}', !Sub '{"accounts":["${AWS::AccountId}"],"regions":["${AWS::Region}"]}']
           COSTLENS_READ_ROLE: CostLensReadOnly
           COSTLENS_AZURE: !If [HasAzure, !Sub '{"storage_account": "${AzureStorageAccount}", "container": "${AzureContainer}", "prefix": "${AzurePrefix}", "bucket": "${LakePrefix}-azure-${AWS::AccountId}", "key_prefix": "azure/cost"}', ""]
           COSTLENS_AZURE_SECRET: !If [HasAzure, !Ref AzureSecretName, ""]
@@ -257,7 +276,8 @@ Resources:
     Properties:
       UserPoolName: !Ref AWS::StackName
       AdminCreateUserConfig: {AllowAdminCreateUserOnly: true}
-      MfaConfiguration: "OFF"
+      MfaConfiguration: !Ref SecondFactor
+      EnabledMfas: !If [SecondFactorOn, [SOFTWARE_TOKEN_MFA], !Ref "AWS::NoValue"]
       Policies: {PasswordPolicy: {MinimumLength: 12, RequireLowercase: true, RequireUppercase: true, RequireNumbers: true, RequireSymbols: true}}
       UsernameAttributes: [email]
       AutoVerifiedAttributes: [email]
