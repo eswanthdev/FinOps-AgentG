@@ -141,6 +141,9 @@ class CostQuery:
 
     @property
     def metric_label(self) -> str:
+        from ..clouds import is_azure
+        if is_azure():  # the Azure cost export is actual cost, with no amortized view and no credit lines
+            return "Actual cost"
         return ("Amortized cost" if self.metric == "amortized" else "Unblended cost") + (" before credits" if self.credits == "exclude" else "")
 
     def to_dict(self) -> dict:

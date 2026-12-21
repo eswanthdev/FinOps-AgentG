@@ -33,6 +33,7 @@ def test_cost_explorer_is_the_first_screen(page):  # noqa: F811
     assert page.locator("#view-explorer").is_visible() and page.locator("#topbarTitle").inner_text() == "Cost explorer"
     box = page.locator("#explorerPage .explorer")
     box.get_by_text("$168.00").first.wait_for()
+    assert "null" not in box.locator(".explorer-head").inner_text()  # an empty part is left out, never written as "null"
     q = asked[-1]
     assert (q["start"], q["end"], q["granularity"], q["group_by"], q["kind"]) == ("2026-07-01", "2026-12-19", "monthly", "service", "explore")
     assert box.locator("svg").count() >= 1 and page.locator("#glance .explorer").count() == 0  # its own tab; Ask keeps its summary
