@@ -886,3 +886,25 @@ button.cause-step:hover { border-color: var(--ink-3); }
 .fc-replay > summary { cursor: pointer; padding: 8px 2px; color: var(--ink-2); }
 @media (max-width: 640px) { .fc-record { padding-left: 0; padding-right: 0; } .bg-movers li { flex-direction: column; gap: 2px; } }
 @media (max-width: 820px) { .bg-detail td > * { position: sticky; left: 12px; max-width: calc(100vw - 48px); } .bg-detail p { overflow-wrap: anywhere; } }
+
+/* Actions: rules that clean up on a schedule; the work queue is reached from Optimize */
+.opt-head { position: relative; }
+.opt-queue { position: absolute; right: 0; top: 10px; }
+.act-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.act-card { display: grid; gap: 6px; text-align: left; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); font: inherit; cursor: pointer; }
+.act-card:hover, .act-card:focus-visible { border-color: var(--accent); }
+.act-card span { font-size: 13px; }
+.act-list { margin: 10px 0; max-width: 900px; }
+.act-list > b { display: block; margin-bottom: 6px; }
+.act-list small, .bg-form label small { display: block; color: var(--ink-2); font-size: 12px; margin-top: 2px; font-weight: 400; }
+.act-check { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.bg-state.none { background: var(--surface-2); color: var(--ink-2); }
+#actionsPage .bg-block textarea { width: 100%; }
+#actionsPage .bg-block input, #actionsPage .aws-form-grid input, #actionsPage .aws-form-grid select { border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 8px; padding: 8px 10px; font: inherit; width: 100%; }
+@media (max-width: 640px) { .opt-queue { position: static; margin-bottom: 10px; } }
+
+.bg-detail td { white-space: normal; }  /* tables keep cells on one line; a detail row is prose and must wrap */
+#actionsPage .bg-row td:first-child, #actionsPage .bg-row .act-where { white-space: normal; min-width: 180px; }
+#actionsPage .act-where { max-width: 300px; }
+@media (max-width: 640px) { #actionsPage .act-where, #actionsPage .act-runs { display: none; } }
+.bg-detail td .tbl td, .bg-detail td .tbl th { white-space: nowrap; }  /* the small tables inside a detail row keep their cells whole and scroll */

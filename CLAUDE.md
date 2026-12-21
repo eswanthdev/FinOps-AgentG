@@ -52,6 +52,11 @@ Paths are inside `application/`.
 - The investigator must remain read-only; money in answers must be present in tool evidence.
 - Buying a Savings Plan is the only write to AWS (owner's decision, 19 December 2026). It lives in `costlens/workflow/purchases.py` alone:
   an administrator, a typed confirmation, an operator limit, and a record before and after. It is never an agent tool.
+- Actions are standing clean-up rules (owner's decision, 21 December 2026), in `costlens/workflow/automations.py` alone. They may later change
+  resources, but only with every rail: watch mode first, acting switched on by an administrator with a typed confirmation, a snapshot before any
+  delete with an undo, scope by account, Region and tag, the `costlens:keep` tag always wins, a cap per run, a record of every run, and never an
+  agent tool. Disks wait 7 days by default. Until acting is built and approved, rules only watch and call no AWS operation that changes anything.
+- One-off changes (resize, stop one idle server) live in Optimize, with the work queue reached from there.
 - Match surrounding style and add focused tests for behavior changes.
 
 ## Look of the screens

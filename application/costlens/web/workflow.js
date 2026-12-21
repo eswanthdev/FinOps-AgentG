@@ -37,7 +37,7 @@
   }
   async function actionDetails(action) {
     const detail=await get("actions/"+action.id);action=detail.record;
-    const page=document.getElementById("actionsPage");
+    const page=document.getElementById("workPage");
     const owner=input("Owner", "text", action.owner), team=input("Team", "text", action.team), due=input("Due date","date",action.due_date);
     const priority=select("Priority",["low","normal","high","urgent"],action.priority);
     const comment=input("Comment","textarea"), reason=input("Decision / implementation note","textarea"), implemented=input("Implementation date","date");
@@ -46,7 +46,7 @@
     const initialPlan=plan.field.value;
     const save=async()=>{await post("actions/"+action.id,{version:action.version,changes:{owner:owner.field.value,team:team.field.value,due_date:due.field.value,
       priority:priority.field.value,status:status.field.value,comment:comment.field.value,reason:reason.field.value,implemented_on:implemented.field.value,...(plan.field.value!==initialPlan?{plan:plan.field.value}:{})}});U().toast("Action saved");await renderActions();};
-    page.replaceChildren(heading(action.title,`${action.account_id} · ${action.service} · ${action.resource_id}`,button("Back to actions",renderActions)),
+    page.replaceChildren(heading(action.title,`${action.account_id} · ${action.service} · ${action.resource_id}`,button("Back to the work queue",renderActions)),
       h("div",{class:"wf-detail-grid"},panel("Ownership and progress",h("div",{class:"wf-form"},owner.el,team.el,due.el,priority.el,status.el,implemented.el,reason.el,comment.el),button("Save changes",save)),
         panel("Evidence and decision",h("p",{text:"Potential monthly saving: "+money(action.estimate_nanos)}),h("p",{text:"Savings assessment: "+label(action.verification?.state||"waiting")}),
           plan.el,h("p",{class:"muted",text:"Changing the plan requires another review."}),h("h3",{text:"Risks and blockers"}),evidenceDetails([...action.risks,...action.blockers]),
@@ -55,7 +55,7 @@
       action.verification?panel("Savings calculation",evidenceDetails(action.verification)):h("p",{class:"muted",text:"Savings will be assessed after implementation and sufficient billing observations."}));
   }
   async function addFindings() {
-    const page=document.getElementById("actionsPage");page.replaceChildren(heading("Choose opportunities","Actions retain links to the original finding and evidence.",button("Back",renderActions)));
+    const page=document.getElementById("workPage");page.replaceChildren(heading("Choose opportunities","Actions retain links to the original finding and evidence.",button("Back",renderActions)));
     const wait=h("p",{class:"thinking",text:"Collecting recommendations. The first time takes up to half a minute…"});page.append(wait);
     let data;
     try{data=await get("findings");}catch(e){wait.replaceWith(h("div",{class:"notice error",text:e.message}));return;}
@@ -71,8 +71,8 @@
     page.append(h("div",{class:"wf-toolbar"},search.el,service.el),holder);paint();
   }
   async function renderActions() {
-    const page=document.getElementById("actionsPage");
-    page.replaceChildren(heading("Actions","Turn evidence into owned changes and measured outcomes.",button("Add opportunities",addFindings),button("Data health",()=>open("sources")),button("Refresh evidence",async()=>{await post("refresh");await renderActions();})));
+    const page=document.getElementById("workPage");
+    page.replaceChildren(heading("Work queue","One-off changes from Optimize: an owner, a review, and the saving measured on the bill.",button("Back to Optimize",()=>U().showView("optimize")),button("Add opportunities",addFindings),button("Data health",()=>open("sources")),button("Refresh evidence",async()=>{await post("refresh");await renderActions();})));
     try {
       const data=await get("overview");
       const nav=h("div",{class:"wf-tabs",role:"tablist","aria-label":"Actions views"});
@@ -135,7 +135,7 @@
   function links(entries){return h("div",{class:"wf-toolbar"},entries.filter(([,mode])=>available(mode)).map(([title,mode])=>button(title,()=>open(mode))));}
   function setup(){
     active=U().state.status?.workflow_enabled===true;
-    document.getElementById("actionsNav").hidden=!active||!available("actions");if(!active)return;
+    if(!active)return;
     const oldGovern=window.CostLensGovern.render,oldRuns=window.CostLensAgent.renderRuns;
     if(setup.done)return;setup.done=true;
     window.CostLensGovern.render=async()=>{await oldGovern();document.getElementById("governPage").prepend(links([["Continuous policies","policies"],["Change previews","previews"]]));};

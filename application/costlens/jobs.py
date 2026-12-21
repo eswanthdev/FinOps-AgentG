@@ -47,6 +47,19 @@ def run(db: str) -> dict:
             return {"policies": len(rules), "lines": policy_ledger.record(conn, rules, priced)}
         finally:
             conn.close()
+    def automations():
+        """Once an hour every Actions rule is checked in watch mode: what it would do is recorded, and nothing in AWS is changed."""
+        if not os.environ.get("COSTLENS_READ_ROLE", "").strip():
+            return "skipped: this function has no read-only role"
+        from . import cloud_app
+        from .agent import governance_inventory
+        from .workflow import automations as rules
+        conn = connect(db)
+        try:
+            report = cloud_app.governance()
+            return rules.check_all(conn, lambda kinds: governance_inventory.survey(report, None, kinds=kinds), cloud_app.resource_costs)
+        finally:
+            conn.close()
     def budgets():
         """Once an hour every CostLens budget is measured against the bill and each reached alert level is told once."""
         from datetime import date, datetime, timezone
@@ -62,7 +75,7 @@ def run(db: str) -> dict:
         finally:
             conn.close()
     from .ingest import azure_export
-    steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("budgets", budgets), ("purge", purge)]
+    steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("budgets", budgets), ("automations", automations), ("purge", purge)]
     if azure_export.enabled():  # copies the Azure cost export into the lake when it changed; nothing is written to Azure
         from .ingest import azure_advisor
         steps[:0] = [("azure", azure_export.run), ("azure_advisor", azure_advisor.run)]  # Advisor failing never stops the cost copy

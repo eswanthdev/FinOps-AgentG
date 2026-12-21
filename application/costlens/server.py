@@ -42,7 +42,7 @@ WEB_DIR = Path(__file__).parent / "web"
 STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "explorer.js": "text/javascript", "topology.js": "text/javascript", "kpis.js": "text/javascript", "virtual.js": "text/javascript", "whatif.js": "text/javascript", "activity.js": "text/javascript", "aicost.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
           "optimize.js": "text/javascript", "commitments.js": "text/javascript", "govern.js": "text/javascript", "aws-anomalies.js": "text/javascript", "aws-budgets.js": "text/javascript", "budget-settings.js": "text/javascript",
           "investigate.js": "text/javascript", "azure.js": "text/javascript", "agent.js": "text/javascript", "workflow.js": "text/javascript",
-          "onboarding.js": "text/javascript", "onboarding.css": "text/css", "users.js": "text/javascript",
+          "onboarding.js": "text/javascript", "onboarding.css": "text/css", "users.js": "text/javascript", "actions.js": "text/javascript",
           "shell.js": "text/javascript", "design.css": "text/css", "module-design.css": "text/css", "visualize.css": "text/css", "onest.woff2": "font/woff2",
           "gradientm.png": "image/png", "gradientm-dark.png": "image/png"}
 MAX_BODY = 64 * 1024
@@ -289,6 +289,14 @@ def make_handler(db_path: str, source_label: str):
                 if conn is not None:
                     conn.close()
 
+        def _automation_readers(self, conn):
+            """How Actions reads the account (live, read-only) and what a resource costs on the bill. Neither can change anything."""
+            report = cloud_app.governance() if cloud_app.enabled() else govern.summary(conn)
+            context = workflow_access.CURRENT.get()
+            survey = lambda kinds: governance_inventory.survey(report, context, kinds=kinds)
+            costs = (lambda resources: cloud_app.resource_costs(resources)) if cloud_app.enabled() else None
+            return survey, costs
+
         def _suggestions(self, conn) -> dict:
             """Policies the account's own habits suggest, without the ones that are saved or were turned down."""
             from .agent import policy_suggestions
@@ -356,7 +364,7 @@ def make_handler(db_path: str, source_label: str):
                         read_operations = {"/api/query", "/api/dashboard/plan", "/api/virtual-tags/preview", "/api/whatif", "/api/whatif/check", "/api/whatif/ask", "/api/activity", "/api/activity/ask", "/api/ask", "/api/ask/stream", "/api/budgets/forecast", "/api/forecast", "/api/forecast/accuracy", "/api/recommendations/investigate", "/api/recommendations/ask", "/api/recommendations/safety", "/api/commitments/analysis"}
                         personal = ("/api/conversations", "/api/reports", "/api/memories", "/api/agent/runs/")
                         if path not in read_operations and not path.startswith(personal):
-                            context.require("admin" if path.startswith(("/api/budgets", "/api/cost-budgets", "/api/anomalies", "/api/govern", "/api/users")) else "write")
+                            context.require("admin" if path.startswith(("/api/budgets", "/api/cost-budgets", "/api/anomalies", "/api/govern", "/api/users", "/api/automations")) else "write")
                     # Legacy modules are being migrated to scoped providers. Fail closed
                     # for restricted users until a route enforces their exact scope.
                     if (not context.unrestricted or context.teams) and path == "/api/status":
@@ -524,6 +532,15 @@ def make_handler(db_path: str, source_label: str):
                     from .agent import code_credit
                     from .query import policy_costs
                     return self._json(200, code_credit.view(conn, policy_costs.money))
+                if path == "/api/automations":  # Actions: the standing rules and what the last check of each found
+                    self._user()
+                    from .workflow import automations
+                    context = workflow_access.CURRENT.get()
+                    now = datetime.now(timezone.utc)
+                    return self._json(200, {"can_edit": context is None or "admin" in workflow_access.ROLES[context.role], "acting": False, "keep_tag": automations.KEEP_TAG,
+                                            "catalog": automations.catalog(),
+                                            "rules": [{**r, "latest": automations.latest(conn, r["id"]), "runs": automations.runs(conn, r["id"]), "next_run": automations.next_run(r["schedule"], now)}
+                                                      for r in automations.stored(conn)]})
                 if path == "/api/cost-budgets":  # budgets kept in CostLens, with what the last check found
                     self._user()
                     from . import alerts_sns
@@ -763,6 +780,33 @@ def make_handler(db_path: str, source_label: str):
                     authored_rules.save(conn, data["instruction"], key)
                     governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
                     return self._json(200, {"authored_rules": self._rules(conn, report)})
+                if path.startswith("/api/automations"):  # Actions rules: saved, removed, previewed and checked. Watch mode only: nothing here changes AWS
+                    from .workflow import automations
+                    if path == "/api/automations/delete":
+                        automations.remove(conn, data.get("id"), user, utc_now())
+                        orch.audit.record("automation.remove", {"user": user, "id": str(data.get("id"))[:32]})
+                        return self._json(200, {"removed": True})
+                    try:
+                        survey, costs = self._automation_readers(conn)
+                        if path == "/api/automations/preview":
+                            return self._json(200, automations.preview(conn, data, survey, costs))
+                        if path == "/api/automations/check":
+                            if not isinstance(data.get("id"), str) or data["id"] not in {r["id"] for r in automations.stored(conn)}:
+                                raise ApiError(400, "This rule no longer exists.")
+                            automations.check_all(conn, survey, costs, only=data["id"])
+                            return self._json(200, {"checked": True})
+                        if path != "/api/automations":
+                            raise ApiError(404, "Not found")
+                        saved = automations.save(conn, user, data, utc_now())
+                        orch.audit.record("automation.save", {"user": user, "id": saved["id"], "kind": saved["kind"], "name": saved["name"], "mode": saved["mode"]})
+                        note = ""
+                        try:  # look at the account right away, so the rule shows what it would do
+                            automations.check_all(conn, survey, costs, only=saved["id"])
+                        except Exception:  # noqa: BLE001 - the rule is saved; the hourly check reads the account
+                            note = "Saved. The account could not be read just now; the rule is checked within the hour."
+                        return self._json(200, {"id": saved["id"], "note": note})
+                    except PermissionError as exc:
+                        raise ApiError(400, "The account cannot be read here: " + str(exc)) from exc
                 if path == "/api/forecast/accuracy":  # the forecast replayed on the bill's own past months
                     from .query import forecast
                     today = reference_day(conn)

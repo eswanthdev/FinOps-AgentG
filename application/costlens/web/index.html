@@ -31,6 +31,7 @@
 <script src="/static/azure.js" defer></script>
 <script src="/static/agent.js" defer></script>
 <script src="/static/workflow.js" defer></script>
+<script src="/static/actions.js" defer></script>
 <script src="/static/onboarding.js" defer></script>
 <script src="/static/users.js" defer></script>
 <script src="/static/shell.js" defer></script>
@@ -54,7 +55,7 @@
       <button class="nav-item" data-view="optimize" type="button"><span class="dot dot-live"></span>Optimize<span class="count" id="optimizeCount"></span></button>
       <button class="nav-item" data-view="commitments" type="button"><span class="dot dot-live"></span>Commitments</button>
       <button class="nav-item" data-view="govern" type="button"><span class="dot dot-live"></span>Govern<span class="count alert-count" id="governCount"></span></button>
-      <button class="nav-item" data-view="actions" id="actionsNav" type="button" hidden><span class="dot dot-live"></span>Actions</button>
+      <button class="nav-item" data-view="actions" id="actionsNav" type="button"><span class="dot dot-live"></span>Actions</button>
       <button class="nav-item" data-view="anomalies" type="button"><span class="dot dot-live"></span>Anomalies<span class="count alert-count" id="anomalyCount"></span></button>
       <button class="nav-item" data-view="budgets" type="button"><span class="dot dot-live"></span>Budgets &amp; forecasting<span class="count" id="budgetCount"></span></button>
       <div class="nav-label">Workspace</div>
@@ -189,6 +190,7 @@
     <section class="view" id="view-azure" hidden><div class="page" id="azurePage"></div></section>
     <section class="view" id="view-soon" hidden><div class="page" id="soonPage"></div></section>
     <section class="view" id="view-actions" hidden><div class="page" id="actionsPage"></div></section>
+    <section class="view" id="view-workqueue" hidden><div class="page" id="workPage"></div></section>
     <section class="view" id="view-workflow" hidden><div class="page" id="workflowPage"></div></section>
     <section class="view" id="view-conversations" hidden><div class="page" id="conversationsPage"></div></section>
     <section class="view" id="view-reports" hidden><div class="page" id="reportsPage"></div></section>
