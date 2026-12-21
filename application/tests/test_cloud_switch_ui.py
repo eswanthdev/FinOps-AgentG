@@ -38,6 +38,11 @@ def serve_azure(page, seen):
                 "api/conversations": {"conversations": []}, "api/reports": {"reports": []}}.get(path)
         if path == "api/azure":
             body = az.report(facts(), request.url.split("period=")[1], TODAY)
+        if path == "api/optimize":
+            from urllib.parse import parse_qs, urlsplit
+            from costlens.query import optimize_lake
+            from tests.test_azure_optimize import sample_report
+            body = optimize_lake.view(sample_report()[1], parse_qs(urlsplit(request.url).query)["view"][0])
         if body is None:
             return route.fulfill(status=503, content_type="application/json", body=json.dumps({"error": "Not stubbed in this test"}))
         route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
@@ -70,7 +75,7 @@ def test_without_an_azure_export_the_azure_workspace_says_how_to_connect(page, a
     assert switch.get_by_role("button", name="AWS").get_attribute("aria-pressed") == "true"
 
 
-def test_the_azure_workspace_has_the_aws_menu_with_the_pages_built_for_azure(page, app_url):  # noqa: F811
+def test_the_azure_workspace_has_the_aws_menu_and_says_which_modules_are_coming(page, app_url):  # noqa: F811
     seen = []
     serve_azure(page, seen)
     page.goto(app_url)
@@ -78,14 +83,46 @@ def test_the_azure_workspace_has_the_aws_menu_with_the_pages_built_for_azure(pag
     page.locator("#cloudSwitch").get_by_role("button", name="Azure").click()
     page.wait_for_load_state("networkidle")
     assert page.locator("#question").get_attribute("placeholder") == "Ask about your Azure costs…"
-    assert page.locator(".nav-item[data-view]:visible").all_inner_texts() == ["Visualize", "Conversations", "Reports", "Memory", "Saved dashboards", "Data & coverage"]
-    assert page.locator("#visualizeTabs .section-tab:visible").all_inner_texts() == ["Ask", "Business groups", "Overview"]
+    menu = page.locator(".nav-item[data-view]:visible").all_inner_texts()
+    assert [m.split("\n")[0] for m in menu] == ["Visualize", "Optimize", "Commitments", "Govern", "Actions", "Anomalies", "Budgets & forecasting",
+                                                "Conversations", "Reports", "Memory", "Agent runs", "Saved dashboards", "Data & coverage"]
+    assert page.locator("#visualizeTabs .section-tab:visible").all_inner_texts() == ["Ask", "What-if", "AI costs", "KPI dashboard", "Business groups", "Overview"]
+    assert page.locator("#onboardingNav").is_hidden()  # AWS account setup
     assert page.locator("#starterSuggestions").get_by_text("Cost by resource group this month").is_visible()  # the data starts this month
     assert {"Subscription", "Location", "Resource group", "Meter"} <= set(page.evaluate("window.CostLensUI.groupOptions(false).map(o => o[1])"))
     card = page.locator("#dataCard").inner_text()
     assert "Subscriptions" in card and "Cost export" in card and "Loaded" in card
-    page.evaluate("window.CostLens.showView('optimize')")
-    assert page.locator("#view-optimize").is_hidden() and page.locator("#view-chat").is_visible()
+    for module, words in (("commitments", "reservation"), ("govern", "Azure Policy"), ("anomalies", "Unusual daily")):
+        page.locator(f".nav-item[data-view='{module}']").click()
+        soon = page.locator("#soonPage")
+        soon.get_by_text("Coming for Azure").wait_for()
+        assert words in soon.inner_text() and page.locator(f"#view-{module}").is_hidden()  # never the AWS page with AWS figures
+        assert page.locator(f".nav-item[data-view='{module}']").get_attribute("class").split().count("active") == 1
+    # Optimize works on Azure: Advisor's recommendations next to the cost export, in rupees
+    page.locator(".nav-item[data-view='optimize']").click()
+    opt = page.locator("#optimizePage")
+    opt.get_by_text("You could save").wait_for()
+    assert opt.locator(".opt-hero strong").first.inner_text() == "₹2,800" and "With a savings plan" in opt.inner_text()
+    assert "changes nothing in Azure" in opt.inner_text() and "$" not in opt.locator(".opt-hero").inner_text()
+    assert opt.locator(".opt-src").first.inner_text() == "Azure Advisor" and opt.locator(".opt-chat").count() == 0
+    assert opt.locator("thead th").all_inner_texts() == ["Recommendation", "Source", "Monthly savings", "Advisor impact", "Updated"]
+    opt.locator(".opt-section-card[data-section='storage'] .opt-service", has_text="Storage").click()
+    opt.get_by_text("Checked by").wait_for()
+    opt.locator(".opt-row", has_text="Use Standard SSD").click()
+    detail = opt.locator(".opt-detail").inner_text()
+    assert "12.00 USD a month. The bill is in INR, so it is not counted" in detail and "Agent investigation of Azure recommendations comes later" in detail
+    assert opt.get_by_role("link", name="Azure Advisor documentation").get_attribute("href") == "https://aka.ms/aa_lowusagerec"
+    assert page.locator("#optimizeCount").inner_text() == "6"
+    if os.environ.get("SHOTS"):
+        page.screenshot(path=f"{os.environ['SHOTS']}/azure-optimize-storage.png")
+        opt.locator(".opt-pick", has_text="All").first.click()
+        opt.get_by_text("Largest savings").wait_for()
+        page.screenshot(path=f"{os.environ['SHOTS']}/azure-optimize.png", full_page=True)
+    page.locator(".nav-item[data-view='chat']").click()
+    page.locator("#visualizeTabs").get_by_role("button", name="What-if").click()
+    page.locator("#soonPage").get_by_text("Azure retail price list").wait_for()
+    page.locator("#soonPage").get_by_role("button", name="Ask about Azure costs").click()
+    page.locator("#view-chat").wait_for()
 
     page.locator("#visualizeTabs").get_by_role("button", name="Overview").click()
     page.locator("#azurePage").get_by_text("₹1,000.00").first.wait_for()
@@ -103,8 +140,8 @@ def test_the_azure_workspace_has_the_aws_menu_with_the_pages_built_for_azure(pag
     page.wait_for_timeout(800)
     assert ("/api/ask/stream", "azure") in seen or ("/api/dashboard/plan", "azure") in seen
     azure_calls = [p for p, cloud in seen if cloud == "azure"]
-    assert {"/api/status", "/api/dimensions", "/api/azure"} <= set(azure_calls)
-    assert not any(p.startswith(("/api/optimize", "/api/govern", "/api/anomalies", "/api/budgets")) for p in azure_calls)  # no AWS module is asked
+    assert {"/api/status", "/api/dimensions", "/api/azure", "/api/optimize"} <= set(azure_calls)
+    assert not any(p.startswith(("/api/govern", "/api/anomalies", "/api/budgets", "/api/recommendations")) for p in azure_calls)  # no AWS-only module is asked
 
     seen.clear()
     page.locator("#cloudSwitch").get_by_role("button", name="AWS").click()

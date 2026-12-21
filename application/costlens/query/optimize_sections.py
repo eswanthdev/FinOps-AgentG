@@ -41,7 +41,7 @@ def build(report: dict) -> list[dict]:
         key, recs = s["key"], [r for r in report["recommendations"] if r["service"] == s["key"]]
         saving = lambda rows: sum(_cents(r.get("monthly_savings_usd")) for r in rows if r.get("counted") and r.get("kind", "resource") == "resource")
         if key != "ec2_other" or not s.get("components"):
-            found[place(key)].append({"key": key, "component": None, "name": s.get("label") or key, "cost": _cents(s.get("monthly_cost_usd")), "saving": saving(recs),
+            found[s.get("section") or place(key)].append({"key": key, "component": None, "name": s.get("label") or key, "cost": _cents(s.get("monthly_cost_usd")), "saving": saving(recs),
                                       "recommendation_count": len(recs), "checked": bool(s.get("has_logic"))})
             continue
         parts = {c["label"]: _cents(c.get("monthly_cost_usd")) for c in s["components"]}

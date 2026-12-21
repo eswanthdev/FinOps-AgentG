@@ -1445,13 +1445,14 @@ def view(report, name="overview"):
     if report.get("state") != "ok":
         return report
     base = {k: report[k] for k in ("state", "version", "generated", "window", "tabs", "totals", "sources", "notes", "method")}
+    base.update({k: report[k] for k in ("cloud", "currency") if k in report})  # the Azure report says its cloud and currency
     if name in ("overview", "all", "") or name.startswith(("section:", "service:")):
         base["sections"] = optimize_sections.build(report)
     if name.startswith("section:"):
         section = next((s for s in base["sections"] if s["id"] == name[8:]), None)
         if section is None:
             raise ValueError("unknown optimization view")
-        items = sorted((r for r in report["recommendations"] if optimize_sections.place(r["service"], r.get("component")) == section["id"]),
+        items = sorted((r for r in report["recommendations"] if (r.get("section") or optimize_sections.place(r["service"], r.get("component"))) == section["id"]),
                        key=lambda r: (not r["counted"], -(r.get("monthly_savings_usd") or 0), -(r.get("current_monthly_cost_usd") or 0), r["id"]))
         return _bounded({**base, "view": "section", "section": section, "recommendations": items[:200], "total_recommendations": len(items)}, "recommendations")
     if name in ("overview", "all", ""):

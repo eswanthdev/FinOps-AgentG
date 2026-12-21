@@ -486,9 +486,11 @@ def opportunities():
 
 
 def optimization(view="overview"):
+    from . import clouds
     result=Client().invoke("optimization", view=view)
     if result.get("status")!="ok":
-        raise CloudUnavailable("Cloud optimization analysis is unavailable")
+        # Azure says why (for example no cost yet); the AWS message stays generic
+        raise CloudUnavailable(result.get("reason") if clouds.is_azure() and result.get("reason") else "Cloud optimization analysis is unavailable")
     return result["summary"]
 
 

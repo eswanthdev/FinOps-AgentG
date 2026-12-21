@@ -33,7 +33,8 @@ def run(db: str) -> dict:
     from .ingest import azure_export
     steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("purge", purge)]
     if azure_export.enabled():  # copies the Azure cost export into the lake when it changed; nothing is written to Azure
-        steps.insert(0, ("azure", azure_export.run))
+        from .ingest import azure_advisor
+        steps[:0] = [("azure", azure_export.run), ("azure_advisor", azure_advisor.run)]  # Advisor failing never stops the cost copy
     for name, step in steps:
         try:
             done[name] = step()

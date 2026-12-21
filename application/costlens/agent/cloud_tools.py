@@ -96,7 +96,8 @@ for _spec in SPECS:
         "required": ["user_id", "workspace_id", "role", "accounts", "teams", "unrestricted"]}
 NAMES = frozenset(spec["name"] for spec in SPECS)
 # The tools that read the Azure cost export. Everything else reads an AWS source and is refused for Azure.
-AZURE_TOOLS = frozenset({"query_costs", "data_coverage", "dashboard_query", "dashboard_dimensions", "dashboard_status", "dashboard_virtual", "dashboard_azure"})
+AZURE_TOOLS = frozenset({"query_costs", "data_coverage", "dashboard_query", "dashboard_dimensions", "dashboard_status", "dashboard_virtual", "dashboard_azure",
+                         "dashboard_optimization"})
 
 
 def azure_specs() -> list[dict]:
@@ -445,7 +446,13 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             view = arguments.get("view") or "overview"
             if not isinstance(view, str) or not re.fullmatch(r"overview|actions|commitments|governance|section:[a-z]{1,20}|service:[a-z0-9_]{1,40}", view):
                 raise ValueError("view must be overview, actions, commitments, governance, section:<id> or service:<key>")
-            report = _live_report(backend)
+            if getattr(backend, "source", "cur") == "azure":
+                from ..query import azure_optimize
+                if view in ("actions", "commitments", "governance"):  # Actions, Commitments and Govern for Azure come later
+                    raise PermissionError("This is not available for Azure yet.")
+                report = azure_optimize.report(backend)
+            else:
+                report = _live_report(backend)
             if report.get("state") != "ok":
                 return {"status": "unavailable", "reason": report.get("reason", "No optimization evidence")}
             return {"status": "ok", "summary": optimize_lake.view(report, view)}
