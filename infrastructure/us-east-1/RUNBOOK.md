@@ -14,6 +14,8 @@ Turn on Compute Optimizer and Cost Optimization Hub for the account, and create 
 | `costlens` | `costlens-app.yaml` | API Gateway, Lambda, login, state bucket, hourly job, alerts |
 
 - **Build an image:** start the `costlens-image` CodeBuild project with `COMMIT` set to a full commit ID. The tag is its first 7 characters.
+  The build refuses a commit that does not contain the commit now live, and says which commits are missing: merge them in, test, push and build again.
+  To replace the live release on purpose, also set `REPLACES` to the live tag. A rollback needs no build and is not checked.
 - **Release or roll back:** change `ImageTag` on the `costlens` stack. It applies at once.
 - **DNS:** point the hostname at the `DnsTarget` output with a CNAME record. The API has no other address.
 - **How a request runs:** API Gateway (REST, streaming) starts the `Web` function, which is the same container image as a server

@@ -67,7 +67,12 @@ Agreed with the owner on 17 December 2026. Colours and type are in `web/design.c
 
 Agreed with the owner on 15 December 2026, until the product goes to production. Speed matters more than avoiding every mistake.
 
-- Work on one long-lived branch. Push to it, release from it, test on the live site, and fix forward or roll back.
+- Work on one long-lived branch, `feature/visualize-live-dashboards`. Push to it, release from it, test on the live site, and fix forward or roll back.
+- Azure work is on `feature/azure` and may be released from there too (owner's decision, 21 December 2026). One rule keeps the two from
+  dropping each other's work: **a release must contain everything that is live.** Before releasing from either branch, fetch and merge the
+  other one, resolve conflicts, and run the tests. The image build enforces it and names the missing commits.
+- After a release from `feature/azure`, bring the live branch up to the same commit: `git push origin feature/azure:feature/visualize-live-dashboards`.
+- Deploy the site template from the commit being released, never an older copy: an older template deletes what newer work added.
 - Open a pull request to `main` only when the owner is confident in the branch. Do not raise or update one for every change.
 - No approval needed: pushing to the working branch, building images, releasing to the live site, and routine updates of the three
   `infrastructure/us-east-1/` stacks. Run the tests first and report what was released.

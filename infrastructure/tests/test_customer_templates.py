@@ -48,3 +48,11 @@ def test_the_site_template_is_unchanged_without_a_customer():
     assert 'CustomerAccountId: {Type: String, Default: ""' in APP and 'SecondFactor: {Type: String, Default: "OFF"' in APP
     assert APP.count("!If [HasCustomer, {Effect: Allow") == 2 and APP.count("COSTLENS_CUSTOMER_ACCOUNT: !Ref CustomerAccountId") == 2
     assert 'Resource: !Sub "arn:aws:iam::${CustomerAccountId}:role/CostLensReadOnly"' in APP
+
+
+def test_the_image_build_refuses_a_commit_that_lacks_what_is_live():
+    text = (INFRA / "us-east-1" / "costlens-build.yaml").read_text(encoding="utf-8")
+    spec = text[text.index("BuildSpec:"):]
+    assert spec.index("git checkout") < spec.index('git merge-base --is-ancestor "$LIVE" "$COMMIT"') < spec.index("docker build")  # refused before anything is built
+    assert "exit 1" in spec and '"$REPLACES" != "$LIVE"' in spec
+    assert 'Action: "cloudformation:DescribeStacks", Resource: !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${SiteStack}/*"' in text
