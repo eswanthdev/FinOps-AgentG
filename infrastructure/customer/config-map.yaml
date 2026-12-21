@@ -1,0 +1,122 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  CostLens one-off architecture map with AWS Config. Records every supported resource and its relationships once, stops recording by
+  itself at StopAt, and lets the CostLens read-only role query what was recorded. A stopped recorder costs nothing. Deploy once per
+  Region; record global resources (IAM) in one Region only. Fails without changing anything if this Region already has a recorder.
+
+Metadata:
+  com.aws.cloudformation.Context:
+    why: "AWS Config knows relationships between resources that CloudFormation and the bill do not. Recording once costs about $0.003 per resource."
+    must: "Never replace or change a recorder the account already has: Config allows one per Region, so creating ours fails if one exists."
+  AWSToolsMetrics: {AWSAgentToolkit: aws-cloudformation@3}
+
+Parameters:
+  StopAt:
+    Type: String
+    AllowedPattern: "^20[0-9]{2}-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:00$"
+    Description: "UTC time to stop recording, about two hours after you deploy, for example 2026-12-21T18:00:00"
+  RecordGlobalResources:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: "true in exactly one Region (IAM is global); false in every other Region, so nothing is paid for twice"
+  ReadRoleName:
+    Type: String
+    Default: CostLensReadOnly
+    AllowedPattern: "^[A-Za-z0-9+=,.@_-]{1,64}$"
+    Description: The CostLens read-only role in this account. It is allowed to query what Config recorded, nothing else is added.
+
+Conditions:
+  Global: !Equals [!Ref RecordGlobalResources, "true"]
+
+Resources:
+  SnapshotBucket:  # Config writes its snapshot here; it stays yours after the map
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata: {com.aws.cloudformation.Context: {why: "The customer's own copy of every recorded resource and relationship", must: "Keep it private and encrypted"}}
+    Properties:
+      BucketName: !Sub "costlens-config-map-${AWS::AccountId}-${AWS::Region}"
+      BucketEncryption: {ServerSideEncryptionConfiguration: [{ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}}]}
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      OwnershipControls: {Rules: [{ObjectOwnership: BucketOwnerEnforced}]}
+      VersioningConfiguration: {Status: Enabled}
+      LifecycleConfiguration: {Rules: [{Id: old-versions, Status: Enabled, NoncurrentVersionExpiration: {NoncurrentDays: 30}}]}
+  SnapshotBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref SnapshotBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Sid: HttpsOnly, Effect: Deny, Principal: "*", Action: "s3:*", Resource: [!GetAtt SnapshotBucket.Arn, !Sub "${SnapshotBucket.Arn}/*"], Condition: {Bool: {"aws:SecureTransport": "false"}}}
+          - {Sid: ConfigCheck, Effect: Allow, Principal: {Service: config.amazonaws.com}, Action: ["s3:GetBucketAcl", "s3:ListBucket"], Resource: !GetAtt SnapshotBucket.Arn,
+             Condition: {StringEquals: {"AWS:SourceAccount": !Ref AWS::AccountId}}}
+          - {Sid: ConfigWrite, Effect: Allow, Principal: {Service: config.amazonaws.com}, Action: "s3:PutObject", Resource: !Sub "${SnapshotBucket.Arn}/AWSLogs/${AWS::AccountId}/Config/*",
+             Condition: {StringEquals: {"AWS:SourceAccount": !Ref AWS::AccountId, "s3:x-amz-acl": "bucket-owner-full-control"}}}
+  RecorderRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: Lets AWS Config read resource settings and write its snapshot, for the CostLens one-off map.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{Effect: Allow, Principal: {Service: config.amazonaws.com}, Action: sts:AssumeRole, Condition: {StringEquals: {"aws:SourceAccount": !Ref AWS::AccountId}}}]
+      ManagedPolicyArns: [!Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWS_ConfigRole"]
+      Policies:
+        - PolicyName: snapshot
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - {Effect: Allow, Action: "s3:PutObject", Resource: !Sub "${SnapshotBucket.Arn}/AWSLogs/${AWS::AccountId}/Config/*", Condition: {StringEquals: {"s3:x-amz-acl": "bucket-owner-full-control"}}}
+              - {Effect: Allow, Action: "s3:GetBucketAcl", Resource: !GetAtt SnapshotBucket.Arn}
+  Recorder:  # creating it fails when the Region already has a recorder: theirs is never touched
+    Type: AWS::Config::ConfigurationRecorder
+    Properties:
+      Name: costlens-map
+      RoleARN: !GetAtt RecorderRole.Arn
+      RecordingGroup: {AllSupported: true, IncludeGlobalResourceTypes: !If [Global, true, false]}
+      RecordingMode: {RecordingFrequency: CONTINUOUS}
+  DeliveryChannel:
+    Type: AWS::Config::DeliveryChannel
+    DependsOn: SnapshotBucketPolicy
+    Properties:
+      Name: costlens-map
+      S3BucketName: !Ref SnapshotBucket
+      ConfigSnapshotDeliveryProperties: {DeliveryFrequency: One_Hour}
+  StopRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: Lets the schedule stop the CostLens map recorder, and nothing else.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{Effect: Allow, Principal: {Service: scheduler.amazonaws.com}, Action: sts:AssumeRole, Condition: {StringEquals: {"aws:SourceAccount": !Ref AWS::AccountId}}}]
+      Policies:
+        - PolicyName: stop
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement: [{Effect: Allow, Action: "config:StopConfigurationRecorder", Resource: !Sub "arn:${AWS::Partition}:config:${AWS::Region}:${AWS::AccountId}:configuration-recorder/costlens-map/*"}]
+  StopRecording:  # calls Config directly: no function runs in this account
+    Type: AWS::Scheduler::Schedule
+    DependsOn: [Recorder, DeliveryChannel]
+    Properties:
+      Description: Stops the CostLens one-off Config recording, so it is paid for once.
+      ScheduleExpression: !Sub "at(${StopAt})"
+      ScheduleExpressionTimezone: UTC
+      FlexibleTimeWindow: {Mode: "OFF"}
+      Target:
+        Arn: !Sub "arn:${AWS::Partition}:scheduler:::aws-sdk:config:stopConfigurationRecorder"
+        RoleArn: !GetAtt StopRole.Arn
+        Input: '{"ConfigurationRecorderName": "costlens-map"}'
+        RetryPolicy: {MaximumRetryAttempts: 10, MaximumEventAgeInSeconds: 3600}
+  ReadRecorded:  # the only right added to the CostLens role: querying what Config recorded (free); no stored data, no changes
+    Type: AWS::IAM::RolePolicy
+    Properties:
+      RoleName: !Ref ReadRoleName
+      PolicyName: costlens-config-map-query
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{Effect: Allow, Action: "config:SelectResourceConfig", Resource: "*"}]
+
+Outputs:
+  Bucket: {Value: !Ref SnapshotBucket, Description: Your copy of the recorded snapshot}
+  StopsAt: {Value: !Ref StopAt, Description: Recording stops by itself at this UTC time}

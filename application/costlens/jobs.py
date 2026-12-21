@@ -125,7 +125,10 @@ def run(db: str) -> dict:
             mapped = []
             for account in arch.due(conn, accounts, now)[:3]:
                 live = first if first and first["account"] == account else cloud_app.topology(account)
-                mapped.append(arch.remember(conn, live, now))
+                done_map = arch.remember(conn, live, now)
+                from .agent.cloud_tools import _read_clients
+                done_map["usage"] = {k: v for k, v in arch.read_usage(conn, account, _read_clients(), now).items() if k != "unknown"}
+                mapped.append(done_map)
             return {"accounts": len(accounts), "mapped": mapped}
         finally:
             conn.close()

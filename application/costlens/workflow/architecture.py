@@ -51,6 +51,33 @@ def remember(conn, found: dict, now: str) -> dict:
     return {"account": account, "first": first, "applications": len(found.get("topologies", [])), "resources": resources, "links": links, "new": new, "gone": gone}
 
 
+def read_usage(conn, account: str, clients, now: str) -> dict:
+    """Read and keep the usage of the remembered resources of one account (query.usage), once per map."""
+    from ..query import usage
+    row = conn.execute("SELECT data FROM arch_maps WHERE account = ?", (account,)).fetchone()
+    if not row or clients is None:
+        return {"read": 0, "idle": 0, "unknown": [] if row else ["No map yet."]}
+    regions = json.loads(row[0]).get("regions") or [__import__("os").environ.get("AWS_REGION", "us-east-1")]
+    resources = [{"resource": r[0], "kind": r[1]} for r in conn.execute(
+        "SELECT resource, kind FROM arch_resources WHERE account = ? AND glue = 0 AND gone_at IS NULL", (account,)) if r[1] in usage.METRICS]
+    values, unknown = usage.read(clients, account, regions, resources, datetime.fromisoformat(now))
+    for resource, metrics in values.items():
+        for metric, value in metrics.items():
+            conn.execute("INSERT INTO arch_usage(account, resource, metric, value, days, read_at) VALUES (?,?,?,?,?,?) "
+                         "ON CONFLICT(account, resource, metric) DO UPDATE SET value = excluded.value, days = excluded.days, read_at = excluded.read_at",
+                         (account, resource, metric, value, usage.DAYS, now))
+    return {"read": len(values), "idle": sum(1 for v in values.values() if usage.idle(v)), "unknown": unknown}
+
+
+def _usage(conn, account: str) -> dict:
+    from ..query import usage
+    by = {}
+    for resource, metric, value, read_at in conn.execute("SELECT u.resource, u.metric, u.value, u.read_at FROM arch_usage u JOIN arch_resources r "
+                                                          "ON r.account = u.account AND r.resource = u.resource WHERE u.account = ? AND r.gone_at IS NULL", (account,)):
+        by.setdefault(resource, {"read_at": read_at, "values": {}})["values"][metric] = value
+    return {k: {**v, "idle": usage.idle(v["values"])} for k, v in by.items()}
+
+
 def latest(conn, account: str | None) -> dict | None:
     """The last map of an account (the first remembered account when none is named), with what changed in that scan."""
     row = conn.execute("SELECT account, scanned_at, data FROM arch_maps WHERE account = ?", (account,)).fetchone() if account \
@@ -64,7 +91,12 @@ def latest(conn, account: str | None) -> dict | None:
     def rows(where):
         return [{"resource": r[0], "label": r[1], "kind": r[2], "app": r[3]} for r in conn.execute(
             f"SELECT resource, label, kind, app FROM arch_resources WHERE account = ? AND glue = 0 AND {where} = ? ORDER BY app, kind, label LIMIT ?", (account, at, SHOW_CHANGES))]
-    return {**data, "memory": {"scanned_at": at, "first_scanned_at": first, "scans": conn.execute("SELECT COUNT(*) FROM arch_scans WHERE account = ?", (account,)).fetchone()[0],
+    used = _usage(conn, account)
+    names = {r[0]: (r[1], r[2], r[3]) for r in conn.execute("SELECT resource, label, kind, app FROM arch_resources WHERE account = ? AND gone_at IS NULL", (account,))}
+    idle = [{"resource": k, "label": names[k][0], "kind": names[k][1], "app": names[k][2]} for k, v in sorted(used.items(), key=lambda p: names.get(p[0], ("", "", ""))[2])
+            if v["idle"] and k in names][:SHOW_CHANGES]
+    usage_note = {"read_at": max((v["read_at"] for v in used.values()), default=None), "read": len(used), "idle_count": sum(1 for v in used.values() if v["idle"]), "idle": idle}
+    return {**data, "memory": {"usage": usage_note, "scanned_at": at, "first_scanned_at": first, "scans": conn.execute("SELECT COUNT(*) FROM arch_scans WHERE account = ?", (account,)).fetchone()[0],
                                "applications": scan[0] if scan else len(data.get("topologies", [])), "resources": scan[1] if scan else 0, "links": scan[2] if scan else 0,
                                "new_count": scan[3] if scan else 0, "gone_count": scan[4] if scan else 0,
                                "new": rows("first_seen") if first != at else [], "gone": rows("gone_at")}}
@@ -93,5 +125,10 @@ def brief(conn) -> str:
                                  "JOIN arch_resources r2 ON r2.account = l.account AND r2.resource = l.b WHERE l.account = ? AND l.gone_at IS NULL AND r1.app = ? "
                                  "AND r1.glue = 0 AND r2.glue = 0 LIMIT 6", (account, t["name"])).fetchall()
             parts += [f"  {a} -> {b} ({why})" for a, b, why in wires]
+        quiet = [label for (label,) in conn.execute(
+            "SELECT r.label FROM arch_resources r WHERE r.account = ? AND r.gone_at IS NULL AND EXISTS (SELECT 1 FROM arch_usage u WHERE u.account = r.account AND u.resource = r.resource) "
+            "AND NOT EXISTS (SELECT 1 FROM arch_usage u WHERE u.account = r.account AND u.resource = r.resource AND u.value > 0) LIMIT 20", (account,))]
+        if quiet:
+            parts.append(f"No use in CloudWatch over the last 7 days: {', '.join(quiet)}.")
     text = "\n".join(parts)
     return text if len(text) <= BRIEF_CHARS else text[:BRIEF_CHARS].rsplit("\n", 1)[0] + "\n(more is mapped than fits here)"

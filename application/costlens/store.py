@@ -448,6 +448,15 @@ CREATE TABLE IF NOT EXISTS arch_links (
     gone_at TEXT,
     PRIMARY KEY (account, a, b)
 );
+CREATE TABLE IF NOT EXISTS arch_usage (
+    account TEXT NOT NULL,
+    resource TEXT NOT NULL,
+    metric TEXT NOT NULL,
+    value REAL,
+    days INTEGER NOT NULL,
+    read_at TEXT NOT NULL,
+    PRIMARY KEY (account, resource, metric)
+);
 CREATE TABLE IF NOT EXISTS arch_scans (
     account TEXT NOT NULL,
     scanned_at TEXT NOT NULL,

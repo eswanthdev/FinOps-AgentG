@@ -140,19 +140,23 @@ def aws_links(clients, account: str, regions: list[str]) -> dict:
     return {"links": links, "stacks": stacks, "names": names, "roles": roles, "unknown": list(dict.fromkeys(unknown)), "laid": laid, "config": config}
 
 
-CONFIG_PAGES, CONFIG_LINKS = 10, 3000
+CONFIG_PAGES, CONFIG_LINKS = 50, 10000
 CONFIG_QUERY = "SELECT resourceId, resourceType, relationships"
+# Shared by many applications: a link through them would make one application of everything in a network or with one key.
+SHARED_TYPES = re.compile(r"^AWS::(EC2::(VPC|Subnet|SecurityGroup|RouteTable|NetworkAcl|InternetGateway|EgressOnlyInternetGateway|DHCPOptions|VPCEndpoint|TransitGateway\w*)"
+                          r"|IAM::\w+|KMS::\w+|Config::\w+|CloudTrail::\w+|CloudFormation::\w+)$")
 
 
 def config_links(clients, account: str, region: str, links: list) -> str:
-    """Links that AWS Config already records, only where the account itself has Config recording. CostLens never switches Config
-    on: it is paid per recorded change. Returns what happened in this Region, in a few words."""
+    """Links that AWS Config holds, where the account has a recorder: its own, or the one-off map (infrastructure/customer/config-map.yaml),
+    which keeps answering after it stopped recording. CostLens never switches Config on: it is paid per recorded change.
+    Links through shared network pieces, roles and keys are left out. Returns what happened in this Region, in a few words."""
     try:
         recorders = clients("config", account, region).describe_configuration_recorder_status().get("ConfigurationRecordersStatus", [])
     except Exception as exc:  # noqa: BLE001
         log.warning("config status in %s: %s", region, type(exc).__name__)
         return "unknown"
-    if not any(r.get("recording") for r in recorders):
+    if not recorders:
         return "off"
     client, token, added = clients("config", account, region), None, 0
     try:
@@ -160,9 +164,11 @@ def config_links(clients, account: str, region: str, links: list) -> str:
             page = client.select_resource_config(Expression=CONFIG_QUERY, Limit=100, **({"NextToken": token} if token else {}))
             for row in page.get("Results", []):
                 item = json.loads(row)
+                if SHARED_TYPES.match(item.get("resourceType") or ""):
+                    continue
                 for rel in item.get("relationships") or []:
                     other = rel.get("resourceId") or rel.get("resourceName")
-                    if other and item.get("resourceId") and added < CONFIG_LINKS:
+                    if other and item.get("resourceId") and added < CONFIG_LINKS and not SHARED_TYPES.match(rel.get("resourceType") or ""):
                         links.append((item["resourceId"], other, "AWS Config: " + str(rel.get("relationshipName") or rel.get("name") or "related").lower()[:60]))
                         added += 1
             token = page.get("NextToken")
@@ -172,7 +178,7 @@ def config_links(clients, account: str, region: str, links: list) -> str:
         code = getattr(exc, "response", {}).get("Error", {}).get("Code", "") if isinstance(getattr(exc, "response", None), dict) else type(exc).__name__
         log.warning("config query in %s: %s", region, code)
         return "on, but the read-only role may not query it (it needs config:SelectResourceConfig)" if "AccessDenied" in code else f"on, but it could not be read ({code})"
-    return f"used: {added} links"
+    return f"used: {added} links" + ("" if any(r.get("recording") for r in recorders) else ", recorded earlier")
 
 
 def _plain(clients, account, region, service, operation, key, what, unknown, **arguments):

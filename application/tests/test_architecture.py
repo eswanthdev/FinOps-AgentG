@@ -99,3 +99,70 @@ def test_the_page_opens_the_remembered_map_and_maps_again_when_asked(server, mon
     assert call(server, "GET", f"/api/topology?account={ACCOUNT}")[0] == 200 and asked == [None]  # remembered: AWS is not read again
     status, made, _ = call(server, "GET", f"/api/topology?account={ACCOUNT}&refresh=1")
     assert status == 200 and asked == [None, ACCOUNT] and made["memory"]["scans"] in (1, 2)
+
+
+def test_a_stopped_recorder_still_answers_and_shared_network_pieces_join_nothing():
+    stopped = {"describe_configuration_recorder_status": {"ConfigurationRecordersStatus": [{"name": "costlens-map", "recording": False}]},
+               "select_resource_config": {"Results": [
+                   '{"resourceId": "i-0abc", "resourceType": "AWS::EC2::Instance", "relationships": [{"resourceId": "vol-0abc", "resourceType": "AWS::EC2::Volume", "relationshipName": "Is attached to Volume"},'
+                   ' {"resourceId": "vpc-0aa", "resourceType": "AWS::EC2::VPC", "relationshipName": "Is contained in Vpc"}, {"resourceId": "sg-0aa", "resourceType": "AWS::EC2::SecurityGroup", "relationshipName": "Is associated with SecurityGroup"}]}',
+                   '{"resourceId": "subnet-0aa", "resourceType": "AWS::EC2::Subnet", "relationships": [{"resourceId": "i-0zzz", "resourceType": "AWS::EC2::Instance", "relationshipName": "Contains Instance"}]}']}}
+    links = []
+    assert belonging.config_links(clients(stopped), ACCOUNT, "us-east-1", links) == "used: 1 links, recorded earlier"
+    assert links == [("i-0abc", "vol-0abc", "AWS Config: is attached to volume")]
+
+
+class Metrics:
+    def __init__(self, data, asked):
+        self.data, self.asked = data, asked
+
+    def get_metric_data(self, MetricDataQueries, StartTime, EndTime, **_):
+        self.asked.append(MetricDataQueries)
+        out = []
+        for q in MetricDataQueries:
+            metric = q["MetricStat"]["Metric"]
+            key = (metric["MetricName"], metric["Dimensions"][0]["Value"])
+            out.append({"Id": q["Id"], "Values": self.data.get(key, [])})
+        return {"MetricDataResults": out}
+
+
+def test_usage_is_read_from_cloudwatch_once_per_kind_and_no_data_means_no_use():
+    from costlens.query import usage
+    assert usage.dimension("function", "function:shop-web") == "shop-web" and usage.dimension("server", "i-0abc1234") == "i-0abc1234"
+    assert usage.dimension("load balancer", "loadbalancer/app/web/0123456789abcdef") == "app/web/0123456789abcdef" and usage.dimension("queue", "https://sqs.us-east-1.amazonaws.com/1/jobs") == "jobs"
+    assert usage.dimension("bucket", "shop-uploads") is None
+    asked = []
+    data = {("Invocations", "shop-web"): [120.0, 30.0], ("CPUUtilization", "i-0abc1234"): [2.5]}
+    values, unknown = usage.read(lambda s, a, r: Metrics(data, asked), ACCOUNT, ["us-east-1"],
+                                 [{"resource": "function:shop-web", "kind": "function"}, {"resource": "function:old-job", "kind": "function"},
+                                  {"resource": "i-0abc1234", "kind": "server"}, {"resource": "shop-uploads", "kind": "bucket"}])
+    assert values["function:shop-web"] == {"Invocations": 150.0} and values["function:old-job"] == {"Invocations": 0.0}
+    assert values["i-0abc1234"] == {"CPUUtilization": 2.5, "NetworkIn": 0.0} and "shop-uploads" not in values and unknown == []
+    assert len(asked) == 1 and len(asked[0]) == 4  # one batch: one query per metric, nothing for a bucket
+    assert usage.idle(values["function:old-job"]) and not usage.idle(values["function:shop-web"])
+
+
+def test_the_memory_keeps_usage_and_names_what_had_no_use():
+    conn = db()
+    later = found()
+    later["topologies"][0]["members"] += [{"end": "function:old-job", "label": "old-job", "kind": "function", "column": 1, "glue": False, "stack": None, "nanos": 0}]
+    arch.remember(conn, later, NOW)
+    fn = next(m["end"] for m in later["topologies"][0]["members"] if m["kind"] == "function" and m["end"] != "function:old-job")
+    name = fn.split("function:", 1)[-1]
+    data = {("Invocations", name): [5.0]}
+    done = arch.read_usage(conn, ACCOUNT, lambda s, a, r: Metrics(data, []), NOW)
+    assert done["read"] >= 2 and done["idle"] >= 1
+    m = arch.latest(conn, ACCOUNT)["memory"]["usage"]
+    assert m["read_at"] == NOW and any(i["resource"] == "function:old-job" for i in m["idle"]) and not any(i["resource"] == fn for i in m["idle"])
+    assert "No use in CloudWatch over the last 7 days:" in arch.brief(conn) and "old-job" in arch.brief(conn)
+    assert arch.read_usage(conn, ACCOUNT, None, NOW)["read"] == 0  # no read role: nothing is read, nothing is guessed
+
+
+def test_usage_that_cannot_be_read_is_unknown_never_idle():
+    from costlens.query import usage
+
+    class Refused:
+        def get_metric_data(self, **_):
+            raise RuntimeError("AccessDenied")
+    values, unknown = usage.read(lambda s, a, r: Refused(), ACCOUNT, ["us-east-1"], [{"resource": "function:shop-web", "kind": "function"}])
+    assert values == {} and unknown == ["Could not read usage in us-east-1 (RuntimeError)."]

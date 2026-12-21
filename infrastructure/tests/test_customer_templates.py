@@ -56,3 +56,19 @@ def test_the_image_build_refuses_a_commit_that_lacks_what_is_live():
     assert spec.index("git checkout") < spec.index('git merge-base --is-ancestor "$LIVE" "$COMMIT"') < spec.index("docker build")  # refused before anything is built
     assert "exit 1" in spec and '"$REPLACES" != "$LIVE"' in spec
     assert 'Action: "cloudformation:DescribeStacks", Resource: !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${SiteStack}/*"' in text
+
+
+CONFIG_MAP = (INFRA / "customer" / "config-map.yaml").read_text(encoding="utf-8")
+
+
+def test_the_config_map_records_once_stops_by_itself_and_adds_only_a_query_right():
+    assert not re.search(r"\b\d{12}\b", CONFIG_MAP)
+    assert "AWS::Lambda::" not in CONFIG_MAP, "no function runs in the customer's account"
+    stop = CONFIG_MAP.split("  StopRecording:")[1].split("\n  ReadRecorded:")[0]
+    assert 'at(${StopAt})' in stop and "aws-sdk:config:stopConfigurationRecorder" in stop and '"ConfigurationRecorderName": "costlens-map"' in stop
+    assert 'Action: "config:StopConfigurationRecorder"' in CONFIG_MAP and "configuration-recorder/costlens-map/*" in CONFIG_MAP
+    read = CONFIG_MAP.split("  ReadRecorded:")[1].split("Outputs:")[0]
+    assert 'Action: "config:SelectResourceConfig"' in read and read.count("Action:") == 1, "the CostLens role gains one query right and nothing else"
+    assert "RecordingFrequency: CONTINUOUS" in CONFIG_MAP, "daily recording costs four times as much per item"
+    assert "IncludeGlobalResourceTypes: !If [Global, true, false]" in CONFIG_MAP and "Default: CostLensReadOnly" in CONFIG_MAP
+    assert "BlockPublicPolicy: true" in CONFIG_MAP and "HttpsOnly" in CONFIG_MAP and "AWS:SourceAccount" in CONFIG_MAP

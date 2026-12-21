@@ -804,13 +804,20 @@ def make_handler(db_path: str, source_label: str):
                     if not architecture.fresh(found, now) or (account and found["account"] != account):
                         live = cloud_app.topology(account or None)
                         architecture.remember(conn, live, now)
+                        try:  # usage from CloudWatch; a map without it is still a map
+                            from .agent.cloud_tools import _read_clients
+                            architecture.read_usage(conn, live["account"], _read_clients(), now)
+                        except Exception as exc:  # noqa: BLE001
+                            log.warning("usage read: %s", type(exc).__name__)
                         found = architecture.latest(conn, live["account"])
                     memory = found["memory"]
                     text = lambda value, size: str(value)[:size]
                     change = lambda rows: [{"resource": text(r["resource"], 200), "label": text(r["label"], 80), "kind": text(r["kind"], 40), "app": text(r["app"], 80)} for r in rows][:20]
                     return self._json(200, {"memory": {"scanned_at": text(memory["scanned_at"], 30), "first_scanned_at": text(memory["first_scanned_at"], 30), "scans": int(memory["scans"]),
                                                        "applications": int(memory["applications"]), "resources": int(memory["resources"]), "links": int(memory["links"]),
-                                                       "new_count": int(memory["new_count"]), "gone_count": int(memory["gone_count"]), "new": change(memory["new"]), "gone": change(memory["gone"])},
+                                                       "new_count": int(memory["new_count"]), "gone_count": int(memory["gone_count"]), "new": change(memory["new"]), "gone": change(memory["gone"]),
+                                                       "usage": {"read_at": text(memory["usage"]["read_at"], 30) if memory["usage"]["read_at"] else None, "read": int(memory["usage"]["read"]),
+                                                                 "idle_count": int(memory["usage"]["idle_count"]), "idle": change(memory["usage"]["idle"])}},
                                             "config": {text(k, 30): text(v, 120) for k, v in list((found.get("config") or {}).items())[:12]},
                                             "account": text(found["account"], 12), "accounts": [{"id": text(a["id"], 12), "name": text(a.get("name") or "", 80)} for a in found["accounts"]][:200],
                                             "others": int(found.get("others") or 0), "unknown": [text(u, 240) for u in found.get("unknown") or []][:20],
