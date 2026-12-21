@@ -85,3 +85,15 @@ def test_the_route_forecasts_from_the_bill_and_refuses_other_horizons(server):  
         assert [m["month"] for m in found["whole"]["months"]] == sorted(m["month"] for m in found["whole"]["months"]) and len(found["whole"]["months"]) == 2
         assert all(m["low"] <= m["total"] <= m["high"] for line in found["lines"] if line["status"] == "ok" for m in line["months"])
     assert call(server, "POST", "/api/forecast", {"months": 0, "group_by": "drop table"})[0] == 400
+
+
+def test_a_chosen_last_day_cuts_the_final_month_short_and_must_lie_ahead():
+    buckets = [(date(2026, 11, 21) + timedelta(days=i)).isoformat() for i in range(31)]  # through 21 December
+    result = {"status": "ok", "buckets": buckets, "bucket_totals_cents": [100] * 31, "query": {"group_by": None}, "series": []}
+    today = date(2026, 12, 21)
+    found = forecast.report(result, 0, today, date(2027, 1, 10))
+    assert found["until"] == "2027-01-10" and found["through"] == "2026-12-19"
+    assert [(m["month"], m["days"], m["complete"]) for m in found["whole"]["months"]] == [("2026-12", 12, True), ("2027-01", 10, False)]
+    for bad in (today, date(2026, 12, 1), date(2028, 1, 1)):
+        with pytest.raises(ValueError):
+            forecast.report(result, 0, today, bad)

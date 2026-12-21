@@ -89,11 +89,11 @@ def project(history: list[tuple[date, int]], until: date) -> dict:
     return {"status": "ok", "months": months, "level": _cents(m["level"]), "trend": _cents(m["trend"]), "through": m["last"].isoformat()}
 
 
-def report(result: dict, months_ahead: int, today: date | None = None) -> dict:
+def report(result: dict, months_ahead: int, today: date | None = None, until: date | None = None) -> dict:
     """A forecast for the whole and for each line of one daily cost query. `result` is an explore result by day.
 
     The bill for today and yesterday is still filling up, so with `today` given those days count as not yet known."""
-    if months_ahead not in HORIZONS:
+    if until is None and months_ahead not in HORIZONS:
         raise ValueError("Forecast to the end of this month, or 1, 3, 6 or 12 months further.")
     if result.get("status") != "ok" or not result.get("buckets"):
         return {"status": "no_data", "reason": result.get("message") or result.get("summary") or "There is no billing data for these choices."}
@@ -102,7 +102,11 @@ def report(result: dict, months_ahead: int, today: date | None = None) -> dict:
     if not keep:
         return {"status": "no_data", "reason": "The bill has no settled day yet for these choices."}
     days = days[:keep]
-    until = month_end(today or days[-1], months_ahead)
+    start = today or days[-1]
+    if until is None:
+        until = month_end(start, months_ahead)
+    elif not start < until <= start + timedelta(days=366):
+        raise ValueError("Choose a last day after today and within the next 12 months.")
 
     def one(values):
         history = list(zip(days, values))

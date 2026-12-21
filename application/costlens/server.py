@@ -929,14 +929,21 @@ def make_handler(db_path: str, source_label: str):
                     return self._json(200, orch.ask_what_if(data, user))
                 if path == "/api/forecast":  # CostLens's own forecast from the bill, for any split including business groups
                     from .query import forecast
-                    months = data.get("months", 0)
-                    if type(months) is not int or months not in forecast.HORIZONS:
+                    months, until = data.get("months", 0), None
+                    if data.get("until") is not None:  # a last day chosen on the calendar
+                        try:
+                            until = date.fromisoformat(data["until"]) if isinstance(data["until"], str) else None
+                        except ValueError:
+                            until = None
+                        if until is None:
+                            raise ApiError(400, "Choose a last day for the forecast.")
+                    elif type(months) is not int or months not in forecast.HORIZONS:
                         raise ApiError(400, "Forecast to the end of this month, or 1, 3, 6 or 12 months further.")
                     today = reference_day(conn)
                     asked = {"start": (today - timedelta(days=91)).isoformat(), "end": (today + timedelta(days=1)).isoformat(), "kind": "explore", "granularity": "daily",
                              "metric": data.get("metric", "amortized"), "credits": data.get("credits", "include"), "group_by": data.get("group_by") or None,
                              "filters": data.get("filters") if isinstance(data.get("filters"), dict) else {}, "top_n": 12, "chart": "auto"}
-                    return self._json(200, forecast.report(orch.run_query(asked)["result"], months, today))
+                    return self._json(200, forecast.report(orch.run_query(asked)["result"], months, today, until))
                 if path == "/api/query":
                     if not isinstance(data.get("query"), dict):
                         raise ApiError(400, "query must be an object")

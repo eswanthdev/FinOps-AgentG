@@ -222,23 +222,36 @@
         root.appendChild(svg("rect", { x, y: y(total), width: wide, height: Math.max(0, y(b.actual) - y(total) - (b.actual ? 2 : 0)), rx: 4, class: "fc-expected" }));
         if (b.high > b.low) { const cx = x + wide / 2; root.append(svg("line", { x1: cx, x2: cx, y1: y(b.high), y2: y(b.low), class: "fc-range" }), svg("line", { x1: cx - 6, x2: cx + 6, y1: y(b.high), y2: y(b.high), class: "fc-range" }), svg("line", { x1: cx - 6, x2: cx + 6, y1: y(b.low), y2: y(b.low), class: "fc-range" })); }
       }
-      root.append(svg("text", { x: x + wide / 2, y: Math.min(y(b.high || total), y(total)) - 7, class: "fc-value" }, usd(total)), svg("text", { x: x + wide / 2, y: base + 18, class: "fc-month" }, monthName(b.month)));
+      root.append(svg("text", { x: x + wide / 2, y: Math.min(y(b.high || total), y(total)) - 7, class: "fc-value" }, usd(total)), svg("text", { x: x + wide / 2, y: base + 18, class: "fc-month" }, monthName(b.month) + (b.complete === false ? "*" : "")));
       const tip = svg("title", {}, b.expected ? `${monthName(b.month)}: ${usd(total)} expected, likely between ${usd(b.low)} and ${usd(b.high)}${b.actual ? `. ${usd(b.actual)} already billed` : ""}` : `${monthName(b.month)}: ${usd(b.actual)} billed`);
       const hit = svg("rect", { x: left + step * i, y: top - 20, width: step, height: base - top + 20, fill: "transparent" }); hit.appendChild(tip); root.appendChild(hit);
     });
     return h("div", { class: "fc-plot" }, root, h("div", { class: "fc-legend" }, h("span", {}, h("i", { class: "fc-key fc-actual" }), "Billed"), h("span", {}, h("i", { class: "fc-key fc-expected" }), "Expected"), h("span", {}, h("i", { class: "fc-key fc-range-key" }), "Likely range")));
   }
   function forecastView(today) {
-    let asked = { group_by: "", metric: "amortized", months: 0 }, turn = 0, shown = 5;
+    let asked = { group_by: "", metric: "amortized", months: 0, until: null }, turn = 0, shown = 5;
+    const last = h("input", { type: "date", "aria-label": "Last day of the forecast", min: U().addDays(today, 1), max: U().addDays(today, 366) });
+    const lastNote = h("small", { class: "date-pair-note", role: "status" });
+    const custom = h("div", { class: "ctl ctl-dates", hidden: true }, h("div", { class: "date-pair" }, h("label", {}, h("span", { text: "Last day" }), last), lastNote));
+    last.addEventListener("change", () => {
+      const wrong = !last.value ? "" : last.value <= today ? "Choose a day after today." : last.value > U().addDays(today, 366) ? "Choose a day within the next 12 months." : "";
+      lastNote.textContent = wrong;
+      if (last.value && !wrong) { asked.until = last.value; load(); }
+    });
     const out = h("div", { class: "fc-out", "aria-live": "polite" });
     const pick = (label, value, options, change) => {
-      const s = h("select", { "aria-label": label, onchange: e => change(e.target.value) }, options.map(([v, t]) => h("option", { value: v, text: t })));
+      const id = "fc" + Math.random().toString(36).slice(2, 9);
+      const s = h("select", { id, onchange: e => change(e.target.value) }, options.map(([v, t]) => h("option", { value: v, text: t })));
       s.value = value;
-      return h("div", { class: "ctl" }, h("label", {}, label, s));
+      return h("div", { class: "ctl" }, h("label", { for: id, text: label }), s);
     };
     const controls = h("div", { class: "controls fc-controls" },
       pick("Forecast for", "", [["", "Whole bill"]].concat(U().groupOptions(false).map(([v, t]) => [v, "By " + t.charAt(0).toLowerCase() + t.slice(1)])), v => { asked.group_by = v; shown = 5; load(); }),
-      pick("Until the end of", "0", [["0", "This month"], ["1", "Next month"], ["3", "3 months on"], ["6", "6 months on"], ["12", "12 months on"]], v => { asked.months = +v; load(); }),
+      pick("Until the end of", "0", [["0", "This month"], ["1", "Next month"], ["3", "3 months on"], ["6", "6 months on"], ["12", "12 months on"], ["custom", "A date I choose…"]], v => {
+        custom.hidden = v !== "custom";
+        if (v === "custom") { asked.until = last.value || null; if (asked.until) load(); else last.focus(); } else { asked.until = null; asked.months = +v; load(); }
+      }),
+      custom,
       pick("Cost", "amortized", [["amortized", "Amortized"], ["unblended", "Unblended"]], v => { asked.metric = v; load(); }));
     const how = () => U().how("How this is worked out", "This is CostLens's estimate from your bill, not an AWS figure. AWS cannot forecast a business group, because the rules for groups live in CostLens.",
       "The usual day is the average of the last 14 days. Half of the change against the 14 days before is carried forward for 30 days and then held. Each weekday keeps its usual share, so quiet weekends stay quiet.",
@@ -264,20 +277,22 @@
       if (r.status === "no_data") return out.replaceChildren(h("p", { class: "notice neutral", text: r.reason }));
       if (r.whole.status !== "ok") return out.replaceChildren(h("p", { class: "notice neutral", text: `A forecast needs ${r.whole.needed} settled days of bill. There are ${r.whole.days} so far.` }), how());
       const now = r.whole.months[0], before = (r.whole.past.find(p => p.month === previous(now.month)) || {}).actual || 0, all = r.whole.months.reduce((a, m) => a + m.total, 0);
-      out.replaceChildren(
+      out.replaceChildren(...[
         h("div", { class: "kpis" }, U().kpi(`Expected for ${monthName(now.month)}`, usd(now.total), `Likely between ${usd(now.low)} and ${usd(now.high)}`),
           U().kpi("Billed so far this month", usd(now.actual), `Through ${U().fmtDate(r.through)}`),
-          U().kpi("Last month", before ? usd(before) : "Not in the bill", change(now.total, before), now.total > before && before ? "up" : ""),
+          U().kpi("Last month", before ? usd(before) : "Not in the bill", change(now.total, before)),
           r.whole.months.length > 1 ? U().kpi(`Expected through ${monthName(r.whole.months[r.whole.months.length - 1].month)}`, usd(all), `${r.whole.months.length} months, this one included`) : null),
-        forecastChart(r.whole, r.first_day), r.lines.length ? table(r) : null,
-        r.warnings && r.warnings.length ? h("p", { class: "muted fc-note", text: r.warnings.join(" ") }) : null, how());
+        forecastChart(r.whole, r.first_day),
+        r.whole.months.some(m => m.complete === false) ? h("p", { class: "muted fc-note", text: `* Only up to ${U().fmtDate(r.until)}, the last day you chose.` }) : null,
+        r.lines.length ? table(r) : null,
+        r.warnings && r.warnings.length ? h("p", { class: "muted fc-note", text: r.warnings.join(" ") }) : null, how()].filter(Boolean));  // replaceChildren would print a missing part as the word null
     }
     async function load() {
       const mine = ++turn;
       out.classList.add("loading");
       if (!out.firstChild) out.replaceChildren(h("p", { class: "muted", text: "Reading your bill…" }));
       let r;
-      try { r = await U().api("/api/forecast", { method: "POST", body: { group_by: asked.group_by || null, metric: asked.metric, months: asked.months } }); }
+      try { r = await U().api("/api/forecast", { method: "POST", body: Object.assign({ group_by: asked.group_by || null, metric: asked.metric }, asked.until ? { until: asked.until } : { months: asked.months }) }); }
       catch (e) { r = { status: "no_data", reason: e.message }; }
       if (mine !== turn) return;
       out.classList.remove("loading"); draw(r);

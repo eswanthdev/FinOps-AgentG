@@ -819,3 +819,6 @@ button.cause-step:hover { border-color: var(--ink-3); }
 .fc-aws { margin-top: 16px; }
 .fc-aws > summary { cursor: pointer; padding: 8px 2px; color: var(--ink-2); }
 @media (max-width: 640px) { .fc-out > .kpis, .fc-out > .notice, .fc-out > .how, .fc-out > .muted, .fc-plot, .fc-lines { margin-left: 0; margin-right: 0; padding-left: 14px; padding-right: 14px; } .fc-chart text { font-size: 15px; } }
+.fc, .fc > .card, .fc-out { min-width: 0; max-width: 100%; }
+.fc-controls .ctl { min-width: 0; max-width: 100%; }
+.fc-controls select { max-width: 100%; }
