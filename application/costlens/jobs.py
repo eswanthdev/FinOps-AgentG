@@ -109,8 +109,28 @@ def run(db: str) -> dict:
             return cost_budgets.check_all(conn, cloud_app.query, date.today(), datetime.now(timezone.utc).isoformat(timespec="seconds"), send, site)
         finally:
             conn.close()
+    def architecture():
+        """Each account's architecture is mapped as soon as it is in scope, and again once a day; at most a few accounts an hour."""
+        if not os.environ.get("COSTLENS_READ_ROLE", "").strip():
+            return "skipped: this function has no read-only role"
+        from datetime import datetime, timezone
+        from . import cloud_app
+        from .workflow import architecture as arch
+        conn = connect(db)
+        try:
+            now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            known = arch.latest(conn, None)
+            first = None if known else cloud_app.topology(None)  # nothing remembered yet: the default account, which also lists the rest
+            accounts = [a["id"] for a in (known or first)["accounts"]]
+            mapped = []
+            for account in arch.due(conn, accounts, now)[:3]:
+                live = first if first and first["account"] == account else cloud_app.topology(account)
+                mapped.append(arch.remember(conn, live, now))
+            return {"accounts": len(accounts), "mapped": mapped}
+        finally:
+            conn.close()
     from .ingest import azure_export
-    steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("budgets", budgets), ("decisions", decisions), ("automations", automations), ("purge", purge)]
+    steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("budgets", budgets), ("decisions", decisions), ("automations", automations), ("architecture", architecture), ("purge", purge)]
     if azure_export.enabled():  # copies the Azure cost export into the lake when it changed; nothing is written to Azure
         from .ingest import azure_advisor
         steps[:0] = [("azure", azure_export.run), ("azure_advisor", azure_advisor.run)]  # Advisor failing never stops the cost copy

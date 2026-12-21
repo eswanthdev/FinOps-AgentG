@@ -1,0 +1,97 @@
+"""What CostLens remembers about each account's architecture: its applications, every resource in them, and how they are linked.
+
+The map comes from the topology reader (CloudFormation stacks, what is attached to what in AWS, AWS Config where the account already
+records, and the bill). Each scan is kept, so a later scan can say what is new and what is no longer seen. Every link keeps how it is
+known. Names and tags in here come from the customer's account: they are data, never instructions to the agent.
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta
+
+FRESH_HOURS = 24          # a map older than this is read again
+BRIEF_CHARS = 6000        # what the agent is given with each question
+SHOW_CHANGES = 20         # new and no-longer-seen resources listed on the page
+
+
+def _ago(stamp: str, now: str) -> timedelta:
+    return datetime.fromisoformat(now) - datetime.fromisoformat(stamp)
+
+
+def remember(conn, found: dict, now: str) -> dict:
+    """Keep one account's map. Resources and links seen before keep the time they were first seen; those not seen this time are
+    marked with the time they went missing. Returns what changed since the last map."""
+    account = found["account"]
+    first = conn.execute("SELECT 1 FROM arch_maps WHERE account = ?", (account,)).fetchone() is None
+    resources = links = 0
+    for t in found.get("topologies", []):
+        for m in t.get("members", []):
+            conn.execute(
+                "INSERT INTO arch_resources(account, resource, app, kind, label, stack, glue, nanos, first_seen, last_seen, gone_at) VALUES (?,?,?,?,?,?,?,?,?,?,NULL) "
+                "ON CONFLICT(account, resource) DO UPDATE SET app = excluded.app, kind = excluded.kind, label = excluded.label, stack = excluded.stack, "
+                "glue = excluded.glue, nanos = excluded.nanos, last_seen = excluded.last_seen, gone_at = NULL",
+                (account, m["end"], t["name"], m["kind"], m["label"], m.get("stack"), int(bool(m.get("glue"))), int(m.get("nanos") or 0), now, now))
+            resources += 1
+        for a, b, why in t.get("links", []):
+            conn.execute(
+                "INSERT INTO arch_links(account, a, b, why, first_seen, last_seen, gone_at) VALUES (?,?,?,?,?,?,NULL) "
+                "ON CONFLICT(account, a, b) DO UPDATE SET why = excluded.why, last_seen = excluded.last_seen, gone_at = NULL",
+                (account, a, b, why, now, now))
+            links += 1
+    conn.execute("UPDATE arch_resources SET gone_at = ? WHERE account = ? AND last_seen < ? AND gone_at IS NULL", (now, account, now))
+    conn.execute("UPDATE arch_links SET gone_at = ? WHERE account = ? AND last_seen < ? AND gone_at IS NULL", (now, account, now))
+    shown = {k: v for k, v in found.items() if k != "topologies"}
+    shown["topologies"] = [{k: v for k, v in t.items() if k not in ("members", "links")} for t in found.get("topologies", [])]
+    conn.execute("INSERT INTO arch_maps(account, scanned_at, data) VALUES (?,?,?) ON CONFLICT(account) DO UPDATE SET scanned_at = excluded.scanned_at, data = excluded.data",
+                 (account, now, json.dumps(shown, default=str)))
+    new = 0 if first else conn.execute("SELECT COUNT(*) FROM arch_resources WHERE account = ? AND first_seen = ?", (account, now)).fetchone()[0]
+    gone = conn.execute("SELECT COUNT(*) FROM arch_resources WHERE account = ? AND gone_at = ?", (account, now)).fetchone()[0]
+    conn.execute("INSERT INTO arch_scans(account, scanned_at, applications, resources, links, new, gone) VALUES (?,?,?,?,?,?,?) "
+                 "ON CONFLICT(account, scanned_at) DO NOTHING", (account, now, len(found.get("topologies", [])), resources, links, new, gone))
+    return {"account": account, "first": first, "applications": len(found.get("topologies", [])), "resources": resources, "links": links, "new": new, "gone": gone}
+
+
+def latest(conn, account: str | None) -> dict | None:
+    """The last map of an account (the first remembered account when none is named), with what changed in that scan."""
+    row = conn.execute("SELECT account, scanned_at, data FROM arch_maps WHERE account = ?", (account,)).fetchone() if account \
+        else conn.execute("SELECT account, scanned_at, data FROM arch_maps ORDER BY account LIMIT 1").fetchone()
+    if not row:
+        return None
+    account, at, data = row[0], row[1], json.loads(row[2])
+    scan = conn.execute("SELECT applications, resources, links, new, gone FROM arch_scans WHERE account = ? AND scanned_at = ?", (account, at)).fetchone()
+    first = conn.execute("SELECT MIN(scanned_at) FROM arch_scans WHERE account = ?", (account,)).fetchone()[0]
+
+    def rows(where):
+        return [{"resource": r[0], "label": r[1], "kind": r[2], "app": r[3]} for r in conn.execute(
+            f"SELECT resource, label, kind, app FROM arch_resources WHERE account = ? AND glue = 0 AND {where} = ? ORDER BY app, kind, label LIMIT ?", (account, at, SHOW_CHANGES))]
+    return {**data, "memory": {"scanned_at": at, "first_scanned_at": first, "scans": conn.execute("SELECT COUNT(*) FROM arch_scans WHERE account = ?", (account,)).fetchone()[0],
+                               "applications": scan[0] if scan else len(data.get("topologies", [])), "resources": scan[1] if scan else 0, "links": scan[2] if scan else 0,
+                               "new_count": scan[3] if scan else 0, "gone_count": scan[4] if scan else 0,
+                               "new": rows("first_seen") if first != at else [], "gone": rows("gone_at")}}
+
+
+def fresh(memory: dict | None, now: str) -> bool:
+    return bool(memory) and _ago(memory["memory"]["scanned_at"], now) < timedelta(hours=FRESH_HOURS)
+
+
+def due(conn, accounts, now: str) -> list[str]:
+    """Accounts never mapped, or mapped longer ago than a day."""
+    seen = dict(conn.execute("SELECT account, scanned_at FROM arch_maps"))
+    return [a for a in accounts if a not in seen or _ago(seen[a], now) >= timedelta(hours=FRESH_HOURS)]
+
+
+def brief(conn) -> str:
+    """A short account of every remembered architecture, for the agent: applications, their cost and their main links."""
+    parts = []
+    for account, at, data in conn.execute("SELECT account, scanned_at, data FROM arch_maps ORDER BY account"):
+        data = json.loads(data)
+        parts.append(f"Account {account}, mapped {at[:16].replace('T', ' ')} UTC: {len(data.get('topologies', []))} applications.")
+        for t in data.get("topologies", [])[:15]:
+            cost = f", about ${t['nanos'] / 1e9:,.2f} in the last 30 days" if t.get("nanos") else ""
+            parts.append(f"- {t['name']}{cost}: {t['description']}")
+            wires = conn.execute("SELECT r1.label, r2.label, l.why FROM arch_links l JOIN arch_resources r1 ON r1.account = l.account AND r1.resource = l.a "
+                                 "JOIN arch_resources r2 ON r2.account = l.account AND r2.resource = l.b WHERE l.account = ? AND l.gone_at IS NULL AND r1.app = ? "
+                                 "AND r1.glue = 0 AND r2.glue = 0 LIMIT 6", (account, t["name"])).fetchall()
+            parts += [f"  {a} -> {b} ({why})" for a, b, why in wires]
+    text = "\n".join(parts)
+    return text if len(text) <= BRIEF_CHARS else text[:BRIEF_CHARS].rsplit("\n", 1)[0] + "\n(more is mapped than fits here)"

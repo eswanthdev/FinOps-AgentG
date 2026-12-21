@@ -17,7 +17,7 @@ import re
 from .belonging import MAX_STACKS, _Sets, endings
 
 log = logging.getLogger("costlens.topology")
-MAX_BOXES, SAME_KIND, MAX_TOPOLOGIES = 18, 3, 40
+MAX_BOXES, SAME_KIND, MAX_TOPOLOGIES, MAX_MEMBERS, MAX_LINKS = 18, 3, 40, 400, 600
 ENTRY, RUNS, DATA, SUPPORT = 0, 1, 2, 3
 COLUMNS = ["Comes in", "Runs", "Keeps data", "Supports"]
 KIND = {"AWS::ApiGateway::RestApi": ("API", ENTRY), "AWS::ApiGatewayV2::Api": ("API", ENTRY), "AWS::ElasticLoadBalancingV2::LoadBalancer": ("load balancer", ENTRY), "AWS::CloudFront::Distribution": ("content delivery", ENTRY),
@@ -112,7 +112,7 @@ def describe(counts: dict[tuple[str, int], int]) -> str:
 def build(account: str, aws: dict, refs: dict, bill: dict | None = None, origin: str = "CloudFormation stack") -> list[dict]:
     """The topologies of one account: every stack, and what is attached to its resources or to each other outside any stack.
     A resource may bring its own kind, column and label (Terraform code does); `origin` is what a stack is called in the description."""
-    nodes, sets, wires = {}, _Sets(), set()  # node id -> {label, type kind, column, hidden, stack}
+    nodes, sets, wires, why = {}, _Sets(), set(), {}  # node id -> {label, type kind, column, hidden, stack}; why: how each wire is known
 
     def node(end, label, kind, column, hidden=False, stack=None):
         key = end.lower()
@@ -127,8 +127,9 @@ def build(account: str, aws: dict, refs: dict, bill: dict | None = None, origin:
         for a, b in refs.get(stack, []):
             if a in by_logical and b in by_logical:
                 wires.add((by_logical[a], by_logical[b]))
+                why.setdefault((by_logical[a], by_logical[b]), f"named in the template of the {origin} {stack}")
     names = {k.lower(): v for k, v in aws.get("names", {}).items()}
-    for a, b, _ in aws.get("links", []):
+    for a, b, reason in aws.get("links", []):
         keys = []
         for end in (a, b):
             short = _norm(end)
@@ -136,6 +137,7 @@ def build(account: str, aws: dict, refs: dict, bill: dict | None = None, origin:
             keys.append(node(short, names.get(short.lower()) or re.sub(r"^(function|log-group):", "", short).rsplit("/", 1)[-1][-28:], kind, column))
         sets.join(*keys)
         wires.add(tuple(keys))
+        why.setdefault(tuple(keys), reason)
     cost = {}
     if bill:
         mine = {r["resource"].lower(): r for r in bill["resources"] if r["account"] == account}
@@ -190,7 +192,12 @@ def build(account: str, aws: dict, refs: dict, bill: dict | None = None, origin:
         many = f"{len(members)} resource{'' if len(members) == 1 else 's'}"
         where = (f"{many} in the {origin}{'s' if len(stacks) > 1 else ''} {_list(stacks[:3])}" if stacks else f"{many}, in no {origin}") \
             + (f", {len(members) - len(shown)} of them permissions and other glue that is not drawn." if len(members) > len(shown) else ".")
+        inside = set(members)
         out.append({"name": name[:80], "stacks": stacks, "description": describe({key: len(keys) for key, keys in counts.items()}) + " " + where, "resources": len(members),
-                    "nanos": sum(cost.get(k, 0) for k in members), "boxes": boxes[:60], "edges": [list(e) for e in edges][:200]})
+                    "nanos": sum(cost.get(k, 0) for k in members), "boxes": boxes[:60], "edges": [list(e) for e in edges][:200],
+                    # what is remembered: every resource, drawn or not, and every link with how it is known
+                    "members": [{"end": nodes[k]["end"], "label": nodes[k]["label"][:80], "kind": nodes[k]["kind"], "column": nodes[k]["column"], "glue": nodes[k]["hidden"],
+                                 "stack": nodes[k]["stack"], "nanos": cost.get(k, 0)} for k in sorted(members, key=lambda k: (nodes[k]["hidden"], -cost.get(k, 0), k))][:MAX_MEMBERS],
+                    "links": [[nodes[a]["end"], nodes[b]["end"], why.get((a, b)) or "linked"] for a, b in sorted(wires) if a in inside and b in inside][:MAX_LINKS]})
     out.sort(key=lambda t: (-t["nanos"], -t["resources"], t["name"]))
     return out[:MAX_TOPOLOGIES]

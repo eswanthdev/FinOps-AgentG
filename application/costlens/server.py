@@ -798,9 +798,21 @@ def make_handler(db_path: str, source_label: str):
                         raise ApiError(400, "Choose an account from the list.")
                     if not cloud_app.enabled():
                         raise ApiError(400, "The topology is read from AWS, which is not connected here.")
-                    found = cloud_app.topology(account or None)
+                    from .workflow import architecture  # the remembered map; read again from AWS when a day old or when asked
+                    now = utc_now()
+                    found = None if parse_qs(urlparse(self.path).query).get("refresh", [""])[0] == "1" else architecture.latest(conn, account or None)
+                    if not architecture.fresh(found, now) or (account and found["account"] != account):
+                        live = cloud_app.topology(account or None)
+                        architecture.remember(conn, live, now)
+                        found = architecture.latest(conn, live["account"])
+                    memory = found["memory"]
                     text = lambda value, size: str(value)[:size]
-                    return self._json(200, {"account": text(found["account"], 12), "accounts": [{"id": text(a["id"], 12), "name": text(a.get("name") or "", 80)} for a in found["accounts"]][:200],
+                    change = lambda rows: [{"resource": text(r["resource"], 200), "label": text(r["label"], 80), "kind": text(r["kind"], 40), "app": text(r["app"], 80)} for r in rows][:20]
+                    return self._json(200, {"memory": {"scanned_at": text(memory["scanned_at"], 30), "first_scanned_at": text(memory["first_scanned_at"], 30), "scans": int(memory["scans"]),
+                                                       "applications": int(memory["applications"]), "resources": int(memory["resources"]), "links": int(memory["links"]),
+                                                       "new_count": int(memory["new_count"]), "gone_count": int(memory["gone_count"]), "new": change(memory["new"]), "gone": change(memory["gone"])},
+                                            "config": {text(k, 30): text(v, 120) for k, v in list((found.get("config") or {}).items())[:12]},
+                                            "account": text(found["account"], 12), "accounts": [{"id": text(a["id"], 12), "name": text(a.get("name") or "", 80)} for a in found["accounts"]][:200],
                                             "others": int(found.get("others") or 0), "unknown": [text(u, 240) for u in found.get("unknown") or []][:20],
                                             "topologies": [{"name": text(t["name"], 80), "description": text(t["description"], 400), "resources": int(t["resources"]), "display": display(t["nanos"]) if t["nanos"] >= 5_000_000 else "less than 1 cent" if t["nanos"] else None,
                                                             "boxes": [{"id": text(b["id"], 200), "label": text(b["label"], 40), "kind": text(b["kind"], 40), "column": int(b["column"]), "count": int(b["count"])} for b in t["boxes"]],

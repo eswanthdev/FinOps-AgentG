@@ -991,3 +991,7 @@ button.cause-step:hover { border-color: var(--ink-3); }
 .dec-ask { display: grid !important; grid-template-columns: 18px 1fr; gap: 8px; align-items: start; }
 .dec-ask input { margin-top: 3px; }
 .dec-ask small { display: block; color: var(--ink-2); font-size: 12.5px; margin-top: 2px; }
+.tp-memory { margin: 6px 0 14px; display: grid; gap: 6px; justify-items: start; }
+.tp-memory p { margin: 0; }
+.tp-change summary { cursor: pointer; font-weight: 600; }
+.tp-change ul { margin: 6px 0 0; padding-left: 18px; }

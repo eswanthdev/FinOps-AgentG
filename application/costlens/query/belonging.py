@@ -12,6 +12,7 @@ A person decides. A check that could not be made is listed as unknown and never 
 from __future__ import annotations
 
 import logging
+import json
 import re
 from datetime import date, datetime, timedelta
 
@@ -66,7 +67,7 @@ def model_callers(backend, start: date, end: date) -> list[dict]:
 def aws_links(clients, account: str, regions: list[str]) -> dict:
     """Links between resources, read now with the read-only role. Each link is (one end, other end, why); an end is an ID or the end
     of an ID as the bill writes it. A call that fails is named in `unknown` and the rest goes on."""
-    links, stacks, names, roles, unknown, laid = [], {}, {}, {}, [], {}
+    links, stacks, names, roles, unknown, laid, config = [], {}, {}, {}, [], {}, {}
 
     def each(service, region, operation, key, what, **arguments):
         try:
@@ -135,7 +136,43 @@ def aws_links(clients, account: str, regions: list[str]) -> dict:
                     stacks.setdefault(stack["StackName"], []).append(shape.format(pid) if shape else pid)
                     laid.setdefault(stack["StackName"], {"region": region, "resources": []})["resources"].append(
                         {"logical": r.get("LogicalResourceId") or pid, "type": r.get("ResourceType") or "", "end": shape.format(pid) if shape else pid})
-    return {"links": links, "stacks": stacks, "names": names, "roles": roles, "unknown": list(dict.fromkeys(unknown)), "laid": laid}
+        config[region] = config_links(clients, account, region, links)
+    return {"links": links, "stacks": stacks, "names": names, "roles": roles, "unknown": list(dict.fromkeys(unknown)), "laid": laid, "config": config}
+
+
+CONFIG_PAGES, CONFIG_LINKS = 10, 3000
+CONFIG_QUERY = "SELECT resourceId, resourceType, relationships"
+
+
+def config_links(clients, account: str, region: str, links: list) -> str:
+    """Links that AWS Config already records, only where the account itself has Config recording. CostLens never switches Config
+    on: it is paid per recorded change. Returns what happened in this Region, in a few words."""
+    try:
+        recorders = clients("config", account, region).describe_configuration_recorder_status().get("ConfigurationRecordersStatus", [])
+    except Exception as exc:  # noqa: BLE001
+        log.warning("config status in %s: %s", region, type(exc).__name__)
+        return "unknown"
+    if not any(r.get("recording") for r in recorders):
+        return "off"
+    client, token, added = clients("config", account, region), None, 0
+    try:
+        for _ in range(CONFIG_PAGES):
+            page = client.select_resource_config(Expression=CONFIG_QUERY, Limit=100, **({"NextToken": token} if token else {}))
+            for row in page.get("Results", []):
+                item = json.loads(row)
+                for rel in item.get("relationships") or []:
+                    other = rel.get("resourceId") or rel.get("resourceName")
+                    if other and item.get("resourceId") and added < CONFIG_LINKS:
+                        links.append((item["resourceId"], other, "AWS Config: " + str(rel.get("relationshipName") or rel.get("name") or "related").lower()[:60]))
+                        added += 1
+            token = page.get("NextToken")
+            if not token:
+                break
+    except Exception as exc:  # noqa: BLE001 - Config on, but the read role may not query it: said, not hidden
+        code = getattr(exc, "response", {}).get("Error", {}).get("Code", "") if isinstance(getattr(exc, "response", None), dict) else type(exc).__name__
+        log.warning("config query in %s: %s", region, code)
+        return "on, but the read-only role may not query it (it needs config:SelectResourceConfig)" if "AccessDenied" in code else f"on, but it could not be read ({code})"
+    return f"used: {added} links"
 
 
 def _plain(clients, account, region, service, operation, key, what, unknown, **arguments):

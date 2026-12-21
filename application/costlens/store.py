@@ -419,6 +419,45 @@ CREATE TABLE IF NOT EXISTS decision_digests (
     sent_at TEXT NOT NULL,
     sent INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS arch_maps (
+    account TEXT PRIMARY KEY,
+    scanned_at TEXT NOT NULL,
+    data TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS arch_resources (
+    account TEXT NOT NULL,
+    resource TEXT NOT NULL,
+    app TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    label TEXT NOT NULL,
+    stack TEXT,
+    glue INTEGER NOT NULL DEFAULT 0,
+    nanos INTEGER NOT NULL DEFAULT 0,
+    first_seen TEXT NOT NULL,
+    last_seen TEXT NOT NULL,
+    gone_at TEXT,
+    PRIMARY KEY (account, resource)
+);
+CREATE TABLE IF NOT EXISTS arch_links (
+    account TEXT NOT NULL,
+    a TEXT NOT NULL,
+    b TEXT NOT NULL,
+    why TEXT NOT NULL,
+    first_seen TEXT NOT NULL,
+    last_seen TEXT NOT NULL,
+    gone_at TEXT,
+    PRIMARY KEY (account, a, b)
+);
+CREATE TABLE IF NOT EXISTS arch_scans (
+    account TEXT NOT NULL,
+    scanned_at TEXT NOT NULL,
+    applications INTEGER NOT NULL,
+    resources INTEGER NOT NULL,
+    links INTEGER NOT NULL,
+    new INTEGER NOT NULL,
+    gone INTEGER NOT NULL,
+    PRIMARY KEY (account, scanned_at)
+);
 CREATE TABLE IF NOT EXISTS automation_rules (
     id TEXT PRIMARY KEY,
     spec TEXT NOT NULL,
