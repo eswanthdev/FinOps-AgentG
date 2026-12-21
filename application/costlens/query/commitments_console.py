@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import threading
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -67,14 +68,34 @@ def validate(page, params):
         value = params.get(key, default)
         if value in (None, ""):
             value = default
-        if not isinstance(value, str) or value not in allowed:
+        if key == "period" and isinstance(value, str) and ".." in value:
+            own_dates(value)
+        elif not isinstance(value, str) or value not in allowed:
             raise ValueError(f"{key} must be one of " + ", ".join(allowed))
         out[key] = value
     return out
 
 
+def own_dates(value):
+    """A first and a last day chosen by the person, written first..last. At most 395 days, the reach of Cost Explorer."""
+    found = re.fullmatch(r"(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})", value)
+    try:
+        first, last = (date.fromisoformat(found[1]), date.fromisoformat(found[2])) if found else (None, None)
+    except ValueError:
+        first = None
+    if first is None or first > last or (last - first).days > 395:
+        raise ValueError("Choose a first and a last date, at most 395 days apart.")
+    return first, last
+
+
 def period_for(preset, today):
-    """Cost Explorer time period for a preset; End is exclusive, as Cost Explorer expects."""
+    """Cost Explorer time period for a preset or for chosen dates; End is exclusive, as Cost Explorer expects."""
+    if ".." in preset:
+        first, last = own_dates(preset)
+        end = min(last + timedelta(days=1), today)  # Cost Explorer has nothing for today or later
+        if first >= end or (today - first).days > 395:
+            raise ValueError("Choose dates in the last 13 months, up to yesterday.")
+        return {"Start": first.isoformat(), "End": end.isoformat()}
     first = today.replace(day=1)
     if preset.endswith("d") and preset[:-1].isdigit():
         start = today - timedelta(days=int(preset[:-1]))

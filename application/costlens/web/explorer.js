@@ -7,7 +7,7 @@
   const C = () => window.CostCharts;
   const el = (...a) => U().h(...a);
   const KEY = "costlens-explorer";
-  const RANGES = [["mtd", "Month to date"], ["last7", "Last 7 days"], ["last30", "Last 30 days"], ["3m", "Last 3 months"], ["6m", "Last 6 months"], ["12m", "Last 12 months"]];
+  const RANGES = [["mtd", "Month to date"], ["last7", "Last 7 days"], ["last30", "Last 30 days"], ["3m", "Last 3 months"], ["6m", "Last 6 months"], ["12m", "Last 12 months"], ["custom", "Custom dates"]];
   const GROUPS = [["service", "Service"], ["account", "Account"], ["region", "Region"], ["usage_type", "Usage type"], ["line_item_type", "Charge type"], ["", "No grouping"]];
   const FILTERS = [["service", "Service"], ["account", "Account"], ["region", "Region"], ["usage_type", "Usage type"], ["line_item_type", "Charge type"]];
   const COSTS = [["unblended", "Unblended cost"], ["amortized", "Amortized cost"], ["before", "Before credits"]];
@@ -21,7 +21,8 @@
   function save(v) { try { localStorage.setItem(KEY, JSON.stringify(v)); } catch (e) { /* remembered only when the browser allows it */ } }
 
   function months(iso, n) { const d = new Date(iso.slice(0, 8) + "01T00:00:00Z"); d.setUTCMonth(d.getUTCMonth() + n); return d.toISOString().slice(0, 10); }
-  function dates(range, today) {
+  function dates(range, today, v) {
+    if (range === "custom" && v && v.start && v.end && v.start <= v.end && v.end <= today) return [v.start, U().addDays(v.end, 1)];
     const end = U().addDays(today, 1);
     if (range === "mtd") return [months(today, 0), end];
     if (range === "last7") return [U().addDays(today, -6), end];
@@ -68,7 +69,8 @@
     function question() {
       const by = v.group ? ` by ${label(v.group).toLowerCase()}` : "";
       const what = Object.entries(v.filters).map(([d, vals]) => vals.map(x => valueName(d, x)).join(", ")).join(", ");
-      return `${what || "AWS"} cost${by}, ${(RANGES.find(([k]) => k === v.range) || ["", ""])[1].toLowerCase()}`;
+      const when = v.range === "custom" && v.start && v.end ? `${U().fmtDate(v.start)} to ${U().fmtDate(v.end)}` : (RANGES.find(([k]) => k === v.range) || ["", ""])[1].toLowerCase();
+      return `${what || "AWS"} cost${by}, ${when}`;
     }
     function set(patch) { v = Object.assign({}, v, patch); save(v); draw(); }
 
@@ -92,7 +94,8 @@
         values.hidden = false;
       });
       controls.replaceChildren(
-        choose("Dates", v.range, RANGES, range => set({ range })),
+        choose("Dates", v.range, RANGES, range => set(range === "custom" ? { range, start: v.start || U().addDays(today, -29), end: v.end && v.end <= today ? v.end : today } : { range })),
+        v.range === "custom" ? U().datePair(v.start, v.end, (start, end) => set({ start, end })) : null,
         el("div", { class: "explorer-field" }, el("span", { class: "explorer-label", text: "Period" }), el("div", { class: "explorer-seg", role: "group", "aria-label": "Period" }, byDay, byMonth)),
         choose("Group by", v.group, GROUPS.concat(tags), group => set({ group })),
         choose("Cost", v.cost, COSTS, cost => set({ cost })),
@@ -111,7 +114,7 @@
     async function draw() {
       drawControls();
       const mine = ++token;
-      const [start, end] = dates(v.range, today);
+      const [start, end] = dates(v.range, today, v);
       const query = { start, end, kind: "explore", metric: v.cost === "amortized" ? "amortized" : "unblended", credits: v.cost === "before" ? "exclude" : "include",
         granularity: v.granularity, group_by: v.group || null, filters: v.filters, top_n: 10, chart: "auto" };
       holder.firstChild.classList.add("loading");

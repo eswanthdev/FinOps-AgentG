@@ -177,6 +177,20 @@
     return card;
   }
 
+  // Two dates in place of a preset. `to` is the last day shown. Nothing is asked until both dates make sense.
+  function datePair(from, to, change, opts = {}) {
+    const last = opts.max || (state.status && state.status.reference_date) || new Date().toISOString().slice(0, 10);
+    const box = (label, value) => { const i = h("input", { type: "date", "aria-label": label, max: last, ...(opts.min ? { min: opts.min } : {}) }); i.value = value || ""; return i; };
+    const a = box("From", from), b = box("To", to), note = h("small", { class: "date-pair-note", role: "status" });
+    const go = () => {
+      if (!a.value || !b.value) return;
+      const wrong = a.value > b.value ? "The first date is after the last date." : b.value > last ? `Choose dates up to ${fmtDate(last)}.` : opts.min && a.value < opts.min ? `Choose dates from ${fmtDate(opts.min)}.` : "";
+      note.textContent = wrong;
+      if (!wrong) change(a.value, b.value);
+    };
+    a.addEventListener("change", go); b.addEventListener("change", go);
+    return h("div", { class: "date-pair" }, h("label", {}, h("span", { text: "From" }), a), h("label", {}, h("span", { text: "To" }), b), note);
+  }
   // ------------------------------------------------------------ presets
   function presets() {
     const ref = (state.status && state.status.reference_date) || new Date().toISOString().slice(0, 10);
@@ -1048,6 +1062,6 @@
   document.addEventListener("DOMContentLoaded", boot);
   window.CostLens = { ask, showView };
   window.CostLensCloud = { get: () => state.cloud, set: setCloud };
-  window.CostLensUI = { presets, groupOptions, downloadCsv, pin, saveDashboard, observeResize, h, api, toast, kpi, statusPill, fmtDate, fmtTs, localTimes, addDays, mountCard, showView, ask, openQuery, openConversation,
+  window.CostLensUI = { datePair, presets, groupOptions, downloadCsv, pin, saveDashboard, observeResize, h, api, toast, kpi, statusPill, fmtDate, fmtTs, localTimes, addDays, mountCard, showView, ask, openQuery, openConversation,
                         state, icon, how, loadStatus, loadDims };
 })();

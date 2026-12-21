@@ -252,10 +252,13 @@
         return el("div", { class: "ctl" }, el("label", { for: id, text: label }), s);
       };
       const periods = U().presets(), match = periods.find(p => p[2] === q.start && p[3] === q.end);
+      const title = () => plan.title.replace(/ on \d.*$/, "");
+      const custom = el("div", { class: "ctl ctl-dates", hidden: true }, U().datePair(q.start, U().addDays(q.end, -1), (from, to) => adjust({ start: from, end: U().addDays(to, 1) }, title())));
       return el("div", { class: "controls" },
         pick("Split by", q.group_by, U().groupOptions(false), v => adjust({ group_by: v })),
-        pick("Period", match ? match[0] : "asked", (match ? [] : [["asked", period(q.start, q.end)]]).concat(periods.map(p => [p[0], p[1]])),
-          v => { const p = periods.find(x => x[0] === v); if (p) adjust({ start: p[2], end: p[3] }, plan.title.replace(/ on \d.*$/, "")); }),
+        pick("Period", match ? match[0] : "asked", (match ? [] : [["asked", period(q.start, q.end)]]).concat(periods.map(p => [p[0], p[1]]), [["custom", "Custom dates…"]]),
+          v => { custom.hidden = v !== "custom"; const p = periods.find(x => x[0] === v); if (p) adjust({ start: p[2], end: p[3] }, title()); else if (v === "custom") custom.querySelector("input").focus(); }),
+        custom,
         pick("Cost", q.metric, [["unblended", "Unblended"], ["amortized", "Amortized"]], v => adjust({ metric: v })),
         pick("AWS credits", q.credits || "include", [["exclude", "Not deducted"], ["include", "Deducted"]], v => adjust({ credits: v })),
         more.length < 4 ? pick("More", "", [["", "Add a split…"]].concat(U().groupOptions(false).filter(([d]) => !plan.widgets.some(w => w.query && w.query.group_by === d))), v => { if (v) resplit(more.concat([v])); }) : null);

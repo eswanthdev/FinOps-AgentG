@@ -467,3 +467,18 @@ def test_purchase_analyzer_on_the_page(page):  # noqa: F811
                 page.screenshot(path=f"{os.environ['SHOTS']}/analyzer-{name}-{scheme}.png", full_page=True)
             page.emulate_media(color_scheme="light")
     assert "undefined" not in root.inner_text() and "NaN" not in root.inner_text() and not page.errors
+
+
+def test_chosen_dates_are_accepted_beside_the_presets_and_checked():
+    from datetime import date
+    from costlens.query import commitments_console as console
+    today = date(2026, 12, 21)
+    assert console.validate("sp_util", {"period": "2026-11-01..2026-11-30"})["period"] == "2026-11-01..2026-11-30"
+    assert console.period_for("2026-11-01..2026-11-30", today) == {"Start": "2026-11-01", "End": "2026-12-01"}
+    assert console.period_for("2026-12-10..2026-12-21", today) == {"Start": "2026-12-10", "End": "2026-12-21"}, "today itself has no figures yet"
+    for bad in ("2026-11-30..2026-11-01", "2026-13-01..2026-13-02", "2024-01-01..2026-11-01", "x..y", "2026-11-01..", "2026-11-01..2026-11-30; DROP"):
+        with pytest.raises(ValueError):
+            console.validate("sp_util", {"period": bad})
+    for late in ("2026-12-21..2026-12-25", "2027-01-01..2027-01-05", "2025-10-01..2026-10-20"):
+        with pytest.raises(ValueError):
+            console.period_for(late, today)

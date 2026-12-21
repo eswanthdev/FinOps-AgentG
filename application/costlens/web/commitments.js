@@ -12,7 +12,7 @@
     ri: [["overview", "Overview"], ["inventory", "Inventory"], ["recs", "Recommendations"], ["util", "Utilization report"], ["cov", "Coverage report"]],
   };
   const PERIOD = [["7d", "Last 7 days"], ["30d", "Last 30 days"], ["90d", "Last 90 days"], ["mtd", "Month to date"], ["last_month", "Last month"],
-                  ["6m", "Last 6 months"], ["12m", "Last 12 months"]];
+                  ["6m", "Last 6 months"], ["12m", "Last 12 months"], ["custom", "Custom dates…"]];
   const RI_SERVICES = [["ec2", "Amazon EC2"], ["rds", "Amazon RDS"], ["elasticache", "Amazon ElastiCache"], ["opensearch", "Amazon OpenSearch Service"],
                        ["redshift", "Amazon Redshift"], ["memorydb", "Amazon MemoryDB"]];
   const OPTIONS = {
@@ -200,14 +200,20 @@
     const p = st.params[k] || {};
     return el("div", { class: "card cm-controls" }, el("div", { class: "controls" }, list.map(([name, text, opt]) => {
       const id = "cm-" + name;
-      const sel = el("select", { id, "data-param": name, onchange: e => setParam(name, e.target.value) },
+      const day = U().state.status && U().state.status.reference_date || new Date().toISOString().slice(0, 10);
+      const sel = el("select", { id, "data-param": name, onchange: e => setParam(name, name === "period" && e.target.value === "custom" ? `${U().addDays(day, -30)}..${U().addDays(day, -1)}` : e.target.value) },
         OPTIONS[opt || name].map(([v, t]) => el("option", { value: v, text: t })));
       if (p[name]) sel.value = p[name];
-      return el("div", { class: "ctl" }, el("label", { for: id, text }), sel);
+      if (name !== "period") return el("div", { class: "ctl" }, el("label", { for: id, text }), sel);
+      // custom dates travel as "first..last"; the menu shows them as one choice
+      const own = String(p.period || "").split("..");
+      if (own.length === 2) sel.value = "custom";
+      return [el("div", { class: "ctl" }, el("label", { for: id, text }), sel),
+        own.length === 2 ? el("div", { class: "ctl ctl-dates" }, U().datePair(own[0], own[1], (from, to) => setParam("period", `${from}..${to}`), { max: U().addDays(day, -1), min: U().addDays(day, -395) })) : null];
     })));
   }
   function syncSelectors(controls, params) {
-    controls.querySelectorAll("select[data-param]").forEach(s => { if (params[s.dataset.param]) s.value = params[s.dataset.param]; });
+    controls.querySelectorAll("select[data-param]").forEach(s => { const v = params[s.dataset.param]; if (v) s.value = String(v).includes("..") ? "custom" : v; });
   }
   function footer(d) {
     const c = d.cost_explorer || {};
