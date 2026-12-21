@@ -71,7 +71,11 @@ Agreed with the owner on 15 December 2026, until the product goes to production.
 - Azure work is on `feature/azure` and may be released from there too (owner's decision, 21 December 2026). One rule keeps the two from
   dropping each other's work: **a release must contain everything that is live.** Before releasing from either branch, fetch and merge the
   other one, resolve conflicts, and run the tests. The image build enforces it and names the missing commits.
-- After a release from `feature/azure`, bring the live branch up to the same commit: `git push origin feature/azure:feature/visualize-live-dashboards`.
+- Work on `feature/azure` never pushes to `feature/visualize-live-dashboards`: a colleague works there (owner's decision, 21 December 2026).
+  Before **every change** on `feature/azure` and **every release** from it: `git fetch origin`, merge `origin/feature/visualize-live-dashboards`
+  and `origin/feature/azure` into `feature/azure`, resolve conflicts, run the tests, then push `feature/azure` only.
+  `infrastructure/azure/release-azure.ps1` checks this before it pushes and stops if either branch has work the release lacks.
+  The live branch takes Azure work the same way, by merging `origin/feature/azure` before its own release.
 - Deploy the site template from the commit being released, never an older copy: an older template deletes what newer work added.
 - Open a pull request to `main` only when the owner is confident in the branch. Do not raise or update one for every change.
 - No approval needed: pushing to the working branch, building images, releasing to the live site, and routine updates of the three
