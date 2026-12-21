@@ -11,7 +11,10 @@ Parameters:
   CostLensRolePrefix: {Type: String, AllowedPattern: "^[a-z][a-z0-9-]{2,24}$", Description: Start of the CostLens role names for this customer. Given by CostLens}
   ExternalId: {Type: String, AllowedPattern: "^[A-Za-z0-9-]{16,64}$", Description: Given by CostLens. The read-only role opens only with it}
   Prefix: {Type: String, Default: costlens-lake, AllowedPattern: "^[a-z][a-z0-9-]{2,24}$", Description: Start of every bucket name}
+  HubExport: {Type: String, Default: "true", AllowedValues: ["true", "false"], Description: "false if Cost Optimization Hub is still off in this account: the stack turns it on within the hour; then update the stack with true to add its export"}
   ReadRoleName: {Type: String, Default: CostLensReadOnly, AllowedPattern: "^[A-Za-z0-9_+=,.@-]{1,64}$", Description: Name of the read-only role}
+Conditions:
+  WithHubExport: !Equals [!Ref HubExport, "true"]
 Resources:
   AutomationRole:  # what the schedules below may call; there is no Lambda function in this template
     Type: AWS::IAM::Role
@@ -230,8 +233,9 @@ Resources:
             S3Region: !Ref AWS::Region
             S3OutputConfigurations: {Compression: PARQUET, Format: PARQUET, OutputType: CUSTOM, Overwrite: OVERWRITE_REPORT}
         RefreshCadence: {Frequency: SYNCHRONOUS}
-  CohExport:
+  CohExport:  # AWS refuses this export while Cost Optimization Hub is off ("unable to create an export against this Table")
     Type: AWS::BCMDataExports::Export
+    Condition: WithHubExport
     DependsOn: [CohPolicy]
     Properties:
       Export:
@@ -388,4 +392,4 @@ Outputs:
   ReadRoleArn: {Description: Send this to CostLens, Value: !GetAtt ReadRole.Arn}
   BucketPrefix: {Description: Send this to CostLens, Value: !Ref Prefix}
   CurExportArn: {Description: CUR 2.0 export. First data arrives within about a day, Value: !GetAtt CurExport.ExportArn}
-  CohExportArn: {Description: Cost Optimization Hub export, Value: !GetAtt CohExport.ExportArn}
+  CohExportArn: {Condition: WithHubExport, Description: Cost Optimization Hub export, Value: !GetAtt CohExport.ExportArn}
