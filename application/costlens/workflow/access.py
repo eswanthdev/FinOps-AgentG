@@ -9,8 +9,9 @@ from functools import lru_cache
 from urllib.request import urlopen
 
 CURRENT = ContextVar("costlens_access", default=None)
-ROLES = {"viewer": {"read"}, "operator": {"read", "write"},
-         "approver": {"read", "write", "approve"}, "administrator": {"read", "write", "approve", "admin"}}
+# "admin" manages budgets, policies, keys and people. "owner" is the administrator alone: buying, and who else is an administrator.
+ROLES = {"viewer": {"read"}, "operator": {"read", "write"}, "approver": {"read", "write", "approve", "admin"},
+         "administrator": {"read", "write", "approve", "admin", "owner"}}
 
 
 @dataclass(frozen=True)

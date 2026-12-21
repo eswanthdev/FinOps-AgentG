@@ -96,11 +96,11 @@ def test_only_an_administrator_can_buy_through_the_routes(server, monkeypatch): 
     body = {"order": ORDER, "token": TOKEN, "confirm": "0.010"}
     assert call(server, "POST", "/api/commitments/buy", body)[0] == 403  # no cloud data, so buying is off
     monkeypatch.setattr(app.cloud_app, "enabled", lambda: True)
-    monkeypatch.setattr(app, "dashboard_admin", lambda: False)  # signed in, but not as an administrator
+    monkeypatch.setattr(app, "may_buy", lambda: False)  # signed in, but not as an administrator
     assert call(server, "POST", "/api/commitments/buy", body)[0] == 403 and call(server, "POST", "/api/commitments/quote", {"order": ORDER})[0] == 403  # not an administrator
     listed = call(server, "GET", "/api/commitments/purchases")[1]
     assert (listed["enabled"], listed["can_buy"], listed["limit_usd"], listed["purchases"]) == (True, False, "0.10", [])
-    monkeypatch.setattr(app, "dashboard_admin", lambda: True)
+    monkeypatch.setattr(app, "may_buy", lambda: True)
     assert call(server, "POST", "/api/commitments/quote", {"order": ORDER})[1]["totals"]["total_usd"] == "87.60"
     assert call(server, "POST", "/api/commitments/buy", {**body, "confirm": "0.01"})[0] == 400 and aws.bought == []
     status, done, _ = call(server, "POST", "/api/commitments/buy", body)

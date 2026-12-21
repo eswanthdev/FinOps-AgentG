@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from . import storage
+from .access import ROLES
 
 CURRENT_BUDGET = ContextVar("costlens_request_budget", default=None)
 DEFAULT_LIMITS = {"model_calls": 8, "tool_calls": 24, "tokens": 60000}
@@ -94,7 +95,7 @@ def cached(conn, context, query, generation, loader, ttl_seconds=300):
 
 def efficiency(conn, context):
     context.require("read")
-    where, args = ("", ()) if context.role == "administrator" else ("WHERE user_id=?", (context.user_id,))
+    where, args = ("", ()) if "admin" in ROLES[context.role] else ("WHERE user_id=?", (context.user_id,))
     rows = [dict(r) for r in conn.execute(f"SELECT id,started_at,user_id,model,status,duration_ms,input_tokens,output_tokens,tool_calls,rating,evidence_json,trace_json FROM agent_runs {where} ORDER BY id DESC LIMIT 200", args)]
     pricing = storage.get(conn, "model_pricing", "current")
     for row in rows:

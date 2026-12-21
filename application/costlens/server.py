@@ -42,7 +42,7 @@ WEB_DIR = Path(__file__).parent / "web"
 STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "explorer.js": "text/javascript", "topology.js": "text/javascript", "kpis.js": "text/javascript", "virtual.js": "text/javascript", "whatif.js": "text/javascript", "activity.js": "text/javascript", "aicost.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
           "optimize.js": "text/javascript", "commitments.js": "text/javascript", "govern.js": "text/javascript", "aws-anomalies.js": "text/javascript", "aws-budgets.js": "text/javascript", "budget-settings.js": "text/javascript",
           "investigate.js": "text/javascript", "azure.js": "text/javascript", "agent.js": "text/javascript", "workflow.js": "text/javascript",
-          "onboarding.js": "text/javascript", "onboarding.css": "text/css",
+          "onboarding.js": "text/javascript", "onboarding.css": "text/css", "users.js": "text/javascript",
           "shell.js": "text/javascript", "design.css": "text/css", "module-design.css": "text/css", "visualize.css": "text/css", "onest.woff2": "font/woff2",
           "gradientm.png": "image/png", "gradientm-dark.png": "image/png"}
 MAX_BODY = 64 * 1024
@@ -76,7 +76,13 @@ def reference_day(conn) -> date:
 
 def dashboard_admin() -> bool:
     context = workflow_access.CURRENT.get()
-    return context is not None and context.role == "administrator"
+    return context is not None and "admin" in workflow_access.ROLES[context.role]
+
+
+def may_buy() -> bool:
+    """Buying stays with the administrator alone, whatever else a role may manage."""
+    context = workflow_access.CURRENT.get()
+    return context is not None and "owner" in workflow_access.ROLES[context.role]
 
 
 class ApiError(Exception):
@@ -343,7 +349,7 @@ def make_handler(db_path: str, source_label: str):
                         read_operations = {"/api/query", "/api/dashboard/plan", "/api/virtual-tags/preview", "/api/whatif", "/api/whatif/check", "/api/whatif/ask", "/api/activity", "/api/activity/ask", "/api/ask", "/api/ask/stream", "/api/budgets/forecast", "/api/recommendations/investigate", "/api/recommendations/ask", "/api/recommendations/safety", "/api/commitments/analysis"}
                         personal = ("/api/conversations", "/api/reports", "/api/memories", "/api/agent/runs/")
                         if path not in read_operations and not path.startswith(personal):
-                            context.require("admin" if path.startswith(("/api/budgets", "/api/anomalies", "/api/govern")) else "write")
+                            context.require("admin" if path.startswith(("/api/budgets", "/api/anomalies", "/api/govern", "/api/users")) else "write")
                     # Legacy modules are being migrated to scoped providers. Fail closed
                     # for restricted users until a route enforces their exact scope.
                     if (not context.unrestricted or context.teams) and path == "/api/status":
@@ -509,6 +515,16 @@ def make_handler(db_path: str, source_label: str):
                     from .agent import code_credit
                     from .query import policy_costs
                     return self._json(200, code_credit.view(conn, policy_costs.money))
+                if path == "/api/users":  # who may sign in and with which role; only people who manage access may read it
+                    self._user()
+                    from .workflow import users
+                    context = workflow_access.CURRENT.get()
+                    if context is None or not users.available():
+                        return self._json(200, {"available": False, "users": [], "roles": list(workflow_access.ROLES)})
+                    context.require("admin")
+                    people = users.listing(users.client(), users.pool())
+                    return self._json(200, {"available": True, "roles": list(workflow_access.ROLES), "can_grant_administrator": "owner" in workflow_access.ROLES[context.role],
+                                            "users": [{**{k: p[k] for k in ("id", "email", "role", "enabled", "waiting", "created")}, "you": context.user_id in (p["id"], p["sub"])} for p in people]})
                 if path == "/api/govern/code/keys":  # the pipeline keys, without their secrets
                     self._user()
                     from .workflow import pipeline_keys
@@ -557,7 +573,7 @@ def make_handler(db_path: str, source_label: str):
                     raise ApiError(501,"This module is not connected to the cloud backend yet.")
                 if path == "/api/commitments/purchases":  # what was ordered through CostLens, and whether this person may buy
                     self._user()
-                    return self._json(200, {"enabled": purchases.enabled() and cloud_app.enabled(), "can_buy": dashboard_admin(), "limit_usd": str(purchases.limit()), "purchases": purchases.listing(conn)})
+                    return self._json(200, {"enabled": purchases.enabled() and cloud_app.enabled(), "can_buy": may_buy(), "limit_usd": str(purchases.limit()), "purchases": purchases.listing(conn)})
                 if path == "/api/commitments/analysis":  # Purchase Analyzer: where one analysis stands
                     if not cloud_app.enabled():
                         raise ApiError(501, "Purchase Analyzer needs the cloud data lake (AWS Cost Explorer).")
@@ -722,6 +738,22 @@ def make_handler(db_path: str, source_label: str):
                     authored_rules.save(conn, data["instruction"], key)
                     governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
                     return self._json(200, {"authored_rules": self._rules(conn, report)})
+                if path in ("/api/users", "/api/users/role", "/api/users/enabled", "/api/users/resend"):
+                    from .workflow import users
+                    context = workflow_access.CURRENT.get()
+                    if context is None or not users.available():
+                        raise ApiError(501, "People are managed in the sign-in service of the hosted CostLens.")
+                    idp, pool_id = users.client(), users.pool()
+                    if path == "/api/users":
+                        done, event = users.invite(idp, pool_id, context, data.get("email"), data.get("role")), "users.invite"
+                    elif path.endswith("/role"):
+                        done, event = users.change(idp, pool_id, context, data.get("id"), data.get("role")), "users.role"
+                    elif path.endswith("/enabled"):
+                        done, event = users.switch(idp, pool_id, context, data.get("id"), data.get("enabled")), "users.enabled"
+                    else:
+                        done, event = users.resend(idp, pool_id, context, data.get("id")), "users.resend"
+                    orch.audit.record(event, {"user": user, **done})
+                    return self._json(200, done)
                 if path in ("/api/govern/code/keys", "/api/govern/code/keys/revoke", "/api/govern/code/modes"):
                     from .agent import code_check
                     from .workflow import pipeline_keys
@@ -812,7 +844,7 @@ def make_handler(db_path: str, source_label: str):
                 if path in ("/api/commitments/quote", "/api/commitments/buy"):  # buying a Savings Plan: an administrator, a typed confirmation, a limit
                     if not cloud_app.enabled() or not purchases.enabled():
                         raise ApiError(403, "Buying is switched off in CostLens.")
-                    if not dashboard_admin():
+                    if not may_buy():
                         raise ApiError(403, "Only an administrator can buy a Savings Plan.")
                     today = date.today()
                     if path == "/api/commitments/quote":

@@ -760,3 +760,27 @@ button.cause-step:hover { border-color: var(--ink-3); }
   body.print-dash .dash-actions, body.print-dash .controls, body.print-dash .dash-next, body.print-dash .dash-hint, body.print-dash .dash-tools { display: none; }
   body.print-dash .dash-tile, body.print-dash .kpis, body.print-dash .dash-root { break-inside: avoid; }
 }
+
+/* People: who may sign in */
+.people { max-width: 920px; padding: 8px 16px 40px; }
+.people-head { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-end; justify-content: space-between; margin-bottom: 14px; }
+.people-add { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 18px; }
+.people-add input { flex: 1 1 240px; min-width: 0; }
+.people-add input, .people-add select, .people-find, .people-list select { border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 9px; padding: 7px 10px; font: inherit; font-size: 13.5px; }
+.people-find { width: 100%; max-width: 320px; margin-bottom: 8px; }
+.people-list { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.people-list th { text-align: left; font-weight: 500; color: var(--ink-2); padding: 8px 10px; }
+.people-list td { padding: 10px; border-top: 1px solid var(--line); vertical-align: middle; overflow-wrap: anywhere; }
+.people-list small { color: var(--ink-2); }
+.people-off b { color: var(--ink-2); font-weight: 400; }
+.people-do { text-align: right; white-space: nowrap; }
+.people-do .btn { margin-left: 6px; }
+.people-none { color: var(--ink-2); }
+.people :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 640px) {
+  .people-list thead { display: none; }
+  .people-list tr { display: block; padding: 10px 0; border-top: 1px solid var(--line); }
+  .people-list td { display: block; border: 0; padding: 3px 0; }
+  .people-do { text-align: left; white-space: normal; }
+  .people-do .btn { margin: 4px 6px 0 0; }
+}
