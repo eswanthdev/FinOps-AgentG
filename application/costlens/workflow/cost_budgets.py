@@ -103,7 +103,8 @@ def measure(spec: dict, run_query, today: date) -> dict:
     result = run_query({"start": start.isoformat(), "end": (today + timedelta(days=1)).isoformat(), "kind": "explore", "granularity": "daily", "metric": spec["metric"],
                         "credits": spec.get("credits", "exclude"), "group_by": None, "filters": spec["filters"], "top_n": 1, "chart": "auto"})
     limit = spec["limit_nanos"] // NANOS_PER_CENT
-    found = {"period_start": first.isoformat(), "period_end": last.isoformat(), "limit": limit, "actual": 0, "expected": None, "low": None, "high": None, "state": "on_track", "through": None}
+    found = {"period_start": first.isoformat(), "period_end": last.isoformat(), "limit": limit, "actual": 0, "expected": None, "low": None, "high": None, "state": "on_track", "through": None,
+             "billed": [], "path_from": None, "path": [], "reaches": None, "reached": False, "room_a_day": None, "drivers": []}
     by_day = dict(zip(result.get("buckets") or [], result.get("bucket_totals_cents") or [])) if result.get("status") == "ok" else {}
     if not by_day:
         return {**found, "state": "no_data"}
@@ -112,17 +113,115 @@ def measure(spec: dict, run_query, today: date) -> dict:
     cost = {d: by_day.get(d.isoformat(), 0) for d in days}
     found["actual"] = sum(v for d, v in cost.items() if d >= first)
     found["through"] = known[-1].isoformat()
+    running = 0
+    for i in range((min(known[-1], last) - first).days + 1):  # billed so far, day by day, for the picture of the period
+        running += cost.get(first + timedelta(days=i), 0)
+        found["billed"].append(running)
+        if running >= limit and not found["reached"]:
+            found.update(reached=True, reaches=(first + timedelta(days=i)).isoformat())
     settled = [(d, cost[d]) for d in days if d < today - timedelta(days=1)]
     model = forecast.model(settled)
     if model is not None:
-        ahead = [model["last"] + timedelta(days=i) for i in range(1, (last - model["last"]).days + 1)]
-        expected = sum((forecast.day_cost(model, d) for d in ahead), Decimal(0))
-        reach = forecast.WIDTH * model["spread"] * Decimal(len(ahead)).sqrt()
+        ahead = [d for d in (model["last"] + timedelta(days=i) for i in range(1, (last - model["last"]).days + 1)) if d >= first]  # only days of this period
         base = sum(v for d, v in settled if d >= first)
+        expected, path = Decimal(0), []
+        for d in ahead:
+            expected += forecast.day_cost(model, d)
+            path.append(max(base + forecast._cents(expected), found["billed"][(d - first).days] if (d - first).days < len(found["billed"]) else 0))
+            if path[-1] >= limit and found["reaches"] is None:
+                found["reaches"] = d.isoformat()
+        reach = forecast.WIDTH * model["spread"] * Decimal(len(ahead)).sqrt()
         found.update(expected=max(found["actual"], base + forecast._cents(expected)), low=max(found["actual"], base + max(0, forecast._cents(expected - reach))),
-                     high=max(found["actual"], base + forecast._cents(expected + reach)))
+                     high=max(found["actual"], base + forecast._cents(expected + reach)), path=path, path_from=ahead[0].isoformat() if ahead else None)
     found["state"] = "exceeded" if found["actual"] >= limit else "will_exceed" if found["expected"] is not None and found["expected"] >= limit else "on_track"
+    left = (last - min(known[-1], last)).days
+    if found["actual"] < limit and left > 0:
+        found["room_a_day"] = (limit - found["actual"]) // left  # what may still be spent each remaining day to end on the limit
+    if found["state"] != "on_track":
+        try:
+            found["drivers"] = drivers(spec, run_query, today, first)
+        except Exception:  # noqa: BLE001 - the budget is measured even when the reasons cannot be read
+            found["drivers"] = []
     return found
+
+
+MOVERS, LOOK_BACK = 3, 30
+
+
+def drivers(spec: dict, run_query, today: date, first: date) -> list[dict]:
+    """What grew most inside this budget: the settled days of the period so far (30 at most) beside the same number of days before them."""
+    end = today - timedelta(days=2)  # the last settled day
+    days = min((end - first).days + 1, LOOK_BACK)
+    if days < 3:
+        return []
+    start = end - timedelta(days=days - 1)
+    one = [v for v in (spec["filters"].get("service") or [])]
+    split = "usage_type" if len(one) == 1 else "service"
+    result = run_query({"start": (start - timedelta(days=days)).isoformat(), "end": (end + timedelta(days=1)).isoformat(), "kind": "explore", "granularity": "daily", "metric": spec["metric"],
+                        "credits": spec.get("credits", "exclude"), "group_by": split, "filters": spec["filters"], "top_n": 12, "chart": "auto"})
+    if result.get("status") != "ok" or not result.get("series"):
+        return []
+    now_days = {(start + timedelta(days=i)).isoformat() for i in range(days)}
+    found = []
+    for s in result["series"]:
+        if s["key"] == "Other":
+            continue
+        now = sum(v for day, v in zip(result["buckets"], s["values_cents"]) if day in now_days)
+        before = sum(v for day, v in zip(result["buckets"], s["values_cents"]) if day not in now_days)
+        if now - before > 0:
+            found.append({"name": s.get("name") or s["key"], "before": before, "now": now, "more": now - before, "days": days, "by": split})
+    return sorted(found, key=lambda m: (-m["more"], m["name"]))[:MOVERS]
+
+
+def nice(cents: int) -> int:
+    """A limit someone would choose: rounded up to two leading digits, in whole dollars, at least one dollar."""
+    dollars_up = max(1, -(-cents // 100))
+    step = 10 ** max(0, len(str(dollars_up)) - 2)
+    return -(-dollars_up // step) * step * 100
+
+
+HEADROOM = Decimal("1.10")  # a suggested limit leaves a tenth above what the bill says
+
+
+def suggest(conn, run_query, today: date, group_by: str | None, metric: str = "amortized", credits: str = "exclude") -> dict:
+    """A monthly limit for the whole bill or for each line of one split: the higher of the average of the last three whole months
+    and what this month is expected to end at, plus a tenth, rounded up. Lines that already have a monthly budget are marked."""
+    this_month = today.replace(day=1)
+    back = this_month
+    for _ in range(3):
+        back = (back - timedelta(days=1)).replace(day=1)
+    shape = {"kind": "explore", "metric": metric, "credits": credits, "group_by": group_by or None, "filters": {}, "top_n": 12, "chart": "auto"}
+    months = run_query({**shape, "start": back.isoformat(), "end": this_month.isoformat(), "granularity": "monthly"})
+    recent = run_query({**shape, "start": (today - timedelta(days=45)).isoformat(), "end": (today + timedelta(days=1)).isoformat(), "granularity": "daily"})
+    ahead = forecast.report(recent, 0, today) if recent.get("status") == "ok" else {"status": "no_data"}
+
+    def month_end_total(line):
+        return line["months"][0]["total"] if line and line.get("status") == "ok" and line.get("months") else None
+
+    have = {json.dumps(b["filters"], sort_keys=True) for b in stored(conn) if b["period"] == "monthly"}
+    lines = []
+
+    def add(key, name, filters, past, expected):
+        usual = sum(past) // len(past) if past else None
+        base = max([v for v in (usual, expected) if v is not None], default=None)
+        if base is None or base <= 0:
+            return
+        lines.append({"key": key, "name": name, "filters": filters, "past": past, "usual": usual, "expected": expected,
+                      "suggested": nice(forecast._cents(Decimal(base) * HEADROOM)), "has": json.dumps(filters, sort_keys=True) in have})
+
+    ok = months.get("status") == "ok"
+    if not group_by:
+        add("", "Whole bill", {}, list(months["bucket_totals_cents"]) if ok else [], month_end_total(ahead.get("whole")))
+    else:
+        coming = {line["key"]: line for line in ahead.get("lines", [])}
+        past = {s["key"]: (s.get("name") or s["key"], list(s["values_cents"])) for s in months.get("series", [])} if ok else {}
+        for key in list(past) + [k for k in coming if k not in past]:
+            if key in ("Other", "(untagged)"):  # no filter can name what is left over
+                continue
+            name = past[key][0] if key in past else coming[key]["name"]
+            add(key, name, {group_by: [key]}, past[key][1] if key in past else [], month_end_total(coming.get(key)))
+        lines.sort(key=lambda line: (-line["suggested"], line["name"]))
+    return {"lines": lines, "months": list(months.get("buckets") or []) if ok else [], "group_by": group_by or None, "headroom_pct": 10}
 
 
 def keep(conn, budget_id: str, measured: dict, now: str) -> None:
@@ -163,6 +262,12 @@ def message(budget: dict, measured: dict, alert: dict, site: str) -> tuple[str, 
              f"Billed so far: {dollars(measured['actual'])}"]
     if measured["expected"] is not None:
         lines.append(f"Expected by the end of the period: {dollars(measured['expected'])} (CostLens's estimate, likely between {dollars(measured['low'])} and {dollars(measured['high'])})")
+    if measured.get("reaches"):
+        lines.append(f"{'Passed the limit on' if measured.get('reached') else 'Expected to reach the limit on'} {measured['reaches']}")
+    elif measured.get("room_a_day") is not None:
+        lines.append(f"Room left: {dollars(measured['room_a_day'])} a day keeps it within the limit")
+    for m in measured.get("drivers") or []:
+        lines.append(f"Grew most: {m['name']}, {dollars(m['now'])} in the last {m['days']} days against {dollars(m['before'])} in the {m['days']} days before")
     lines += ["", f"{what} has reached {alert['percent']}% of the limit.", "You get this once for this level in this period.", "", site]
     return subject, "\n".join(lines)
 

@@ -89,6 +89,48 @@ def project(history: list[tuple[date, int]], until: date) -> dict:
     return {"status": "ok", "months": months, "level": _cents(m["level"]), "trend": _cents(m["trend"]), "through": m["last"].isoformat()}
 
 
+CUTS = (10, 20)  # the days of a month on which the replay makes its estimate
+
+
+def backtest(history: list[tuple[date, int]]) -> dict:
+    """How close this method came on the bill's own past months.
+
+    For every whole month in `history` (consecutive settled days, oldest first, in cents) the estimate for the month's end is made
+    again from only what was known on the 10th and on the 20th, and set beside what the month really cost."""
+    samples = []
+    if history:
+        cost, first, last = dict(history), history[0][0], history[-1][0]
+        month = first if first.day == 1 else month_end(first) + timedelta(days=1)
+        while month_end(month) <= last:
+            end = month_end(month)
+            actual = sum(cost.get(month + timedelta(days=i), 0) for i in range(end.day))
+            for cut in CUTS:
+                made = project([(d, v) for d, v in history if d <= month.replace(day=cut)], end)
+                if made["status"] == "ok" and made["months"] and actual > 0:
+                    m = made["months"][-1]
+                    off = (Decimal(m["total"] - actual) * 100 / actual).quantize(Decimal("0.1"), rounding=ROUND_HALF_EVEN)
+                    samples.append({"month": f"{month.year:04d}-{month.month:02d}", "day": cut, "expected": m["total"], "low": m["low"], "high": m["high"], "actual": actual,
+                                    "off_pct": float(off), "inside": m["low"] <= actual <= m["high"]})
+            month = end + timedelta(days=1)
+    cuts = []
+    for cut in CUTS:
+        mine = [s for s in samples if s["day"] == cut]
+        if mine:
+            typical = (sum((abs(Decimal(str(s["off_pct"]))) for s in mine), Decimal(0)) / len(mine)).quantize(Decimal("0.1"), rounding=ROUND_HALF_EVEN)
+            cuts.append({"day": cut, "months": len(mine), "typical_off_pct": float(typical), "inside": sum(1 for s in mine if s["inside"])})
+    return {"status": "ok" if samples else "short", "cuts": cuts, "samples": samples}
+
+
+def settled_days(result: dict, today: date | None = None) -> list[tuple[date, int]]:
+    """The whole-bill days of one daily cost query as consecutive days, a day without cost as zero, without today and yesterday."""
+    if result.get("status") != "ok" or not result.get("buckets"):
+        return []
+    by_day = dict(zip(result["buckets"], result["bucket_totals_cents"]))
+    given = sorted(date.fromisoformat(b) for b in by_day)
+    days = [given[0] + timedelta(days=i) for i in range((given[-1] - given[0]).days + 1)]
+    return [(d, by_day.get(d.isoformat(), 0)) for d in days if today is None or d < today - timedelta(days=1)]
+
+
 def report(result: dict, months_ahead: int, today: date | None = None, until: date | None = None) -> dict:
     """A forecast for the whole and for each line of one daily cost query. `result` is an explore result by day.
 
@@ -121,4 +163,5 @@ def report(result: dict, months_ahead: int, today: date | None = None, until: da
     whole = one(whole_day(result["bucket_totals_cents"])[:keep])
     lines = [{"key": s["key"], "name": s.get("name") or s["key"], **one(whole_day(s["values_cents"])[:keep])} for s in result.get("series", [])] if result["query"].get("group_by") else []
     return {"status": whole["status"] if whole["status"] != "ok" else "ok", "whole": whole, "lines": lines, "until": until.isoformat(), "through": days[-1].isoformat(),
-            "first_day": days[0].isoformat(), "group_label": result.get("group_label"), "metric_label": result.get("metric_label"), "warnings": result.get("warnings", [])}
+            "first_day": days[0].isoformat(), "group_label": result.get("group_label"), "metric_label": result.get("metric_label"),
+            "warnings": [w.replace(" Unobserved days are not filled with zero.", "") for w in result.get("warnings", [])]}  # this forecast does count such a day as zero

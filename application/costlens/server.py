@@ -353,7 +353,7 @@ def make_handler(db_path: str, source_label: str):
                     context = workflow_access.resolve(self.headers)
                     access_token = workflow_access.CURRENT.set(context)
                     if self.command in ("POST", "DELETE") and not path.startswith("/api/workflow/"):
-                        read_operations = {"/api/query", "/api/dashboard/plan", "/api/virtual-tags/preview", "/api/whatif", "/api/whatif/check", "/api/whatif/ask", "/api/activity", "/api/activity/ask", "/api/ask", "/api/ask/stream", "/api/budgets/forecast", "/api/forecast", "/api/recommendations/investigate", "/api/recommendations/ask", "/api/recommendations/safety", "/api/commitments/analysis"}
+                        read_operations = {"/api/query", "/api/dashboard/plan", "/api/virtual-tags/preview", "/api/whatif", "/api/whatif/check", "/api/whatif/ask", "/api/activity", "/api/activity/ask", "/api/ask", "/api/ask/stream", "/api/budgets/forecast", "/api/forecast", "/api/forecast/accuracy", "/api/recommendations/investigate", "/api/recommendations/ask", "/api/recommendations/safety", "/api/commitments/analysis"}
                         personal = ("/api/conversations", "/api/reports", "/api/memories", "/api/agent/runs/")
                         if path not in read_operations and not path.startswith(personal):
                             context.require("admin" if path.startswith(("/api/budgets", "/api/cost-budgets", "/api/anomalies", "/api/govern", "/api/users")) else "write")
@@ -763,6 +763,17 @@ def make_handler(db_path: str, source_label: str):
                     authored_rules.save(conn, data["instruction"], key)
                     governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
                     return self._json(200, {"authored_rules": self._rules(conn, report)})
+                if path == "/api/forecast/accuracy":  # the forecast replayed on the bill's own past months
+                    from .query import forecast
+                    today = reference_day(conn)
+                    asked = {"start": (today - timedelta(days=215)).isoformat(), "end": (today + timedelta(days=1)).isoformat(), "kind": "explore", "granularity": "daily",
+                             "metric": data.get("metric", "amortized"), "credits": data.get("credits", "exclude"), "group_by": None,
+                             "filters": data.get("filters") if isinstance(data.get("filters"), dict) else {}, "top_n": 1, "chart": "auto"}
+                    return self._json(200, forecast.backtest(forecast.settled_days(orch.run_query(asked)["result"], today)))
+                if path == "/api/cost-budgets/suggest":  # limits proposed from the bill; nothing is kept until a budget is created
+                    from .workflow import cost_budgets
+                    return self._json(200, cost_budgets.suggest(conn, lambda q: orch.run_query(q)["result"], reference_day(conn), data.get("group_by") or None,
+                                                                data.get("metric", "amortized"), data.get("credits", "exclude")))
                 if path in ("/api/cost-budgets", "/api/cost-budgets/delete"):
                     from . import alerts_sns
                     from .workflow import cost_budgets

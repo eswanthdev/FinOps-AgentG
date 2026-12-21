@@ -146,3 +146,81 @@ def test_a_budget_counts_cost_before_credits_unless_asked_otherwise():
     older = {k: v for k, v in budgets.clean(GOOD).items() if k != "credits"}  # a budget kept before the choice existed
     budgets.measure(older, lambda q: asked.append(q["credits"]) or {"status": "insufficient_data"}, TODAY)
     assert asked == ["exclude", "include", "exclude"]
+
+
+def grouped(shares, grow_from=None, more=0):
+    """A bill split by service: each service costs its share every day, and one grows from a day on."""
+    def run(q):
+        start, end = date.fromisoformat(q["start"]), date.fromisoformat(q["end"])
+        days = [start + timedelta(days=i) for i in range((end - start).days) if start + timedelta(days=i) <= TODAY]
+        cost = lambda name, d: shares[name] + (more if grow_from and name == "AmazonEC2" and d >= grow_from else 0)
+        if q["granularity"] == "monthly":
+            buckets = sorted({d.isoformat()[:7] for d in days})
+            series = [{"key": n, "name": n, "values_cents": [sum(cost(n, d) for d in days if d.isoformat()[:7] == b) for b in buckets]} for n in shares]
+        else:
+            buckets = [d.isoformat() for d in days]
+            series = [{"key": n, "name": n, "values_cents": [cost(n, d) for d in days]} for n in shares]
+        return {"status": "ok", "buckets": buckets, "bucket_totals_cents": [sum(s["values_cents"][i] for s in series) for i in range(len(buckets))],
+                "series": series if q.get("group_by") else [], "query": {"group_by": q.get("group_by")}}
+    return run
+
+
+def test_a_budget_knows_the_day_it_meets_the_limit_and_what_may_still_be_spent():
+    heading_over = budgets.measure(budgets.clean({**GOOD, "limit": "25"}), bill(100), TODAY)  # $1 a day against $25: the 25th day
+    assert heading_over["state"] == "will_exceed" and heading_over["reaches"] == "2026-12-25" and heading_over["reached"] is False
+    assert heading_over["billed"] == [100 * (i + 1) for i in range(21)] and heading_over["path_from"] == "2026-12-20" and heading_over["path"][-1] == heading_over["expected"] == 3100
+    passed = budgets.measure(budgets.clean({**GOOD, "limit": "10"}), bill(100), TODAY)
+    assert passed["state"] == "exceeded" and passed["reaches"] == "2026-12-10" and passed["reached"] is True and passed["room_a_day"] is None
+    fine = budgets.measure(budgets.clean({**GOOD, "limit": "41"}), bill(100), TODAY)
+    assert fine["state"] == "on_track" and fine["reaches"] is None and fine["room_a_day"] == (4100 - 2100) // 10 and fine["drivers"] == []
+
+
+def test_the_first_days_of_a_period_do_not_count_the_period_before():
+    start_of_month = date(2026, 12, 1)
+    def run(q):
+        days = [date(2026, 9, 1) + timedelta(days=i) for i in range((start_of_month - date(2026, 9, 1)).days + 1)]
+        return {"status": "ok", "buckets": [d.isoformat() for d in days], "bucket_totals_cents": [100] * len(days)}
+    found = budgets.measure(budgets.clean(GOOD), run, start_of_month)
+    assert found["actual"] == 100 and found["expected"] == 3100 and found["path_from"] == "2026-12-01"  # 30 November is forecast by the model but belongs to November
+
+
+def test_a_budget_heading_over_names_what_grew_most_inside_it():
+    run = grouped({"AmazonEC2": 100, "AmazonRDS": 60, "AmazonS3": 10}, grow_from=date(2026, 12, 1), more=80)
+    found = budgets.measure(budgets.clean({**GOOD, "limit": "60"}), run, TODAY)
+    assert found["state"] == "will_exceed" and [m["name"] for m in found["drivers"]] == ["AmazonEC2"]
+    ec2 = found["drivers"][0]
+    assert (ec2["days"], ec2["now"], ec2["before"], ec2["more"], ec2["by"]) == (19, 19 * 180, 19 * 100, 19 * 80, "service")
+    one_service = budgets.drivers(budgets.clean({**GOOD, "filters": {"service": ["AmazonEC2"]}}), run, TODAY, date(2026, 12, 1))
+    assert one_service[0]["by"] == "usage_type"  # inside one service the split is by usage type
+    assert budgets.drivers(budgets.clean(GOOD), run, date(2026, 12, 3), date(2026, 12, 1)) == []  # too few settled days to compare
+    broken = budgets.measure(budgets.clean({**GOOD, "limit": "25"}), lambda q: bill(100)(q) if not q["group_by"] else 1 / 0, TODAY)
+    assert broken["state"] == "will_exceed" and broken["drivers"] == []  # the budget is still measured
+
+
+@pytest.mark.parametrize("cents,limit", [(1, 100), (99, 100), (4230, 4300), (366756, 370000), (1234567, 1300000), (100000, 100000)])
+def test_a_suggested_limit_is_rounded_up_to_two_leading_digits(cents, limit):
+    assert budgets.nice(cents) == limit
+
+
+def test_limits_are_suggested_from_the_last_months_and_this_month_and_existing_budgets_are_marked():
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(SCHEMA)
+    run = grouped({"AmazonEC2": 100, "AmazonRDS": 60}, grow_from=date(2026, 12, 1), more=80)
+    whole = budgets.suggest(conn, run, TODAY, None)
+    assert whole["months"] == ["2026-09", "2026-10", "2026-11"] and [line["name"] for line in whole["lines"]] == ["Whole bill"]
+    line = whole["lines"][0]
+    assert line["past"] == [4800, 4960, 4800] and line["usual"] == 4853 and line["expected"] > line["usual"] and line["filters"] == {} and line["has"] is False
+    assert line["expected"] == 7571 and line["suggested"] == 8400  # the higher of the two, plus a tenth, rounded up to $84
+    budgets.save(conn, "amy", {**GOOD, "filters": {"service": ["AmazonRDS"]}}, "2026-12-21T00:00:00+00:00")
+    split = budgets.suggest(conn, run, TODAY, "service")
+    assert [(line["name"], line["filters"], line["has"]) for line in split["lines"]] == [("AmazonEC2", {"service": ["AmazonEC2"]}, False), ("AmazonRDS", {"service": ["AmazonRDS"]}, True)]
+    assert split["lines"][1]["usual"] == 1820 and split["lines"][1]["suggested"] == budgets.nice(2046)  # 31 days at 60 cents, plus a tenth
+    assert budgets.suggest(conn, lambda q: {"status": "insufficient_data"}, TODAY, "service")["lines"] == []
+
+
+def test_the_alert_email_says_the_day_and_what_grew():
+    run = grouped({"AmazonEC2": 100, "AmazonRDS": 60}, grow_from=date(2026, 12, 1), more=80)
+    spec = budgets.clean({**GOOD, "limit": "60"})
+    found = budgets.measure(spec, run, TODAY)
+    _, text = budgets.message({**spec, "id": "x"}, found, {"percent": 100, "on": "forecast", "value": found["expected"]}, "https://site.example")
+    assert f"Expected to reach the limit on {found['reaches']}" in text and "Grew most: AmazonEC2, $34.20 in the last 19 days against $19.00 in the 19 days before" in text

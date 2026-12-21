@@ -108,3 +108,30 @@ def test_the_route_forecasts_cost_before_credits_unless_asked_otherwise(server, 
     assert call(server, "POST", "/api/forecast", {"months": 0, "credits": "include"})[0] == 200
     assert call(server, "POST", "/api/forecast", {"months": 0, "credits": "some"})[0] == 400
     assert asked[:2] == ["exclude", "include"]
+
+
+def test_the_method_is_replayed_on_whole_past_months_with_only_what_was_known_then():
+    steady = [(date(2026, 8, 15) + timedelta(days=i), 100) for i in range(125)]  # 15 August to 17 December
+    found = forecast.backtest(steady)
+    assert found["status"] == "ok" and [(s["month"], s["day"]) for s in found["samples"]] == [("2026-09", 10), ("2026-09", 20), ("2026-10", 10), ("2026-10", 20), ("2026-11", 10), ("2026-11", 20)]
+    assert all(s["expected"] == s["actual"] and s["off_pct"] == 0.0 and s["inside"] for s in found["samples"])  # August is not whole, December is not over
+    assert found["cuts"] == [{"day": 10, "months": 3, "typical_off_pct": 0.0, "inside": 3}, {"day": 20, "months": 3, "typical_off_pct": 0.0, "inside": 3}]
+    jump = [(d, v if d < date(2026, 10, 15) else 300) for d, v in steady]  # cost triples in the middle of October
+    october = {s["day"]: s for s in forecast.backtest(jump)["samples"] if s["month"] == "2026-10"}
+    assert october[10]["actual"] == 14 * 100 + 17 * 300 and october[10]["expected"] == 3100 and october[10]["off_pct"] == -52.3 and october[10]["inside"] is False
+    assert abs(october[20]["off_pct"]) < abs(october[10]["off_pct"])  # ten days later the estimate has seen the jump
+    assert forecast.backtest(steady[:40]) == {"status": "short", "cuts": [], "samples": []} and forecast.backtest([]) == {"status": "short", "cuts": [], "samples": []}
+
+
+def test_settled_days_fill_days_without_cost_and_leave_out_today_and_yesterday():
+    result = {"status": "ok", "buckets": ["2026-12-15", "2026-12-17", "2026-12-20"], "bucket_totals_cents": [5, 7, 9]}
+    assert forecast.settled_days(result, date(2026, 12, 21)) == [(date(2026, 12, 15), 5), (date(2026, 12, 16), 0), (date(2026, 12, 17), 7), (date(2026, 12, 18), 0), (date(2026, 12, 19), 0)]
+    assert forecast.settled_days({"status": "insufficient_data"}) == []
+
+
+def test_the_routes_replay_the_forecast_and_suggest_limits(server):  # noqa: F811
+    status, found, _ = call(server, "POST", "/api/forecast/accuracy", {})
+    assert status == 200 and found["status"] in ("ok", "short") and set(found) == {"status", "cuts", "samples"}
+    status, found, _ = call(server, "POST", "/api/cost-budgets/suggest", {"group_by": "service"})
+    assert status == 200 and found["group_by"] == "service" and all(line["suggested"] >= 100 and line["filters"] == {"service": [line["key"]]} for line in found["lines"])
+    assert call(server, "POST", "/api/cost-budgets/suggest", {"group_by": "drop table"})[0] == 400

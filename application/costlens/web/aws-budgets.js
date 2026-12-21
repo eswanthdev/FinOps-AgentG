@@ -276,6 +276,32 @@
         lines.length > shown ? h("button", { type: "button", class: "btn small", text: `Show all ${lines.length}`, onclick: () => { shown = lines.length; draw(r); } }) : null);
     }
     const previous = m => { const d = new Date(m + "-01T00:00:00Z"); d.setUTCMonth(d.getUTCMonth() - 1); return d.toISOString().slice(0, 7); };
+    // The same method replayed on this bill's past months: what it said on the 10th and the 20th beside what the month cost.
+    const record = h("div", { class: "fc-record", "aria-live": "polite" });
+    let recordFor = "", replayAll = false;
+    async function trackRecord() {
+      const key = asked.metric + "/" + asked.credits;
+      if (recordFor === key) return;
+      recordFor = key; replayAll = false; record.replaceChildren();
+      let a;
+      try { a = await U().api("/api/forecast/accuracy", { method: "POST", body: { metric: asked.metric, credits: asked.credits } }); } catch (e) { return; }
+      if (recordFor !== key) return;
+      showRecord(a);
+    }
+    function showRecord(a) {
+      const newest = a.samples ? a.samples.slice().reverse() : [];
+      if (a.status !== "ok") return record.replaceChildren(h("p", { class: "muted fc-note", text: "There is not yet a whole past month in the bill to check this forecast against." }));
+      const off = v => (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(1) + "%";
+      record.replaceChildren(h("h3", { text: "How close this has been on your bill" }),
+        h("div", { class: "kpis" }, a.cuts.map(c => U().kpi(`Estimate made on the ${c.day}th`, `Within ${c.typical_off_pct.toFixed(1)}%`,
+          `On average over ${c.months} month${c.months === 1 ? "" : "s"}. The month ended inside the likely range ${c.inside} of ${c.months} times`))),
+        h("details", { class: "fc-replay" }, h("summary", { text: "Month by month" }), h("div", { class: "tbl-wrap" }, h("table", { class: "tbl" },
+          h("thead", {}, h("tr", {}, ["Month", "Estimate made on", "Estimate", "Likely range", "Month ended at", "Off by"].map((t, i) => h("th", { class: i > 1 ? "num" : "", text: t })))),
+          h("tbody", {}, newest.slice(0, replayAll ? newest.length : 6).map(s => h("tr", {}, h("td", { text: monthName(s.month) }), h("td", { text: `the ${s.day}th` }), h("td", { class: "num", text: usd(s.expected) }),
+            h("td", { class: "num", text: `${usd(s.low)} – ${usd(s.high)}` }), h("td", { class: "num", text: usd(s.actual) }), h("td", { class: "num", text: off(s.off_pct) }))))),
+          !replayAll && newest.length > 6 ? h("button", { type: "button", class: "btn small", text: `Show all ${newest.length}`, onclick: () => { replayAll = true; showRecord(a); record.querySelector("details").open = true; } }) : null)),
+        h("p", { class: "muted fc-note", text: "This replays today's method on past months of the whole bill, using only what was known on that day. It is a record, not a promise." }));
+    }
     function draw(r) {
       if (r.status === "no_data") return out.replaceChildren(h("p", { class: "notice neutral", text: r.reason }));
       if (r.whole.status !== "ok") return out.replaceChildren(h("p", { class: "notice neutral", text: `A forecast needs ${r.whole.needed} settled days of bill. There are ${r.whole.days} so far.` }), how());
@@ -288,7 +314,9 @@
         forecastChart(r.whole, r.first_day),
         r.whole.months.some(m => m.complete === false) ? h("p", { class: "muted fc-note", text: `* Only up to ${U().fmtDate(r.until)}, the last day you chose.` }) : null,
         r.lines.length ? table(r) : null,
+        record,
         r.warnings && r.warnings.length ? h("p", { class: "muted fc-note", text: r.warnings.join(" ") }) : null, how()].filter(Boolean));  // replaceChildren would print a missing part as the word null
+      trackRecord();
     }
     async function load() {
       const mine = ++turn;
@@ -371,10 +399,104 @@
         h("small", { text: alertsReady ? "One address per line. AWS sends each new address one confirmation email; alerts arrive only after the link in it is clicked." : "Email alerts are not switched on in this copy of CostLens yet. Levels are still checked and shown here." })),
       h("div", { class: "card-foot" }, saveBtn, h("button", { type: "button", class: "btn", text: "Cancel", onclick: cancel }), said));
   }
+  const dayText = iso => U().fmtDate(iso).replace(/,? \d{4}$/, "");
+  // One sentence for where a budget is heading: the day it passed or reaches the limit, or what may still be spent a day.
+  function heading(m, short) {
+    if (!m) return "";
+    if (short) return m.reached ? `Passed it on ${dayText(m.reaches)}` : m.reaches ? `Reaches it on ${dayText(m.reaches)}` : m.room_a_day != null && m.state === "on_track" ? `${usd(m.room_a_day)} a day left` : "";
+    const early = Math.round((new Date(m.period_end) - new Date(m.reaches || m.period_end)) / 864e5);
+    if (m.reached) return `Passed the limit on ${dayText(m.reaches)}`;
+    if (m.reaches) return `Reaches the limit on ${dayText(m.reaches)}` + (early > 0 ? `, ${early} day${early === 1 ? "" : "s"} before the period ends` : ", on the last day");
+    if (m.room_a_day != null && m.state === "on_track") return `${usd(m.room_a_day)} a day keeps it within the limit`;
+    return "";
+  }
+  // The period as a picture: billed so far, the expected path to the last day, the limit and the day they meet.
+  function periodChart(m) {
+    const start = new Date(m.period_start + "T00:00:00Z"), n = Math.round((new Date(m.period_end + "T00:00:00Z") - start) / 864e5) + 1;
+    if (!m.billed || !m.billed.length || n < 2) return null;
+    const W = 720, H = 210, left = 10, right = 158, base = H - 30, top = 22, from = m.path_from ? Math.round((new Date(m.path_from + "T00:00:00Z") - start) / 864e5) : null;
+    const max = Math.max(m.limit, m.high || 0, m.actual, 1) * 1.12, x = i => left + (W - left - right) * i / (n - 1), y = v => base - (base - top) * v / max;
+    const iso = i => new Date(start.getTime() + i * 864e5).toISOString().slice(0, 10), pts = list => list.map(([i, v]) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(" ");
+    const root = svg("svg", { viewBox: `0 0 ${W} ${H}`, class: "bg-chart", role: "img", "aria-label": `Billed ${usd(m.actual)} of a ${usd(m.limit)} limit${m.expected != null ? `, expected to end at ${usd(m.expected)}` : ""}. ${heading(m)}` });
+    root.append(svg("line", { x1: left, x2: W - right, y1: base, y2: base, class: "fc-axis" }),
+      svg("line", { x1: left, x2: W - right, y1: y(m.limit), y2: y(m.limit), class: "bg-c-limit" }), svg("text", { x: W - right + 6, y: y(m.limit) + 4, class: "bg-c-label" }, "Limit " + usd(m.limit)));
+    const billed = m.billed.map((v, i) => [i, v]);
+    root.appendChild(svg("polyline", { points: pts(billed), class: "bg-c-billed" }));
+    if (from != null && m.path.length) {
+      const before = from > 0 && from - 1 < m.billed.length ? [[from - 1, m.billed[from - 1]]] : [];
+      root.appendChild(svg("polyline", { points: pts(before.concat(m.path.map((v, i) => [from + i, v]))), class: "bg-c-path" }));
+      if (m.high > m.low) root.append(svg("line", { x1: x(n - 1), x2: x(n - 1), y1: y(m.high), y2: y(m.low), class: "fc-range" }));
+      root.appendChild(svg("text", { x: W - right + 6, y: Math.min(base - 4, Math.abs(y(m.expected) - y(m.limit)) < 14 ? y(m.limit) + (m.expected >= m.limit ? -10 : 18) : y(m.expected) + 4), class: "bg-c-label" }, "Expected " + usd(m.expected)));
+    }
+    if (m.reaches) { const i = Math.round((new Date(m.reaches + "T00:00:00Z") - start) / 864e5);
+      root.append(svg("line", { x1: x(i), x2: x(i), y1: top - 6, y2: base, class: "bg-c-day" }), svg("text", { x: Math.min(W - right - 30, Math.max(left + 30, x(i))), y: top - 10, class: "bg-c-daytext" }, dayText(m.reaches))); }
+    const last = m.billed.length - 1;
+    root.append(svg("circle", { cx: x(last), cy: y(m.billed[last]), r: 4, class: "bg-c-dot" }),
+      svg("text", { x: left, y: base + 18, class: "bg-c-tick", "text-anchor": "start" }, dayText(m.period_start)), svg("text", { x: W - right, y: base + 18, class: "bg-c-tick", "text-anchor": "end" }, dayText(m.period_end)));
+    for (let i = 0; i < n; i++) {  // one strip a day, so hovering anywhere names that day
+      const v = i < m.billed.length ? m.billed[i] : from != null && i - from >= 0 && i - from < m.path.length ? m.path[i - from] : null;
+      if (v == null) continue;
+      const hit = svg("rect", { x: x(i) - (W - left - right) / (n - 1) / 2, y: top - 6, width: (W - left - right) / (n - 1), height: base - top + 6, fill: "transparent" });
+      hit.appendChild(svg("title", {}, `${dayText(iso(i))}: ${usd(v)} ${i < m.billed.length ? "billed so far" : "expected by then"}`)); root.appendChild(hit);
+    }
+    return h("div", { class: "bg-plot" }, root, h("div", { class: "fc-legend" }, h("span", {}, h("i", { class: "fc-key bg-k-billed" }), "Billed so far"),
+      from != null && m.path.length ? h("span", {}, h("i", { class: "fc-key bg-k-path" }), "Expected") : null, h("span", {}, h("i", { class: "fc-key bg-k-limit" }), "Limit")));
+  }
+  // Limits proposed from the bill: tick the ones to keep and they are created together.
+  function suggestBudgets(alertsReady, done, cancel) {
+    const out = h("div", { "aria-live": "polite" }), said = h("p", { role: "status", class: "bg-said" });
+    const split = select("Suggest budgets for", [["", "The whole bill"]].concat(U().groupOptions(false).map(([v, t]) => [v, "Each " + t.charAt(0).toLowerCase() + t.slice(1)])));
+    const emails = h("textarea", { "aria-label": "Email addresses to alert, one per line", rows: 2, placeholder: "name@company.com" });
+    const make = h("button", { type: "button", class: "btn primary", text: "Create budgets", disabled: true });
+    let found = null, picked = new Set(), limits = {}, shown = 5, turn = 0;
+    function draw() {
+      if (!found) return;
+      const open = found.lines.filter(l => !l.has);
+      make.disabled = !picked.size; make.textContent = picked.size ? `Create ${picked.size} budget${picked.size === 1 ? "" : "s"}` : "Create budgets";
+      if (!found.lines.length) return out.replaceChildren(h("p", { class: "gov-empty", text: "The bill has no cost for this choice in the last three months." }));
+      out.replaceChildren(...[h("div", { class: "tbl-wrap" }, h("table", { class: "tbl bg-table" },
+        h("thead", {}, h("tr", {}, ["", found.group_by ? dimLabel(found.group_by) : "Budget", "Usual month", "Expected this month", "Suggested monthly limit"].map((t, i) => h("th", { class: i > 1 ? "num" : "", text: t })))),
+        h("tbody", {}, found.lines.slice(0, shown).map(l => {
+          const box = h("input", { type: "checkbox", "aria-label": "Create a budget for " + l.name, disabled: l.has, onchange: e => { e.target.checked ? picked.add(l.key) : picked.delete(l.key); draw(); } }); box.checked = picked.has(l.key);
+          const limit = h("input", { type: "number", min: "1", step: "1", class: "bg-sug-limit", "aria-label": "Monthly limit in US dollars for " + l.name, disabled: l.has, onchange: e => { limits[l.key] = e.target.value; } });
+          limit.value = limits[l.key] != null ? limits[l.key] : String(l.suggested / 100);
+          return h("tr", {}, h("td", {}, box), h("td", {}, h("b", { text: l.name }), l.has ? h("small", { text: "Already has a monthly budget" }) : null),
+            h("td", { class: "num" }, l.usual != null ? usd(l.usual) : "–", l.past.length ? h("small", { text: `Average of ${l.past.length} month${l.past.length === 1 ? "" : "s"}` }) : null),
+            h("td", { class: "num", text: l.expected != null ? usd(l.expected) : "Not enough history" }), h("td", { class: "num" }, limit));
+        })))),
+        found.lines.length > shown ? h("button", { type: "button", class: "btn small", text: `Show all ${found.lines.length}`, onclick: () => { shown = found.lines.length; draw(); } }) : null,
+        open.length > 1 ? h("button", { type: "button", class: "btn small", text: picked.size === open.length ? "Untick all" : "Tick all", onclick: () => { picked = picked.size === open.length ? new Set() : new Set(open.map(l => l.key)); draw(); } }) : null].filter(Boolean));
+    }
+    async function load() {
+      const mine = ++turn; found = null; picked = new Set(); limits = {}; shown = 5; make.disabled = true;
+      out.replaceChildren(h("p", { class: "muted", text: "Reading the last three months of your bill…" }));
+      try { const r = await U().api("/api/cost-budgets/suggest", { method: "POST", body: { group_by: split.value || null } }); if (mine !== turn) return; found = r; if (!r.group_by) r.lines.filter(l => !l.has).forEach(l => picked.add(l.key)); draw(); }
+      catch (e) { if (mine === turn) out.replaceChildren(h("p", { class: "notice error", role: "alert", text: e.message })); }
+    }
+    split.addEventListener("change", load);
+    make.addEventListener("click", async () => {
+      const lines = found.lines.filter(l => picked.has(l.key)), to = emails.value.split(/[\n,;]+/).map(x => x.trim()).filter(Boolean);
+      make.disabled = true; let made = 0;
+      for (const l of lines) {
+        said.textContent = `Creating ${made + 1} of ${lines.length}: ${l.name}…`;
+        try { await U().api("/api/cost-budgets", { method: "POST", body: { name: (l.name + " monthly").slice(0, 100), period: "monthly", limit: limits[l.key] != null ? limits[l.key] : String(l.suggested / 100), metric: "amortized", credits: "exclude",
+          filters: l.filters, alerts: [{ percent: 80, on: "actual" }, { percent: 100, on: "forecast" }], emails: to } }); made++; }
+        catch (e) { said.textContent = `${l.name}: ${e.message}`; make.disabled = false; if (made) picked = new Set(lines.slice(made).map(x => x.key)); return; }
+      }
+      done(`${made} budget${made === 1 ? "" : "s"} created, each alerting at 80% billed and 100% expected.`);
+    });
+    load();
+    return h("div", { class: "card bg-form" }, h("h3", { text: "Suggested budgets" }),
+      h("div", { class: "aws-form-grid" }, field("Suggest for", split)), out,
+      h("div", { class: "bg-block" }, h("b", { text: "Who to alert by email" }), emails, h("small", { text: alertsReady ? "One address per line. AWS sends each new address one confirmation email." : "Email alerts are not switched on for this site yet; the budgets are still checked every hour." })),
+      said, h("div", { class: "bg-acts" }, make, h("button", { type: "button", class: "btn", text: "Cancel", onclick: cancel })),
+      U().how("How a limit is suggested", "CostLens takes the average of the last three whole months and what this month is expected to end at, uses the higher of the two, adds a tenth and rounds up.",
+        "Cost is amortized and before credits. Change any limit before you create the budget, or change it afterwards.", "A line that already has a monthly budget is shown and cannot be ticked. What is left over after the largest twelve lines has no suggestion, because no filter can name it."));
+  }
   function costBudgets() {
     const box = h("section", { class: "bg", "aria-label": "CostLens budgets" });
-    let state, editing = null, shown = 5, open = null, said = "";
-    async function load(message) { state = await U().api("/api/cost-budgets"); editing = null; said = message || ""; draw(); }
+    let state, editing = null, shown = 5, open = null, said = "", suggesting = false;
+    async function load(message) { state = await U().api("/api/cost-budgets"); editing = null; suggesting = false; said = message || ""; draw(); }
     const bar = b => {
       const m = b.measured, top = Math.max(m.limit, m.high || 0, m.actual, 1) * 1.05, pc = v => Math.min(100, v * 100 / top) + "%";
       const fill = h("i", { class: "bg-fill " + STATE[m.state][1] }); fill.style.width = pc(m.actual);
@@ -383,7 +505,12 @@
       return h("div", { class: "bg-bar", role: "img", "aria-label": `${usd(m.actual)} billed of a ${usd(m.limit)} limit${m.expected != null ? `, ${usd(m.expected)} expected` : ""}` }, fill, exp, mark);
     };
     function detail(b) {
+      const m = b.measured, movers = (m && m.drivers) || [];
       return h("tr", { class: "bg-detail" }, h("td", { colspan: 7 },
+        m && heading(m) ? h("p", { class: "bg-heading", text: heading(m) + "." }) : null,
+        m ? periodChart(m) : null,
+        movers.length ? h("div", { class: "bg-movers" }, h("b", { text: `What grew most in the last ${movers[0].days} days` }),
+          h("ul", {}, movers.map(v => h("li", {}, h("span", { text: v.name }), h("span", { class: "num", text: `${usd(v.now)}, up ${usd(v.more)} on the ${v.days} days before` }))))) : null,
         h("p", {}, h("b", { text: "Alert levels: " }), b.alerts.length ? b.alerts.map(a => `${a.percent}% ${a.on === "actual" ? "billed" : "expected"}`).join(", ") : "none"),
         state.can_edit ? h("p", {}, h("b", { text: "Email: " }), b.emails.length ? b.emails.map(e => `${e.email} (${e.state === "confirmed" ? "confirmed" : e.state === "off" ? "alerts not switched on" : "waiting for the confirmation click"})`).join(", ") : "nobody") : null,
         h("p", {}, h("b", { text: "Alerts told: " }), b.told.length ? b.told.map(t => `${U().fmtDate(t.told_at)}: ${t.percent}% ${t.on === "actual" ? "billed" : "expected"} at ${usd(t.value)}, sent to ${t.sent_to}`).join("; ") : "none yet"),
@@ -399,21 +526,24 @@
         h("td", { class: "num" }, m ? usd(m.actual) : "–", m ? h("small", { text: Math.round(m.actual * 100 / m.limit) + "% of the limit" }) : null),
         h("td", { class: "bg-barcell" }, m ? bar(b) : null),
         h("td", { class: "num" }, m && m.expected != null ? usd(m.expected) : "–", m && m.expected != null ? h("small", { text: Math.round(m.expected * 100 / m.limit) + "% of the limit" }) : m ? h("small", { text: "Not enough history" }) : null),
-        h("td", {}, h("span", { class: "bg-state " + st[1], text: st[0] })));
+        h("td", {}, h("span", { class: "bg-state " + st[1], text: st[0] }), m && heading(m, true) ? h("small", { text: heading(m, true) }) : null));
       return open === b.id ? [main, detail(b)] : [main];
     }
     function draw() {
       const list = state.budgets, over = list.filter(b => b.measured && b.measured.state === "exceeded").length, will = list.filter(b => b.measured && b.measured.state === "will_exceed").length;
       box.replaceChildren(...[
         h("div", { class: "bg-head" }, h("div", { class: "kpis" }, U().kpi("Budgets", String(list.length), "Checked every hour against the bill"), U().kpi("Over the limit", String(over), over ? "Billed cost passed the limit" : ""), U().kpi("Expected to go over", String(will), will ? "By the end of the period" : "")),
-          state.can_edit && !editing ? h("button", { type: "button", class: "btn primary", text: "Create budget", onclick: () => { editing = {}; draw(); } }) : null),
+          state.can_edit && !editing && !suggesting ? h("div", { class: "bg-acts" }, h("button", { type: "button", class: "btn", text: "Suggest budgets", onclick: () => { suggesting = true; draw(); } }),
+            h("button", { type: "button", class: "btn primary", text: "Create budget", onclick: () => { editing = {}; draw(); } })) : null),
         said ? h("p", { class: "notice neutral", role: "status", text: said }) : null,
         editing ? budgetForm(editing.id ? editing : null, state.alerts_ready, load, () => { editing = null; draw(); }) : null,
+        suggesting ? suggestBudgets(state.alerts_ready, load, () => { suggesting = false; draw(); }) : null,
         list.length ? h("div", { class: "tbl-wrap" }, h("table", { class: "tbl bg-table" }, h("thead", {}, h("tr", {}, ["Budget", "Period", "Limit", "Billed so far", "", "Expected", "State"].map((t, i) => h("th", { class: [2, 3, 5].includes(i) ? "num" : "", text: t })))),
-          h("tbody", {}, list.slice(0, shown).flatMap(row)))) : h("p", { class: "gov-empty", text: state.can_edit ? "No budgets yet. Create one for the whole bill, a service, a usage type or a business group." : "No budgets yet." }),
+          h("tbody", {}, list.slice(0, shown).flatMap(row)))) : h("p", { class: "gov-empty", text: state.can_edit ? "No budgets yet. Let CostLens suggest limits from your bill, or create one for the whole bill, a service, a usage type or a business group." : "No budgets yet." }),
         list.length > shown ? h("button", { type: "button", class: "btn small", text: `Show all ${list.length}`, onclick: () => { shown = list.length; draw(); } }) : null,
         U().how("How budgets work here", "These budgets are kept in CostLens, so they can cover anything the bill can be split by: a service, a usage type, an account, a Region, a tag or a business group. AWS Budgets cannot see business groups.",
           "Every hour CostLens reads the bill for each budget. Billed so far is the cost in the current period. Expected is CostLens's estimate for the end of the period, from the last weeks of the bill.",
+          "Open a budget to see the period as a picture, the day billed or expected cost meets the limit, and what grew most inside it when it is heading over.",
           "Each alert level is told once in each period, by email to the addresses on the budget. An address gets alerts only after its owner clicked the confirmation link AWS sent.")].filter(Boolean));
     }
     box.appendChild(h("p", { class: "muted", text: "Reading budgets…" }));
