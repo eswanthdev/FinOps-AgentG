@@ -31,9 +31,14 @@ def test_each_customer_bucket_lets_only_the_costlens_roles_read():
     assert CUSTOMER.count("BlockPublicPolicy: true") == 4 and CUSTOMER.count("DeletionPolicy: Retain") == 4
 
 
-def test_the_exports_wait_for_the_services_to_be_turned_on():
-    assert "DependsOn: [CurPolicy, TurnOn]" in CUSTOMER and "DependsOn: [CohPolicy, TurnOn]" in CUSTOMER
-    assert 'event["RequestType"] != "Delete"' in CUSTOMER
+def test_the_customer_template_runs_no_lambda_and_schedules_call_aws_directly():
+    assert "AWS::Lambda::" not in CUSTOMER and "lambda.amazonaws.com" not in CUSTOMER, "Lambda may be blocked in the customer's account"
+    for api in ("computeoptimizer:updateEnrollmentStatus", "costoptimizationhub:updateEnrollmentStatus", "computeoptimizer:exportEC2InstanceRecommendations",
+                "computeoptimizer:exportEBSVolumeRecommendations", "computeoptimizer:exportIdleRecommendations"):
+        assert f"aws-sdk:{api}" in CUSTOMER, api
+    role = CUSTOMER.split("  AutomationRole:")[1].split("  TurnOnComputeOptimizer:")[0]
+    assert not re.search(r"(Delete|Terminate|Stop|Purchase|Create(?!ServiceLinkedRole))", role), "the schedules only turn on, read and export"
+    assert CUSTOMER.count("aws-sdk:computeoptimizer:export") == 8
 
 
 def test_our_side_never_writes_to_the_customer():

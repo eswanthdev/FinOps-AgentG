@@ -1,8 +1,8 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
   Run once in the customer's account, in us-east-1. Creates four private buckets and the AWS exports that fill them (CUR 2.0,
-  Cost Optimization Hub, Compute Optimizer, S3 Storage Lens), turns on Cost Optimization Hub and Compute Optimizer if they are off,
-  and creates one read-only role. Only the CostLens roles for this customer, in the CostLens account, may read the buckets and use
+  Cost Optimization Hub, Compute Optimizer, S3 Storage Lens), turns on Cost Optimization Hub and Compute Optimizer if they are off
+  (EventBridge Scheduler calls AWS directly: no Lambda function), and creates one read-only role. Only the CostLens roles for this customer, in the CostLens account, may read the buckets and use
   the role. Nothing here can change or delete the customer's resources.
 Metadata:
   AWSToolsMetrics: {AWSAgentToolkit: aws-cloudformation@3}
@@ -13,60 +13,39 @@ Parameters:
   Prefix: {Type: String, Default: costlens-lake, AllowedPattern: "^[a-z][a-z0-9-]{2,24}$", Description: Start of every bucket name}
   ReadRoleName: {Type: String, Default: CostLensReadOnly, AllowedPattern: "^[A-Za-z0-9_+=,.@-]{1,64}$", Description: Name of the read-only role}
 Resources:
-  SetupRole:
+  AutomationRole:  # what the schedules below may call; there is no Lambda function in this template
     Type: AWS::IAM::Role
     Properties:
-      AssumeRolePolicyDocument: {Version: "2012-10-17", Statement: [{Effect: Allow, Principal: {Service: lambda.amazonaws.com}, Action: "sts:AssumeRole"}]}
+      Description: Lets EventBridge Scheduler turn on Compute Optimizer and Cost Optimization Hub and start the daily Compute Optimizer exports for CostLens.
+      AssumeRolePolicyDocument: {Version: "2012-10-17", Statement: [{Effect: Allow, Principal: {Service: scheduler.amazonaws.com}, Action: "sts:AssumeRole", Condition: {StringEquals: {"aws:SourceAccount": !Ref "AWS::AccountId"}}}]}
       Policies:
-        - PolicyName: turn-on-cost-services
+        - PolicyName: turn-on-and-export
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
-              - {Effect: Allow, Action: ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"], Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/*"}
               - {Effect: Allow, Action: ["compute-optimizer:UpdateEnrollmentStatus", "compute-optimizer:GetEnrollmentStatus", "cost-optimization-hub:UpdateEnrollmentStatus", "cost-optimization-hub:ListEnrollmentStatuses"], Resource: "*"}
-              - Effect: Allow  # the roles AWS itself uses for these three services, nothing else
+              # Compute Optimizer has no resource-level permissions; it also checks that the caller may list the resources it reports on.
+              - {Effect: Allow, Action: ["compute-optimizer:Export*", "compute-optimizer:Get*Recommendations", "ec2:DescribeInstances", "ec2:DescribeVolumes", "lambda:ListFunctions", "lambda:ListProvisionedConcurrencyConfigs", "autoscaling:DescribeAutoScalingGroups", "ecs:ListClusters", "ecs:ListServices", "rds:DescribeDBInstances", "rds:DescribeDBClusters"], Resource: "*"}
+              - Effect: Allow  # the roles AWS itself uses for these services, nothing else
                 Action: ["iam:CreateServiceLinkedRole", "iam:PutRolePolicy", "iam:AttachRolePolicy"]
                 Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/*"
-                Condition: {StringLikeIfExists: {"iam:AWSServiceName": ["bcm-data-exports.amazonaws.com", "compute-optimizer.amazonaws.com", "cost-optimization-hub.bcm.amazonaws.com"]}}
-  Setup:
-    Type: AWS::Lambda::Function
+                Condition: {StringLikeIfExists: {"iam:AWSServiceName": ["compute-optimizer.amazonaws.com", "cost-optimization-hub.bcm.amazonaws.com"]}}
+  TurnOnComputeOptimizer:  # every hour; turning on what is already on changes nothing
+    Type: AWS::Scheduler::Schedule
     Properties:
-      Description: Runs once when the stack is created. Turns on Cost Optimization Hub and Compute Optimizer if they are off.
-      Runtime: python3.13
-      Handler: index.handler
-      Role: !GetAtt SetupRole.Arn
-      Timeout: 120
-      Code:
-        ZipFile: |
-          import boto3, cfnresponse
-
-          def role():
-              try: boto3.client("iam").create_service_linked_role(AWSServiceName="bcm-data-exports.amazonaws.com")
-              except Exception as e:
-                  if "has been taken" not in str(e): raise
-              return "ok"
-
-          def optimizer():
-              co = boto3.client("compute-optimizer", region_name="us-east-1")
-              if co.get_enrollment_status().get("status") != "Active": co.update_enrollment_status(status="Active")
-              return "ok"
-
-          def hub():
-              boto3.client("cost-optimization-hub", region_name="us-east-1").update_enrollment_status(status="Active")
-              return "ok"
-
-          def handler(event, context):
-              done, failed = {}, {}
-              if event["RequestType"] != "Delete":  # deleting the stack leaves the services as they are
-                  for name, step in (("data exports role", role), ("Compute Optimizer", optimizer), ("Cost Optimization Hub", hub)):
-                      try: done[name] = step()
-                      except Exception as e: failed[name] = f"{type(e).__name__}: {e}"[:200]
-              print({"done": done, "failed": failed})
-              cfnresponse.send(event, context, cfnresponse.FAILED if failed else cfnresponse.SUCCESS, done,
-                               "costlens-setup", reason=("Could not turn on: " + str(failed))[:400] if failed else None)
-  TurnOn:
-    Type: Custom::CostLensSetup
-    Properties: {ServiceToken: !GetAtt Setup.Arn, ServiceTimeout: 180}
+      Description: Turns on Compute Optimizer for this account if it is off (CostLens)
+      ScheduleExpression: rate(1 hour)
+      FlexibleTimeWindow: {Mode: "OFF"}
+      Target: {Arn: !Sub "arn:${AWS::Partition}:scheduler:::aws-sdk:computeoptimizer:updateEnrollmentStatus", RoleArn: !GetAtt AutomationRole.Arn, Input: '{"Status": "Active"}',
+               RetryPolicy: {MaximumRetryAttempts: 3, MaximumEventAgeInSeconds: 3600}}
+  TurnOnCostOptimizationHub:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Description: Turns on Cost Optimization Hub for this account if it is off (CostLens)
+      ScheduleExpression: rate(1 hour)
+      FlexibleTimeWindow: {Mode: "OFF"}
+      Target: {Arn: !Sub "arn:${AWS::Partition}:scheduler:::aws-sdk:costoptimizationhub:updateEnrollmentStatus", RoleArn: !GetAtt AutomationRole.Arn, Input: '{"Status": "Active"}',
+               RetryPolicy: {MaximumRetryAttempts: 3, MaximumEventAgeInSeconds: 3600}}
   CurBucket:
     Type: AWS::S3::Bucket
     DeletionPolicy: Retain
@@ -205,7 +184,7 @@ Resources:
           S3BucketDestination: {AccountId: !Ref "AWS::AccountId", Arn: !GetAtt StorageLensBucket.Arn, Format: CSV, OutputSchemaVersion: V_1, Prefix: lens}
   CurExport:
     Type: AWS::BCMDataExports::Export
-    DependsOn: [CurPolicy, TurnOn]
+    DependsOn: [CurPolicy]
     Properties:
       Export:
         Name: costlens-cur  # part of the S3 path that the Glue table points to
@@ -253,7 +232,7 @@ Resources:
         RefreshCadence: {Frequency: SYNCHRONOUS}
   CohExport:
     Type: AWS::BCMDataExports::Export
-    DependsOn: [CohPolicy, TurnOn]
+    DependsOn: [CohPolicy]
     Properties:
       Export:
         Name: costlens-coh  # part of the S3 path that the Glue table points to
@@ -276,62 +255,102 @@ Resources:
             S3Region: !Ref AWS::Region
             S3OutputConfigurations: {Compression: PARQUET, Format: PARQUET, OutputType: CUSTOM, Overwrite: OVERWRITE_REPORT}
         RefreshCadence: {Frequency: SYNCHRONOUS}
-  OptimizerRole:
-    Type: AWS::IAM::Role
-    Properties:
-      AssumeRolePolicyDocument: {Version: "2012-10-17", Statement: [{Effect: Allow, Principal: {Service: lambda.amazonaws.com}, Action: "sts:AssumeRole"}]}
-      Policies:
-        - PolicyName: start-exports
-          PolicyDocument:
-            Version: "2012-10-17"
-            Statement:
-              - {Effect: Allow, Action: ["logs:CreateLogStream", "logs:PutLogEvents"], Resource: !GetAtt OptimizerLogs.Arn}
-              # Compute Optimizer has no resource-level permissions; it also checks that the caller may list the resources it reports on.
-              - {Effect: Allow, Action: ["compute-optimizer:Export*", "compute-optimizer:Get*Recommendations", "ec2:DescribeInstances", "ec2:DescribeVolumes", "lambda:ListFunctions", "lambda:ListProvisionedConcurrencyConfigs", "autoscaling:DescribeAutoScalingGroups", "ecs:ListClusters", "ecs:ListServices", "rds:DescribeDBInstances", "rds:DescribeDBClusters"], Resource: "*"}
-  OptimizerLogs:
-    Type: AWS::Logs::LogGroup
-    DeletionPolicy: Delete
-    UpdateReplacePolicy: Delete
-    Properties: {LogGroupName: !Sub "/aws/lambda/${Prefix}-optimizer-exports", RetentionInDays: 30}
-  OptimizerExports:
-    Type: AWS::Lambda::Function
-    DependsOn: [ComputeOptimizerPolicy, TurnOn]
-    Properties:
-      FunctionName: !Sub "${Prefix}-optimizer-exports"
-      Description: Daily. Asks Compute Optimizer to write its recommendations to the bucket. AWS has no schedule of its own for this.
-      Runtime: python3.13
-      Handler: index.handler
-      Role: !GetAtt OptimizerRole.Arn
-      Timeout: 120
-      LoggingConfig: {LogGroup: !Ref OptimizerLogs}
-      Environment: {Variables: {CO: !Ref ComputeOptimizerBucket}}
-      Code:
-        ZipFile: |
-          import os
-          import boto3
-          co = boto3.client("compute-optimizer")
-          EXPORTS = {"ec2": "ec2_instance", "ebs": "ebs_volume", "rds": "rds_database", "lambda": "lambda_function", "ecs": "ecs_service", "idle": "idle", "autoscaling": "auto_scaling_group", "license": "license"}
-
-          def handler(event, context):
-              done = {}
-              for k, kind in EXPORTS.items():  # one refused export must not stop the others
-                  try: done[k] = getattr(co, f"export_{kind}_recommendations")(s3DestinationConfig={"bucket": os.environ["CO"], "keyPrefix": k})["jobId"]
-                  except Exception as e: done[k] = f"{type(e).__name__}: {e}"[:200]
-              print(done)
-              return done
-  OptimizerScheduleRole:
-    Type: AWS::IAM::Role
-    Properties:
-      AssumeRolePolicyDocument: {Version: "2012-10-17", Statement: [{Effect: Allow, Principal: {Service: scheduler.amazonaws.com}, Action: "sts:AssumeRole", Condition: {StringEquals: {"aws:SourceAccount": !Ref "AWS::AccountId"}}}]}
-      Policies:
-        - {PolicyName: start, PolicyDocument: {Version: "2012-10-17", Statement: [{Effect: Allow, Action: "lambda:InvokeFunction", Resource: !GetAtt OptimizerExports.Arn}]}}
-  OptimizerSchedule:
+  ExportEc2:  # daily; Compute Optimizer has no schedule of its own. One export failing does not stop the others
     Type: AWS::Scheduler::Schedule
+    DependsOn: ComputeOptimizerPolicy
     Properties:
-      Description: Starts the Compute Optimizer exports for CostLens every day at 05:00 UTC
+      Description: Asks Compute Optimizer to write its ec2 recommendations to the CostLens bucket (CostLens)
       ScheduleExpression: cron(0 5 * * ? *)
       FlexibleTimeWindow: {Mode: "OFF"}
-      Target: {Arn: !GetAtt OptimizerExports.Arn, RoleArn: !GetAtt OptimizerScheduleRole.Arn, RetryPolicy: {MaximumRetryAttempts: 1, MaximumEventAgeInSeconds: 3600}}
+      Target:
+        Arn: !Sub "arn:${AWS::Partition}:scheduler:::aws-sdk:computeoptimizer:exportEC2InstanceRecommendations"
+        RoleArn: !GetAtt AutomationRole.Arn
+        Input: !Sub '{"S3DestinationConfig": {"Bucket": "${ComputeOptimizerBucket}", "KeyPrefix": "ec2"}}'
+        RetryPolicy: {MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 3600}
+  ExportEbs:  # daily; Compute Optimizer has no schedule of its own. One export failing does not stop the others
+    Type: AWS::Scheduler::Schedule
+    DependsOn: ComputeOptimizerPolicy
+    Properties:
+      Description: Asks Compute Optimizer to write its ebs recommendations to the CostLens bucket (CostLens)
+      ScheduleExpression: cron(2 5 * * ? *)
+      FlexibleTimeWindow: {Mode: "OFF"}
+      Target:
+        Arn: !Sub "arn:${AWS::Partition}:scheduler:::aws-sdk:computeoptimizer:exportEBSVolumeRecommendations"
+        RoleArn: !GetAtt AutomationRole.Arn
+        Input: !Sub '{"S3DestinationConfig": {"Bucket": "${ComputeOptimizerBucket}", "KeyPrefix": "ebs"}}'
+        RetryPolicy: {MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 3600}
+  ExportRds:  # daily; Compute Optimizer has no schedule of its own. One export failing does not stop the others
+    Type: AWS::Scheduler::Schedule
+    DependsOn: ComputeOptimizerPolicy
+    Properties:
+      Description: Asks Compute Optimizer to write its rds recommendations to the CostLens bucket (CostLens)
+      ScheduleExpression: cron(4 5 * * ? *)
+      FlexibleTimeWindow: {Mode: "OFF"}
+      Target:
+        Arn: !Sub "arn:${AWS::Partition}:scheduler:::aws-sdk:computeoptimizer:exportRDSDatabaseRecommendations"
+        RoleArn: !GetAtt AutomationRole.Arn
+        Input: !Sub '{"S3DestinationConfig": {"Bucket": "${ComputeOptimizerBucket}", "KeyPrefix": "rds"}}'
+        RetryPolicy: {MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 3600}
+  ExportLambda:  # daily; Compute Optimizer has no schedule of its own. One export failing does not stop the others
+    Type: AWS::Scheduler::Schedule
+    DependsOn: ComputeOptimizerPolicy
+    Properties:
+      Description: Asks Compute Optimizer to write its lambda recommendations to the CostLens bucket (CostLens)
+      ScheduleExpression: cron(6 5 * * ? *)
+      FlexibleTimeWindow: {Mode: "OFF"}
+      Target:
+        Arn: !Sub "arn:${AWS::Partition}:scheduler:::aws-sdk:computeoptimizer:exportLambdaFunctionRecommendations"
+        RoleArn: !GetAtt AutomationRole.Arn
+        Input: !Sub '{"S3DestinationConfig": {"Bucket": "${ComputeOptimizerBucket}", "KeyPrefix": "lambda"}}'
+        RetryPolicy: {MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 3600}
+  ExportEcs:  # daily; Compute Optimizer has no schedule of its own. One export failing does not stop the others
+    Type: AWS::Scheduler::Schedule
+    DependsOn: ComputeOptimizerPolicy
+    Properties:
+      Description: Asks Compute Optimizer to write its ecs recommendations to the CostLens bucket (CostLens)
+      ScheduleExpression: cron(8 5 * * ? *)
+      FlexibleTimeWindow: {Mode: "OFF"}
+      Target:
+        Arn: !Sub "arn:${AWS::Partition}:scheduler:::aws-sdk:computeoptimizer:exportECSServiceRecommendations"
+        RoleArn: !GetAtt AutomationRole.Arn
+        Input: !Sub '{"S3DestinationConfig": {"Bucket": "${ComputeOptimizerBucket}", "KeyPrefix": "ecs"}}'
+        RetryPolicy: {MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 3600}
+  ExportIdle:  # daily; Compute Optimizer has no schedule of its own. One export failing does not stop the others
+    Type: AWS::Scheduler::Schedule
+    DependsOn: ComputeOptimizerPolicy
+    Properties:
+      Description: Asks Compute Optimizer to write its idle recommendations to the CostLens bucket (CostLens)
+      ScheduleExpression: cron(10 5 * * ? *)
+      FlexibleTimeWindow: {Mode: "OFF"}
+      Target:
+        Arn: !Sub "arn:${AWS::Partition}:scheduler:::aws-sdk:computeoptimizer:exportIdleRecommendations"
+        RoleArn: !GetAtt AutomationRole.Arn
+        Input: !Sub '{"S3DestinationConfig": {"Bucket": "${ComputeOptimizerBucket}", "KeyPrefix": "idle"}}'
+        RetryPolicy: {MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 3600}
+  ExportAutoscaling:  # daily; Compute Optimizer has no schedule of its own. One export failing does not stop the others
+    Type: AWS::Scheduler::Schedule
+    DependsOn: ComputeOptimizerPolicy
+    Properties:
+      Description: Asks Compute Optimizer to write its autoscaling recommendations to the CostLens bucket (CostLens)
+      ScheduleExpression: cron(12 5 * * ? *)
+      FlexibleTimeWindow: {Mode: "OFF"}
+      Target:
+        Arn: !Sub "arn:${AWS::Partition}:scheduler:::aws-sdk:computeoptimizer:exportAutoScalingGroupRecommendations"
+        RoleArn: !GetAtt AutomationRole.Arn
+        Input: !Sub '{"S3DestinationConfig": {"Bucket": "${ComputeOptimizerBucket}", "KeyPrefix": "autoscaling"}}'
+        RetryPolicy: {MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 3600}
+  ExportLicense:  # daily; Compute Optimizer has no schedule of its own. One export failing does not stop the others
+    Type: AWS::Scheduler::Schedule
+    DependsOn: ComputeOptimizerPolicy
+    Properties:
+      Description: Asks Compute Optimizer to write its license recommendations to the CostLens bucket (CostLens)
+      ScheduleExpression: cron(14 5 * * ? *)
+      FlexibleTimeWindow: {Mode: "OFF"}
+      Target:
+        Arn: !Sub "arn:${AWS::Partition}:scheduler:::aws-sdk:computeoptimizer:exportLicenseRecommendations"
+        RoleArn: !GetAtt AutomationRole.Arn
+        Input: !Sub '{"S3DestinationConfig": {"Bucket": "${ComputeOptimizerBucket}", "KeyPrefix": "license"}}'
+        RetryPolicy: {MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 3600}
   ReadRole:
     Type: AWS::IAM::Role
     Properties:
