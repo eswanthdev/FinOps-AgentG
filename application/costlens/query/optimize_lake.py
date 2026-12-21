@@ -1393,7 +1393,7 @@ class Report:
                                  if self.catalogue.source.get("type") == "dynamodb" else
                                  f"Rules bundled with the code ({len(catalogue)} rules); the DynamoDB rules table was not used."),
                        "Savings": "Each resource counts once (largest estimate). Commitments are shown separately and never added to resource savings.",
-                       "Changes": "Read-only. CostLens never changes resources or buys commitments."}}
+                       "Changes": "CostLens never changes resources. A Savings Plan is bought only when an administrator confirms it on the Commitments page."}}
 
 
 UNIT_IS_ACCOUNT = {"cloudtrail"}
@@ -1440,11 +1440,16 @@ def _opportunity(r):
             "source": r.get("recommendation_source"), "evidence_source": r.get("evidence_source") or [], "last_evaluated": r.get("last_evaluated")}
 
 
+def common(report):
+    """What every view of the report carries."""
+    return {k: report[k] for k in ("state", "version", "generated", "window", "tabs", "totals", "sources", "notes", "method")}
+
+
 def view(report, name="overview"):
     """A bounded slice of the report for one UI view (keeps tool responses well under 1 MB)."""
     if report.get("state") != "ok":
         return report
-    base = {k: report[k] for k in ("state", "version", "generated", "window", "tabs", "totals", "sources", "notes", "method")}
+    base = common(report)
     if name in ("overview", "all", "") or name.startswith(("section:", "service:")):
         base["sections"] = optimize_sections.build(report)
     if name.startswith("section:"):

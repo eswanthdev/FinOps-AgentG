@@ -69,6 +69,7 @@ def test_sections_on_the_page(page):  # noqa: F811
         asked.append(route.request.url.split("view=")[1].replace("%3A", ":"))
         route.fulfill(status=200, content_type="application/json", body=json.dumps(optimize_lake.view(full(), asked[-1])))
     page.route("**/api/optimize?view=*", answer)
+    page.route("**/api/recommendations/safety", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps({"verdicts": {}})))
     page.route("**/api/recommendations/reviews?*", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps({"service": "ec2_other", "reviews": {}, "outcomes": {}, "investigation_available": False})))
     page.reload()  # the first load has kept the report of the empty test database
     page.wait_for_selector(".data-card .dc-head")

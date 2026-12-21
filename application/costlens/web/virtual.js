@@ -105,6 +105,122 @@
         meta.can_edit ? button("Edit", () => edit(t), "btn-ghost", `Edit ${name}`) : null,
         meta.can_edit ? button("Remove", async () => { try { await U().api("/api/virtual-tags/" + t.key, { method: "DELETE", body: {} }); U().toast("Removed"); await U().loadDims(); render(); } catch (e) { U().toast(e.message); } }, "btn-ghost", `Remove ${name}`) : null));
   }
+  // Groups the AI proposes from the names, tags and accounts on the bill. A person keeps, renames or drops each one; what is
+  // kept is saved as an ordinary business group, with rules that can be opened and changed like any other.
+  let offer = null;
+  const clue = c => c.field === "resource" && c.op === "is" ? `${c.values.length} resource${c.values.length === 1 ? "" : "s"} by ID`
+    : (c.field === "resource" ? "name has " : c.field === "account" ? "account " : c.field.slice(4).replace(/^(user|aws)[:_]/, "").replace(/_/g, " ") + " tag is ") + c.values.join(", ");
+  const kept = () => offer.groups.filter(g => g.keep);
+  const offered = () => ({ default: offer.default, rules: kept().flatMap(g => g.rules.map(r => ({ value: g.name.trim() || g.first, when: r.when }))) });
+  const take = found => ({ title: found.title, default: found.default, by: found.by, total: found.total, covered: found.covered, all: false, touched: false, check: "",
+    groups: found.groups.map(g => ({ ...g, first: g.name, keep: true })) });
+  async function suggest() {
+    const box = document.getElementById("vtSuggest");
+    box.replaceChildren(el("p", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), "Reading the names, tags and accounts on your bill…"));
+    let found;
+    try { found = await U().api("/api/virtual-tags/suggest", { method: "POST", body: {} }); }
+    catch (e) { box.replaceChildren(el("div", { class: "notice error", text: e.message })); return; }
+    if (!found.groups) { box.replaceChildren(el("div", { class: "notice neutral", text: found.clarification })); return; }
+    offer = take(found);
+    drawOffer();
+    box.scrollIntoView({ behavior: "smooth", block: "start" });
+    check();
+  }
+  // What may belong together, from how resources are attached in AWS, what was created together, and tags. A row is a candidate:
+  // one part, or several parts whose names start with the same word (one application is often several stacks), which can be split.
+  const row = (g, p) => ({ name: g.name, first: g.name, keep: true, display: g.display, share: g.share, parts: p || g.parts, rules: (p || g.parts).flatMap(x => x.rules) });
+  async function together() {
+    const box = document.getElementById("vtSuggest");
+    box.replaceChildren(el("p", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), "Reading how your resources are attached in AWS, and what was created together…"));
+    let found;
+    try { found = await U().api("/api/virtual-tags/together", { method: "POST", body: {} }); }
+    catch (e) { box.replaceChildren(el("div", { class: "notice error", text: e.message })); return; }
+    if (!found.groups) { box.replaceChildren(el("div", { class: "notice neutral", text: found.clarification }), (found.unknown || []).length ? el("p", { class: "muted", text: found.unknown.join(" ") }) : null); return; }
+    offer = { kind: "links", title: found.title, default: found.default, total: found.total, covered: found.covered, alone: found.alone, unknown: found.unknown, looked: found.looked, all: false, touched: false, check: "", groups: found.groups.map(g => row(g)) };
+    drawOffer();
+    box.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+  const SURE = { "very likely": "AWS and the audit trail agree", likely: "attached in AWS, or deployed together", possibly: "only a shared name or being created together" };
+  function proof(g) {
+    const one = g.parts.length === 1 ? g.parts[0] : null;
+    if (one) return [el("div", { class: "vs-sure" }, el("span", { class: "chip sure-" + one.sure.replace(" ", "-"), text: one.sure }), el("small", { text: `${SURE[one.sure] || ""}. ${one.count} resource${one.count === 1 ? "" : "s"}.` })),
+      el("ul", { class: "vs-proof" }, one.evidence.slice(0, 5).map(e => el("li", { text: e }))),
+      one.examples.length ? el("small", { class: "muted", text: "For example: " + one.examples.slice(0, 3).map(x => `${x.name} ${x.display}`).join(", ") }) : null];
+    return [el("small", { text: `${g.parts.length} parts whose names start with the same word. Keep them as one application, or split them.` }),
+      el("ul", { class: "vs-proof" }, g.parts.slice(0, 6).map(p => el("li", { text: `${p.name}: ${p.display}, ${p.sure} (${p.count} resource${p.count === 1 ? "" : "s"})` })), g.parts.length > 6 ? el("li", { text: `and ${g.parts.length - 6} more` }) : null),
+      button("Split into parts", () => { const at = offer.groups.indexOf(g); offer.groups.splice(at, 1, ...g.parts.map(p => row(p, [p]))); offer.touched = true; drawOffer(); }, "kc-edit")];
+  }
+
+  // The draft is on screen at once. The AI model then checks it (drop, merge, rename); its answer replaces the draft only while
+  // the person has not started changing it.
+  async function check() {
+    const mine = offer;
+    mine.check = "running"; renote();
+    let found = null;
+    try { found = await U().api("/api/virtual-tags/suggest", { method: "POST", body: { refine: true } }); } catch (e) { found = null; }
+    if (offer !== mine) return;
+    if (!found || !found.groups) { mine.check = "failed"; return renote(); }
+    if (mine.touched) { mine.check = "kept"; return renote(); }
+    const c = found.changed || {}, said = [c.dropped && c.dropped.length ? `dropped ${c.dropped.join(", ")}` : "", c.merged && c.merged.length ? `merged ${c.merged.join(", ")}` : "", c.renamed && c.renamed.length ? `renamed ${c.renamed.join(", ")}` : ""].filter(Boolean);
+    offer = { ...take(found), all: mine.all, check: "done", said: said.length ? "Checked by the AI model: " + said.join("; ") + "." : "Checked by the AI model: no change needed." };
+    drawOffer();
+  }
+  // The exact cost of the groups that are still ticked: an unticked group's cost can move to a later one.
+  async function recount() {
+    if (!kept().length) { offer.covered = { display: "$0.00", share: "0.0" }; offer.groups.forEach(g => { g.display = null; }); return drawOffer(); }
+    try {
+      const r = await U().api("/api/virtual-tags/preview", { method: "POST", body: { definition: offered() } });
+      const by = Object.fromEntries(r.values.map(v => [v.value.toLowerCase(), v]));
+      offer.groups.forEach(g => { const v = g.keep && by[(g.name.trim() || g.first).toLowerCase()]; g.display = v ? v.display : null; g.share = v ? v.share : null; });
+      offer.covered = r.covered;
+    } catch (e) { U().toast(e.message); }
+    drawOffer();
+  }
+  async function keepOffer() {
+    try {
+      await U().api("/api/virtual-tags", { method: "POST", body: { name: offer.title, definition: offered(), replace: false } });
+      U().toast(`${offer.title}: saved. You can now split and filter cost by it.`);
+      await U().loadDims();
+      offer = null;
+      render();
+    } catch (e) { U().toast(e.message); }
+  }
+  // What the AI check is doing. Drawn on its own, so a finished check does not take the cursor out of a name being typed.
+  function note() {
+    if (offer.kind === "links") return el("p", { class: "muted vs-note", text: `Candidates, not conclusions: you decide. Looked at ${offer.looked.resources} resources on the bill, ${offer.looked.links} links in AWS, ${offer.looked.stacks} stacks and ${offer.looked.sessions} times things were created together.`
+      + (offer.alone.count ? ` ${offer.alone.display} in ${offer.alone.count} resource${offer.alone.count === 1 ? "" : "s"} is linked to nothing.` : "") });
+    return offer.check === "running" ? el("p", { class: "muted vs-note thinking", role: "status" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), "The AI model is checking these groups. You can already work with them.")
+        : offer.check === "done" ? el("p", { class: "muted vs-note", role: "status", text: offer.said })
+        : offer.check === "kept" ? el("p", { class: "muted vs-note", role: "status", text: "The AI check finished, but you had already changed the groups, so yours were kept." })
+        : offer.check === "failed" ? el("p", { class: "muted vs-note", role: "status" }, "The AI check did not finish. These groups come from tags and names alone. ", button("Check again", check, "kc-edit")) : null;
+  }
+  function renote() { const at = document.getElementById("vsNote"); if (at) at.replaceChildren(...[note()].filter(Boolean)); }
+  function drawOffer() {
+    const box = document.getElementById("vtSuggest"), n = kept().length;
+    const fill = el("i"); fill.style.width = Math.max(parseFloat(offer.covered.share) || 0, 0.6) + "%";
+    const row = g => el("li", { class: "vs-row" + (g.keep ? "" : " off"), "data-suggested": g.first },
+      el("input", { type: "checkbox", ...(g.keep ? { checked: true } : {}), "aria-label": `Keep ${g.name || g.first}`, onchange: e => { g.keep = e.target.checked; offer.touched = true; recount(); } }),
+      el("div", { class: "vs-what" }, el("input", { type: "text", value: g.name, maxlength: "60", "aria-label": `Name of the group ${g.first}`, oninput: e => { g.name = e.target.value; offer.touched = true; } }),
+        offer.kind === "links" ? proof(g) : [g.why ? el("small", { text: g.why }) : null,
+          el("div", { class: "filters-row" }, g.rules.map(r => el("span", { class: "chip", text: clue(r.when[0]) })))]),
+      el("b", { class: "num", text: g.display || "—" }), el("span", { class: "num muted", text: g.display && g.share !== null ? g.share + "%" : "" }));
+    const shown = offer.all ? offer.groups : offer.groups.slice(0, 5);
+    box.replaceChildren(el("section", { class: "card vs" },
+      el("div", { class: "vt-owned" }, el("strong", { text: (offer.covered.share === null ? "0" : offer.covered.share.replace(/\.0$/, "")) + "%" }),
+        el("span", { text: `of the last 30 days fits ${n} ${offer.kind === "links" ? "candidate " : ""}group${n === 1 ? "" : "s"}: ${offer.covered.display} of ${offer.total}` }), el("span", { class: "vt-bar", "aria-hidden": "true" }, fill)),
+      el("div", { id: "vsNote" }, note()),
+      el("ul", { class: "vs-list" }, shown.map(row)),
+      offer.groups.length > 5 && !offer.all ? button(`Show all ${offer.groups.length}`, () => { offer.all = true; drawOffer(); }, "kc-edit") : null,
+      el("div", { class: "vs-save" }, el("label", {}, "Save as ", el("input", { type: "text", value: offer.title, maxlength: "40", "aria-label": "Name for these groups", oninput: e => { offer.title = e.target.value; offer.touched = true; } })),
+        el("button", { class: "btn primary", type: "button", text: "Create business group", ...(n ? {} : { disabled: true }), onclick: keepOffer }),
+        button("Not now", () => { offer = null; box.replaceChildren(); }),
+        offer.kind === "links" ? U().how("Where these candidates come from", "CostLens read, without changing anything: how resources are attached in AWS now (a disk to its server, a network card to what uses it, everything in one CloudFormation stack), what the audit trail says was created by the same person or role within an hour, and the tags on the bill.",
+          "Very likely: the links in AWS and the audit trail agree. Likely: attached in AWS, or deployed together by CloudFormation. Possibly: the only evidence is a shared name, or being created together by hand.",
+          "The cost of each group is counted on the bill. Saving makes an ordinary business group: a stack tag where there is one, and a list of resource IDs for the rest. New resources join a group only through its stack tag, so run this again after big changes.",
+          (offer.unknown || []).length ? "Could not be read: " + offer.unknown.join(" ") : null)
+        : U().how ? U().how("Where these groups come from", `CostLens added up the last 30 days of cost by the words in resource names, by tag values and by account. Application and Name tags, and the word that leads resource names, make the first groups. The AI model then checks them: it can drop a group that is not an application, merge two spellings of one, and give a better name. The cost of each group is counted on the bill, not by the AI. Untick or rename any group; after saving you can open the rules and change them.`) : null)));
+  }
+
   async function render() {
     page().replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "Who is spending what?" }),
       el("p", { class: "muted", text: `Sort your bill into teams, products or anything else. Nothing changes in ${window.CostLensCloud ? window.CostLensCloud.name() : "AWS"}.` })), el("p", { class: "thinking", text: "Loading…" }));
@@ -112,7 +228,8 @@
     catch (e) { page().lastChild.replaceWith(el("div", { class: "notice error", text: e.message })); return; }
     page().lastChild.remove();
     const owned = el("section", { class: "vt-owned", hidden: true });
-    page().append(owned, meta.can_edit ? button("New business group", () => edit(null), "btn primary") : el("p", { class: "muted", text: "Your role can use business groups but not change them." }), el("div", { id: "vtEditor" }),
+    page().append(owned, meta.can_edit ? el("div", { class: "vs-start" }, button("Find what belongs together", together, "btn primary"), button("Suggest groups from tags and names", suggest, "btn"), button("New business group", () => edit(null), "btn")) : el("p", { class: "muted", text: "Your role can use business groups but not change them." }),
+      el("div", { id: "vtSuggest", "aria-live": "polite" }), el("div", { id: "vtEditor" }),
       ...(meta.tags.length ? meta.tags.map(tagCard) : [empty()]));
     owner(owned);
   }

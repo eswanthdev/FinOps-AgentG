@@ -191,4 +191,4 @@ def summary(backend, account=""):
         "method": {"Sources": "Cost Optimization Hub latest daily snapshot and the latest Compute Optimizer export per account and region.",
                    "Counting": "Nothing is counted: estimates are unvalidated, alternatives overlap, and commitments compete with rightsizing.",
                    "Commitments": "The KPI shows the largest single commitment option. Options are never added together.",
-                   "Changes": "Read-only. CostLens never changes resources or buys commitments."}}
+                   "Changes": "CostLens never changes resources. A Savings Plan is bought only when an administrator confirms it on the Commitments page."}}

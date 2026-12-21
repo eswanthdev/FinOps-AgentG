@@ -30,8 +30,39 @@ def run(db: str) -> dict:
                 conn, int(os.environ.get("COSTLENS_CHAT_RETENTION_DAYS", session.DEFAULT_RETENTION_DAYS)))
         finally:
             conn.close()
+    def ledger():
+        """Once an hour the written policies are evaluated and the ledger is brought up to date, also when nobody opens Govern."""
+        if not os.environ.get("COSTLENS_READ_ROLE", "").strip():
+            return "skipped: this function has no read-only role"
+        from . import cloud_app
+        from .agent import authored_rules, governance_inventory, policy_ledger
+        from .query import policy_costs
+        conn = connect(db)
+        try:
+            report = cloud_app.governance()
+            governance_inventory.augment(conn, report, None)
+            rules = authored_rules.results(conn, report, detail=True)
+            asked = policy_costs.wanted(rules)[:2000]
+            priced = policy_costs.priced(rules, asked, cloud_app.resource_costs(asked), False) if asked else None
+            return {"policies": len(rules), "lines": policy_ledger.record(conn, rules, priced)}
+        finally:
+            conn.close()
+    def budgets():
+        """Once an hour every CostLens budget is measured against the bill and each reached alert level is told once."""
+        from datetime import date, datetime, timezone
+        from . import alerts_sns, cloud_app
+        from .query import virtual_tags
+        from .workflow import cost_budgets
+        conn = connect(db)
+        try:
+            virtual_tags.CURRENT.set(virtual_tags.load(conn))
+            send = alerts_sns.sender(alerts_sns.client(), alerts_sns.topic()) if alerts_sns.topic() else None
+            site = "https://" + os.environ.get("COSTLENS_ALLOWED_HOSTS", "").split(",")[0].strip()
+            return cost_budgets.check_all(conn, cloud_app.query, date.today(), datetime.now(timezone.utc).isoformat(timespec="seconds"), send, site)
+        finally:
+            conn.close()
     from .ingest import azure_export
-    steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("purge", purge)]
+    steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("budgets", budgets), ("purge", purge)]
     if azure_export.enabled():  # copies the Azure cost export into the lake when it changed; nothing is written to Azure
         steps.insert(0, ("azure", azure_export.run))
     for name, step in steps:

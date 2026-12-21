@@ -49,8 +49,9 @@
 
   // ---------------------------------------------------------------- the AWS KPI list: tracker and goals
   let tab = "score", data = null;
-  const goalText = s => s.goal === null ? "–" : (s.better === "min" ? "≥ " : "≤ ") + s.goal + "%";
-  const sayGoal = s => s.goal === null ? "no goal" : `${s.better === "min" ? "at least" : "at most"} ${s.goal}%`;
+  const amount = s => s.unit === "$" ? "$" + s.goal : s.goal + "%";  // goals people write can be dollars a month
+  const goalText = s => s.goal === null ? "–" : (s.better === "min" ? "≥ " : "≤ ") + amount(s);
+  const sayGoal = s => s.goal === null ? "no goal" : `${s.better === "min" ? "at least" : "at most"} ${amount(s)}${s.unit === "$" ? " a month" : ""}`;
 
   const headRow = (t, first, goal) => el("thead", null, el("tr", null, el("th", { scope: "col", text: first }), goal ? el("th", { scope: "col", text: "Goal" }) : null,
     t.months.map(m => el("th", { scope: "col" }, monthName(m.month), m.partial ? el("small", { text: " so far" }) : null)), el("th", { scope: "col", text: "Total" })));
@@ -67,8 +68,8 @@
       body.append(el("tr", { class: "kt-group" }, el("th", { colspan: t.months.length + 3, scope: "colgroup", text: group === "Commitments" ? "Commitments: share still at on-demand prices" : group })));
       for (const s of t.specs.filter(x => x.group === group)) {
         const cells = g.kpis.find(k => k.id === s.id).cells;
-        const more = el("tr", { class: "kt-more", hidden: "" }, el("td", { colspan: t.months.length + 3 }, el("p", { text: s.formula }), el("p", { text: "Saving rate: " + s.saving }), s.missing ? el("p", { text: s.missing }) : null,
-          el("div", null, r.group ? null : el("button", { class: "followup", type: "button", text: "See what is behind it", onclick: () => behind(s, r) }), el("button", { class: "followup", type: "button", text: "Change the goal", onclick: () => open("goals", s.id) }))));
+        const more = el("tr", { class: "kt-more", hidden: "" }, el("td", { colspan: t.months.length + 3 }, el("p", { text: s.formula }), s.saving ? el("p", { text: "Saving rate: " + s.saving }) : null, s.missing ? el("p", { text: s.missing }) : null,
+          el("div", null, r.group || !s.behind ? null : el("button", { class: "followup", type: "button", text: "See what is behind it", onclick: () => behind(s, r) }), el("button", { class: "followup", type: "button", text: "Change the goal", onclick: () => open("goals", s.id) }))));
         more.hidden = true;
         const name = el("button", { class: "kt-name", type: "button", "aria-expanded": "false", text: s.name, onclick: () => { more.hidden = !more.hidden; name.setAttribute("aria-expanded", String(!more.hidden)); } });
         body.append(el("tr", { "data-kpi": s.id }, el("th", { scope: "row" }, name), el("td", { class: "kt-goal", text: goalText(s) }),
@@ -108,6 +109,7 @@
   }
 
   function meter(s, cell) {
+    if (s.unit === "$") return el("span", { class: "km km-none", "aria-hidden": "true" });
     const fill = el("i", { class: "km-fill" }), mark = el("i", { class: "km-goal" });
     fill.style.width = Math.min(100, Math.max(part(cell.value), 0.8)) + "%";
     if (s.goal !== null) mark.style.left = s.goal + "%";
@@ -126,8 +128,8 @@
       el("div", { class: "kr-save" }, el("strong", { text: t.groups[0].savings[at] }), el("span", { text: `could have been saved in ${month}` }))));
     out.push(el("div", { class: "km-list" }, used.map(({ s, cell }) => el("details", { class: "km-row", "data-score": s.id, "data-met": String(cell.met) },
       el("summary", {}, el("span", { class: "km-mark", text: cell.met ? "✓" : "!" }), el("b", { text: s.name }), meter(s, cell), el("strong", { text: cell.value }), el("span", { class: "km-aim", text: s.goal === null ? "no goal" : `Goal ${goalText(s)}` })),
-      el("div", { class: "km-more" }, el("p", { text: s.formula }), cell.met ? null : el("p", { text: `Meeting the goal would have saved ${cell.saving} in ${month}. Saving rate: ${s.saving}` }),
-        el("div", {}, el("button", { class: "followup", type: "button", text: "See what is behind it", onclick: () => behind(s, r) }), el("button", { class: "followup", type: "button", text: "Change the goal", onclick: () => open("goals", s.id) })))))));
+      el("div", { class: "km-more" }, el("p", { text: s.formula }), cell.met || !s.saving ? null : el("p", { text: `Meeting the goal would have saved ${cell.saving} in ${month}. Saving rate: ${s.saving}` }),
+        el("div", {}, s.behind ? el("button", { class: "followup", type: "button", text: "See what is behind it", onclick: () => behind(s, r) }) : null, el("button", { class: "followup", type: "button", text: "Change the goal", onclick: () => open("goals", s.id) })))))));
     if (rest.length) out.push(U().how("Goals that do not apply", rest.map(x => x.s.name).join(", ") + "."));
     return out.concat(own);
   }
@@ -150,29 +152,82 @@
 
   function goals(r) {
     const t = r.tracker, full = t.summary ? t.months.length - 2 : -1;
-    const row = s => {
+    const row = s => {  // AWS KPIs and the goals people wrote: the same row, a written goal saves its own target
+      const mine = Boolean(s.custom), dollars = s.unit === "$";
       const now = full >= 0 && t.groups[0] ? t.groups[0].kpis.find(k => k.id === s.id).cells[full] : null;
-      const shared = { min: "0", max: "100", step: "1", value: s.goal === null ? s.default : s.goal };
-      const slide = el("input", { type: "range", ...shared, "aria-label": `${s.name} goal` }), box = el("input", { type: "number", inputmode: "numeric", ...shared, "aria-label": `${s.name} goal in percent` });
+      const start = s.goal === null ? s.default : s.goal;
+      const slide = dollars ? null : el("input", { type: "range", min: "0", max: "100", step: "1", value: start, "aria-label": `${s.name} goal` });
+      const box = el("input", { type: "number", inputmode: "decimal", min: "0", ...(dollars ? {} : { max: "100" }), step: mine ? "0.01" : "1", value: start,
+        "aria-label": dollars ? `${s.name} goal in dollars a month` : `${s.name} goal in percent` });
       const state = el("small", { class: "kg-state", role: "status" });
-      const say = () => { state.textContent = (!now ? "" : now.value ? `${monthName(t.months[full].month)}: ${now.value}. ` : s.missing ? s.missing + " " : `${monthName(t.months[full].month)}: ${now.note ? "less than 1 cent" : "not used"}. `) + (s.goal === s.default ? "AWS default." : `AWS default: ${s.default}%.`); };
+      const say = () => { state.textContent = (!now ? "" : now.value ? `${monthName(t.months[full].month)}: ${now.value}. ` : s.missing ? s.missing + " " : `${monthName(t.months[full].month)}: ${now.note ? "less than 1 cent" : "not used"}. `)
+        + (mine ? "Your goal." : s.goal === s.default ? "AWS default." : `AWS default: ${s.default}%.`); };
+      const put = value => { box.value = value; if (slide) slide.value = value; };
       const save = async value => {
-        try { const kept = await U().api("/api/kpis/" + s.id, { method: "POST", body: { target: value } }); s.goal = kept.target; slide.value = box.value = kept.target; data.stale = true; say(); U().toast(`${s.name}: ${sayGoal(s)}. Saved for everybody`); }
-        catch (x) { slide.value = box.value = s.goal === null ? s.default : s.goal; U().toast(x.message); }
+        try {
+          const kept = await U().api(mine ? "/api/kpi-goals/" + s.custom : "/api/kpis/" + s.id, { method: "POST", body: { target: value } });
+          s.goal = kept.target; put(kept.target); U().toast(`${s.name}: ${sayGoal(s)}. Saved for everybody`);
+          if (mine) return load(r.group, s.id);  // whether the goal is met changes with the target
+          data.stale = true; say();
+        } catch (x) { put(s.goal === null ? s.default : s.goal); U().toast(x.message); }
       };
-      slide.oninput = () => { box.value = slide.value; };
-      slide.onchange = () => save(slide.value);
+      if (slide) { slide.oninput = () => { box.value = slide.value; }; slide.onchange = () => save(slide.value); slide.disabled = !r.can_edit; }
       box.onchange = () => save(box.value);
-      slide.disabled = box.disabled = !r.can_edit;
+      box.disabled = !r.can_edit;
       say();
-      return el("div", { class: "kg-row", "data-goal": s.id }, el("div", { class: "kg-name" }, el("b", { text: s.name }), el("small", { text: s.better === "min" ? "At least" : "At most" })), slide, el("span", { class: "kg-box" }, box, "%"), state, el("small", { class: "kg-how", text: `${s.formula} Saving rate: ${s.saving}` }));
+      return el("div", { class: "kg-row", "data-goal": s.id }, el("div", { class: "kg-name" }, el("b", { text: s.name }), el("small", { text: s.better === "min" ? "At least" : "At most" })),
+        slide || el("span"), el("span", { class: "kg-box" }, dollars ? "$" : null, box, dollars ? null : "%"), state,
+        el("small", { class: "kg-how", text: mine ? s.formula : `${s.formula} Saving rate: ${s.saving}` }));
     };
     const reset = el("button", { class: "btn-ghost", type: "button", text: "Back to AWS defaults", onclick: async () => {
       if (reset.dataset.sure !== "1") { reset.dataset.sure = "1"; reset.textContent = "Reset all goals for everybody?"; return; }
       try { await U().api("/api/kpis", { method: "POST", body: { reset: true } }); U().toast("All goals are back to the AWS defaults"); await load(r.group); } catch (x) { U().toast(x.message); }
     } });
-    return [el("div", { class: "kc-summary" }, el("span", { text: r.can_edit ? "Move a slider or type a number. Goals are saved at once, for everybody." : "Only an operator or an administrator can change goals." }), r.can_edit ? reset : null),
-      ...[["Optimization", "Optimization KPIs"], ["Commitments", "Commitments: how much may stay at on-demand prices"]].map(([g, title]) => el("section", { class: "card kg" }, el("h3", { text: title }), t.specs.filter(s => s.group === g).map(row)))];
+    return [written(r), el("div", { class: "kc-summary" }, el("span", { text: r.can_edit ? "Move a slider or type a number. Goals are saved at once, for everybody." : "Only an operator or an administrator can change goals." }), r.can_edit ? reset : null),
+      ...[["Optimization", "Optimization KPIs"], ["Commitments", "Commitments: how much may stay at on-demand prices"]].map(([g, title]) => el("section", { class: "card kg" }, el("h3", { text: title }), t.specs.filter(s => s.group === g || g === "Optimization" && s.custom).map(row)))];
+  }
+
+  // Goals people write in their own words. The AI turns the words into a goal measured on the bill; the person sees exactly
+  // what will be measured, then saves it. It is tracked with the AWS KPIs, under Your goals.
+  function written(r) {
+    const t = r.tracker, mine = t.specs.filter(s => s.custom), full = t.summary ? t.months.length - 2 : -1;
+    const field = el("textarea", { rows: "2", maxlength: "1200", id: "goalWords", placeholder: "For example: RDS should not run SQL Server. Or: keep S3 under $50 a month." });
+    const make = el("button", { class: "btn", type: "submit", text: "Create goal" });
+    const draft = el("div", { class: "kg-draft", "aria-live": "polite" });
+    const create = async words => {
+      if (!words || make.disabled) return;
+      make.disabled = true;
+      draft.replaceChildren(el("p", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), "Reading your goal…"));
+      let found;
+      try { found = await U().api("/api/kpi-goals/draft", { method: "POST", body: { words } }); }
+      catch (x) { found = { clarification: x.message }; }
+      make.disabled = false;
+      if (!found.goal) { draft.replaceChildren(el("div", { class: "notice neutral", text: found.clarification })); return; }
+      const save = el("button", { class: "btn", type: "button", text: "Save goal", onclick: async () => {
+        save.disabled = true;
+        try { await U().api("/api/kpi-goals", { method: "POST", body: { goal: found.goal, words } }); U().toast(`${found.goal.name}: saved for everybody`); await load(r.group); }
+        catch (x) { save.disabled = false; U().toast(x.message); }
+      } });
+      draft.replaceChildren(el("div", { class: "kg-found" }, el("b", { text: found.goal.name }), el("p", { text: found.sentence }),
+        el("p", { class: "muted", text: "This is what will be measured on the bill each month. Check it before you save." }),
+        el("div", { class: "kg-actions" }, save, el("button", { class: "btn-ghost", type: "button", text: "Change the words", onclick: () => { draft.replaceChildren(); field.focus(); } }))));
+    };
+    field.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); create(field.value.trim()); } });
+    const row = s => {
+      const now = full >= 0 && t.groups[0] ? t.groups[0].kpis.find(k => k.id === s.id).cells[full] : null;
+      const remove = el("button", { class: "btn-ghost", type: "button", text: "Delete", "aria-label": `Delete the goal ${s.name}`, onclick: async () => {
+        if (remove.dataset.sure !== "1") { remove.dataset.sure = "1"; remove.textContent = "Delete for everybody?"; remove.setAttribute("aria-label", `Delete ${s.name} for everybody?`); return; }
+        try { await U().api("/api/kpi-goals/" + s.custom, { method: "DELETE", body: {} }); U().toast(`${s.name}: deleted`); await load(r.group); } catch (x) { U().toast(x.message); }
+      } });
+      return el("div", { class: "kg-mine", "data-written": String(s.custom) }, el("div", {}, el("b", { text: s.name }), el("small", { text: s.formula }),
+        s.words ? el("small", { class: "muted", text: `Written as: ${s.words}` }) : null,
+        now && now.value ? el("small", { class: now.met ? "kg-met" : "kg-missed", text: `${monthName(t.months[full].month)}: ${now.value}, ${now.met ? "goal met" : "goal not met"}` }) : null),
+        r.can_edit ? remove : null);
+    };
+    return el("section", { class: "card kg kg-write" }, el("h3", { text: "Your goals" }),
+      r.can_edit ? [el("label", { for: "goalWords", text: "Write a goal in plain words" }),
+        el("form", { class: "kg-form", onsubmit: e => { e.preventDefault(); create(field.value.trim()); } }, field, make), draft] : el("p", { class: "muted", text: "Only an operator or an administrator can add goals." }),
+      mine.length ? mine.map(row) : el("p", { class: "muted", text: "No goals of your own yet." }));
   }
 
   function draw(focus) {
@@ -190,12 +245,12 @@ page.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "Is your
     draw(focus);
   }
 
-  async function load(group) {
+  async function load(group, focus) {
     const page = document.getElementById("kpiPage");
     page.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "Is your spending efficient?" })), el("p", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), "Reading four months of your bill…"));
     try { data = await U().api("/api/kpis" + (group ? "?group=" + encodeURIComponent(group) : "")); }
     catch (e) { page.lastChild.replaceWith(el("div", { class: "notice error", text: e.message })); return; }
-    draw();
+    draw(focus);
   }
   const render = () => load(data ? data.group : "");
 

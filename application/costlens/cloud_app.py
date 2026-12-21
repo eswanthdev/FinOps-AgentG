@@ -191,7 +191,7 @@ class Client:
             if self.local:
                 from .agent.cloud_runtime import invoke
                 made = backend()
-                currency = clouds.CURRENCY.set(made.currency)  # the answer check accepts this bill's currency only
+                currency = clouds.CURRENCY.set(getattr(made, "currency", None) or "USD")  # the answer check accepts this bill's currency only; a step without a bill keeps US dollars
                 try:
                     result = json.loads(json.dumps(invoke({"operation": operation, **arguments}, tools=LocalTools(made)), default=str))
                 finally:
@@ -333,6 +333,30 @@ def status():
         return copy.deepcopy(held["value"])
 
 
+def topology(account=None):
+    """The topologies of one account in scope (the first when none is given)."""
+    result = Client().invoke("topology", **({"account": account} if account else {}))
+    if not isinstance(result, dict) or "topologies" not in result:
+        raise CloudUnavailable("The topology could not be read")
+    return result
+
+
+def belonging():
+    """Candidate groups of resources that may belong together, or a sentence saying why there are none."""
+    result = Client().invoke("belonging")
+    if not isinstance(result, dict) or not ({"families", "clarification"} & set(result)):
+        raise CloudUnavailable("The candidates could not be read")
+    return result
+
+
+def suggest_groups(refine=False):
+    """Business groups drafted from the bill, or with refine the draft after the AI model's check; or a sentence saying why not."""
+    result = Client().invoke("suggest_groups", **({"refine": True} if refine else {}))
+    if not isinstance(result, dict) or not ({"groups", "clarification"} & set(result)):
+        raise CloudUnavailable("The suggestions could not be read")
+    return result
+
+
 def virtual_preview(definition):
     result = Client().invoke("virtual", definition=definition)
     if result.get("status") != "ok":
@@ -433,14 +457,19 @@ def list_prices(wanted):
     return result["prices"]
 
 
-def kpi_facts(group=""):
+def _measured(spec):
+    """What the bill query needs from a written goal. The target is left out, so changing it reuses the cached sums."""
+    return {**spec, "target": "0"}
+
+
+def kpi_facts(group="", goals=()):
     from .query import kpis, virtual_tags
     from .query.model import QueryError
     known = virtual_tags.CURRENT.get()
     if group.startswith("vtag:") and group[5:] not in known:
         raise QueryError("This business group no longer exists.")
     used = {name: known[name] for name in {kpis.owner_tag(known), group[5:] if group.startswith("vtag:") else None} - {None}}
-    result = Client().invoke("kpis", group=group, **({"virtual": used} if used else {}))
+    result = Client().invoke("kpis", group=group, **({"virtual": used} if used else {}), **({"goals": [{"id": g["id"], "spec": _measured(g["spec"])} for g in goals]} if goals else {}))
     if result.get("status") != "ok":
         raise CloudUnavailable("The KPI figures could not be read from the bill")
     return result["facts"], result["tracker"]
@@ -485,11 +514,63 @@ def opportunities():
     return result
 
 
-def optimization(view="overview"):
-    result=Client().invoke("optimization", view=view)
+def optimization(view="overview", group="", value=""):
+    """One view of the Optimize report. group: the business group whose values are the applications."""
+    more = {}
+    if group:
+        from .query import virtual_tags
+        known = virtual_tags.CURRENT.get()
+        if group not in known:
+            raise ValueError("This business group no longer exists.")
+        more = {"virtual": {group: known[group]}, **({"value": value} if value else {})}
+    result=Client().invoke("optimization", view=view, **more)
+    if result.get("status") == "rejected":
+        raise ValueError(result.get("reason", "Invalid optimization view"))
     if result.get("status")!="ok":
         raise CloudUnavailable("Cloud optimization analysis is unavailable")
     return result["summary"]
+
+
+def safety(ids, outcomes=None):
+    """Go ahead, check first or keep, for up to twelve recommendations: a live read-only check, and what people recorded."""
+    from .query import safety as rules
+    result = Client().invoke("safety", ids=ids)
+    if result.get("status") != "ok":
+        raise CloudUnavailable("The safety check is unavailable")
+    return rules.verdicts(result["known"], result["checks"], outcomes, result["why"], bool(result.get("read")))
+
+
+def resource_costs(resources, group=""):
+    """What the resources cost on the bill over the last 30 days. group: the business group whose values are the applications."""
+    more = {}
+    if group:
+        from .query import virtual_tags
+        known = virtual_tags.CURRENT.get()
+        if group not in known:
+            raise ValueError("This business group no longer exists.")
+        more = {"virtual": {group: known[group]}}
+    result = Client().invoke("resource_costs", resources=resources, **more)
+    if result.get("status") == "rejected":
+        raise ValueError(result.get("reason", "Invalid resources"))
+    if result.get("status") != "ok":
+        raise CloudUnavailable("The cost of these resources is unavailable")
+    return result
+
+
+def code_prices(asks):
+    """AWS list prices for resources that exist only as code: one decimal text or None per ask."""
+    result = Client().invoke("code_prices", asks=asks)
+    if result.get("status") != "ok":
+        raise CloudUnavailable("The AWS price list could not be read")
+    return result["prices"]
+
+
+def resource_days(resources):
+    """The cost of each resource day by day over the last 95 days: [{day: nanos} or None]."""
+    result = Client().invoke("resource_costs", resources=resources, daily=True)
+    if result.get("status") != "ok":
+        raise CloudUnavailable("The cost of these resources is unavailable")
+    return result["days"]
 
 
 def governance():
@@ -503,10 +584,18 @@ def commitments(page, params):
     """One Commitments console page (Savings Plans / Reservations), read-only and payer level."""
     result = Client().invoke("commitments", page=page, params=params)
     if result.get("status") == "rejected":
-        raise ValueError(result.get("reason", "Invalid commitments selection"))
+        raise ValueError(str(result.get("reason") or "Invalid commitments selection").removeprefix("Invalid typed input: "))
     if result.get("status") != "ok":
         raise CloudUnavailable("Cloud commitments data is unavailable")
     return result["summary"]
+
+
+def compile_goal(instruction):
+    """Words to a checked goal, or a question back when the words cannot be measured from the bill."""
+    result = Client().invoke("compile_goal", instruction=instruction)
+    if not isinstance(result, dict) or not ({"goal", "clarification"} & set(result)):
+        raise CloudUnavailable("The goal could not be read")
+    return result
 
 
 def compile_policy(instruction):

@@ -14,12 +14,13 @@ import gzip
 import hashlib
 import json
 import logging
+import os
 import re
 import traceback
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from urllib.parse import quote, urlparse, parse_qs
 
@@ -27,23 +28,25 @@ from . import anomalies, budgets, dashboards, hosting, login, notify, cloud_app,
 from .agent import govern, optimize, session, verify
 from .agent.orchestrator import ACTIVE_WORKERS, Orchestrator, PLANNED_WORKERS, model_mode
 from .agent import boards
-from .query import aicost, answers, azure_costs, engine, kpi_tracker, kpis, virtual_tags
+from .query import aicost, answers, azure_costs, custom_goals, engine, kpi_tracker, kpis, virtual_tags
 from .query.athena import display
 from .query.model import CostQuery, QueryError
 from .status import data_status
 from .store import connect, utc_now
-from .agent import authored_rules, governance_inventory
+from .agent import authored_rules, governance_inventory, policy_ledger
 from .workflow import enabled as workflow_enabled, stages as workflow_stages
 from .workflow import api as workflow_api, access as workflow_access, storage as workflow_storage
+from .workflow import purchases, repositories
 
 WEB_DIR = Path(__file__).parent / "web"
-STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "kpis.js": "text/javascript", "virtual.js": "text/javascript", "whatif.js": "text/javascript", "activity.js": "text/javascript", "aicost.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
+STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "explorer.js": "text/javascript", "topology.js": "text/javascript", "kpis.js": "text/javascript", "virtual.js": "text/javascript", "whatif.js": "text/javascript", "activity.js": "text/javascript", "aicost.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
           "optimize.js": "text/javascript", "commitments.js": "text/javascript", "govern.js": "text/javascript", "aws-anomalies.js": "text/javascript", "aws-budgets.js": "text/javascript", "budget-settings.js": "text/javascript",
           "investigate.js": "text/javascript", "azure.js": "text/javascript", "agent.js": "text/javascript", "workflow.js": "text/javascript",
-          "onboarding.js": "text/javascript", "onboarding.css": "text/css",
+          "onboarding.js": "text/javascript", "onboarding.css": "text/css", "users.js": "text/javascript",
           "shell.js": "text/javascript", "design.css": "text/css", "module-design.css": "text/css", "visualize.css": "text/css", "onest.woff2": "font/woff2",
           "gradientm.png": "image/png", "gradientm-dark.png": "image/png"}
 MAX_BODY = 64 * 1024
+PIPELINE_MAX_BODY = 4 * 1024 * 1024  # the files of a pull request, before and after
 _HOST_RE = re.compile(r"^(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$")
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
        "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
@@ -73,7 +76,13 @@ def reference_day(conn) -> date:
 
 def dashboard_admin() -> bool:
     context = workflow_access.CURRENT.get()
-    return context is not None and context.role == "administrator"
+    return context is not None and "admin" in workflow_access.ROLES[context.role]
+
+
+def may_buy() -> bool:
+    """Buying stays with the administrator alone, whatever else a role may manage."""
+    context = workflow_access.CURRENT.get()
+    return context is not None and "owner" in workflow_access.ROLES[context.role]
 
 
 class ApiError(Exception):
@@ -81,6 +90,10 @@ class ApiError(Exception):
         super().__init__(message)
         self.status = status
         self.message = message
+
+
+savings_plans_client = purchases.client  # the AWS client that buys a Savings Plan; tests put their own here
+fetch_repository = repositories.download  # one read-only download from GitHub; tests put their own archive here
 
 
 def make_handler(db_path: str, source_label: str):
@@ -184,6 +197,113 @@ def make_handler(db_path: str, source_label: str):
                 raise ApiError(400, "Body must be a JSON object.")
             return data
 
+        def _rules(self, conn, report, priced=None, detail=False) -> list:
+            """The written policies with what they decided. An evaluation of the whole workspace is also written to the ledger."""
+            rules = authored_rules.results(conn, report, detail=True)
+            context = workflow_access.CURRENT.get()
+            if context is None or (context.unrestricted and not context.teams):  # a person who sees some accounts only would make the others look removed
+                try:
+                    policy_ledger.record(conn, rules, priced)
+                except Exception:  # noqa: BLE001 - the ledger must never keep the policies from being shown
+                    log.error("ledger not written: %s", traceback.format_exc(limit=3))
+            if not detail:
+                for rule in rules:
+                    rule.pop("resources", None)
+            return rules
+
+        def _code_rules(self, conn) -> tuple[list, dict]:
+            """The written policies the code check can use, and what a new breach of each does to a pull request."""
+            from .agent import code_check, policy_language
+            rules = []
+            for saved in conn.execute("SELECT rule_key, instruction FROM gov_authored_rules ORDER BY created_at, rule_key"):
+                if saved["rule_key"].startswith("v1:") or saved["rule_key"] in code_check.OLDER:
+                    spec = code_check.OLDER.get(saved["rule_key"]) or json.loads(saved["rule_key"][3:])
+                    rules.append({"key": saved["rule_key"], "text": saved["instruction"], "spec": policy_language.validate(spec)})
+            modes = {r["rule_key"]: r["mode"] for r in conn.execute("SELECT rule_key, mode FROM gov_rule_pull_requests") if r["mode"] in code_check.MODES}
+            return rules, modes
+
+        def _code_prices(self, rows, notes) -> dict | None:
+            from .agent import code_check
+            asks = code_check.asks(rows, os.environ.get("AWS_REGION") or "")
+            if not asks:
+                return {}
+            if cloud_app.enabled():
+                try:
+                    return dict(zip((tuple(sorted(a.items())) for a in asks), cloud_app.code_prices(asks)))
+                except cloud_app.CloudUnavailable:
+                    notes.append("The AWS price list could not be read, so nothing is priced.")
+            return None
+
+        def _pipeline(self) -> None:
+            """The one route a pipeline key opens: would the code of this pull request pass, and what would it cost. No session is used or made."""
+            from .agent import code_check, code_credit
+            from .agent.orchestrator import AuditLog
+            from .query import policy_costs
+            from .workflow import pipeline_keys
+            conn = None
+            try:
+                self._check_host()
+                if not self.headers.get("Content-Type", "").startswith("application/json"):
+                    raise ApiError(415, "Content-Type must be application/json")
+                length = int(self.headers.get("Content-Length") or 0)
+                if not 0 < length <= PIPELINE_MAX_BODY:
+                    raise ApiError(413, "The request is empty or too large.")
+                conn = self.conn = connect(db_path)
+                sent = self.headers.get("Authorization", "")
+                key = pipeline_keys.verify(conn, sent[7:].strip() if sent.startswith("Bearer ") else None)
+                if key is None:
+                    raise ApiError(401, "This key is not valid. Make a pipeline key in CostLens: Govern, Code, Pull requests.")
+                if not pipeline_keys.within_limit(conn, key):
+                    raise ApiError(429, "This key was used too often in the last hour. Try again later.")
+                try:
+                    data = json.loads(self.rfile.read(length))
+                except ValueError as exc:
+                    raise ApiError(400, "The request is not JSON.") from exc
+                author, event, merged = code_check.who(data)
+                if event == "closed":  # the pull request was merged or closed: nothing to check, only who gets the credit
+                    repository, number = code_check.closed(data)
+                    known = code_credit.close(conn, repository, number, merged)
+                    pipeline_keys.used(conn, key, repository, "merged" if merged else "closed")
+                    AuditLog(conn).record("pipeline.pull_request_closed", {"key": key["name"], "repository": repository, "pull_request": number, "merged": merged, "known": known})
+                    return self._json(200, {"result": "pass", "closed": True, "merged": merged, "markdown": "", "annotations": []})
+                repository, number, before, after = code_check.request(data)
+                base, head = code_check.read(before)[0], code_check.read(after)
+                rules, modes = self._code_rules(conn)
+                notes = list(head[1])
+                found = code_check.pull_request(base, head[0], rules, modes, self._code_prices(base + head[0], notes), os.environ.get("AWS_REGION") or "", policy_costs.money)
+                credit = code_credit.record(conn, repository, number, author, found) if number else None
+                pipeline_keys.used(conn, key, repository, found["result"])
+                AuditLog(conn).record("pipeline.code_check", {"key": key["name"], "repository": repository, "pull_request": number, "result": found["result"],
+                                                              "new_breaches": len(found["new_breaches"]), "resources": found["resources"]})
+                self._json(200, {"result": found["result"], "markdown": code_check.comment(found, credit), "annotations": code_check.annotations(found),
+                                 "summary": {"new_breaches": len(found["new_breaches"]), "fixed": len(found["fixed"]), "not_known": len(found["unknown"]), "avoided": len(credit["avoided"]) if credit else 0,
+                                             "monthly_change": found["cost"]["display"] if found["priced"] else None, "resources": found["resources"]}, "notes": [str(n)[:300] for n in notes][:10]})
+            except ApiError as exc:
+                self._json(exc.status, {"error": exc.message})
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+            except Exception:  # noqa: BLE001
+                log.error("unhandled pipeline error: %s", traceback.format_exc(limit=3))
+                self._json(500, {"error": "Internal error. Check the server log."})
+            finally:
+                if conn is not None:
+                    conn.close()
+
+        def _suggestions(self, conn) -> dict:
+            """Policies the account's own habits suggest, without the ones that are saved or were turned down."""
+            from .agent import policy_suggestions
+            report = cloud_app.governance() if cloud_app.enabled() else govern.summary(conn)
+            try:
+                inventory = governance_inventory.survey(report, workflow_access.CURRENT.get())
+            except (PermissionError, ValueError) as exc:
+                return {"state": "unavailable", "reason": "The account cannot be read here: " + str(exc), "suggestions": []}
+            saved = governance_inventory.requested(conn)
+            taken = [r["rule_key"] for r in conn.execute("SELECT rule_key FROM gov_authored_rules")] + [r["rule_key"] for r in conn.execute("SELECT rule_key FROM gov_suggestions_dismissed")]
+            notes = list(dict.fromkeys(e for info in inventory.values() for e in info["errors"]))
+            counts = [f"{len(info['records'])} {policy_suggestions.WHAT.get(kind, (kind, kind))[len(info['records']) != 1]}" for kind, info in sorted(inventory.items()) if info["records"]]
+            return {"state": "ok", "suggestions": policy_suggestions.find(inventory, taken, [(kind, field) for kind, fields in saved.items() for field in fields]), "read": counts, "notes": notes[:5],
+                    "rule": f"A habit needs at least {policy_suggestions.MIN_RESOURCES} resources of a kind, and {round(policy_suggestions.SHARE * 10)} in 10 of them doing the same."}
+
         def _user(self) -> str:
             context = workflow_access.CURRENT.get()
             if context is not None:
@@ -233,10 +353,10 @@ def make_handler(db_path: str, source_label: str):
                     context = workflow_access.resolve(self.headers)
                     access_token = workflow_access.CURRENT.set(context)
                     if self.command in ("POST", "DELETE") and not path.startswith("/api/workflow/"):
-                        read_operations = {"/api/query", "/api/dashboard/plan", "/api/virtual-tags/preview", "/api/whatif", "/api/whatif/check", "/api/whatif/ask", "/api/activity", "/api/activity/ask", "/api/ask", "/api/ask/stream", "/api/budgets/forecast", "/api/recommendations/investigate", "/api/recommendations/ask"}
+                        read_operations = {"/api/query", "/api/dashboard/plan", "/api/virtual-tags/preview", "/api/whatif", "/api/whatif/check", "/api/whatif/ask", "/api/activity", "/api/activity/ask", "/api/ask", "/api/ask/stream", "/api/budgets/forecast", "/api/forecast", "/api/recommendations/investigate", "/api/recommendations/ask", "/api/recommendations/safety", "/api/commitments/analysis"}
                         personal = ("/api/conversations", "/api/reports", "/api/memories", "/api/agent/runs/")
                         if path not in read_operations and not path.startswith(personal):
-                            context.require("admin" if path.startswith(("/api/budgets", "/api/anomalies", "/api/govern")) else "write")
+                            context.require("admin" if path.startswith(("/api/budgets", "/api/cost-budgets", "/api/anomalies", "/api/govern", "/api/users")) else "write")
                     # Legacy modules are being migrated to scoped providers. Fail closed
                     # for restricted users until a route enforces their exact scope.
                     if (not context.unrestricted or context.teams) and path == "/api/status":
@@ -342,15 +462,132 @@ def make_handler(db_path: str, source_label: str):
                     self._user()
                     query = parse_qs(urlparse(self.path).query)
                     views = query.get("view") or ["service:" + s for s in query.get("service", []) if s != "all"] or ["overview"]
-                    if len(views) != 1 or not re.fullmatch(r"overview|commitments|governance|section:[a-z]{1,20}|service:[a-z0-9_]{1,40}", views[0]):
+                    if len(views) != 1 or not re.fullmatch(r"overview|commitments|governance|applications|application|unplaced|section:[a-z]{1,20}|service:[a-z0-9_]{1,40}", views[0]):
                         raise ApiError(400, "Select one optimization view.")
+                    if views[0] in ("applications", "application", "unplaced"):  # by application: the values of one business group
+                        group, value = (query.get("group") or [""])[0], (query.get("value") or [""])[0]
+                        known = virtual_tags.CURRENT.get()
+                        if group not in known or (views[0] == "application") != (value in virtual_tags.values(known[group])) or views[0] != "application" and value:
+                            raise ApiError(400, "Choose a business group and one of its applications.")
+                        return self._json(200, cloud_app.optimization(views[0], group, value))
                     return self._json(200, cloud_app.optimization(views[0]))
                 if path == "/api/govern":
                     self._user()
                     report = cloud_app.governance() if cloud_app.enabled() else govern.summary(conn)
                     governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
-                    report["authored_rules"] = authored_rules.results(conn, report)
+                    report["authored_rules"] = self._rules(conn, report)
                     return self._json(200, report)
+                if path == "/api/govern/suggestions":  # the habits of the account, offered as policies; with costs=1 also what the outliers cost
+                    self._user()
+                    found = self._suggestions(conn)
+                    if "costs=1" in urlparse(self.path).query.split("&") and cloud_app.enabled() and found["suggestions"]:
+                        from .query import policy_costs
+                        asked = [dict(kind=offer["kind"], account=o["account"], id=o["id"]) for offer in found["suggestions"] for o in offer["outliers"]
+                                 if policy_costs.ID.fullmatch(o["id"]) and re.fullmatch(r"\d{12}", o["account"])]
+                        asked = [dict(pairs) for pairs in dict.fromkeys(tuple(a.items()) for a in asked)][:2000]
+                        costs = dict(zip((tuple(a.items()) for a in asked), cloud_app.resource_costs(asked)["costs"])) if asked else {}
+                        for offer in found["suggestions"]:
+                            known = [costs.get(tuple(dict(kind=offer["kind"], account=o["account"], id=o["id"]).items())) for o in offer["outliers"]]
+                            offer["cost_display"] = policy_costs.money(sum(c["nanos"] for c in known if c))
+                            offer["unpriced"] = sum(1 for c in known if not c)
+                    for offer in found["suggestions"]:
+                        offer["outliers"] = offer["outliers"][:5]
+                    return self._json(200, found)
+                if path == "/api/govern/code":  # would the code of the connected repositories pass the written policies, and what would it cost
+                    self._user()
+                    from .agent import code_check
+                    from .query import policy_costs
+                    repos = [dict(r) for r in conn.execute("SELECT id, owner, name, branch, folder FROM repositories ORDER BY id")]
+                    if not repos:
+                        return self._json(200, {"state": "none"})
+                    read, unknown = repositories.code(repos, fetch=fetch_repository)
+                    rows, notes, sources = [], [], []
+                    for one in read:
+                        found, said = code_check.read(one["files"])
+                        rows += [{**row, "file": f"{one['repository']}/{row['file']}"} for row in found]
+                        notes += [f"{one['repository']}: {note}" for note in said]
+                        sources.append({"name": one["repository"], "files": len(one["files"]), "resources": len(found)})
+                    rows = rows[:code_check.MAX_ROWS]
+                    rules, modes = self._code_rules(conn)
+                    home = os.environ.get("AWS_REGION") or ""
+                    prices = self._code_prices(rows, notes)
+                    made = code_check.evaluate(rows, rules, prices, home, policy_costs.money)
+                    later = {p["key"]: p["later"] for p in made["policies"]}
+                    context = workflow_access.CURRENT.get()
+                    text = lambda value, size: str(value)[:size]
+                    return self._json(200, {"state": "ready", **made, "policies_saved": len(rules), "repositories": sources,
+                                            "saved": [{"key": r["key"], "text": text(r["text"], 300), "kind": r["spec"]["service"], "mode": modes.get(r["key"], "warn"), "later": later.get(r["key"], False)} for r in rules],
+                                            "can_edit": context is None or "admin" in workflow_access.ROLES[context.role],
+                                            "unknown": [text(u, 300) for u in unknown][:20], "notes": [text(n, 300) for n in notes][:20]})
+                if path == "/api/govern/code/credit":  # what developers avoided and fixed in pull requests, as an estimate at list price
+                    self._user()
+                    from .agent import code_credit
+                    from .query import policy_costs
+                    return self._json(200, code_credit.view(conn, policy_costs.money))
+                if path == "/api/cost-budgets":  # budgets kept in CostLens, with what the last check found
+                    self._user()
+                    from . import alerts_sns
+                    from .workflow import cost_budgets
+                    context = workflow_access.CURRENT.get()
+                    can_edit = context is None or "admin" in workflow_access.ROLES[context.role]
+                    states = {}
+                    if can_edit and alerts_sns.topic():
+                        try:
+                            states = alerts_sns.states(alerts_sns.client(), alerts_sns.topic())
+                        except Exception:  # noqa: BLE001 - the list still opens when AWS does not answer
+                            states = {}
+                    found = cost_budgets.stored(conn)
+                    return self._json(200, {"can_edit": can_edit, "alerts_ready": bool(alerts_sns.topic()), "today": reference_day(conn).isoformat(),
+                                            "budgets": [{**b, "emails": [{"email": e, "state": states.get(e, "waiting" if alerts_sns.topic() else "off")} for e in b["emails"]] if can_edit else [],
+                                                         "limit": b["limit_nanos"] // cost_budgets.NANOS_PER_CENT, "told": cost_budgets.history(conn, b["id"])} for b in found]})
+                if path == "/api/users":  # who may sign in and with which role; only people who manage access may read it
+                    self._user()
+                    from .workflow import users
+                    context = workflow_access.CURRENT.get()
+                    if context is None or not users.available():
+                        return self._json(200, {"available": False, "users": [], "roles": list(workflow_access.ROLES)})
+                    context.require("admin")
+                    people = users.listing(users.client(), users.pool())
+                    return self._json(200, {"available": True, "roles": list(workflow_access.ROLES), "can_grant_administrator": "owner" in workflow_access.ROLES[context.role],
+                                            "users": [{**{k: p[k] for k in ("id", "email", "role", "enabled", "waiting", "created")}, "you": context.user_id in (p["id"], p["sub"])} for p in people]})
+                if path == "/api/govern/code/keys":  # the pipeline keys, without their secrets
+                    self._user()
+                    from .workflow import pipeline_keys
+                    return self._json(200, {"keys": pipeline_keys.listing(conn), "per_hour": pipeline_keys.PER_HOUR})
+                if path == "/api/govern/ledger":  # what was fixed, and what the bill says the fixes were worth
+                    self._user()
+                    from .query import policy_costs
+                    today, measured = datetime.now(timezone.utc).date(), {}
+                    events = [e for e in policy_ledger.closed(conn, today) if policy_costs.ID.fullmatch(e["resource_id"]) and e["kind"] in policy_costs.MARKS]
+                    if cloud_app.enabled() and events:
+                        asked = [dict(pairs) for pairs in dict.fromkeys(tuple(dict(kind=e["kind"], account=e["account"], id=e["resource_id"]).items()) for e in events)]
+                        try:
+                            days = dict(zip((tuple(a.items()) for a in asked), cloud_app.resource_days(asked)))
+                            measured = {(e["kind"], e["account"], e["resource_id"], e["day"]): policy_ledger.measure(e, days.get(tuple(dict(kind=e["kind"], account=e["account"], id=e["resource_id"]).items())), today) for e in events}
+                        except cloud_app.CloudUnavailable:
+                            measured = {}  # the lines are still shown, without what the bill says
+                    return self._json(200, policy_ledger.view(conn, measured, today, policy_costs.money))
+                if path == "/api/govern/costs":  # what the non-compliant resources of the written policies cost, and per application
+                    self._user()
+                    if not cloud_app.enabled():
+                        return self._json(200, {"state": "unavailable"})
+                    from .query import policy_costs
+                    groups = sorted(virtual_tags.CURRENT.get())
+                    group = (parse_qs(urlparse(self.path).query).get("group") or [groups[0] if groups else ""])[0]
+                    if group and group not in groups:
+                        raise ApiError(400, "This business group no longer exists.")
+                    report = cloud_app.governance()
+                    governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
+                    rules = authored_rules.results(conn, report, detail=True)
+                    wanted = policy_costs.wanted(rules)
+                    asked = wanted[:2000]
+                    found = cloud_app.resource_costs(asked, group) if asked else {"costs": [], "left_out": 0, "window": None}
+                    priced = policy_costs.priced(rules, asked, found, bool(group))
+                    priced["left_out"] += len(wanted) - len(asked)
+                    self._rules(conn, report, priced)  # the ledger keeps today's cost with today's counts
+                    for rule in priced["rules"].values():
+                        rule.pop("item_nanos", None)
+                    return self._json(200, {"state": "ok", "window": found.get("window"), "group": group, "groups": groups, **priced})
                 if path == "/api/recommendations/reviews":
                     self._user()
                     services = parse_qs(urlparse(self.path).query).get("service", [])
@@ -359,6 +596,14 @@ def make_handler(db_path: str, source_label: str):
                     return self._json(200, {**recommendation_reviews.reviews(conn, services[0]), "investigation_available": cloud_app.enabled()})
                 if cloud_app.enabled() and path in ("/api/optimize","/api/govern"):
                     raise ApiError(501,"This module is not connected to the cloud backend yet.")
+                if path == "/api/commitments/purchases":  # what was ordered through CostLens, and whether this person may buy
+                    self._user()
+                    return self._json(200, {"enabled": purchases.enabled() and cloud_app.enabled(), "can_buy": may_buy(), "limit_usd": str(purchases.limit()), "purchases": purchases.listing(conn)})
+                if path == "/api/commitments/analysis":  # Purchase Analyzer: where one analysis stands
+                    if not cloud_app.enabled():
+                        raise ApiError(501, "Purchase Analyzer needs the cloud data lake (AWS Cost Explorer).")
+                    self._user()
+                    return self._json(200, cloud_app.commitments("sp_analysis", {"id": (parse_qs(urlparse(self.path).query).get("id") or [""])[0]}))
                 if path == "/api/commitments":
                     if not cloud_app.enabled():
                         raise ApiError(501, "Commitments needs the cloud data lake (AWS Cost Explorer).")
@@ -427,6 +672,31 @@ def make_handler(db_path: str, source_label: str):
                     if account and not re.fullmatch(r"\d{12}", account):
                         raise ApiError(400, "Choose an account from the list.")
                     return self._json(200, Orchestrator(conn).what_if_sections(account))
+                if path == "/api/repositories":
+                    self._user()
+                    rows = [dict(r) for r in conn.execute("SELECT id, owner, name, branch, folder, added_by FROM repositories ORDER BY id")]
+                    found, unknown = repositories.read(rows, fetch=fetch_repository)
+                    context = workflow_access.CURRENT.get()
+                    text = lambda value, size: str(value)[:size]
+                    return self._json(200, {"can_edit": context is None or "write" in workflow_access.ROLES[context.role], "unknown": [text(u, 300) for u in unknown][:20],
+                                            "repositories": [{"id": r["id"], "name": f"{r['owner']}/{r['name']}", "branch": r["branch"], "folder": r["folder"], "added_by": r["added_by"]} for r in rows],
+                                            "topologies": [{"name": text(t["name"], 120), "repository": text(t["repository"], 220), "description": text(t["description"], 400), "resources": int(t["resources"]), "display": None,
+                                                            "boxes": [{"id": text(b["id"], 300), "label": text(b["label"], 40), "kind": text(b["kind"], 40), "column": int(b["column"]), "count": int(b["count"])} for b in t["boxes"]],
+                                                            "edges": [[text(a, 300), text(b, 300)] for a, b in t["edges"]]} for t in found]})
+                if path == "/api/topology":
+                    self._user()
+                    account = parse_qs(urlparse(self.path).query).get("account", [""])[0]
+                    if account and not re.fullmatch(r"\d{12}", account):
+                        raise ApiError(400, "Choose an account from the list.")
+                    if not cloud_app.enabled():
+                        raise ApiError(400, "The topology is read from AWS, which is not connected here.")
+                    found = cloud_app.topology(account or None)
+                    text = lambda value, size: str(value)[:size]
+                    return self._json(200, {"account": text(found["account"], 12), "accounts": [{"id": text(a["id"], 12), "name": text(a.get("name") or "", 80)} for a in found["accounts"]][:200],
+                                            "others": int(found.get("others") or 0), "unknown": [text(u, 240) for u in found.get("unknown") or []][:20],
+                                            "topologies": [{"name": text(t["name"], 80), "description": text(t["description"], 400), "resources": int(t["resources"]), "display": display(t["nanos"]) if t["nanos"] >= 5_000_000 else "less than 1 cent" if t["nanos"] else None,
+                                                            "boxes": [{"id": text(b["id"], 200), "label": text(b["label"], 40), "kind": text(b["kind"], 40), "column": int(b["column"]), "count": int(b["count"])} for b in t["boxes"]],
+                                                            "edges": [[text(a, 200), text(b, 200)] for a, b in t["edges"]]} for t in found["topologies"]]})
                 if path == "/api/whatif/stopped":
                     self._user()
                     return self._json(200, Orchestrator(conn).stopped_servers())
@@ -437,11 +707,12 @@ def make_handler(db_path: str, source_label: str):
                     if group and group != "account" and not re.fullmatch(r"v?tag:[A-Za-z0-9_:/.-]{1,128}", group):
                         raise ApiError(400, "Choose a group from the list.")
                     live = cloud_app.enabled()
-                    facts, tracked = cloud_app.kpi_facts(group) if live else (kpis.local_facts(conn, today), {"rows": []})
+                    written = [{"id": r["id"], "spec": json.loads(r["spec"]), "words": r["words"]} for r in conn.execute("SELECT id, spec, words FROM kpi_goals ORDER BY id")]
+                    facts, tracked = cloud_app.kpi_facts(group, written) if live else (kpis.local_facts(conn, today), {"rows": []})
                     names = ({a["value"]: a["label"] for a in cloud_app.cached_dimensions().get("account", [])} if live else engine.account_names(conn)) if group == "account" else {}
                     targets = {r["kpi"]: r["target"] for r in conn.execute("SELECT kpi, target FROM kpi_targets")}
                     context = workflow_access.CURRENT.get()
-                    return self._json(200, {**kpis.report(facts, targets, today), "tracker": kpi_tracker.report(tracked, targets, today, names), "group": group, "can_edit": context is None or "write" in workflow_access.ROLES[context.role]})
+                    return self._json(200, {**kpis.report(facts, targets, today), "tracker": kpi_tracker.report(tracked, targets, today, names, written), "group": group, "can_edit": context is None or "write" in workflow_access.ROLES[context.role]})
                 if path == "/api/azure":
                     self._user()
                     try:
@@ -476,6 +747,8 @@ def make_handler(db_path: str, source_label: str):
 
         def do_POST(self):
             path = urlparse(self.path).path
+            if path == "/pipeline/code-check":
+                return self._pipeline()
 
             def route(conn):
                 data = self._body()
@@ -489,7 +762,105 @@ def make_handler(db_path: str, source_label: str):
                     report = cloud_app.governance() if cloud_app.enabled() else govern.summary(conn)
                     authored_rules.save(conn, data["instruction"], key)
                     governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
-                    return self._json(200, {"authored_rules": authored_rules.results(conn, report)})
+                    return self._json(200, {"authored_rules": self._rules(conn, report)})
+                if path in ("/api/cost-budgets", "/api/cost-budgets/delete"):
+                    from . import alerts_sns
+                    from .workflow import cost_budgets
+                    if path.endswith("/delete"):
+                        cost_budgets.remove(conn, data.get("id"), user, utc_now())
+                        orch.audit.record("budget.remove", {"user": user, "id": str(data.get("id"))[:32]})
+                        return self._json(200, {"removed": True})
+                    saved = cost_budgets.save(conn, user, data, utc_now())
+                    orch.audit.record("budget.save", {"user": user, "id": saved["id"], "name": saved["name"], "limit_nanos": saved["limit_nanos"], "period": saved["period"]})
+                    note = ""
+                    try:  # look at the bill right away, so the list shows where the budget stands
+                        cost_budgets.keep(conn, saved["id"], cost_budgets.measure(saved, lambda q: orch.run_query(q)["result"], reference_day(conn)), utc_now())
+                    except Exception:  # noqa: BLE001 - the budget is saved; the hourly check measures it
+                        note = "Saved. The bill could not be read just now; the figures appear within the hour."
+                    if saved["emails"] and alerts_sns.topic():
+                        try:
+                            sns = alerts_sns.client()
+                            alerts_sns.subscribe(sns, alerts_sns.topic(), saved["emails"], alerts_sns.states(sns, alerts_sns.topic()))
+                        except Exception:  # noqa: BLE001
+                            note = (note + " " if note else "") + "The email addresses could not be registered for alerts. Save again in a few minutes."
+                    return self._json(200, {"id": saved["id"], "note": note})
+                if path in ("/api/users", "/api/users/role", "/api/users/enabled", "/api/users/resend"):
+                    from .workflow import users
+                    context = workflow_access.CURRENT.get()
+                    if context is None or not users.available():
+                        raise ApiError(501, "People are managed in the sign-in service of the hosted CostLens.")
+                    idp, pool_id = users.client(), users.pool()
+                    if path == "/api/users":
+                        done, event = users.invite(idp, pool_id, context, data.get("email"), data.get("role")), "users.invite"
+                    elif path.endswith("/role"):
+                        done, event = users.change(idp, pool_id, context, data.get("id"), data.get("role")), "users.role"
+                    elif path.endswith("/enabled"):
+                        done, event = users.switch(idp, pool_id, context, data.get("id"), data.get("enabled")), "users.enabled"
+                    else:
+                        done, event = users.resend(idp, pool_id, context, data.get("id")), "users.resend"
+                    orch.audit.record(event, {"user": user, **done})
+                    return self._json(200, done)
+                if path in ("/api/govern/code/keys", "/api/govern/code/keys/revoke", "/api/govern/code/modes"):
+                    from .agent import code_check
+                    from .workflow import pipeline_keys
+                    if path.endswith("/modes"):
+                        known = {r["key"] for r in self._code_rules(conn)[0]}
+                        if data.get("rule_key") not in known or data.get("mode") not in code_check.MODES:
+                            raise ApiError(400, "Choose warn, block or ignore for one of the written policies.")
+                        conn.execute("INSERT INTO gov_rule_pull_requests VALUES (?, ?) ON CONFLICT(rule_key) DO UPDATE SET mode = excluded.mode", (data["rule_key"], data["mode"]))
+                        orch.audit.record("govern.pull_request_mode", {"user": user, "rule_key": data["rule_key"][:300], "mode": data["mode"]})
+                        return self._json(200, {"mode": data["mode"]})
+                    if path.endswith("/revoke"):
+                        if not pipeline_keys.revoke(conn, data.get("id")):
+                            raise ApiError(400, "This key is already revoked.")
+                        orch.audit.record("pipeline.key_revoked", {"user": user, "id": data["id"]})
+                        return self._json(200, {"keys": pipeline_keys.listing(conn)})
+                    try:
+                        made = pipeline_keys.create(conn, data.get("name"), user)
+                    except pipeline_keys.KeyError_ as exc:
+                        raise ApiError(400, str(exc)) from exc
+                    orch.audit.record("pipeline.key_created", {"user": user, "name": made["name"], "hint": made["hint"]})
+                    return self._json(201, {**made, "keys": pipeline_keys.listing(conn)})
+                if path in ("/api/govern/suggestions/accept", "/api/govern/suggestions/dismiss"):
+                    key = data.get("key")
+                    offer = next((s for s in self._suggestions(conn)["suggestions"] if s["key"] == key), None) if isinstance(key, str) else None
+                    if offer is None:
+                        raise ApiError(400, "This suggestion is no longer offered. Ask for the suggestions again.")
+                    if path.endswith("/dismiss"):
+                        conn.execute("INSERT INTO gov_suggestions_dismissed VALUES (?, ?, ?) ON CONFLICT(rule_key) DO NOTHING", (key, user, utc_now()))
+                        orch.audit.record("govern.suggestion_dismissed", {"user": user, "rule_key": key[:300]})
+                        return self._json(200, {"dismissed": True})
+                    authored_rules.save(conn, offer["instruction"], key)
+                    orch.audit.record("govern.suggestion_accepted", {"user": user, "rule_key": key[:300]})
+                    report = cloud_app.governance() if cloud_app.enabled() else govern.summary(conn)
+                    governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
+                    return self._json(200, {"authored_rules": self._rules(conn, report)})
+                if path in ("/api/govern/rules/exception", "/api/govern/rules/exception/end"):
+                    report = cloud_app.governance() if cloud_app.enabled() else govern.summary(conn)
+                    governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
+                    if path.endswith("/end"):
+                        if type(data.get("id")) is not int or not authored_rules.end_exception(conn, data["id"]):
+                            raise ApiError(400, "This exception has already ended.")
+                        orch.audit.record("govern.rule_exception_ended", {"user": user, "id": data["id"]})
+                    else:
+                        key, place = data.get("rule_key"), {k: data.get(k) for k in ("id", "account", "region")}
+                        rule = next((r for r in authored_rules.results(conn, report) if r["rule_key"] == key), None) if isinstance(key, str) else None
+                        if rule is None or not any({k: str(i[k]) for k in place} == place for i in rule["failed_items"]):
+                            raise ApiError(400, "This resource is no longer non-compliant with this policy.")
+                        try:
+                            until = authored_rules.add_exception(conn, key, place, data.get("owner"), data.get("reason"), data.get("expires_on"), user)
+                        except ValueError as exc:
+                            raise ApiError(400, str(exc)) from exc
+                        orch.audit.record("govern.rule_exception", {"user": user, "rule_key": key[:300], "resource": place["id"][:300], "account": place["account"], "expires_on": until})
+                    return self._json(200, {"authored_rules": self._rules(conn, report)})
+                if path == "/api/govern/rules/remove":
+                    key = data.get("rule_key")
+                    if not isinstance(key, str) or not 0 < len(key) <= 20000 or not authored_rules.remove(conn, key):
+                        raise ApiError(400, "This policy no longer exists.")
+                    orch.audit.record("govern.rule_removed", {"user": user, "rule_key": key[:300]})
+                    report = cloud_app.governance() if cloud_app.enabled() else govern.summary(conn)
+                    governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
+                    return self._json(200, {"authored_rules": self._rules(conn, report)})
                 if cloud_app.enabled() and path in ("/api/budgets/create", "/api/budgets/update", "/api/budgets/settings", "/api/budgets/subscribers", "/api/budgets/alerts", "/api/budgets/forecast"):
                     if path != "/api/budgets/forecast" and not cloud_app.aws_writes_enabled():
                         raise ApiError(403, "Read-only: CostLens does not create or change AWS Budgets.")
@@ -516,6 +887,39 @@ def make_handler(db_path: str, source_label: str):
                     result = cloud_app.investigate_recommendation(conn, data.get("recommendation_id"), user)
                     orch.audit.record("recommendation.investigate", {"recommendation_id": result["recommendation_id"], "user": user, "status": result["status"]})
                     return self._json(200, result)
+                if path in ("/api/commitments/quote", "/api/commitments/buy"):  # buying a Savings Plan: an administrator, a typed confirmation, a limit
+                    if not cloud_app.enabled() or not purchases.enabled():
+                        raise ApiError(403, "Buying is switched off in CostLens.")
+                    if not may_buy():
+                        raise ApiError(403, "Only an administrator can buy a Savings Plan.")
+                    today = date.today()
+                    if path == "/api/commitments/quote":
+                        return self._json(200, purchases.quote(savings_plans_client(), data.get("order"), today))
+                    orch.audit.record("commitments.purchase.asked", {"user": user, "order": data.get("order") if isinstance(data.get("order"), dict) else None, "token": str(data.get("token"))[:36]})
+                    try:
+                        bought = purchases.buy(conn, savings_plans_client(), user, data.get("order"), data.get("token"), data.get("confirm"), today, datetime.now(timezone.utc).isoformat(timespec="seconds"))
+                    except purchases.NotAllowed as exc:
+                        raise ApiError(403, str(exc)) from exc
+                    except ValueError as exc:
+                        orch.audit.record("commitments.purchase.not_bought", {"user": user, "token": str(data.get("token"))[:36], "reason": str(exc)[:300]})
+                        raise
+                    orch.audit.record("commitments.purchase.bought", {"user": user, "token": data.get("token"), "savings_plan_id": bought["savings_plan_id"], "order": bought["order"], "total_usd": bought["totals"]["total_usd"]})
+                    return self._json(200, bought)
+                if path == "/api/commitments/analysis":  # Purchase Analyzer: AWS analyses one planned Savings Plan; nothing is bought
+                    if not cloud_app.enabled():
+                        raise ApiError(501, "Purchase Analyzer needs the cloud data lake (AWS Cost Explorer).")
+                    result = cloud_app.commitments("sp_analyze", data)
+                    orch.audit.record("commitments.analysis", {"user": user, "analysis_id": result.get("analysis_id"), "choices": result.get("params")})
+                    return self._json(200, result)
+                if path == "/api/recommendations/safety":
+                    if not cloud_app.enabled():
+                        raise ApiError(501, "The safety check needs the cloud data lake backend.")
+                    from .query import safety
+                    ids = data.get("ids")
+                    if not isinstance(ids, list) or not 1 <= len(ids) <= safety.MAX_IDS or any(not isinstance(i, str) or not 0 < len(i) <= 200 for i in ids):
+                        raise ApiError(400, f"Give 1 to {safety.MAX_IDS} recommendation IDs.")
+                    said = {i: recommendation_reviews.outcome_of(conn, i) for i in ids if recommendation_reviews.REC_ID.fullmatch(i)}
+                    return self._json(200, {"verdicts": cloud_app.safety(ids, {i: o for i, o in said.items() if o})})
                 if path == "/api/recommendations/ask":
                     if not cloud_app.enabled():
                         raise ApiError(501, "Questions need the cloud data lake backend.")
@@ -569,6 +973,23 @@ def make_handler(db_path: str, source_label: str):
                     return self._json(200, orch.check_what_if(data))
                 if path == "/api/whatif/ask":
                     return self._json(200, orch.ask_what_if(data, user))
+                if path == "/api/forecast":  # CostLens's own forecast from the bill, for any split including business groups
+                    from .query import forecast
+                    months, until = data.get("months", 0), None
+                    if data.get("until") is not None:  # a last day chosen on the calendar
+                        try:
+                            until = date.fromisoformat(data["until"]) if isinstance(data["until"], str) else None
+                        except ValueError:
+                            until = None
+                        if until is None:
+                            raise ApiError(400, "Choose a last day for the forecast.")
+                    elif type(months) is not int or months not in forecast.HORIZONS:
+                        raise ApiError(400, "Forecast to the end of this month, or 1, 3, 6 or 12 months further.")
+                    today = reference_day(conn)
+                    asked = {"start": (today - timedelta(days=91)).isoformat(), "end": (today + timedelta(days=1)).isoformat(), "kind": "explore", "granularity": "daily",
+                             "metric": data.get("metric", "amortized"), "credits": data.get("credits", "exclude"), "group_by": data.get("group_by") or None,
+                             "filters": data.get("filters") if isinstance(data.get("filters"), dict) else {}, "top_n": 12, "chart": "auto"}
+                    return self._json(200, forecast.report(orch.run_query(asked)["result"], months, today, until))
                 if path == "/api/query":
                     if not isinstance(data.get("query"), dict):
                         raise ApiError(400, "query must be an object")
@@ -639,12 +1060,63 @@ def make_handler(db_path: str, source_label: str):
                     return self._json(201, {"id": bid, "notifications": handled})
                 if path == "/api/budgets/evaluate":
                     return self._json(200, {"notifications": budgets.evaluate(conn)})
+                if path == "/api/repositories":
+                    try:
+                        repo = repositories.parse(data)
+                        if conn.execute("SELECT count(*) FROM repositories").fetchone()[0] >= repositories.MAX_REPOSITORIES:
+                            raise repositories.RepositoryError(f"There can be {repositories.MAX_REPOSITORIES} repositories. Remove one first.")
+                        found = repositories.topologies(repo, fetch_repository)  # read it once before keeping it: a wrong name is said now
+                    except repositories.RepositoryError as exc:
+                        raise ApiError(400, str(exc)) from exc
+                    try:
+                        cur = conn.execute("INSERT INTO repositories(owner, name, branch, folder, added_by, added_at) VALUES (?,?,?,?,?,?)", (repo["owner"], repo["name"], repo["branch"], repo["folder"], user, utc_now()))
+                    except Exception as exc:  # noqa: BLE001 - the unique rule
+                        raise ApiError(400, "This repository is already connected.") from exc
+                    orch.audit.record("repository.connected", {"repository": f"{repo['owner']}/{repo['name']}", "branch": repo["branch"], "folder": repo["folder"], "user": user})
+                    return self._json(201, {"id": cur.lastrowid, "name": f"{repo['owner']}/{repo['name']}", "folders": len(found)})
+                if path == "/api/virtual-tags/together":
+                    if data:
+                        raise ApiError(400, "Send nothing.")
+                    if not cloud_app.enabled():
+                        raise ApiError(400, "Finding what belongs together needs the bill in the cloud, which is not connected here.")
+                    found = cloud_app.belonging()
+                    unknown = [str(u)[:200] for u in found.get("unknown") or []][:20]
+                    if "families" not in found:
+                        return self._json(200, {"clarification": str(found.get("clarification") or "Nothing could be linked.")[:400], "unknown": unknown})
+                    share = lambda nanos: None if not found["total"] else str((Decimal(nanos) * 100 / found["total"]).quantize(Decimal("0.1")))
+                    part = lambda p: {"name": p["name"], "display": display(p["nanos"]), "share": share(p["nanos"]), "sure": p["sure"], "count": p["count"], "evidence": [str(e)[:200] for e in p["evidence"]][:8],
+                                      "examples": [{"name": str(x["name"])[:80], "display": display(x["nanos"])} for x in p["examples"]][:5], "rules": virtual_tags.validate({"rules": p["rules"]})["rules"]}
+                    covered = found["total"] - found["rest"]
+                    orch.audit.record("virtual_tag.candidates", {"groups": len(found["families"]), "user": user})
+                    return self._json(200, {"title": "Application", "default": found["default"], "by": "links", "total": display(found["total"]), "covered": {"display": display(covered), "share": share(covered)},
+                                            "alone": {"display": display(found["alone"]["nanos"]), "count": found["alone"]["count"]}, "unknown": unknown, "looked": {k: int(v) for k, v in found["looked"].items()},
+                                            "groups": [{"name": f["name"], "display": display(f["nanos"]), "share": share(f["nanos"]), "parts": [part(p) for p in f["parts"]]} for f in found["families"]]})
+                if path == "/api/virtual-tags/suggest":
+                    if data not in ({}, {"refine": True}):
+                        raise ApiError(400, "Send nothing, or refine.")
+                    if not cloud_app.enabled():
+                        raise ApiError(400, "Suggesting groups needs the bill in the cloud, which is not connected here.")
+                    if data and model_mode()["mode"] != "model":
+                        raise ApiError(400, "The AI check needs the AI model, which is not connected here.")
+                    found = cloud_app.suggest_groups(bool(data))
+                    if "groups" not in found:
+                        return self._json(200, {"clarification": str(found.get("clarification") or "No groups could be suggested.")[:400]})
+                    share = lambda nanos: None if not found["total"] else str((Decimal(nanos) * 100 / found["total"]).quantize(Decimal("0.1")))
+                    covered = found["total"] - found["rest"]
+                    orch.audit.record("virtual_tag.suggested", {"groups": len(found["groups"]), "by": found.get("by"), "user": user})
+                    return self._json(200, {"title": found["title"], "default": found["default"], "by": "names" if found.get("by") == "names" else "ai",
+                                            "changed": {k: [str(x)[:60] for x in (found.get("changed") or {}).get(k, [])][:25] for k in ("dropped", "merged", "renamed")}, "total": display(found["total"]), "covered": {"display": display(covered), "share": share(covered)},
+                                            "groups": [{"name": g["name"], "why": g["why"], "rules": virtual_tags.validate({"rules": g["rules"]})["rules"], "display": display(g["nanos"]), "share": share(g["nanos"])} for g in found["groups"]]})
                 if path == "/api/virtual-tags/preview":
                     definition, today = virtual_tags.validate(data.get("definition")), reference_day(conn)
                     found = (cloud_app.virtual_preview(definition) if cloud_app.enabled() else
                              virtual_tags.local_preview(conn, definition, today - timedelta(days=30), today))
                     show = lambda nanos: {"display": display(nanos), "share": None if not found["total"] else str((Decimal(nanos) * 100 / found["total"]).quantize(Decimal("0.1")))}
+                    by = {}
+                    for r in found["rules"]:
+                        by[r["value"]] = by.get(r["value"], 0) + r["nanos"]
                     return self._json(200, {"total": display(found["total"]), "rest": show(found["rest"]), "default": definition["default"], "adds_up": found["adds_up"],
+                                            "covered": show(found["total"] - found["rest"]), "values": [{"value": v, **show(n)} for v, n in by.items()],
                                             "rules": [{"value": r["value"], **show(r["nanos"]), "earlier": display(r["earlier"]) if r["earlier"] else None} for r in found["rules"]]})
                 if path == "/api/virtual-tags":
                     saved = virtual_tags.save(conn, user, data.get("name"), data.get("definition"), utc_now(), data.get("replace") is True)
@@ -656,6 +1128,43 @@ def make_handler(db_path: str, source_label: str):
                     conn.execute(f"DELETE FROM kpi_targets WHERE kpi IN ({','.join('?' * len(kpi_tracker.GOALS))})", list(kpi_tracker.GOALS))
                     orch.audit.record("kpi.goals_reset", {"user": user})
                     return self._json(200, {"goals": kpi_tracker.GOALS})
+                if path == "/api/kpi-goals/draft":
+                    words = data.get("words")
+                    if set(data) != {"words"} or not isinstance(words, str) or not 0 < len(words.strip()) <= 1200:
+                        raise ApiError(400, "Describe the goal in up to 1,200 characters.")
+                    if not cloud_app.enabled() or model_mode()["mode"] != "model":
+                        raise ApiError(400, "Writing goals in plain words needs the AI model, which is not connected here.")
+                    found = cloud_app.compile_goal(words.strip())
+                    if "goal" in found:
+                        spec = custom_goals.validate(found["goal"])
+                        return self._json(200, {"goal": spec, "sentence": custom_goals.describe(spec)})
+                    return self._json(200, {"clarification": str(found.get("clarification") or "Say what part of the bill the goal is about, and the target.")[:400]})
+                if path == "/api/kpi-goals":
+                    if set(data) != {"goal", "words"} or not isinstance(data["words"], str) or not 0 < len(data["words"].strip()) <= 1200:
+                        raise ApiError(400, "Send the goal and the words it came from.")
+                    try:
+                        spec = custom_goals.validate(data["goal"])
+                    except ValueError as exc:
+                        raise ApiError(400, str(exc)) from exc
+                    if conn.execute("SELECT count(*) FROM kpi_goals").fetchone()[0] >= custom_goals.MAX_GOALS:
+                        raise ApiError(400, f"There can be {custom_goals.MAX_GOALS} goals. Delete one first.")
+                    cur = conn.execute("INSERT INTO kpi_goals(words, spec, created_by, created_at) VALUES (?,?,?,?)", (data["words"].strip(), json.dumps(spec), user, utc_now()))
+                    orch.audit.record("kpi.goal_saved", {"id": cur.lastrowid, "name": spec["name"], "user": user})
+                    return self._json(201, {"id": cur.lastrowid, "goal": spec, "sentence": custom_goals.describe(spec)})
+                mine = re.match(r"^/api/kpi-goals/([0-9]{1,9})$", path)
+                if mine:  # a new target for a goal someone wrote; what it measures stays as written
+                    if set(data) != {"target"} or not isinstance(data["target"], (str, int)) or isinstance(data["target"], bool):
+                        raise ApiError(400, "Send the target.")
+                    saved = conn.execute("SELECT spec FROM kpi_goals WHERE id = ?", (int(mine.group(1)),)).fetchone()
+                    if saved is None:
+                        raise ApiError(404, "That goal no longer exists.")
+                    try:
+                        spec = custom_goals.validate({**json.loads(saved["spec"]), "target": str(data["target"]).strip()})
+                    except ValueError as exc:
+                        raise ApiError(400, str(exc)) from exc
+                    conn.execute("UPDATE kpi_goals SET spec = ? WHERE id = ?", (json.dumps(spec), int(mine.group(1))))
+                    orch.audit.record("kpi.goal_target", {"id": int(mine.group(1)), "target": spec["target"], "user": user})
+                    return self._json(200, {"id": int(mine.group(1)), "target": spec["target"], "goal": spec, "sentence": custom_goals.describe(spec)})
                 goal = re.match(r"^/api/kpis/([a-z0-9_]{1,40})$", path)
                 if goal:
                     if set(data) != {"target"}:
@@ -719,6 +1228,18 @@ def make_handler(db_path: str, source_label: str):
                     if not budgets.delete(conn, int(mb.group(1))):
                         raise ApiError(404, "Budget not found")
                     return self._json(200, {"deleted": int(mb.group(1))})
+                repo = re.match(r"^/api/repositories/(\d{1,12})$", path)
+                if repo:
+                    if not conn.execute("DELETE FROM repositories WHERE id = ?", (int(repo.group(1)),)).rowcount:
+                        raise ApiError(404, "Repository not found")
+                    Orchestrator(conn).audit.record("repository.removed", {"id": int(repo.group(1)), "user": user})
+                    return self._json(200, {"deleted": int(repo.group(1))})
+                written = re.match(r"^/api/kpi-goals/(\d{1,12})$", path)
+                if written:
+                    if not conn.execute("DELETE FROM kpi_goals WHERE id = ?", (int(written.group(1)),)).rowcount:
+                        raise ApiError(404, "Goal not found")
+                    Orchestrator(conn).audit.record("kpi.goal_deleted", {"id": int(written.group(1)), "user": user})
+                    return self._json(200, {"deleted": int(written.group(1))})
                 saved = re.match(r"^/api/dashboards/(\d+)$", path)
                 if saved:
                     dashboards.remove(conn, user, int(saved.group(1)), dashboard_admin())

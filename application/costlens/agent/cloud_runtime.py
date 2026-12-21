@@ -5,6 +5,7 @@ No durable state is kept here. Caller application owns conversations/reports.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import time
@@ -47,6 +48,73 @@ def invoke(payload: dict, *, tools=None, client=None):
         CURRENT_BUDGET.reset(budget_token)
 
 
+def belong_together(tools):
+    """Candidate groups of resources that may belong together, with their evidence. The cost of each comes from the rule preview on
+    the bill; the candidates become ordinary rules (a stack tag, a list of resource IDs) only when a person saves them."""
+    from ..query import belonging, virtual_tags
+    from ..query.model import QueryError
+    found = tools.call("dashboard_belonging")["found"]
+    parts = [p for p in found["parts"] if p["when"]]
+    while parts:
+        kept, rules = [], []
+        for p in parts:  # biggest first, as many as the rule limit takes
+            if len(rules) + len(p["when"]) <= virtual_tags.MAX_RULES:
+                kept.append(p)
+                rules += [{"value": p["name"], "when": [c]} for c in p["when"]]
+        try:
+            definition = virtual_tags.validate({"default": virtual_tags.DEFAULT, "rules": rules})
+            parts = kept
+            break
+        except QueryError:  # too long: leave out the smallest
+            parts = kept[:-1]
+    if not parts:
+        return {"clarification": "Nothing on this bill could be linked to anything else yet.", "unknown": found["unknown"]}
+    preview = tools.call("dashboard_virtual", definition=definition)["preview"]
+    cost = {}
+    for r in preview["rules"]:
+        cost[r["value"]] = cost.get(r["value"], 0) + r["nanos"]
+    parts = [{**p, "nanos": cost.get(p["name"], 0), "rules": [{"value": p["name"], "when": [c]} for c in p["when"]]} for p in parts]
+    parts = [{k: v for k, v in p.items() if k != "when"} for p in parts if p["nanos"] >= 10_000_000]  # under a cent is noise
+    covered = sum(p["nanos"] for p in parts)
+    return {"default": definition["default"], "families": belonging.families(parts), "total": preview["total"], "rest": preview["total"] - covered,
+            "alone": found["alone"], "unknown": found["unknown"], "looked": found["looked"]}
+
+
+def suggest_groups(tools, client=None, refine=False):
+    """Business groups proposed from the clues on the bill. Simple rules make a draft at once (application and Name tags, the word
+    that leads resource names). With refine, the AI model checks the draft: it may drop, merge and rename groups, nothing more.
+    The cost of each group always comes from the rule preview on the bill, and the rules are checked like rules a person typed."""
+    from ..query import group_clues
+    from ..query.model import QueryError
+    from .group_language import review
+    nothing = {"clarification": "The names and tags on this bill do not point to any application yet."}
+    found = tools.call("dashboard_group_clues")["clues"]
+    if not found["names"] and not found["tags"]:
+        return {"clarification": "This bill has no resource names or tags to group by yet."}
+
+    def priced(proposal):
+        title, definition, groups = group_clues.build(proposal, found)
+        return title, definition, group_clues.with_money(groups, tools.call("dashboard_virtual", definition=definition)["preview"])
+    draft = group_clues.plain(found)
+    try:
+        title, definition, made = priced(draft)
+    except QueryError:
+        return nothing
+    if not made["groups"]:
+        return nothing
+    if not refine:
+        return {"title": title, "default": definition["default"], "by": "names", **made}
+    try:
+        better, changed = group_clues.revise(draft, review(made["groups"], client or make_client()))
+        title, definition, made = priced(better)
+    except (ValueError, QueryError) as exc:
+        logging.getLogger(__name__).warning("no AI check of %s: %s", group_clues.summary(found), str(exc)[:200])
+        return {"clarification": "The AI check did not finish."}
+    if not made["groups"]:
+        return {"clarification": "The AI check left no group."}
+    return {"title": title, "default": definition["default"], "by": "ai", "changed": changed, **made}
+
+
 def _invoke(payload: dict, *, tools=None, client=None):
     from .coordinator import active_contracts
     CONTRACTS = active_contracts()
@@ -54,8 +122,14 @@ def _invoke(payload: dict, *, tools=None, client=None):
         raise ValueError("invocation must be an object")
     operation = payload.get("operation","ask")
     allowed = {"ask":{"question","previous","operation","history","notes"},"health":{"operation"},
-               "query":{"operation","query","virtual"},"virtual":{"operation","definition"},"sections":{"operation","account"},"stopped":{"operation"},"whatif":{"operation","filters","words","topic","section","kind","find","page","virtual"},"prices":{"operation","wanted"},"checks":{"operation","items","action","off","zone","lines","trails"},"names":{"operation","places"},"whatif_ask":{"operation","question","context","history"},"audit_ask":{"operation","question","context","history"},"audit":{"operation","filters"},"aicost":{"operation","days","virtual"},"azure":{"operation","period"},"dimensions":{"operation"},"status":{"operation"},"kpis":{"operation","virtual","group"},"optimization":{"operation","view"},"governance":{"operation"},"opportunities":{"operation","account"}}
+               "query":{"operation","query","virtual"},"virtual":{"operation","definition"},"sections":{"operation","account"},"stopped":{"operation"},"whatif":{"operation","filters","words","topic","section","kind","find","page","virtual"},"prices":{"operation","wanted"},"checks":{"operation","items","action","off","zone","lines","trails"},"names":{"operation","places"},"whatif_ask":{"operation","question","context","history"},"audit_ask":{"operation","question","context","history"},"audit":{"operation","filters"},"aicost":{"operation","days","virtual"},"azure":{"operation","period"},"dimensions":{"operation"},"status":{"operation"},"kpis":{"operation","virtual","group","goals"},"optimization":{"operation","view","virtual","value"},"safety":{"operation","ids"},"governance":{"operation"},"opportunities":{"operation","account"}}
     allowed["compile_policy"] = {"operation", "instruction"}
+    allowed["resource_costs"] = {"operation", "resources", "virtual", "daily"}
+    allowed["code_prices"] = {"operation", "asks"}
+    allowed["compile_goal"] = {"operation", "instruction"}
+    allowed["suggest_groups"] = {"operation", "refine"}
+    allowed["belonging"] = {"operation"}
+    allowed["topology"] = {"operation", "account"}
     allowed["workflow"] = {"operation", "tool", "arguments"}
     allowed["investigate_recommendation"] = {"operation", "recommendation_id"}
     allowed["recommendation_ask"] = {"operation", "recommendation_id", "question", "investigation", "history"}
@@ -73,13 +147,23 @@ def _invoke(payload: dict, *, tools=None, client=None):
         if operation != "ask":
             return remote.direct(operation, payload)
     if role in CONTRACTS:
-        direct = {"visualize": {"query", "dimensions", "status", "kpis", "virtual", "sections", "stopped", "whatif", "prices", "checks", "names", "whatif_ask", "audit", "audit_ask", "aicost", "azure"}, "optimize": {"opportunities", "investigate_recommendation", "recommendation_ask"}, "operate": {"optimization", "governance", "compile_policy", "commitments"}}
+        direct = {"visualize": {"compile_goal", "suggest_groups", "belonging", "topology", "query", "dimensions", "status", "kpis", "virtual", "sections", "stopped", "whatif", "prices", "checks", "names", "whatif_ask", "audit", "audit_ask", "aicost", "azure"}, "optimize": {"opportunities", "investigate_recommendation", "recommendation_ask"}, "operate": {"optimization", "safety", "resource_costs", "code_prices", "governance", "compile_policy", "commitments"}}
         if operation == "workflow":
             from ..workflow.tools import OWNERS
             if OWNERS.get(payload.get("tool")) != role:
                 raise PermissionError("Workflow tool is outside this specialist role")
         elif operation not in {"ask", "health", *direct[role]}:
             raise PermissionError("Operation is outside this specialist role")
+    if operation == "compile_goal":
+        from .goal_language import translate as goal
+        instruction = payload.get("instruction")
+        if not isinstance(instruction, str) or not 0 < len(instruction.strip()) <= 1200:
+            raise ValueError("Invalid goal")
+        try:
+            result = {"goal": goal(instruction, client or make_client())}
+        except ValueError as exc:
+            result = {"clarification": str(exc)}
+        return {"status": "ok", "result": result}
     if operation == "compile_policy":
         from .policy_language import translate
         instruction = payload.get("instruction")
@@ -112,15 +196,26 @@ def _invoke(payload: dict, *, tools=None, client=None):
         if not isinstance(payload.get("page"), str) or not isinstance(params, dict):
             raise ValueError("Invalid commitments page")
         return {"status": "ok", "result": tools.call("dashboard_commitments", page=payload["page"], params=params)}
+    if operation == "topology":
+        account = payload.get("account")
+        if account is not None and not (isinstance(account, str) and re.fullmatch(r"\d{12}", account)):
+            raise ValueError("invalid account")
+        return {"status": "ok", "result": tools.call("dashboard_topology", **({"account": account} if account else {}))["found"]}
+    if operation == "safety":
+        return {"status": "ok", "result": tools.call("dashboard_safety", ids=payload.get("ids"))}
+    if operation == "belonging":
+        return {"status": "ok", "result": belong_together(tools)}
+    if operation == "suggest_groups":
+        return {"status": "ok", "result": suggest_groups(tools, client, payload.get("refine") is True)}
     if operation in ("whatif_ask", "audit_ask"):
         answer = answer_what_if if operation == "whatif_ask" else answer_activity
         return answer(payload.get("question"), payload.get("context"), payload.get("history") or [], tools, client)
-    if operation in ("sections", "stopped", "whatif", "prices", "checks", "names", "audit", "aicost", "kpis", "azure"):
+    if operation in ("sections", "stopped", "whatif", "prices", "checks", "names", "audit", "aicost", "kpis", "azure", "resource_costs", "code_prices"):
         return {"status": "ok", "result": tools.call("dashboard_" + operation, **{k: payload.get(k) for k in allowed[operation] - {"operation"} if k in payload})}
     if operation in ("query","dimensions","status","virtual","opportunities","optimization","governance"):
         name = {"query":"dashboard_query","dimensions":"dashboard_dimensions","status":"dashboard_status","virtual":"dashboard_virtual","optimization":"dashboard_optimization","governance":"dashboard_governance","opportunities":"list_opportunities"}[operation]
         arguments = ({"query":payload.get("query"), **({"virtual":payload["virtual"]} if payload.get("virtual") else {})} if operation=="query" else {"definition":payload.get("definition")} if operation=="virtual" else {"account":payload.get("account","")} if operation=="opportunities"
-                     else {"view":payload["view"]} if operation=="optimization" and payload.get("view") else {})
+                     else {k: payload[k] for k in ("view", "virtual", "value") if payload.get(k)} if operation=="optimization" else {})
         backend = ScopedTools(tools, CONTRACTS["operate"]) if operation == "governance" else tools
         return {"status":"ok","result":backend.call(name,**arguments)}
     question = payload.get("question")

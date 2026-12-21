@@ -50,6 +50,8 @@ Paths are inside `application/`.
 - Never add overlapping savings claims. Keep estimated and realised savings separate.
 - If evidence is insufficient, say so. Do not invent findings or amounts.
 - The investigator must remain read-only; money in answers must be present in tool evidence.
+- Buying a Savings Plan is the only write to AWS (owner's decision, 19 December 2026). It lives in `costlens/workflow/purchases.py` alone:
+  an administrator, a typed confirmation, an operator limit, and a record before and after. It is never an agent tool.
 - Match surrounding style and add focused tests for behavior changes.
 
 ## Look of the screens

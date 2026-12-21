@@ -31,9 +31,12 @@ def test_verdict_facts_and_a_question(page, app_url):  # noqa: F811
     words = box.locator(".inv-facts").inner_text()
     assert "Deleted" in words and "Finops-agent" in words and "Not recorded" in words and "t3.small to t4g.small" in words
     assert box.locator(".inv-load rect").count() == 30 and box.get_by_text("What is not known").count() == 0
+    red = lambda selector: page.evaluate("([s]) => { const c = getComputedStyle(document.querySelector(s)).color.match(/\\d+/g).map(Number); return c[0] > c[1] + 60 && c[0] > c[2] + 60; }", [selector])
+    assert red(".inv-ask h4") and red(".inv-chips .btn-ghost")  # asking is set apart in red
     box.get_by_role("button", name="Will it get slower on t4g.small?").click()
     answer = box.locator(".whatif-answer")
     answer.get_by_text("No. It ran at 1.7% on average.").wait_for()
+    assert red(".inv-ask .whatif-q")
     assert asked == [{"recommendation_id": "coh-1", "question": "Will it get slower on t4g.small?"}]
     for name, width in (("wide", 1440), ("phone", 390)):
         page.set_viewport_size({"width": width, "height": 1000})
