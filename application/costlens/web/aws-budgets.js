@@ -302,6 +302,26 @@
           !replayAll && newest.length > 6 ? h("button", { type: "button", class: "btn small", text: `Show all ${newest.length}`, onclick: () => { replayAll = true; showRecord(a); record.querySelector("details").open = true; } }) : null)),
         h("p", { class: "muted fc-note", text: "This replays today's method on past months of the whole bill, using only what was known on that day. It is a record, not a promise." }));
     }
+    // Changes decided in Optimize but not yet on the bill: what they would take off the forecast, from the day each is planned or done.
+    function decidedNote(r) {
+      const d = r.decided;
+      if (!d || !d.count) return null;
+      const today = r.first_day || new Date().toISOString().slice(0, 10);
+      let off = 0;
+      r.whole.months.forEach(m => {
+        const start = m.month + "-01", end = new Date(Date.UTC(+m.month.slice(0, 4), +m.month.slice(5, 7), 0)).toISOString().slice(0, 10), days = +end.slice(8, 10);
+        d.items.forEach(it => {
+          const from = [start, today, it.on || today].sort().pop();
+          if (from > end) return;
+          off += (it.monthly_nanos / 1e7) * ((Date.parse(end) - Date.parse(from)) / 864e5 + 1) / days;
+        });
+      });
+      const total = r.whole.months.reduce((a, m) => a + m.total, 0);
+      return h("p", { class: "fc-decided" }, h("b", { text: "With decided changes: " }),
+        `${usd(Math.max(0, Math.round(total - off)))} instead of ${usd(total)}${r.whole.months.length > 1 ? " over these months" : ""}. `,
+        h("span", { class: "muted", text: `${d.count} change${d.count === 1 ? "" : "s"} decided in Optimize would take off about ${usd(Math.round(d.monthly_nanos / 1e7))} a month once made${d.unpriced ? `; ${d.unpriced} more have no estimate` : ""}.` }),
+        h("button", { type: "button", class: "btn-ghost", text: "See decisions", onclick: () => U().showView("decisions") }));
+    }
     function draw(r) {
       if (r.status === "no_data") return out.replaceChildren(h("p", { class: "notice neutral", text: r.reason }));
       if (r.whole.status !== "ok") return out.replaceChildren(h("p", { class: "notice neutral", text: `A forecast needs ${r.whole.needed} settled days of bill. There are ${r.whole.days} so far.` }), how());
@@ -311,6 +331,7 @@
           U().kpi("Billed so far this month", usd(now.actual), `Through ${U().fmtDate(r.through)}`),
           U().kpi("Last month", before ? usd(before) : "Not in the bill", change(now.total, before)),
           r.whole.months.length > 1 ? U().kpi(`Expected through ${monthName(r.whole.months[r.whole.months.length - 1].month)}`, usd(all), `${r.whole.months.length} months, this one included`) : null),
+        decidedNote(r),
         forecastChart(r.whole, r.first_day),
         r.whole.months.some(m => m.complete === false) ? h("p", { class: "muted fc-note", text: `* Only up to ${U().fmtDate(r.until)}, the last day you chose.` }) : null,
         r.lines.length ? table(r) : null,

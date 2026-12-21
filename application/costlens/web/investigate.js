@@ -144,23 +144,22 @@
       } catch (e) { U().toast(e.message); }
       draw();
     }
+    // The decision on this recommendation: choices that fit the resource, each with its own saving; then approval and "done".
     function outcome(inv) {
-      const done = ctx.review().outcome, note = el("textarea", { rows: "2", maxlength: "1000", "aria-label": "Outcome note", placeholder: "Why, owner, ticket…" });
-      const select = el("select", { "aria-label": "Outcome" }, el("option", { value: "", text: "No decision yet" }), Object.entries(ctx.info.outcomes || {}).map(([k, label]) => el("option", { value: k, text: label })));
-      select.value = done ? done.outcome : ""; note.value = done ? done.note : "";
-      const save = el("button", { class: "btn", type: "button", text: "Save decision" });
-      save.addEventListener("click", async () => {
-        save.disabled = true;
-        try {
-          const res = await U().api("/api/recommendations/outcome", { method: "POST", body: { recommendation_id: r.id, outcome: select.value || null, note: note.value, service: r.service, investigation_id: inv && inv.id ? inv.id : null } });
-          ctx.set({ outcome: res.outcome });
-          U().toast(res.outcome ? "Decision saved" : "Decision cleared");
+      const D = window.CostLensDecisions, done = ctx.review().decision;
+      const body = el("div", { class: "inv-outcome", "aria-live": "polite" });
+      const fold = el("details", { class: "inv-fold" }, el("summary", { text: done ? `Your decision: ${done.label} · ${D.statusText(done.status)}` : "Record your decision" }), body);
+      let loaded = false;
+      fold.addEventListener("toggle", () => {
+        if (!fold.open || loaded) return;
+        loaded = true;
+        D.form(body, r, inv && inv.id ? inv.id : null, saved => {
+          ctx.set({ decision: saved ? { choice: saved.choice, label: saved.choice_label, status: saved.status, attention: [] } : null });
+          fold.querySelector("summary").textContent = saved ? `Your decision: ${saved.choice_label} · ${D.statusText(saved.status)}` : "Record your decision";
           ctx.changed();
-        } catch (e) { U().toast(e.message); }
-        draw();
+        });
       });
-      return el("details", { class: "inv-fold" }, el("summary", { text: done ? "Your decision: " + done.label : "Record your decision" }),
-        el("div", { class: "inv-outcome" }, select, note, el("div", { class: "inv-actions" }, save, el("span", { class: "muted", text: done ? `Recorded by ${done.user_id}, ${U().fmtTs(done.updated_at)}` : "Kept in CostLens only. Nothing changes in AWS." }))));
+      return fold;
     }
     function draw() {
       const inv = ctx.review().investigation, button = ctx.info.investigation_available ? el("button", { class: inv ? "btn-ghost" : "btn", type: "button", text: inv ? "Check again" : "Investigate", onclick: e => run(e.currentTarget) }) : null;

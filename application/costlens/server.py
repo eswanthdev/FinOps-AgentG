@@ -42,7 +42,7 @@ WEB_DIR = Path(__file__).parent / "web"
 STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "explorer.js": "text/javascript", "topology.js": "text/javascript", "kpis.js": "text/javascript", "virtual.js": "text/javascript", "whatif.js": "text/javascript", "activity.js": "text/javascript", "aicost.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
           "optimize.js": "text/javascript", "commitments.js": "text/javascript", "govern.js": "text/javascript", "aws-anomalies.js": "text/javascript", "aws-budgets.js": "text/javascript", "budget-settings.js": "text/javascript",
           "investigate.js": "text/javascript", "azure.js": "text/javascript", "agent.js": "text/javascript", "workflow.js": "text/javascript",
-          "onboarding.js": "text/javascript", "onboarding.css": "text/css", "users.js": "text/javascript", "actions.js": "text/javascript",
+          "onboarding.js": "text/javascript", "onboarding.css": "text/css", "users.js": "text/javascript", "actions.js": "text/javascript", "decisions.js": "text/javascript",
           "shell.js": "text/javascript", "design.css": "text/css", "module-design.css": "text/css", "visualize.css": "text/css", "onest.woff2": "font/woff2",
           "gradientm.png": "image/png", "gradientm-dark.png": "image/png"}
 MAX_BODY = 64 * 1024
@@ -77,6 +77,12 @@ def reference_day(conn) -> date:
 def dashboard_admin() -> bool:
     context = workflow_access.CURRENT.get()
     return context is not None and "admin" in workflow_access.ROLES[context.role]
+
+
+def may_approve() -> bool:
+    """Approving a change that cannot be undone: approvers and administrators (and the local single-user site)."""
+    context = workflow_access.CURRENT.get()
+    return context is None or "approve" in workflow_access.ROLES[context.role]
 
 
 def may_buy() -> bool:
@@ -532,6 +538,16 @@ def make_handler(db_path: str, source_label: str):
                     from .agent import code_credit
                     from .query import policy_costs
                     return self._json(200, code_credit.view(conn, policy_costs.money))
+                if path == "/api/decisions":  # every decision on an Optimize recommendation, with what needs attention
+                    self._user()
+                    from . import alerts_sns
+                    from .workflow import decisions
+                    decisions.migrate(conn, utc_now())
+                    rows = decisions.listing(conn, reference_day(conn))
+                    context = workflow_access.CURRENT.get()
+                    return self._json(200, {"decisions": rows, "families": decisions.FAMILIES, "can_edit": context is None or "write" in workflow_access.ROLES[context.role],
+                                            "can_approve": may_approve(), "wrong_by_rule": decisions.wrong_by_rule(rows), "today": reference_day(conn).isoformat(),
+                                            "overdue_days": decisions.OVERDUE_DAYS, "measure_days": decisions.MEASURE_DAYS, "emails_ready": bool(alerts_sns.topic())})
                 if path == "/api/automations":  # Actions: the standing rules and what the last check of each found
                     self._user()
                     from .workflow import automations
@@ -610,7 +626,14 @@ def make_handler(db_path: str, source_label: str):
                     services = parse_qs(urlparse(self.path).query).get("service", [])
                     if len(services) != 1:
                         raise ApiError(400, "Select one service.")
-                    return self._json(200, {**recommendation_reviews.reviews(conn, services[0]), "investigation_available": cloud_app.enabled()})
+                    found = recommendation_reviews.reviews(conn, services[0])
+                    from .workflow import decisions  # each recommendation's decision, for the badge in the list
+                    decisions.migrate(conn, utc_now())
+                    for row in conn.execute("SELECT data FROM decisions WHERE service = ?", (services[0],)):
+                        d = json.loads(row[0])
+                        found["reviews"].setdefault(d["recommendation_id"], {"investigation": None, "outcome": None})["decision"] = {
+                            "choice": d["choice"], "label": d["choice_label"], "status": d["status"], "attention": decisions.attention(d, reference_day(conn))}
+                    return self._json(200, {**found, "investigation_available": cloud_app.enabled()})
                 if cloud_app.enabled() and path in ("/api/optimize","/api/govern"):
                     raise ApiError(501,"This module is not connected to the cloud backend yet.")
                 if path == "/api/commitments/purchases":  # what was ordered through CostLens, and whether this person may buy
@@ -780,6 +803,50 @@ def make_handler(db_path: str, source_label: str):
                     authored_rules.save(conn, data["instruction"], key)
                     governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
                     return self._json(200, {"authored_rules": self._rules(conn, report)})
+                if path.startswith("/api/decisions"):  # decisions on Optimize recommendations, kept in CostLens only: nothing here changes AWS
+                    from .workflow import decisions
+                    rec_id, service = data.get("recommendation_id"), data.get("service")
+                    if not isinstance(rec_id, str) or not decisions.REC_ID.fullmatch(rec_id):
+                        raise ApiError(400, "Choose a recommendation.")
+                    now, today = utc_now(), reference_day(conn)
+                    if path == "/api/decisions/approve":
+                        if not may_approve():
+                            raise ApiError(403, "Only an approver or an administrator can approve this change.")
+                        saved = decisions.approve(conn, rec_id, user, now)
+                    elif path == "/api/decisions/done":
+                        saved = decisions.done(conn, rec_id, user, data.get("done_on"), today, now)
+                    elif path == "/api/decisions/clear":
+                        decisions.clear(conn, rec_id, user, now)
+                        orch.audit.record("decision.clear", {"user": user, "recommendation_id": rec_id})
+                        return self._json(200, {"cleared": True})
+                    elif path in ("/api/decisions/options", "/api/decisions"):
+                        if not isinstance(service, str) or not decisions.SERVICE.fullmatch(service):
+                            raise ApiError(400, "Choose a service.")
+                        if cloud_app.enabled():  # the recommendation as the current report has it, never as the page sent it
+                            found = cloud_app.optimization("service:" + service)
+                            rec = next((r for r in found.get("recommendations", []) if r.get("id") == rec_id), None)
+                        else:
+                            given = data.get("recommendation")
+                            rec = {k: given.get(k) for k in ("id", "service", "account_id", "region", "resource_id", "resource_arn", "rule_id", "action", "title",
+                                                              "monthly_savings_usd", "current_monthly_cost_usd")} if isinstance(given, dict) else None
+                        if not rec or rec.get("id") != rec_id:
+                            raise ApiError(404, "This recommendation is not in the current Optimize report. Reload the page.")
+                        if path == "/api/decisions/options":
+                            return self._json(200, {**decisions.options(rec), "decision": decisions.get(conn, rec_id), "can_approve": may_approve()})
+                        saved = decisions.decide(conn, rec, data, user, may_approve(), today, now)
+                        if saved.get("owner"):  # the owner gets the weekly email; AWS sends them one confirmation first
+                            from . import alerts_sns
+                            if alerts_sns.topic():
+                                try:
+                                    sns = alerts_sns.client()
+                                    alerts_sns.subscribe(sns, alerts_sns.topic(), [saved["owner"]], alerts_sns.states(sns, alerts_sns.topic()))
+                                except Exception:  # noqa: BLE001 - the decision is kept; the email can be confirmed later
+                                    pass
+                    else:
+                        raise ApiError(404, "Not found")
+                    orch.audit.record("decision." + path.rsplit("/", 1)[-1].replace("decisions", "record"),
+                                      {"user": user, "recommendation_id": rec_id, "choice": saved["choice"], "status": saved["status"]})
+                    return self._json(200, saved)
                 if path.startswith("/api/automations"):  # Actions rules: saved, removed, previewed and checked. Watch mode only: nothing here changes AWS
                     from .workflow import automations
                     if path == "/api/automations/delete":
@@ -973,7 +1040,9 @@ def make_handler(db_path: str, source_label: str):
                     ids = data.get("ids")
                     if not isinstance(ids, list) or not 1 <= len(ids) <= safety.MAX_IDS or any(not isinstance(i, str) or not 0 < len(i) <= 200 for i in ids):
                         raise ApiError(400, f"Give 1 to {safety.MAX_IDS} recommendation IDs.")
-                    said = {i: recommendation_reviews.outcome_of(conn, i) for i in ids if recommendation_reviews.REC_ID.fullmatch(i)}
+                    from .workflow import decisions  # a person's decision wins over the earlier outcome
+                    said = {i: decisions.as_outcome(decisions.get(conn, i)) or (None if decisions.get(conn, i) else recommendation_reviews.outcome_of(conn, i))
+                            for i in ids if recommendation_reviews.REC_ID.fullmatch(i)}
                     return self._json(200, {"verdicts": cloud_app.safety(ids, {i: o for i, o in said.items() if o})})
                 if path == "/api/recommendations/ask":
                     if not cloud_app.enabled():
@@ -1044,7 +1113,11 @@ def make_handler(db_path: str, source_label: str):
                     asked = {"start": (today - timedelta(days=91)).isoformat(), "end": (today + timedelta(days=1)).isoformat(), "kind": "explore", "granularity": "daily",
                              "metric": data.get("metric", "amortized"), "credits": data.get("credits", "exclude"), "group_by": data.get("group_by") or None,
                              "filters": data.get("filters") if isinstance(data.get("filters"), dict) else {}, "top_n": 12, "chart": "auto"}
-                    return self._json(200, forecast.report(orch.run_query(asked)["result"], months, today, until))
+                    found = forecast.report(orch.run_query(asked)["result"], months, today, until)
+                    if not asked["group_by"] and not asked["filters"]:  # decided savings that are not yet on the bill, for the whole bill
+                        from .workflow import decisions
+                        found["decided"] = decisions.planned(conn)
+                    return self._json(200, found)
                 if path == "/api/query":
                     if not isinstance(data.get("query"), dict):
                         raise ApiError(400, "query must be an object")

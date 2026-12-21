@@ -9,11 +9,10 @@
   const STARTERS = ["How can I reduce EC2 cost?", "Which accounts have the largest savings opportunities?", "How much have we saved so far?"];
 
   function el(...a) { return U().h(...a); }
-  // One-off changes that someone owns, reviews and measures. Recurring clean-up rules are in Actions.
+  // Every decision taken on a recommendation, service by service: owner, approval, done, confirmed and measured. Recurring clean-up rules are in Actions.
   function queueLink() {
-    const status = U().state.status || {};
-    return status.workflow_enabled === true && !azure() ? el("button", { type: "button", class: "btn small opt-queue", text: "Work queue", title: "One-off changes with an owner, a review and a measured saving",
-      onclick: () => U().showView("workqueue") }) : null;
+    return !azure() ? el("button", { type: "button", class: "btn small opt-queue", text: "Decisions", title: "Every decision taken on a recommendation, by service",
+      onclick: () => U().showView("decisions") }) : null;
   }
   function pill(cls, text) { return el("span", { class: "status-pill st-" + cls, text }); }
   function list(items) { return el("ul", {}, items.map(t => el("li", { text: t }))); }
@@ -303,7 +302,8 @@
   function reviewBadges(r) {
     const rv = reviewOf(r), out = [];
     if (rv.investigation && rv.investigation.verdict) out.push(el("span", { class: "opt-level opt-policy inv-" + slug(rv.investigation.verdict), text: "Agent: " + rv.investigation.verdict }));
-    if (rv.outcome) out.push(el("span", { class: "opt-level opt-policy opt-outcome-" + rv.outcome.outcome, text: rv.outcome.label }));
+    const d = rv.decision;
+    if (d) out.push(el("span", { class: "opt-level opt-policy opt-decision opt-decision-" + d.status, text: d.label + " · " + (window.CostLensDecisions ? window.CostLensDecisions.statusText(d.status) : d.status) }));
     return out;
   }
   function investigationBlock(r) {

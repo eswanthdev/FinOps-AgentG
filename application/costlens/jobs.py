@@ -47,6 +47,32 @@ def run(db: str) -> dict:
             return {"policies": len(rules), "lines": policy_ledger.record(conn, rules, priced)}
         finally:
             conn.close()
+    def decisions():
+        """Once an hour decisions are checked against the account and the bill; on Mondays each owner hears what needs them. Reads only."""
+        if not os.environ.get("COSTLENS_READ_ROLE", "").strip():
+            return "skipped: this function has no read-only role"
+        from datetime import datetime, timezone
+        from . import alerts_sns, cloud_app
+        from .agent import governance_inventory
+        from .workflow import decisions as made
+        conn = connect(db)
+        try:
+            report, now = cloud_app.governance(), datetime.now(timezone.utc)
+            done = made.check_all(conn, lambda kinds: governance_inventory.survey(report, None, kinds=kinds), cloud_app.resource_costs, now.date(), now.isoformat(timespec="seconds"))
+            if now.weekday() == 0 and alerts_sns.topic():  # one email a week to each owner with something waiting
+                week = "%04d-W%02d" % now.isocalendar()[:2]
+                before = conn.total_changes
+                conn.execute("INSERT INTO decision_digests (week, sent_at, sent) VALUES (?, ?, 0) ON CONFLICT(week) DO NOTHING", (week, now.isoformat()))
+                if conn.total_changes > before:
+                    send = alerts_sns.sender(alerts_sns.client(), alerts_sns.topic())
+                    site = "https://" + os.environ.get("COSTLENS_ALLOWED_HOSTS", "").split(",")[0].strip()
+                    mails = made.digest(made.listing(conn, now.date()), now.date(), site)
+                    sent = sum(1 for owner, (subject, text) in mails.items() if send(owner, subject, text))
+                    conn.execute("UPDATE decision_digests SET sent = ? WHERE week = ?", (sent, week))
+                    done["emails"] = sent
+            return done
+        finally:
+            conn.close()
     def automations():
         """Once an hour every Actions rule is checked in watch mode: what it would do is recorded, and nothing in AWS is changed."""
         if not os.environ.get("COSTLENS_READ_ROLE", "").strip():
@@ -75,7 +101,7 @@ def run(db: str) -> dict:
         finally:
             conn.close()
     from .ingest import azure_export
-    steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("budgets", budgets), ("automations", automations), ("purge", purge)]
+    steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("budgets", budgets), ("decisions", decisions), ("automations", automations), ("purge", purge)]
     if azure_export.enabled():  # copies the Azure cost export into the lake when it changed; nothing is written to Azure
         from .ingest import azure_advisor
         steps[:0] = [("azure", azure_export.run), ("azure_advisor", azure_advisor.run)]  # Advisor failing never stops the cost copy

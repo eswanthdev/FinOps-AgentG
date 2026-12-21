@@ -404,6 +404,21 @@ CREATE TABLE IF NOT EXISTS cost_budget_state (
     measured TEXT NOT NULL,
     measured_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS decisions (
+    recommendation_id TEXT PRIMARY KEY,
+    service TEXT NOT NULL,
+    family TEXT NOT NULL,
+    account TEXT NOT NULL,
+    choice TEXT NOT NULL,
+    status TEXT NOT NULL,
+    data TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS decision_digests (
+    week TEXT PRIMARY KEY,
+    sent_at TEXT NOT NULL,
+    sent INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS automation_rules (
     id TEXT PRIMARY KEY,
     spec TEXT NOT NULL,
