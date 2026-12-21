@@ -686,7 +686,7 @@ def make_handler(db_path: str, source_label: str):
                 if path == "/api/whatif/sections":
                     self._user()
                     account = parse_qs(urlparse(self.path).query).get("account", [""])[0]
-                    if account and not re.fullmatch(r"\d{12}", account):
+                    if account and not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}" if clouds.is_azure() else r"\d{12}", account):
                         raise ApiError(400, "Choose an account from the list.")
                     return self._json(200, Orchestrator(conn).what_if_sections(account))
                 if path == "/api/repositories":

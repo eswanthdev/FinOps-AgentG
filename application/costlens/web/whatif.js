@@ -1,10 +1,14 @@
 /* What-if: the monthly cost of anything in the bill, now and after a change. The server does all the arithmetic; this file shows it
-   and sends back the chosen change. All text is inserted with textContent. Nothing is changed in AWS. */
+   and sends back the chosen change. All text is inserted with textContent. Nothing is changed in AWS or Azure.
+   In the Azure workspace the figures come from the Azure cost export, in its currency; there is no live check of Azure resources yet,
+   so the "What we found" step and the stopped servers (both read from AWS) are left out. */
 (function () {
   "use strict";
   const U = () => window.CostLensUI;
   const el = (...a) => U().h(...a);
   const ROWS = 12;
+  const azure = () => (U().state.cloud || "aws") === "azure";
+  const cloud = () => azure() ? "Azure" : "AWS";
   // Questions to start from, for what is ticked (or, with nothing ticked, what is on screen). The person can write anything else.
   function kindOf(i) {
     const k = i.kind || "", sv = i.service || "";
@@ -28,11 +32,24 @@
     container: x => [`Is it safe to switch ${x} off at night?`, `Is it safe to move ${x} to Fargate Spot?`],
     other: x => [`Is it safe to delete ${x}?`, `Is anything still using ${x}?`]
   };
+  // Azure: by the kind the server names (whatif.AZURE_KINDS). Size and Region switches are left out: they are not priced for Azure yet.
+  function azureKind(i) {
+    return { "Virtual machine": "vm", "Disk": "disk", "Disk snapshot": "snap", "App Service plan": "plan", "Public IP address": "ip", "Database": "db", "Kubernetes cluster": "vm" }[i.kind] || "other";
+  }
+  const AZURE_IDEAS = {
+    vm: x => [`Is it safe to stop ${x}?`, `Is it safe to switch ${x} off at night and on weekends?`, `What if I delete ${x}?`],
+    disk: x => [`Is it safe to delete ${x}?`, `Is it safe to take a snapshot of ${x} and delete it?`],
+    snap: x => [`Is it safe to delete ${x}?`],
+    plan: x => [`Is it safe to delete ${x}?`, `What runs on ${x}?`],
+    ip: x => [`Is it safe to release ${x}?`, `Is anything still using ${x}?`],
+    db: x => [`Is it safe to stop ${x} at night?`, `Is it safe to delete ${x}?`],
+    other: x => [`Is it safe to delete ${x}?`, `Is anything still using ${x}?`]
+  };
   function ideas(items) {
-    const groups = new Map();
-    items.forEach(i => { const k = kindOf(i); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(i); }); // the most expensive kind first: items come sorted by cost
+    const groups = new Map(), sort = azure() ? azureKind : kindOf, book = azure() ? AZURE_IDEAS : IDEAS;
+    items.forEach(i => { const k = sort(i); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(i); }); // the most expensive kind first: items come sorted by cost
     const out = [];
-    groups.forEach((list, k) => out.push(...IDEAS[k](list.length === 1 ? list[0].name : "them")));
+    groups.forEach((list, k) => out.push(...book[k](list.length === 1 ? list[0].name : "them")));
     const x = items.length === 1 ? items[0].name : "them";
     return [...new Set([...out.slice(0, 3), `What breaks if I remove ${x}?`, `What if I keep ${x} as it is?`])];
   }
@@ -105,7 +122,7 @@
           field.focus();
         };
       }
-      if (s.action === "region") controls.append(pick("Move to", s.to, r.regions.map(x => [x, x]), v => change({ to: v })));
+      if (s.action === "region" && r.regions.length) controls.append(pick("Move to", s.to, r.regions.map(x => [x, x]), v => change({ to: v })));
 
       const answered = r.state === "ok" && s.action !== "none";
       const word = t && t.more ? "More" : "Saving";
@@ -114,7 +131,8 @@
       const bar = (label, value, share, cls) => { const fill = el("span", { class: "whatif-fill " + cls }); fill.style.width = Math.max(share, share ? 0.5 : 0) + "%";
         return el("div", { class: "whatif-bar" }, el("span", { text: label }), el("span", { class: "whatif-track" }, fill), el("b", { text: value })); };
       const bars = answered && r.count ? el("div", { class: "whatif-bars", role: "img", "aria-label": `Now ${t.now} a month, after ${t.after} a month` }, bar("Now", t.now, t.now_share, "now"), bar("After", t.after, t.after_share, "after")) : null;
-      const copy = () => navigator.clipboard.writeText([r.title, "", r.lead, ...r.notes.map(n => "- " + n), ...r.checks.map(c => `- ${c.name}: ${c.text}`), "", "Estimate from the last 30 days of the AWS bill, before credits and tax. CostLens."].join("\n"))
+      const basis = azure() ? "Estimate from the last 30 days of the Azure cost export, actual cost. CostLens." : "Estimate from the last 30 days of the AWS bill, before credits and tax. CostLens.";
+      const copy = () => navigator.clipboard.writeText([r.title, "", r.lead, ...r.notes.map(n => "- " + n), ...r.checks.map(c => `- ${c.name}: ${c.text}`), "", basis].join("\n"))
         .then(() => U().toast("Copied"), () => U().toast("The browser did not allow copying."));
       const card = el("section", { class: "card dash whatif", "data-state": r.state, "aria-label": r.title },
         s.action !== "none" || r.state !== "ok" ? el("div", { class: "card-head" }, el("div", {}, el("h3", { class: "dash-title", text: r.title }), el("p", { class: "dash-lead", "aria-live": "polite", text: r.lead })),
@@ -127,7 +145,8 @@
         r.items.length ? table(r, change, answered) : null,
         r.ended && r.ended.length ? el("details", { class: "whatif-ended" }, el("summary", { text: `Already stopped: ${r.ended_count}` }), el("ul", {}, r.ended.map(e => el("li", { text: `${e.name} (${e.service}), last charged ${e.last}, ${e.cost} in the last 30 days` }))),
           r.ended_count > r.ended.length ? el("p", { class: "muted", text: `And ${r.ended_count - r.ended.length} more.` }) : null) : null,
-el("div", { class: "dash-foot" }, "An estimate from the last 30 days", r.data_through ? ` (up to ${U().fmtDate(r.data_through)}, ${r.data_through.slice(11, 13)}:00 UTC)` : "", ", before credits and tax. Nothing changes in AWS."));
+azure() ? el("div", { class: "dash-foot" }, "An estimate from the last 30 days of the Azure cost export", r.data_through ? ` (up to ${U().fmtDate(r.data_through.slice(0, 10))})` : "", ", actual cost. Nothing changes in Azure.")
+          : el("div", { class: "dash-foot" }, "An estimate from the last 30 days", r.data_through ? ` (up to ${U().fmtDate(r.data_through)}, ${r.data_through.slice(11, 13)}:00 UTC)` : "", ", before credits and tax. Nothing changes in AWS."));
       holder.replaceChildren(card);
       inspect(r, card);
     }
@@ -137,7 +156,7 @@ el("div", { class: "dash-foot" }, "An estimate from the last 30 days", r.data_th
       const turn = token.turn, old = () => holder._whatif !== token || token.turn !== turn;
       const safe = card.querySelector(".whatif-safe"), talk = card.querySelector(".whatif-talk");
       if (r.state === "no_data" || r.state === "ended") { safe.hidden = talk.hidden = true; return; }
-      if (r.state === "choose" || r.state === "misfit") { safe.hidden = true; chat(r, talk, old); return; } // nothing to check in AWS: the agent answers about what is listed
+      if (r.state === "choose" || r.state === "misfit" || azure()) { safe.hidden = true; chat(r, talk, old); return; } // nothing to check live (Azure: no live check yet): the agent answers about what is listed
       safe.append(el("h4", { text: "What we found in AWS" }), waiting("Looking in AWS at what these are attached to and who uses them…"));
       let c;
       try { c = await U().api("/api/whatif/check", { method: "POST", body: { scenario: clean(r.scenario) } }); }
@@ -171,7 +190,8 @@ el("div", { class: "dash-foot" }, "An estimate from the last 30 days", r.data_th
       talk.append(el("h4", { text: "Ask about it" }));
       if (!live) {
         if (q0) talk.append(el("p", { class: "whatif-q", text: q0 }));
-        talk.append(el("p", { class: "muted", text: "Questions are answered by the AI model, which is not connected here. The figures and checks above come from the bill and AWS." }));
+        talk.append(el("p", { class: "muted", text: azure() ? "Questions are answered by the AI model, which is not connected here. The figures above come from the Azure bill."
+          : "Questions are answered by the AI model, which is not connected here. The figures and checks above come from the bill and AWS." }));
         return;
       }
       const log = el("div", { class: "whatif-log", "aria-live": "polite" });
@@ -183,7 +203,7 @@ el("div", { class: "dash-foot" }, "An estimate from the last 30 days", r.data_th
         if (!question || send.disabled) return;
         field.value = "";
         send.disabled = true;
-        const spot = el("div", { class: "whatif-answer" }, el("p", { class: "whatif-q", text: question }), waiting("Checking the bill and AWS…"));
+        const spot = el("div", { class: "whatif-answer" }, el("p", { class: "whatif-q", text: question }), waiting(azure() ? "Reading the Azure bill…" : "Checking the bill and AWS…"));
         log.append(spot);
         let text;
         try {
@@ -201,7 +221,8 @@ el("div", { class: "dash-foot" }, "An estimate from the last 30 days", r.data_th
       chips.append(...ideas(basis).map(q => el("button", { class: "followup", type: "button", text: q, onclick: () => ask(q) })));
       field.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(field.value.trim()); } });
       talk.append(log, chips, el("form", { class: "whatif-chat", onsubmit: e => { e.preventDefault(); ask(field.value.trim()); } }, field, send),
-        el("p", { class: "muted", text: "Answered by AI from the bill and the live check in AWS. It cannot change anything." }));
+        el("p", { class: "muted", text: azure() ? "Answered by AI from the Azure bill. CostLens does not look at Azure resources live yet, and it cannot change anything."
+          : "Answered by AI from the bill and the live check in AWS. It cannot change anything." }));
       if (q0) ask(q0);
     }
 
@@ -306,7 +327,7 @@ el("div", { class: "dash-foot" }, "An estimate from the last 30 days", r.data_th
     }
 
 
-    root.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "What if you changed something?" }), el("p", { class: "muted", text: "See the saving and the risk first. Nothing changes in AWS." })), top, note, holder);
+    root.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "What if you changed something?" }), el("p", { class: "muted", text: `See the saving and the risk first. Nothing changes in ${cloud()}.` })), top, note, holder);
     function begin() {
       head("");
       holder.replaceChildren(waiting("Reading what is still running from your bill…"));
@@ -315,7 +336,7 @@ el("div", { class: "dash-foot" }, "An estimate from the last 30 days", r.data_th
         e => { if (holder.firstChild === start) holder.replaceChildren(el("div", { class: "notice error" }, el("div", { text: e.message }), el("button", { class: "btn-ghost", type: "button", text: "Retry", onclick: begin }))); });
     }
     begin();
-    U().api("/api/whatif/stopped").then(r => { off = r; if (!map) return; if (!here) home(); else if (here.section === "compute" && !note.firstChild && last && !(last.items || []).length) note.replaceChildren(stopped() || ""); }, () => {});
+    if (!azure()) U().api("/api/whatif/stopped").then(r => { off = r; if (!map) return; if (!here) home(); else if (here.section === "compute" && !note.firstChild && last && !(last.items || []).length) note.replaceChildren(stopped() || ""); }, () => {});
   }
 
   window.CostLensWhatIf = { render, page };

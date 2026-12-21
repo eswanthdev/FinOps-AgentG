@@ -2,6 +2,8 @@
 import json
 import os
 
+from playwright.sync_api import expect
+
 from costlens.query import azure_costs as az
 from costlens.query.virtual_tags import AZURE_FIELDS, OPERATORS
 
@@ -47,6 +49,9 @@ def serve_azure(page, seen):
                 body = {"result": cloud_dashboard.dashboard(azure_backend(), query)}
             finally:
                 clouds.CLOUD.reset(token)
+        if path in ("api/whatif/sections", "api/whatif"):  # What-if over the Azure export (tests.test_azure_whatif)
+            from tests import test_azure_whatif
+            body = test_azure_whatif.answer(path, json.loads(request.post_data) if request.post_data else {})
         if path == "api/azure":
             body = az.report(facts(), request.url.split("period=")[1], TODAY)
         if path == "api/optimize":
@@ -131,7 +136,7 @@ def test_the_azure_workspace_has_the_aws_menu_and_says_which_modules_are_coming(
         opt.get_by_text("Largest savings").wait_for()
         page.screenshot(path=f"{os.environ['SHOTS']}/azure-optimize.png", full_page=True)
     page.locator(".nav-item[data-view='chat']").click()
-    for tab, words in (("Topology", "Azure Resource Graph"), ("What-if", "Azure retail price list")):
+    for tab, words in (("Topology", "Azure Resource Graph"), ("KPI dashboard", "FinOps KPIs computed from the Azure cost export")):
         page.locator("#visualizeTabs").get_by_role("button", name=tab).click()
         page.locator("#soonPage").get_by_text(words).wait_for()
         assert page.locator("#view-explorer").is_hidden() and page.locator("#view-topology").is_hidden()  # never the AWS page
@@ -201,3 +206,38 @@ def test_the_azure_cost_explorer_is_the_aws_screen_in_azure_words_and_rupees(pag
     page.locator(".nav-item[data-view='chat']").click()
     page.locator("#visualizeTabs").get_by_role("button", name="Cost explorer").click()
     box.locator(".chip", has_text="Resource group: web").wait_for()  # kept while the page is open
+
+
+def test_the_azure_what_if_is_the_aws_screen_over_the_azure_export(page, app_url):  # noqa: F811
+    seen = []
+    serve_azure(page, seen)
+    page.goto(app_url)
+    page.wait_for_load_state("networkidle")
+    page.locator("#cloudSwitch").get_by_role("button", name="Azure").click()
+    page.wait_for_load_state("networkidle")
+    page.locator("#visualizeTabs").get_by_role("button", name="What-if").click()
+    view = page.locator("#whatifPage")
+    assert page.locator("#view-whatif").is_visible() and page.locator("#soonPage").is_hidden()
+    view.locator(".whatif-section").first.wait_for()
+    assert "Nothing changes in Azure." in view.locator(".page-head").inner_text()
+    tiles = {t.locator("b").inner_text(): t.locator("strong").inner_text() for t in view.locator(".whatif-section").all()}
+    assert tiles["Compute"] == "₹4,562.50" and tiles["Storage"].startswith("₹") and tiles["AI"] == "₹608.33" and "$" not in view.inner_text()
+    assert "things running" in view.locator(".whatif-all").inner_text()
+    if os.environ.get("SHOTS"):
+        page.screenshot(path=f"{os.environ['SHOTS']}/azure-whatif.png", full_page=True)
+    view.locator(".whatif-section[data-section='compute']").click()
+    card = view.locator(".whatif")
+    card.locator("tbody tr").first.wait_for()
+    rows = card.locator("tbody tr").all_inner_texts()
+    assert any("web-1" in r and "Virtual machine" in r and "₹3,041.67" in r for r in rows) and any("ASP-costlens" in r and "App Service plan" in r for r in rows)
+    assert "Already stopped: 1" in card.inner_text() and "old-1" in card.locator(".whatif-ended").text_content()
+    assert card.locator(".dash-foot").inner_text() == "An estimate from the last 30 days of the Azure cost export (up to 19 Dec 2026), actual cost. Nothing changes in Azure."
+    assert "What we found" not in card.inner_text() and "The figures above come from the Azure bill." in card.inner_text()  # no live check; the AI model is off here
+    view.get_by_role("button", name="Virtual machines").click()
+    expect(card.locator("tbody tr")).to_have_count(1)
+    assert "web-1" in card.locator("tbody tr").inner_text()
+    if os.environ.get("SHOTS"):
+        page.screenshot(path=f"{os.environ['SHOTS']}/azure-whatif-compute.png", full_page=True)
+    asked = [p for p, cloud in seen if cloud == "azure"]
+    assert "/api/whatif/sections" in asked and "/api/whatif" in asked
+    assert not any(p in asked for p in ("/api/whatif/stopped", "/api/whatif/check"))  # both read AWS
