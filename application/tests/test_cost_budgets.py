@@ -134,3 +134,15 @@ def test_each_address_is_its_own_subscription_that_only_gets_its_own_messages():
     assert alerts_sns.states(sns, "arn:topic")["ops@x.com"] == "waiting"
     assert alerts_sns.sender(sns, "arn:topic")("ops@x.com", "s" * 150, "text") is True
     assert sns.sent[0]["MessageAttributes"]["to"]["StringValue"] == "ops@x.com" and len(sns.sent[0]["Subject"]) == 100
+
+
+def test_a_budget_counts_cost_before_credits_unless_asked_otherwise():
+    assert budgets.clean(GOOD)["credits"] == "exclude" and budgets.clean({**GOOD, "credits": "include"})["credits"] == "include"
+    with pytest.raises(Exception):
+        budgets.clean({**GOOD, "credits": "some"})
+    asked = []
+    budgets.measure(budgets.clean(GOOD), lambda q: asked.append(q["credits"]) or {"status": "insufficient_data"}, TODAY)
+    budgets.measure(budgets.clean({**GOOD, "credits": "include"}), lambda q: asked.append(q["credits"]) or {"status": "insufficient_data"}, TODAY)
+    older = {k: v for k, v in budgets.clean(GOOD).items() if k != "credits"}  # a budget kept before the choice existed
+    budgets.measure(older, lambda q: asked.append(q["credits"]) or {"status": "insufficient_data"}, TODAY)
+    assert asked == ["exclude", "include", "exclude"]

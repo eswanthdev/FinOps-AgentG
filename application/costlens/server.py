@@ -978,7 +978,7 @@ def make_handler(db_path: str, source_label: str):
                         raise ApiError(400, "Forecast to the end of this month, or 1, 3, 6 or 12 months further.")
                     today = reference_day(conn)
                     asked = {"start": (today - timedelta(days=91)).isoformat(), "end": (today + timedelta(days=1)).isoformat(), "kind": "explore", "granularity": "daily",
-                             "metric": data.get("metric", "amortized"), "credits": data.get("credits", "include"), "group_by": data.get("group_by") or None,
+                             "metric": data.get("metric", "amortized"), "credits": data.get("credits", "exclude"), "group_by": data.get("group_by") or None,
                              "filters": data.get("filters") if isinstance(data.get("filters"), dict) else {}, "top_n": 12, "chart": "auto"}
                     return self._json(200, forecast.report(orch.run_query(asked)["result"], months, today, until))
                 if path == "/api/query":

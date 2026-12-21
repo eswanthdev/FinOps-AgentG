@@ -37,8 +37,8 @@ def window(period: str, today: date) -> tuple[date, date]:
 
 def clean(data) -> dict:
     """Exactly what a budget may hold; anything else is refused before it is kept."""
-    if not isinstance(data, dict) or set(data) - {"id", "name", "period", "limit", "metric", "filters", "alerts", "emails"}:
-        raise ValueError("A budget has a name, a period, a limit, a cost type, filters, alert levels and email addresses.")
+    if not isinstance(data, dict) or set(data) - {"id", "name", "period", "limit", "metric", "credits", "filters", "alerts", "emails"}:
+        raise ValueError("A budget has a name, a period, a limit, a cost type, a choice about credits, filters, alert levels and email addresses.")
     name = data.get("name").strip() if isinstance(data.get("name"), str) else ""
     if not 1 <= len(name) <= 100 or any(ord(c) < 32 for c in name):
         raise ValueError("Give the budget a name of up to 100 characters.")
@@ -51,8 +51,9 @@ def clean(data) -> dict:
     if not limit.is_finite() or limit <= 0 or limit > Decimal("1000000000") or limit != limit.quantize(Decimal("0.01")):
         raise ValueError("Enter the limit in dollars and cents, for example 2500 or 2500.50.")
     metric = data.get("metric", "amortized")
+    credits = data.get("credits", "exclude")  # before credits unless asked: a bill that credits pay in full would always read zero
     filters = data.get("filters") or {}
-    CostQuery.from_dict({"start": "2026-01-01", "end": "2026-01-02", "metric": metric, "granularity": "daily", "group_by": None, "filters": filters}).validate()
+    CostQuery.from_dict({"start": "2026-01-01", "end": "2026-01-02", "metric": metric, "credits": credits, "granularity": "daily", "group_by": None, "filters": filters}).validate()
     alerts = data.get("alerts") or []
     if not isinstance(alerts, list) or len(alerts) > MOST_ALERTS or any(
             not isinstance(a, dict) or set(a) != {"percent", "on"} or type(a["percent"]) is not int or not 1 <= a["percent"] <= 1000 or a["on"] not in ON for a in alerts):
@@ -64,7 +65,7 @@ def clean(data) -> dict:
     emails = sorted({e.strip().lower() for e in emails if isinstance(e, str) and e.strip()})
     if any(len(e) > 254 or not EMAIL.fullmatch(e) for e in emails):
         raise ValueError("Check the email addresses: one per line, for example name@company.com.")
-    return {"name": name, "period": data["period"], "limit_nanos": int(limit * 100) * NANOS_PER_CENT, "metric": metric,
+    return {"name": name, "period": data["period"], "limit_nanos": int(limit * 100) * NANOS_PER_CENT, "metric": metric, "credits": credits,
             "filters": {k: sorted(set(v)) for k, v in sorted(filters.items())}, "alerts": [{"percent": p, "on": on} for p, on in alerts], "emails": emails}
 
 
@@ -100,7 +101,7 @@ def measure(spec: dict, run_query, today: date) -> dict:
     first, last = window(spec["period"], today)
     start = min(first, today - timedelta(days=91))
     result = run_query({"start": start.isoformat(), "end": (today + timedelta(days=1)).isoformat(), "kind": "explore", "granularity": "daily", "metric": spec["metric"],
-                        "credits": "include", "group_by": None, "filters": spec["filters"], "top_n": 1, "chart": "auto"})
+                        "credits": spec.get("credits", "exclude"), "group_by": None, "filters": spec["filters"], "top_n": 1, "chart": "auto"})
     limit = spec["limit_nanos"] // NANOS_PER_CENT
     found = {"period_start": first.isoformat(), "period_end": last.isoformat(), "limit": limit, "actual": 0, "expected": None, "low": None, "high": None, "state": "on_track", "through": None}
     by_day = dict(zip(result.get("buckets") or [], result.get("bucket_totals_cents") or [])) if result.get("status") == "ok" else {}

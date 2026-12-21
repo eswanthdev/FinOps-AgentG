@@ -97,3 +97,14 @@ def test_a_chosen_last_day_cuts_the_final_month_short_and_must_lie_ahead():
     for bad in (today, date(2026, 12, 1), date(2028, 1, 1)):
         with pytest.raises(ValueError):
             forecast.report(result, 0, today, bad)
+
+
+def test_the_route_forecasts_cost_before_credits_unless_asked_otherwise(server, monkeypatch):  # noqa: F811
+    from costlens.agent import orchestrator
+    asked = []
+    real = orchestrator.Orchestrator.run_query
+    monkeypatch.setattr(orchestrator.Orchestrator, "run_query", lambda self, q, *a, **k: asked.append(q["credits"]) or real(self, q, *a, **k))
+    assert call(server, "POST", "/api/forecast", {"months": 0})[0] == 200
+    assert call(server, "POST", "/api/forecast", {"months": 0, "credits": "include"})[0] == 200
+    assert call(server, "POST", "/api/forecast", {"months": 0, "credits": "some"})[0] == 400
+    assert asked[:2] == ["exclude", "include"]

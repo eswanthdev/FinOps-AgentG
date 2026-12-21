@@ -228,8 +228,9 @@
     });
     return h("div", { class: "fc-plot" }, root, h("div", { class: "fc-legend" }, h("span", {}, h("i", { class: "fc-key fc-actual" }), "Billed"), h("span", {}, h("i", { class: "fc-key fc-expected" }), "Expected"), h("span", {}, h("i", { class: "fc-key fc-range-key" }), "Likely range")));
   }
+  const CREDITS = [["exclude", "Before credits"], ["include", "After credits"]];
   function forecastView(today) {
-    let asked = { group_by: "", metric: "amortized", months: 0, until: null }, turn = 0, shown = 5;
+    let asked = { group_by: "", metric: "amortized", credits: "exclude", months: 0, until: null }, turn = 0, shown = 5;
     const last = h("input", { type: "date", "aria-label": "Last day of the forecast", min: U().addDays(today, 1), max: U().addDays(today, 366) });
     const lastNote = h("small", { class: "date-pair-note", role: "status" });
     const custom = h("div", { class: "ctl ctl-dates", hidden: true }, h("div", { class: "date-pair" }, h("label", {}, h("span", { text: "Last day" }), last), lastNote));
@@ -252,11 +253,13 @@
         if (v === "custom") { asked.until = last.value || null; if (asked.until) load(); else last.focus(); } else { asked.until = null; asked.months = +v; load(); }
       }),
       custom,
-      pick("Cost", "amortized", [["amortized", "Amortized"], ["unblended", "Unblended"]], v => { asked.metric = v; load(); }));
+      pick("Cost", "amortized", [["amortized", "Amortized"], ["unblended", "Unblended"]], v => { asked.metric = v; load(); }),
+      pick("Credits", "exclude", CREDITS, v => { asked.credits = v; load(); }));
     const how = () => U().how("How this is worked out", "This is CostLens's estimate from your bill, not an AWS figure. AWS cannot forecast a business group, because the rules for groups live in CostLens.",
       "The usual day is the average of the last 14 days. Half of the change against the 14 days before is carried forward for 30 days and then held. Each weekday keeps its usual share, so quiet weekends stay quiet.",
       "The likely range comes from how far single days strayed from that pattern in the last 28 days. It gets wider the further ahead you look.",
-      "Today and yesterday are left out because their bill is still filling up. A line with fewer than 14 days of history gets no figure. Charges that land once a month, such as upfront fees, are spread best by amortized cost.");
+      "Today and yesterday are left out because their bill is still filling up. A line with fewer than 14 days of history gets no figure. Charges that land once a month, such as upfront fees, are spread best by amortized cost.",
+      "Before credits is what your usage costs. After credits is what is left to pay once AWS credits are taken off, which is zero while credits cover the whole bill.");
     function table(r) {
       const end = r.whole.months[r.whole.months.length - 1].month, name = l => l.key === "Other" ? "Everything else" : l.name;
       const sum = l => l.status === "ok" ? l.months.reduce((a, m) => a + m.total, 0) : null;
@@ -292,7 +295,7 @@
       out.classList.add("loading");
       if (!out.firstChild) out.replaceChildren(h("p", { class: "muted", text: "Reading your bill…" }));
       let r;
-      try { r = await U().api("/api/forecast", { method: "POST", body: Object.assign({ group_by: asked.group_by || null, metric: asked.metric }, asked.until ? { until: asked.until } : { months: asked.months }) }); }
+      try { r = await U().api("/api/forecast", { method: "POST", body: Object.assign({ group_by: asked.group_by || null, metric: asked.metric, credits: asked.credits }, asked.until ? { until: asked.until } : { months: asked.months }) }); }
       catch (e) { r = { status: "no_data", reason: e.message }; }
       if (mine !== turn) return;
       out.classList.remove("loading"); draw(r);
@@ -320,7 +323,8 @@
     const period = select("Budget period", [["monthly", "Monthly"], ["quarterly", "Quarterly"], ["yearly", "Yearly"]]);
     const limit = input("Limit in US dollars", current ? (current.limit / 100).toFixed(2) : "", { type: "number", min: "0.01", step: "0.01", required: true });
     const metric = select("Cost type", [["amortized", "Amortized cost"], ["unblended", "Unblended cost"]]);
-    if (current) { period.value = current.period; metric.value = current.metric; }
+    const credits = select("Credits", CREDITS);
+    if (current) { period.value = current.period; metric.value = current.metric; credits.value = current.credits || "exclude"; }
     const emails = h("textarea", { "aria-label": "Email addresses to alert, one per line", rows: 3, placeholder: "name@company.com" });
     emails.value = current ? current.emails.map(e => e.email).join("\n") : "";
     const chips = h("div", { class: "bg-chips" }), values = h("span", {}), levelBox = h("div", { class: "bg-levels" });
@@ -354,13 +358,13 @@
     return h("form", { class: "card bg-form", onsubmit: async e => {
       e.preventDefault(); saveBtn.disabled = true; said.textContent = "Saving and reading the bill…";
       try {
-        const r = await U().api("/api/cost-budgets", { method: "POST", body: { ...(current ? { id: current.id } : {}), name: name.value, period: period.value, limit: limit.value, metric: metric.value, filters,
+        const r = await U().api("/api/cost-budgets", { method: "POST", body: { ...(current ? { id: current.id } : {}), name: name.value, period: period.value, limit: limit.value, metric: metric.value, credits: credits.value, filters,
           alerts: levels.map(a => ({ percent: a.percent, on: a.on })), emails: emails.value.split(/[\n,;]+/).map(x => x.trim()).filter(Boolean) } });
         await done(r.note || (current ? "Budget saved." : "Budget created."));
       } catch (error) { said.textContent = error.message; saveBtn.disabled = false; }
     } },
       h("h3", { text: current ? "Change budget" : "New budget" }),
-      h("div", { class: "aws-form-grid" }, field("Name", name), field("Period", period), field("Limit (USD)", limit), field("Cost type", metric)),
+      h("div", { class: "aws-form-grid" }, field("Name", name), field("Period", period), field("Limit (USD)", limit), field("Cost type", metric), field("Credits", credits)),
       h("div", { class: "bg-block" }, h("b", { text: "What it covers" }), chips, h("div", { class: "bg-pick" }, pickDim, values)),
       h("div", { class: "bg-block" }, h("b", { text: "When to alert" }), levelBox),
       h("div", { class: "bg-block" }, h("b", { text: "Who to alert by email" }), emails,
