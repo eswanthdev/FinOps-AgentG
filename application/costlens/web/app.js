@@ -251,7 +251,7 @@
   const AZURE_SOON = {
     commitments: "Reservation and savings plan recommendations from Azure Advisor, and how well the reservations you hold are used.",
     govern: "Tagging rules over the Azure cost export, and Azure Policy compliance for your subscriptions.",
-    actions: "The same review flow as AWS: identified, in review, approved, implemented and measured, for Azure recommendations.",
+    actions: "Rules that clean up Azure resources on a schedule, such as disks attached to nothing.",
     anomalies: "Unusual daily changes in Azure cost, found in the Azure cost export.",
     budgets: "Your Azure budgets, and a month-end forecast from the Azure cost export.",
     whatif: "What a change would cost, priced from the Azure retail price list.",
@@ -284,9 +284,9 @@
     if (v !== "chat") cancelVoice();
     state.view = v;
     const soon = state.cloud === "azure" && AZURE_SOON[v];  // a module not built for Azure yet: say so, never show AWS figures
-    ["chat", "explorer", "whatif", "aicost", "kpis", "virtual", "topology", "dashboards", "data", "optimize", "commitments", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workflow", "azure"].forEach(x => { $("view-" + x).hidden = soon || x !== v; });
+    ["chat", "explorer", "whatif", "aicost", "kpis", "virtual", "topology", "dashboards", "data", "optimize", "commitments", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workqueue", "workflow", "azure"].forEach(x => { $("view-" + x).hidden = soon || x !== v; });
     $("view-soon").hidden = !soon;
-    document.querySelectorAll(".nav-item[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === (VISUALIZE.includes(v) ? "chat" : v)));
+    document.querySelectorAll(".nav-item[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === (VISUALIZE.includes(v) ? "chat" : v === "workqueue" ? "optimize" : v)));  // the work queue is part of Optimize
     $("visualizeTabs").hidden = !VISUALIZE.includes(v);
     $("visualizeTabs").querySelectorAll("[data-tab]").forEach(b => {
       b.classList.toggle("active", b.dataset.tab === v);
@@ -294,7 +294,7 @@
     });
     $("topbarKicker").textContent = state.cloud === "azure" && state.azureDown ? "Azure" : v !== "chat" && VISUALIZE.includes(v) ? "Visualize" : "Workspace";
     $("topbarTitle").textContent = { chat: "Visualize", explorer: "Cost explorer", whatif: "What-if", aicost: "AI costs", kpis: "KPI dashboard", virtual: "Business groups", topology: "Topology", dashboards: "Saved dashboards", data: "Data & coverage",
-                                     conversations: "Conversations", reports: "Reports", memory: "Memory", runs: "Agent runs", actions:"Actions",workflow:"Workspace tools",
+                                     conversations: "Conversations", reports: "Reports", memory: "Memory", runs: "Agent runs", actions:"Actions",workqueue:"Work queue",workflow:"Workspace tools",
                                      azure: "Overview", optimize: "Optimize", commitments: "Commitments", govern: "Govern", anomalies: "Anomalies", budgets: "Budgets & forecasting" }[v];
     $("app").classList.remove("nav-open");
     C.hideTip();
@@ -313,7 +313,8 @@
     if (v === "reports") window.CostLensAgent.renderReports();
     if (v === "memory") window.CostLensAgent.renderMemory();
     if (v === "runs") window.CostLensAgent.renderRuns();
-    if (v === "actions") window.CostLensWorkflow.renderActions();
+    if (v === "actions") window.CostLensActions.render();
+    if (v === "workqueue") window.CostLensWorkflow.renderActions();
     if (v === "optimize") window.CostLensOptimize.render();
     if (v === "commitments") window.CostLensCommitments.render();
     if (v === "govern") window.CostLensGovern.render();
@@ -1088,7 +1089,6 @@
     if (state.cloud === "azure" && state.azureDown) { $("app").dataset.azureDown = "1"; showView("azure"); return; }
     if (state.cloud === "azure") window.CostCharts.setCurrency(state.status.currency || "INR");
     window.CostLensWorkflow.setup();
-    if (state.cloud === "azure") $("actionsNav").hidden = false;  // the Azure menu lists every module, Actions too
     renderStarters();
     const linked = /^\?d=(\d{1,12})$/.exec(location.search);
     if (linked) showView("dashboards", linked[1]);

@@ -13,7 +13,7 @@ def add_recommendation(db):
 
 
 def test_choosing_opportunities_without_any_says_where_they_come_from(page):
-    page.locator("#actionsNav").click()
+    page.evaluate("window.CostLensUI.showView('workqueue')")
     page.get_by_role("button", name="Browse opportunities", exact=True).click()
     page.get_by_role("heading", name="No opportunities yet", exact=True).wait_for()
     assert not page.errors
@@ -21,22 +21,22 @@ def test_choosing_opportunities_without_any_says_where_they_come_from(page):
 
 def test_choosing_opportunities_shows_why_it_failed(page):
     page.route("**/api/workflow/findings", lambda route: route.fulfill(status=503, content_type="application/json", body='{"error":"Evidence is unavailable"}'))
-    page.locator("#actionsNav").click()
+    page.evaluate("window.CostLensUI.showView('workqueue')")
     page.get_by_role("button", name="Browse opportunities", exact=True).click()
-    page.locator("#actionsPage .notice.error", has_text="Evidence is unavailable").wait_for()
+    page.locator("#workPage .notice.error", has_text="Evidence is unavailable").wait_for()
 
 
 def test_actions_create_assign_review_and_mobile(page, tmp_path):
     add_recommendation(str(tmp_path / "ui.sqlite"))
-    page.locator("#actionsNav").click()
+    page.evaluate("window.CostLensUI.showView('workqueue')")
     page.get_by_role("button", name="Browse opportunities", exact=True).wait_for()
     page.get_by_role("button", name="Browse opportunities", exact=True).click()
     page.get_by_role("button", name="Create action", exact=True).first.wait_for()
     page.get_by_role("button", name="Create action", exact=True).first.click()
     page.get_by_text("Action created", exact=True).wait_for()
-    page.locator("#actionsNav").click()
-    page.locator("#actionsPage .wf-link").first.wait_for()
-    page.locator("#actionsPage .wf-link").first.click()
+    page.evaluate("window.CostLensUI.showView('workqueue')")
+    page.locator("#workPage .wf-link").first.wait_for()
+    page.locator("#workPage .wf-link").first.click()
     page.get_by_label("Owner", exact=True).fill("platform-owner")
     page.get_by_label("Workflow status", exact=True).select_option("in_review")
     page.get_by_role("button", name="Save changes", exact=True).click()
@@ -51,7 +51,7 @@ def test_actions_create_assign_review_and_mobile(page, tmp_path):
 
 
 def test_continuous_policy_preview_and_activation(page):
-    page.locator("#actionsNav").click()
+    page.evaluate("window.CostLensUI.showView('workqueue')")
     page.get_by_role("button", name="Refresh evidence", exact=True).click()
     page.locator('[data-view="govern"]').click()
     page.get_by_role("button", name="Continuous policies", exact=True).wait_for()

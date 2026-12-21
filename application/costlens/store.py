@@ -404,6 +404,31 @@ CREATE TABLE IF NOT EXISTS cost_budget_state (
     measured TEXT NOT NULL,
     measured_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS automation_rules (
+    id TEXT PRIMARY KEY,
+    spec TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_by TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS automation_seen (
+    state TEXT NOT NULL,
+    account TEXT NOT NULL,
+    resource_id TEXT NOT NULL,
+    first_seen TEXT NOT NULL,
+    last_seen TEXT NOT NULL,
+    PRIMARY KEY (state, account, resource_id)
+);
+CREATE TABLE IF NOT EXISTS automation_runs (
+    rule_id TEXT NOT NULL,
+    period TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    found TEXT NOT NULL,
+    checked_at TEXT NOT NULL,
+    PRIMARY KEY (rule_id, period)
+);
 CREATE TABLE IF NOT EXISTS cost_budget_alerts (
     budget_id TEXT NOT NULL,
     period_start TEXT NOT NULL,

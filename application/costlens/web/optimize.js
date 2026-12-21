@@ -9,6 +9,12 @@
   const STARTERS = ["How can I reduce EC2 cost?", "Which accounts have the largest savings opportunities?", "How much have we saved so far?"];
 
   function el(...a) { return U().h(...a); }
+  // One-off changes that someone owns, reviews and measures. Recurring clean-up rules are in Actions.
+  function queueLink() {
+    const status = U().state.status || {};
+    return status.workflow_enabled === true && !azure() ? el("button", { type: "button", class: "btn small opt-queue", text: "Work queue", title: "One-off changes with an owner, a review and a measured saving",
+      onclick: () => U().showView("workqueue") }) : null;
+  }
   function pill(cls, text) { return el("span", { class: "status-pill st-" + cls, text }); }
   function list(items) { return el("ul", {}, items.map(t => el("li", { text: t }))); }
   function statusPill(s) { return pill("opt_" + s, s); }
@@ -681,7 +687,7 @@
   }
 
   function renderV2(page, s) {
-    page.appendChild(el("div", { class: "page-head" }, el("h2", { text: "Optimize" }),
+    page.appendChild(el("div", { class: "page-head opt-head" }, el("h2", { text: "Optimize" }), queueLink(),
       el("p", { class: "muted", text: `Where you can spend less. CostLens changes nothing in ${azure() ? "Azure" : "AWS"}.` })));
     if (!azure()) page.appendChild(modeBar());  // applications are business groups over AWS evidence; Azure has the kinds of service only
     const apps = v2.mode === "app" && !azure();
@@ -727,7 +733,7 @@
     }
     if (v2.enabled === undefined) { v2.enabled = false; if (local.service !== "all") return render(); }
     page.textContent = "";
-    page.appendChild(el("div", { class: "page-head" }, el("h2", { text: "Optimize" }),
+    page.appendChild(el("div", { class: "page-head opt-head" }, el("h2", { text: "Optimize" }), queueLink(),
       el("p", { class: "muted", text: s.validation_mode === "source_list" ? "Recommendations as reported by Cost Optimization Hub and Compute Optimizer, not re-validated against CUR. Read-only: CostLens changes nothing in AWS." : "Savings estimates checked against CUR. Read-only: CostLens changes nothing in AWS." })));
     if (s.state !== "ok") {
       page.appendChild(el("div", { class: "empty-pins" }, el("p", { text: s.reason }), el("p", { class: "muted", text: "Without evidence there are no findings and no savings numbers." })));
