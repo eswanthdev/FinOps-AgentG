@@ -165,6 +165,7 @@ def test_nothing_here_changes_aws():
 
 
 from .test_server import call, server  # noqa: E402,F401 - fixtures
+import urllib.parse  # noqa: E402
 
 
 def test_the_routes_record_approve_mark_done_and_list(server):  # noqa: F811
@@ -188,3 +189,132 @@ def test_a_decision_feeds_the_safety_verdict():
     assert made.as_outcome(made.decide(conn, EC2, {"choice": "stop"}, "amy", False, TODAY, NOW))["outcome"] == "confirmed_waste"
     assert made.as_outcome(made.decide(conn, EC2, {"choice": "terminate", "note": "x"}, "amy", False, TODAY, NOW)) is None  # not approved yet
     assert made.as_outcome(made.decide(conn, EC2, {"choice": "snooze", "snooze_until": "2027-01-10"}, "amy", False, TODAY, NOW)) is None
+
+
+# ------------------------------------------------------------------ asking the owner first
+
+from datetime import datetime, timezone  # noqa: E402
+
+from costlens import mail_ses  # noqa: E402
+
+
+def asked(conn, risky=False, approver=False):
+    data = {"choice": "terminate", "note": "Old box"} if risky else {"choice": "stop"}
+    made.decide(conn, EC2, {**data, "owner": "Owner@Example.com", "ask_owner": True}, "amy", approver, TODAY, NOW)
+    return made.ask(conn, EC2["id"], "amy", datetime.now(timezone.utc).isoformat(timespec="seconds"))
+
+
+def test_asking_the_owner_is_optional_needs_an_owner_and_holds_the_change():
+    conn = db()
+    with pytest.raises(ValueError, match="Name the owner"):
+        made.decide(conn, EC2, {"choice": "stop", "ask_owner": True}, "amy", True, TODAY, NOW)
+    with pytest.raises(ValueError, match="yes or no"):
+        made.decide(conn, EC2, {"choice": "stop", "owner": "o@example.com", "ask_owner": "yes"}, "amy", True, TODAY, NOW)
+    assert made.decide(conn, EC2, {"choice": "keep", "note": "x", "owner": "o@example.com", "ask_owner": True}, "amy", True, TODAY, NOW)["status"] == "kept"  # not for keep
+    d, token = asked(conn)
+    assert d["status"] == "waiting_owner" and d["owner_state"] == "asked" and d["approved_by"] is None and "waiting_owner" in made.attention(d, TODAY)
+    assert token not in json.dumps(d) and d["owner_token_hash"] == made._hash(token)  # only the hash is kept
+    with pytest.raises(ValueError, match="not answered"):
+        made.done(conn, EC2["id"], "amy", None, TODAY, NOW)
+    assert made.as_outcome(d) is None and made.planned(conn)["count"] == 0
+
+
+def test_the_owner_confirms_once_with_their_link():
+    conn = db()
+    d, token = asked(conn)
+    assert made.by_token(conn, token)[0]["recommendation_id"] == EC2["id"] and made.by_token(conn, "x" * 43) == (None, "unknown")
+    yes = made.answer(conn, token, True, "", NOW)
+    assert (yes["status"], yes["owner_state"], yes["approval_note"]) == ("approved", "confirmed", "Owner confirmed; needs no other approval")
+    with pytest.raises(ValueError, match="does not work any more"):
+        made.answer(conn, token, True, "", NOW)  # once only
+    risky = db()
+    _, t2 = asked(risky, risky=True)
+    assert made.answer(risky, t2, True, "Fine by me", NOW)["status"] == "awaiting_approval"  # a change that cannot be undone still needs an approver
+
+
+def test_the_owner_can_say_keep_it_with_a_reason():
+    conn = db()
+    _, token = asked(conn)
+    with pytest.raises(ValueError, match="Say why"):
+        made.answer(conn, token, False, "", NOW)
+    kept = made.answer(conn, token, False, "Used at month-end", NOW)
+    assert kept["status"] == "kept" and kept["choice"] == "keep" and "Owner@Example.com".lower() in kept["note"] and "month-end" in kept["note"] and kept["review_on"]
+
+
+def test_a_newer_email_replaces_the_link_and_old_links_expire():
+    conn = db()
+    _, first = asked(conn)
+    _, second = made.ask(conn, EC2["id"], "CostLens", NOW, reminder=True)
+    assert made.by_token(conn, first) == (None, "unknown") and made.by_token(conn, second)[1] == "ok"
+    d = made.get(conn, EC2["id"])
+    d["owner_token_expires"] = "2020-01-01T00:00:00+00:00"
+    made._put(conn, d)
+    assert made.by_token(conn, second) == (None, "expired")
+
+
+def test_an_unanswered_owner_is_reminded_after_three_and_seven_days():
+    conn = db()
+    made.decide(conn, EC2, {"choice": "stop", "owner": "o@example.com", "ask_owner": True}, "amy", True, TODAY, NOW)
+    start = datetime(2026, 12, 21, 9, tzinfo=timezone.utc)
+    made.ask(conn, EC2["id"], "amy", start.isoformat())
+    assert made.reminders_due(conn, start + timedelta(days=2)) == [] and made.reminders_due(conn, start + timedelta(days=3)) == [EC2["id"]]
+    made.ask(conn, EC2["id"], "CostLens", (start + timedelta(days=3)).isoformat(), reminder=True)
+    assert made.reminders_due(conn, start + timedelta(days=6)) == [] and made.reminders_due(conn, start + timedelta(days=7)) == [EC2["id"]]
+    made.ask(conn, EC2["id"], "CostLens", (start + timedelta(days=7)).isoformat(), reminder=True)
+    assert made.reminders_due(conn, start + timedelta(days=30)) == []  # two reminders, then it waits in Needs attention
+
+
+def test_the_owner_email_says_what_changes_and_holds_the_link():
+    d = made.decide(db(), EC2, {"choice": "stop", "owner": "o@example.com", "ask_owner": True, "note": "Idle for a month"}, "amy", True, TODAY, NOW)
+    subject, text = made.owner_email(d, "https://site.example/owner/answer?t=abc", "amy@example.com", False)
+    assert subject == "Can EC2 instance i-0abc12345678 change? (Stop)"
+    assert "amy@example.com would like to make a change" in text and "Expected saving: About $61.20 a month" in text and "https://site.example/owner/answer?t=abc" in text
+    assert made.owner_email(d, "x", "amy", True)[0].startswith("Reminder: ")
+
+
+def test_mail_is_sent_from_the_site_address_and_failures_are_explained(monkeypatch):
+    monkeypatch.delenv("COSTLENS_MAIL_FROM", raising=False)
+    assert mail_ses.send("o@example.com", "s", "t") == "Email is not switched on for this site."
+    monkeypatch.setenv("COSTLENS_MAIL_FROM", "costlens@example.com")
+    sent = []
+
+    class Fake:
+        def send_email(self, **kw):
+            sent.append(kw)
+    assert mail_ses.send("o@example.com", "Subject", "Text", Fake()) is None
+    assert sent[0]["FromEmailAddress"] == "costlens@example.com" and sent[0]["Destination"] == {"ToAddresses": ["o@example.com"]}
+
+    class Refused:
+        def send_email(self, **kw):
+            raise type("E", (Exception,), {"response": {"Error": {"Code": "MessageRejected"}}})()
+    assert "must first be verified in Amazon SES" in mail_ses.send("o@example.com", "s", "t", Refused())
+    assert mail_ses.send("not an address", "s", "t", Fake()) == "The owner is not an email address."
+
+
+def test_the_owner_page_opens_without_sign_in_and_records_one_answer(server, monkeypatch):  # noqa: F811
+    import urllib.error
+    import urllib.request
+    base = f"http://127.0.0.1:{server}"
+    body = {"recommendation_id": EC2["id"], "service": "ec2", "recommendation": EC2, "choice": "stop", "owner": "o@example.com", "ask_owner": True}
+    monkeypatch.setenv("COSTLENS_MAIL_FROM", "costlens@example.com")
+    links = []
+    monkeypatch.setattr(mail_ses, "send", lambda to, subject, text, ses=None: links.append(text.split("\n")[text.split("\n").index("Answer here, with one click and an optional reason:") + 1]) or None)
+    status, saved, _ = call(server, "POST", "/api/decisions", body)
+    assert status == 200 and saved["status"] == "waiting_owner" and len(links) == 1 and "/owner/answer?t=" in links[0]
+    token = links[0].split("t=")[1]
+    page = urllib.request.urlopen(base + "/owner/answer?t=" + token).read().decode()
+    assert "Can this change go ahead?" in page and "i-0abc12345678" in page and token in page and "<script" not in page
+    try:
+        urllib.request.urlopen(base + "/owner/answer?t=" + "x" * 43)
+        raise AssertionError("an unknown link must not open")
+    except urllib.error.HTTPError as exc:
+        assert exc.code == 404
+    form = urllib.parse.urlencode({"t": token, "answer": "yes", "note": ""}).encode()
+    done = urllib.request.urlopen(urllib.request.Request(base + "/owner/answer", data=form, headers={"Content-Type": "application/x-www-form-urlencoded"})).read().decode()
+    assert "The change can go ahead" in done
+    assert call(server, "GET", "/api/decisions")[1]["decisions"][0]["owner_state"] == "confirmed"
+    try:
+        urllib.request.urlopen(urllib.request.Request(base + "/owner/answer", data=form, headers={"Content-Type": "application/x-www-form-urlencoded"}))
+        raise AssertionError("a link works once")
+    except urllib.error.HTTPError as exc:
+        assert exc.code == 400

@@ -988,3 +988,6 @@ button.cause-step:hover { border-color: var(--ink-3); }
 .dec-table td.dec-acts { overflow-wrap: normal; }
 .dec-table td.dec-acts .btn { white-space: normal; line-height: 1.25; }
 [data-theme="dark"] .dec-tag.risky, [data-theme="dark"] .dec-flags, [data-theme="dark"] #actionsPage textarea[aria-invalid="true"] { color: #fda29b !important; border-color: #fda29b; }
+.dec-ask { display: grid !important; grid-template-columns: 18px 1fr; gap: 8px; align-items: start; }
+.dec-ask input { margin-top: 3px; }
+.dec-ask small { display: block; color: var(--ink-2); font-size: 12.5px; margin-top: 2px; }

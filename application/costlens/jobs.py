@@ -59,6 +59,15 @@ def run(db: str) -> dict:
         try:
             report, now = cloud_app.governance(), datetime.now(timezone.utc)
             done = made.check_all(conn, lambda kinds: governance_inventory.survey(report, None, kinds=kinds), cloud_app.resource_costs, now.date(), now.isoformat(timespec="seconds"))
+            from . import mail_ses
+            host = os.environ.get("COSTLENS_ALLOWED_HOSTS", "").split(",")[0].strip()
+            if mail_ses.sender() and host:  # an owner who has not answered is asked again after 3 and 7 days, with a new link
+                reminded = 0
+                for rec_id in made.reminders_due(conn, now):
+                    d, token = made.ask(conn, rec_id, "CostLens", now.isoformat(timespec="seconds"), reminder=True)
+                    if not mail_ses.send(d["owner"], *made.owner_email(d, f"https://{host}/owner/answer?t={token}", d.get("owner_asked_by") or d["decided_by"], True)):
+                        reminded += 1
+                done["owner_reminders"] = reminded
             if now.weekday() == 0 and alerts_sns.topic():  # one email a week to each owner with something waiting
                 week = "%04d-W%02d" % now.isocalendar()[:2]
                 before = conn.total_changes

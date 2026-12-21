@@ -5,21 +5,27 @@
   const h = (...args) => U().h(...args);
   const usd = nanos => window.CostCharts.money(Math.round(nanos / 1e7));
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + "s"}`;
-  const STATUS = { awaiting_approval: "Waiting for approval", approved: "Approved, to do", done: "Done, being checked", confirmed: "Confirmed in the account",
+  const STATUS = { waiting_owner: "Waiting for the owner", awaiting_approval: "Waiting for approval", approved: "Approved, to do", done: "Done, being checked", confirmed: "Confirmed in the account",
     measured: "Saving measured", kept: "Kept", snoozed: "Snoozed", handed_off: "Handed on", wrong: "Marked wrong" };
-  const STEPS = [["Decided", null], ["Approved", "approved"], ["Done", "done"], ["Confirmed", "confirmed"], ["Measured", "measured"]];
-  const ORDER = ["awaiting_approval", "approved", "done", "confirmed", "measured"];
+  // The steps of a decision. "Owner confirmed" is there only when the owner was asked.
+  const stepsOf = d => ["Decided"].concat(d.ask_owner ? ["Owner confirmed"] : [], ["Approved", "Done", "Confirmed", "Measured"]);
+  const stepAt = d => {
+    const owner = d.ask_owner ? 1 : 0;
+    if (d.status === "waiting_owner") return 0;
+    if (d.status === "awaiting_approval") return owner;
+    return { approved: 1, done: 2, confirmed: 3, measured: 4 }[d.status] + owner;
+  };
   const ENDS = ["kept", "snoozed", "handed_off", "wrong"];
-  const FLAGS = { review_due: "Review due", not_done: "Not done in time", came_back: "Came back", snooze_ended: "Snooze ended" };
+  const FLAGS = { waiting_owner: "Waiting for the owner", review_due: "Review due", not_done: "Not done in time", came_back: "Came back", snooze_ended: "Snooze ended" };
   const statusText = s => STATUS[s] || s;
   const addDays = n => { const d = new Date(); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 
   // The five steps as dots; with names in the form, without in the table, where the status is written beside them.
   function progress(d, named) {
     if (ENDS.includes(d.status)) return null;
-    const at = ORDER.indexOf(d.status);  // awaiting approval is step 0: decided only
-    return h("ol", { class: "dec-steps" + (named ? "" : " dots"), "aria-label": "Progress: " + STEPS.map(([n], i) => n + (i <= at ? " yes" : " not yet")).join(", ") },
-      STEPS.map(([name], i) => h("li", { class: i <= at ? "on" : "", title: name, text: named ? name : "" })));
+    const at = stepAt(d), steps = stepsOf(d);
+    return h("ol", { class: "dec-steps" + (named ? "" : " dots"), "aria-label": "Progress: " + steps.map((n, i) => n + (i <= at ? " yes" : " not yet")).join(", ") },
+      steps.map((name, i) => h("li", { class: i <= at ? "on" : "", title: name, text: named ? name : "" })));
   }
   const saving = d => d.measured_nanos != null ? `${usd(d.measured_nanos)} a month, measured` : d.saving_nanos != null ? `${usd(d.saving_nanos)} a month, expected` : "Not estimated";
 
@@ -36,7 +42,7 @@
       try {
         const saved = await U().api(path, { method: "POST", body: Object.assign({ recommendation_id: rec.id }, extra) });
         found.decision = saved.cleared ? null : saved; changing = !found.decision; onSaved(found.decision); draw();
-        U().toast(saved.cleared ? "Decision cleared" : statusText(saved.status));
+        U().toast(saved.cleared ? "Decision cleared" : path.endsWith("ask-owner") ? `Sent to ${saved.owner}` : statusText(saved.status));
       } catch (e) { U().toast(e.message); if (button) button.disabled = false; }
     };
 
@@ -47,7 +53,11 @@
         d.approved_by ? `Approved by ${d.approved_by}${d.approval_note === "Needs no approval" ? " (needs no approval)" : ""}.` : null,
         d.planned_on ? `Planned for ${U().fmtDate(d.planned_on)}.` : null, d.done_on ? `Done on ${U().fmtDate(d.done_on)}${d.done_by ? " by " + d.done_by : ""}.` : null,
         d.owner ? `Owner: ${d.owner}${d.team ? ", " + d.team : ""}.` : null, d.review_on && d.status === "kept" ? `Look again on ${U().fmtDate(d.review_on)}.` : null,
-        d.snooze_until && d.status === "snoozed" ? `Snoozed until ${U().fmtDate(d.snooze_until)}.` : null, d.came_back_at ? "The change has come back in the account." : null].filter(Boolean);
+        d.snooze_until && d.status === "snoozed" ? `Snoozed until ${U().fmtDate(d.snooze_until)}.` : null, d.came_back_at ? "The change has come back in the account." : null,
+        d.owner_state === "asked" ? `Asked ${d.owner} on ${U().fmtTs(d.owner_asked_at)}${d.owner_reminders ? `, reminded ${d.owner_reminders} time${d.owner_reminders === 1 ? "" : "s"}` : ""}; no answer yet.` : null,
+        d.owner_state === "to_ask" ? `The email to ${d.owner} was not sent yet.` : null,
+        d.owner_state === "confirmed" ? `The owner, ${d.owner}, confirmed on ${U().fmtTs(d.owner_answer_at)}${d.owner_note ? ": " + d.owner_note : "."}` : null].filter(Boolean);
+      const mayAsk = found.owner_mail && d.owner && ["waiting_owner", "awaiting_approval", "approved"].includes(d.status);
       return h("div", { class: "dec-current" }, h("b", { text: `${d.choice_label} · ${statusText(d.status)}` }), progress(d, true),
         h("p", { class: "muted", text: lines.join(" ") }), d.note ? h("p", { text: "Note: " + d.note }) : null,
         !ENDS.includes(d.status) ? h("p", { text: "Saving: " + saving(d) + (d.saving_basis && d.measured_nanos == null ? ` (${d.saving_basis.toLowerCase()})` : "") }) : null,
@@ -55,6 +65,8 @@
           d.status === "awaiting_approval" && found.can_approve ? h("button", { class: "btn", type: "button", text: "Approve", onclick: e => call("/api/decisions/approve", {}, e.target) }) : null,
           d.status === "awaiting_approval" && !found.can_approve ? h("span", { class: "muted", text: "An approver or an administrator approves this." }) : null,
           d.status === "approved" ? h("span", { class: "dec-done" }, doneOn, h("button", { class: "btn", type: "button", text: "Mark as done", onclick: e => call("/api/decisions/done", { done_on: doneOn.value }, e.target) })) : null,
+          mayAsk ? h("button", { class: d.status === "waiting_owner" ? "btn" : "btn-ghost", type: "button", text: d.owner_state === "asked" ? "Send to the owner again" : "Ask the owner to confirm",
+            title: "Emails a one-time link; until the owner answers, the change waits", onclick: e => call("/api/decisions/ask-owner", {}, e.target) }) : null,
           h("button", { class: "btn-ghost", type: "button", text: "Change decision", onclick: () => { changing = true; draw(); } }),
           h("button", { class: "btn-ghost", type: "button", text: "Clear", onclick: e => { if (window.confirm("Clear this decision and its history?")) call("/api/decisions/clear", {}, e.target); } })].filter(Boolean)),
         h("p", { class: "muted", text: "Kept in CostLens only. Nothing changes in AWS. Once marked done, CostLens checks the account and, after 30 days, the bill." }));
@@ -70,6 +82,7 @@
       const review = h("input", { type: "date", "aria-label": "Look again on", value: d.review_on || addDays(90) });
       const snooze = h("input", { type: "date", "aria-label": "Snooze until", value: d.snooze_until || addDays(30) });
       const said = h("p", { role: "status", class: "bg-said" }), save = h("button", { class: "btn", type: "submit", text: "Save decision" });
+      const askOwner = h("input", { type: "checkbox", disabled: !found.owner_mail }); askOwner.checked = !!d.ask_owner && d.owner_state !== "confirmed";
       let picked = found.choices.find(c => c.key === d.choice) || found.choices[0];
       const rows = found.choices.map(c => {
         const radio = h("input", { type: "radio", name, value: c.key, onchange: () => { picked = c; fields(); } }); radio.checked = c === picked;
@@ -83,22 +96,28 @@
         const k = picked.key, why = k === "keep" || k === "wrong" || picked.risky;
         note.placeholder = k === "keep" ? "Why it stays (needed)" : k === "wrong" ? "What the finding got wrong (needed)" : picked.risky ? "Why this is safe (needed)" : "Why, ticket, anything the next person should know";
         note.required = why;
-        owner.required = k === "hand_off";
+        owner.required = k === "hand_off" || (askOwner.checked && !["keep", "snooze", "hand_off", "wrong"].includes(k));
         extra.replaceChildren(...[
           h("label", {}, why ? "Note (needed)" : "Note", note),
           h("div", { class: "dec-two" }, h("label", {}, k === "hand_off" ? "Owner who should decide (needed)" : "Owner (gets a weekly email when it needs them)", owner), h("label", {}, "Team", team)),
           k === "keep" ? h("label", {}, "Look again on", review) : null, k === "snooze" ? h("label", {}, "Snooze until", snooze) : null,
           !["keep", "snooze", "hand_off", "wrong"].includes(k) ? h("label", {}, "Planned for", planned) : null,
+          !["keep", "snooze", "hand_off", "wrong"].includes(k) ? h("label", { class: "dec-ask" }, askOwner, h("span", {}, h("b", { text: "Ask the owner to confirm first" }), " (optional)",
+            h("small", { text: found.owner_mail ? "CostLens emails the owner a one-time link with this change. Until they answer yes, it waits. If they say keep, it is kept with their reason."
+              : "Email is not switched on for this site." }))) : null,
           picked.risky && !found.can_approve ? h("p", { class: "muted", text: "This change cannot be undone, so an approver or an administrator approves it before it is done." }) : null].filter(Boolean));
       }
+      askOwner.addEventListener("change", fields);
       fields();
       return h("form", { class: "dec-form", onsubmit: async e => {
         e.preventDefault(); save.disabled = true; said.textContent = "";
         const k = picked.key;
         try {
           const saved = await U().api("/api/decisions", { method: "POST", body: Object.assign({}, ask, { choice: k, note: note.value, owner: owner.value.trim(), team: team.value.trim() },
-            k === "keep" ? { review_on: review.value } : {}, k === "snooze" ? { snooze_until: snooze.value } : {}, !["keep", "snooze", "hand_off", "wrong"].includes(k) && planned.value ? { planned_on: planned.value } : {}) });
-          found.decision = saved; changing = false; onSaved(saved); draw(); U().toast("Decision saved: " + statusText(saved.status));
+            k === "keep" ? { review_on: review.value } : {}, k === "snooze" ? { snooze_until: snooze.value } : {}, !["keep", "snooze", "hand_off", "wrong"].includes(k) && planned.value ? { planned_on: planned.value } : {},
+            !["keep", "snooze", "hand_off", "wrong"].includes(k) && askOwner.checked ? { ask_owner: true } : {}) });
+          found.decision = saved; changing = false; onSaved(saved); draw();
+          U().toast(saved.mail_problem || (saved.status === "waiting_owner" ? `Saved, and sent to ${saved.owner}` : "Decision saved: " + statusText(saved.status)));
         } catch (error) { said.textContent = error.message; save.disabled = false; }
       } },
         h("p", { class: "muted", text: `Choices for this ${found.family_one}, the recommended one first. Each shows its own saving.` }),
@@ -153,6 +172,8 @@
             h("small", { text: d.measured_nanos != null ? "measured" : d.saving_nanos != null ? "expected" : ENDS.includes(d.status) ? "" : "not estimated" })),
           h("td", { class: "dec-acts" }, ...[
             d.status === "awaiting_approval" && state.can_approve ? h("button", { class: "btn small", type: "button", text: "Approve", onclick: e => act("/api/decisions/approve", d, {}, e.target) }) : null,
+            d.status === "waiting_owner" && state.can_edit && state.owner_mail ? h("button", { class: "btn small", type: "button", text: "Send again", title: "Emails the owner a new one-time link",
+              onclick: e => act("/api/decisions/ask-owner", d, {}, e.target) }) : null,
             d.status === "approved" && state.can_edit ? h("button", { class: "btn small", type: "button", text: "Mark done today", title: "To give another day, open the recommendation in Optimize",
               onclick: e => act("/api/decisions/done", d, { done_on: today }, e.target) }) : null].filter(Boolean)));
       })))),
@@ -208,6 +229,7 @@
         h("ul", {}, state.wrong_by_rule.map(w => h("li", {}, h("b", { text: `${w.check} · ${plural(w.times, "time")}` }), h("small", { text: w.reasons.join(" · ") }))))) : null,
       U().how("How the savings logbook works", "Each recommendation in Optimize offers choices that fit the resource: a server can be rightsized, shut down at night, stopped or terminated; a disk can be snapshotted and deleted or moved to gp3. Each choice shows its own saving.",
         "A change that cannot be undone, such as terminate or delete without a snapshot, waits for an approver or an administrator. Other changes are approved when decided.",
+        "You can ask the owner first. CostLens emails them a one-time link with the change; until they answer yes, the change waits. If they say keep, it is kept with their reason. Unanswered owners are reminded after 3 and 7 days.",
         "Mark a change done once it is made. CostLens then checks the account every hour and marks it confirmed when it sees the change, and flags it if it comes back. After " + state.measure_days + " days on the bill, the saving is measured from what the resource costs then.",
         `A change approved but not done within ${state.overdue_days} days, or past its planned date, is flagged. Kept resources come back on their review date. ` + (state.emails_ready ? "Owners get one email a week when something needs them." : "Weekly owner emails are not switched on for this site."),
         "Nothing here changes AWS. Recurring clean-up rules are in Actions.")].filter(Boolean));

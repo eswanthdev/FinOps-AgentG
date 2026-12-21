@@ -21,11 +21,13 @@ Parameters:
   CustomerAccountId: {Type: String, Default: "", AllowedPattern: "^([0-9]{12})?$", Description: "Only when this copy reads another company's account: that account. Empty means CostLens reads its own account"}
   CustomerLakePrefix: {Type: String, Default: costlens-lake, AllowedPattern: "^[a-z][a-z0-9-]{2,24}$", Description: Prefix parameter of customer-account.yaml in the customer's account}
   ExternalId: {Type: String, Default: "", AllowedPattern: "^([A-Za-z0-9-]{16,64})?$", Description: "The value the customer's read-only role opens with. Not a password, but unique per customer"}
+  MailFrom: {Type: String, Default: "", AllowedPattern: "^([^@\\s]+@[^@\\s]+\\.[A-Za-z]{2,24})?$", Description: "Address CostLens sends owner emails from, verified in Amazon SES. Empty turns owner emails off"}
   SecondFactor: {Type: String, Default: "OFF", AllowedValues: ["OFF", "ON"], Description: "ON asks every user for a code from an authenticator app at sign-in"}
 Conditions:
   HasAzure: !Not [!Equals [!Ref AzureStorageAccount, ""]]
   HasCustomer: !Not [!Equals [!Ref CustomerAccountId, ""]]
   SecondFactorOn: !Equals [!Ref SecondFactor, "ON"]
+  HasMail: !Not [!Equals [!Ref MailFrom, ""]]
 Resources:
   StateBucket:  # conversations, saved dashboards, reports and actions (one SQLite file), and the current data scope
     Type: AWS::S3::Bucket
@@ -84,6 +86,10 @@ Resources:
               # budget alerts: register an email address and see whether it was confirmed. Sending is the jobs function's work
               - {Effect: Allow, Action: "sns:ListSubscriptionsByTopic", Resource: !Ref BudgetTopic}
               - {Effect: Allow, Action: "sns:Subscribe", Resource: !Ref BudgetTopic, Condition: {StringEquals: {"sns:Protocol": "email"}}}
+              - !If  # an owner's confirmation email: from the one verified address, nothing else
+                - HasMail
+                - {Effect: Allow, Action: "ses:SendEmail", Resource: !Sub "arn:aws:ses:${AWS::Region}:${AWS::AccountId}:identity/*", Condition: {StringEquals: {"ses:FromAddress": !Ref MailFrom}}}
+                - !Ref AWS::NoValue
               - !If
                 - HasCustomer
                 - {Effect: Allow, Action: "sts:AssumeRole", Resource: !Sub "arn:aws:iam::${CustomerAccountId}:role/CostLensReadOnly"}  # this one customer's read-only role, nothing else
@@ -112,6 +118,10 @@ Resources:
                   Resource: "arn:aws:iam::*:role/CostLensReadOnly"
                   Condition: {StringEquals: {"aws:ResourceOrgID": "${aws:PrincipalOrgID}"}}
               - {Effect: Allow, Action: "sns:Publish", Resource: !Ref BudgetTopic}  # the hourly check tells a reached budget level by email
+              - !If  # an owner's reminder email: from the one verified address, nothing else
+                - HasMail
+                - {Effect: Allow, Action: "ses:SendEmail", Resource: !Sub "arn:aws:ses:${AWS::Region}:${AWS::AccountId}:identity/*", Condition: {StringEquals: {"ses:FromAddress": !Ref MailFrom}}}
+                - !Ref AWS::NoValue
   BudgetTopic:
     Type: AWS::SNS::Topic
     Metadata: {com.aws.cloudformation.Context: {why: "Email alerts for budgets kept in CostLens. Each address is its own subscription and only gets messages addressed to it", must: "Only the jobs function publishes. Messages hold budget names and amounts, never credentials"}}
@@ -145,6 +155,7 @@ Resources:
           AWS_LWA_ASYNC_INIT: "true"
           COSTLENS_ACCOUNT: !Ref AWS::AccountId
           COSTLENS_ALERT_TOPIC: !Ref BudgetTopic
+          COSTLENS_MAIL_FROM: !Ref MailFrom
           COSTLENS_CUSTOMER_ACCOUNT: !Ref CustomerAccountId
           COSTLENS_EXTERNAL_ID: !Ref ExternalId
           COSTLENS_LAKE: !Ref LakePrefix
@@ -190,6 +201,8 @@ Resources:
           AWS_LWA_ERROR_STATUS_CODES: "500-599"
           COSTLENS_ACCOUNT: !Ref AWS::AccountId
           COSTLENS_ALERT_TOPIC: !Ref BudgetTopic
+          COSTLENS_MAIL_FROM: !Ref MailFrom
+          COSTLENS_ALLOWED_HOSTS: !Ref DomainName  # links in emails point here
           COSTLENS_CUSTOMER_ACCOUNT: !Ref CustomerAccountId
           COSTLENS_EXTERNAL_ID: !Ref ExternalId
           COSTLENS_LAKE: !Ref LakePrefix

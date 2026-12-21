@@ -42,7 +42,7 @@ WEB_DIR = Path(__file__).parent / "web"
 STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "explorer.js": "text/javascript", "topology.js": "text/javascript", "kpis.js": "text/javascript", "virtual.js": "text/javascript", "whatif.js": "text/javascript", "activity.js": "text/javascript", "aicost.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
           "optimize.js": "text/javascript", "commitments.js": "text/javascript", "govern.js": "text/javascript", "aws-anomalies.js": "text/javascript", "aws-budgets.js": "text/javascript", "budget-settings.js": "text/javascript",
           "investigate.js": "text/javascript", "azure.js": "text/javascript", "agent.js": "text/javascript", "workflow.js": "text/javascript",
-          "onboarding.js": "text/javascript", "onboarding.css": "text/css", "users.js": "text/javascript", "actions.js": "text/javascript", "decisions.js": "text/javascript",
+          "onboarding.js": "text/javascript", "onboarding.css": "text/css", "users.js": "text/javascript", "actions.js": "text/javascript", "decisions.js": "text/javascript", "owner.css": "text/css",
           "shell.js": "text/javascript", "design.css": "text/css", "module-design.css": "text/css", "visualize.css": "text/css", "onest.woff2": "font/woff2",
           "gradientm.png": "image/png", "gradientm-dark.png": "image/png"}
 MAX_BODY = 64 * 1024
@@ -240,6 +240,71 @@ def make_handler(db_path: str, source_label: str):
                     notes.append("The AWS price list could not be read, so nothing is priced.")
             return None
 
+        def _owner(self, method: str) -> None:
+            """The page a resource owner opens from their email: what would change, and two buttons. The answer is a POST, so a mail
+            system that opens links to check them cannot answer for the owner. Only this page and the decision it names are reachable."""
+            from html import escape
+            from .workflow import decisions
+            conn = None
+
+            def page(status: int, title: str, *parts: str) -> None:
+                body = ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+                        '<meta name="robots" content="noindex"><title>CostLens</title><link rel="stylesheet" href="/static/owner.css"></head><body><main>'
+                        f'<p class="brand">CostLens</p><h1>{escape(title)}</h1>{"".join(parts)}</main></body></html>').encode()
+                self._send(status, "text/html; charset=utf-8", body)
+
+            try:
+                self._check_host()
+                conn = self.conn = connect(db_path)
+                if method == "GET":
+                    token = (parse_qs(urlparse(self.path).query).get("t") or [""])[0]
+                    d, why = decisions.by_token(conn, token)
+                else:
+                    length = int(self.headers.get("Content-Length") or 0)
+                    if not self.headers.get("Content-Type", "").startswith("application/x-www-form-urlencoded") or not 0 < length <= 8192:
+                        return page(400, "This answer could not be read.", "<p>Open the link in your email again.</p>")
+                    form = parse_qs(self.rfile.read(length).decode("utf-8", "replace"))
+                    token, said, note = (form.get("t") or [""])[0], (form.get("answer") or [""])[0], (form.get("note") or [""])[0]
+                    try:
+                        d = decisions.answer(conn, token, {"yes": True, "no": False}.get(said, said), note, utc_now())
+                    except ValueError as exc:
+                        if "Say why" in str(exc):
+                            d, _ = decisions.by_token(conn, token)
+                            if d:
+                                return self._owner_form(page, d, token, escape, str(exc))
+                        return page(400, "Your answer was not recorded.", f"<p>{escape(str(exc))}</p>")
+                    self._save()
+                    Orchestrator(conn).audit.record("decision.owner_answer", {"recommendation_id": d["recommendation_id"], "owner": d["owner"], "answer": d["owner_state"]})
+                    if d["owner_state"] == "confirmed":
+                        return page(200, "Thank you. The change can go ahead.", f"<p>{escape(d['choice_label'])} for {escape(d['resource_id'])} is recorded as confirmed by you. The team is told in CostLens.</p>")
+                    return page(200, "Thank you. It stays as it is.", f"<p>{escape(d['resource_id'])} is kept, with your reason. It will be looked at again in three months.</p>")
+                if d is None:
+                    return page(410 if why == "expired" else 404, "This link does not work any more.",
+                                "<p>It may have been used already, it may have expired, or a newer email replaced it. Ask the person who wrote to you to send it again.</p>")
+                return self._owner_form(page, d, token, escape, "")
+            except ApiError as exc:
+                return self._json(exc.status, {"error": exc.message})
+            except Exception:  # noqa: BLE001
+                log.error("owner page error: %s", traceback.format_exc(limit=3))
+                return page(500, "Something went wrong.", "<p>Nothing was recorded. Try the link again later.</p>")
+            finally:
+                if conn is not None:
+                    conn.close()
+
+        def _owner_form(self, page, d, token, escape, problem: str) -> None:
+            from .workflow import decisions
+            what = decisions.ONE.get(d["family"], "resource")
+            saving = f"about ${d['saving_nanos'] / 1e9:,.2f} a month" if d.get("saving_nanos") else "not estimated"
+            rows = [("Resource", f"{what} {d['resource_id']}"), ("Account and Region", f"{d['account'] or '–'}, {d['region'] or '–'}"),
+                    ("Change", d["choice_label"]), ("Expected saving", saving), ("Asked by", d.get("owner_asked_by") or d["decided_by"])] + ([("Their note", d["note"])] if d.get("note") else [])
+            facts = "".join(f"<dt>{escape(k)}</dt><dd>{escape(str(v))}</dd>" for k, v in rows)
+            return page(200, "Can this change go ahead?", f"<p>You are named as the owner of this resource. Nothing changes until you answer.</p><dl>{facts}</dl>",
+                        f'<p class="problem" role="alert">{escape(problem)}</p>' if problem else "",
+                        f'<form method="post" action="/owner/answer"><input type="hidden" name="t" value="{escape(token)}">'
+                        '<label for="note">Reason <span>(needed if it should stay)</span></label><textarea id="note" name="note" rows="3" maxlength="1000"></textarea>'
+                        '<div class="buttons"><button name="answer" value="yes" class="yes">Yes, go ahead</button><button name="answer" value="no">No, keep it</button></div></form>'
+                        f'<p class="small">This link works once. It was sent to {escape(d["owner"])}.</p>')
+
         def _pipeline(self) -> None:
             """The one route a pipeline key opens: would the code of this pull request pass, and what would it cost. No session is used or made."""
             from .agent import code_check, code_credit
@@ -421,6 +486,8 @@ def make_handler(db_path: str, source_label: str):
         # ---------------------------------------------------------- routes
         def do_GET(self):
             path = urlparse(self.path).path
+            if path == "/owner/answer":  # a resource owner's one-time link: no sign-in, the link itself is the key
+                return self._owner("GET")
             if path == "/healthz":
                 # Load balancers call this by IP, so it skips the host check. It reveals no data.
                 try:
@@ -540,14 +607,15 @@ def make_handler(db_path: str, source_label: str):
                     return self._json(200, code_credit.view(conn, policy_costs.money))
                 if path == "/api/decisions":  # every decision on an Optimize recommendation, with what needs attention
                     self._user()
-                    from . import alerts_sns
+                    from . import alerts_sns, mail_ses
                     from .workflow import decisions
                     decisions.migrate(conn, utc_now())
                     rows = decisions.listing(conn, reference_day(conn))
                     context = workflow_access.CURRENT.get()
                     return self._json(200, {"decisions": rows, "families": decisions.FAMILIES, "can_edit": context is None or "write" in workflow_access.ROLES[context.role],
                                             "can_approve": may_approve(), "wrong_by_rule": decisions.wrong_by_rule(rows), "today": reference_day(conn).isoformat(),
-                                            "overdue_days": decisions.OVERDUE_DAYS, "measure_days": decisions.MEASURE_DAYS, "emails_ready": bool(alerts_sns.topic())})
+                                            "overdue_days": decisions.OVERDUE_DAYS, "measure_days": decisions.MEASURE_DAYS, "emails_ready": bool(alerts_sns.topic()),
+                                            "owner_mail": bool(mail_ses.sender())})
                 if path == "/api/automations":  # Actions: the standing rules and what the last check of each found
                     self._user()
                     from .workflow import automations
@@ -789,6 +857,8 @@ def make_handler(db_path: str, source_label: str):
             path = urlparse(self.path).path
             if path == "/pipeline/code-check":
                 return self._pipeline()
+            if path == "/owner/answer":
+                return self._owner("POST")
 
             def route(conn):
                 data = self._body()
@@ -809,6 +879,17 @@ def make_handler(db_path: str, source_label: str):
                     if not isinstance(rec_id, str) or not decisions.REC_ID.fullmatch(rec_id):
                         raise ApiError(400, "Choose a recommendation.")
                     now, today = utc_now(), reference_day(conn)
+                    if path == "/api/decisions/ask-owner":  # email the owner a one-time link to confirm or keep
+                        from . import mail_ses
+                        if not mail_ses.sender():
+                            raise ApiError(400, "Email is not switched on for this site.")
+                        saved, token = decisions.ask(conn, rec_id, user, now)
+                        link = f"https://{self.headers.get('Host')}/owner/answer?t={token}"
+                        problem = mail_ses.send(saved["owner"], *decisions.owner_email(saved, link, user, False))
+                        if problem:
+                            raise ApiError(502, problem)
+                        orch.audit.record("decision.ask_owner", {"user": user, "recommendation_id": rec_id, "owner": saved["owner"]})
+                        return self._json(200, saved)
                     if path == "/api/decisions/approve":
                         if not may_approve():
                             raise ApiError(403, "Only an approver or an administrator can approve this change.")
@@ -832,8 +913,15 @@ def make_handler(db_path: str, source_label: str):
                         if not rec or rec.get("id") != rec_id:
                             raise ApiError(404, "This recommendation is not in the current Optimize report. Reload the page.")
                         if path == "/api/decisions/options":
-                            return self._json(200, {**decisions.options(rec), "decision": decisions.get(conn, rec_id), "can_approve": may_approve()})
+                            from . import mail_ses
+                            return self._json(200, {**decisions.options(rec), "decision": decisions.get(conn, rec_id), "can_approve": may_approve(), "owner_mail": bool(mail_ses.sender())})
                         saved = decisions.decide(conn, rec, data, user, may_approve(), today, now)
+                        if saved["status"] == "waiting_owner":  # asked for: the owner's email goes now
+                            from . import mail_ses
+                            saved, token = decisions.ask(conn, rec_id, user, now)
+                            problem = mail_ses.send(saved["owner"], *decisions.owner_email(saved, f"https://{self.headers.get('Host')}/owner/answer?t={token}", user, False))
+                            if problem:
+                                saved = {**saved, "mail_problem": problem + " The decision is kept; send it again from the logbook."}
                         if saved.get("owner"):  # the owner gets the weekly email; AWS sends them one confirmation first
                             from . import alerts_sns
                             if alerts_sns.topic():
