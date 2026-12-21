@@ -47,8 +47,22 @@ def run(db: str) -> dict:
             return {"policies": len(rules), "lines": policy_ledger.record(conn, rules, priced)}
         finally:
             conn.close()
+    def budgets():
+        """Once an hour every CostLens budget is measured against the bill and each reached alert level is told once."""
+        from datetime import date, datetime, timezone
+        from . import alerts_sns, cloud_app
+        from .query import virtual_tags
+        from .workflow import cost_budgets
+        conn = connect(db)
+        try:
+            virtual_tags.CURRENT.set(virtual_tags.load(conn))
+            send = alerts_sns.sender(alerts_sns.client(), alerts_sns.topic()) if alerts_sns.topic() else None
+            site = "https://" + os.environ.get("COSTLENS_ALLOWED_HOSTS", "").split(",")[0].strip()
+            return cost_budgets.check_all(conn, cloud_app.query, date.today(), datetime.now(timezone.utc).isoformat(timespec="seconds"), send, site)
+        finally:
+            conn.close()
     from .ingest import azure_export
-    steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("purge", purge)]
+    steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("budgets", budgets), ("purge", purge)]
     if azure_export.enabled():  # copies the Azure cost export into the lake when it changed; nothing is written to Azure
         steps.insert(0, ("azure", azure_export.run))
     for name, step in steps:

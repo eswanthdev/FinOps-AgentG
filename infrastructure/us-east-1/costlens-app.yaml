@@ -81,6 +81,9 @@ Resources:
               - {Effect: Allow, Action: "cognito-idp:DescribeUserPoolClient", Resource: !GetAtt UserPool.Arn}
               # the People page: add a person, change a role, stop a sign-in. Passwords are set by the person, never here
               - {Effect: Allow, Action: ["cognito-idp:ListUsers", "cognito-idp:ListUsersInGroup", "cognito-idp:AdminCreateUser", "cognito-idp:AdminAddUserToGroup", "cognito-idp:AdminRemoveUserFromGroup", "cognito-idp:AdminDisableUser", "cognito-idp:AdminEnableUser", "cognito-idp:AdminUserGlobalSignOut"], Resource: !GetAtt UserPool.Arn}
+              # budget alerts: register an email address and see whether it was confirmed. Sending is the jobs function's work
+              - {Effect: Allow, Action: "sns:ListSubscriptionsByTopic", Resource: !Ref BudgetTopic}
+              - {Effect: Allow, Action: "sns:Subscribe", Resource: !Ref BudgetTopic, Condition: {StringEquals: {"sns:Protocol": "email"}}}
               - !If
                 - HasCustomer
                 - {Effect: Allow, Action: "sts:AssumeRole", Resource: !Sub "arn:aws:iam::${CustomerAccountId}:role/CostLensReadOnly"}  # this one customer's read-only role, nothing else
@@ -108,6 +111,20 @@ Resources:
                   Action: "sts:AssumeRole"
                   Resource: "arn:aws:iam::*:role/CostLensReadOnly"
                   Condition: {StringEquals: {"aws:ResourceOrgID": "${aws:PrincipalOrgID}"}}
+              - {Effect: Allow, Action: "sns:Publish", Resource: !Ref BudgetTopic}  # the hourly check tells a reached budget level by email
+  BudgetTopic:
+    Type: AWS::SNS::Topic
+    Metadata: {com.aws.cloudformation.Context: {why: "Email alerts for budgets kept in CostLens. Each address is its own subscription and only gets messages addressed to it", must: "Only the jobs function publishes. Messages hold budget names and amounts, never credentials"}}
+    Properties: {DisplayName: CostLens, KmsMasterKeyId: alias/aws/sns}
+  BudgetTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics: [!Ref BudgetTopic]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Sid: HttpsOnly, Effect: Deny, Principal: "*", Action: "sns:Publish", Resource: !Ref BudgetTopic, Condition: {Bool: {"aws:SecureTransport": "false"}}}
+          - {Sid: ThisAccountOnly, Effect: Allow, Principal: {AWS: !Sub "arn:aws:iam::${AWS::AccountId}:root"}, Action: ["sns:Publish", "sns:Subscribe", "sns:ListSubscriptionsByTopic"], Resource: !Ref BudgetTopic}
   Web:
     Type: AWS::Lambda::Function
     Metadata: {com.aws.cloudformation.Context: {why: "The whole application. It checks the Cognito session on every request itself", must: "Never give it a function URL or another public trigger without the same login settings"}}
@@ -127,6 +144,7 @@ Resources:
           AWS_LWA_INVOKE_MODE: response_stream
           AWS_LWA_ASYNC_INIT: "true"
           COSTLENS_ACCOUNT: !Ref AWS::AccountId
+          COSTLENS_ALERT_TOPIC: !Ref BudgetTopic
           COSTLENS_CUSTOMER_ACCOUNT: !Ref CustomerAccountId
           COSTLENS_EXTERNAL_ID: !Ref ExternalId
           COSTLENS_LAKE: !Ref LakePrefix
@@ -171,6 +189,7 @@ Resources:
           AWS_LWA_ASYNC_INIT: "true"
           AWS_LWA_ERROR_STATUS_CODES: "500-599"
           COSTLENS_ACCOUNT: !Ref AWS::AccountId
+          COSTLENS_ALERT_TOPIC: !Ref BudgetTopic
           COSTLENS_CUSTOMER_ACCOUNT: !Ref CustomerAccountId
           COSTLENS_EXTERNAL_ID: !Ref ExternalId
           COSTLENS_LAKE: !Ref LakePrefix

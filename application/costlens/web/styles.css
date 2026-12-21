@@ -822,3 +822,41 @@ button.cause-step:hover { border-color: var(--ink-3); }
 .fc, .fc > .card, .fc-out { min-width: 0; max-width: 100%; }
 .fc-controls .ctl { min-width: 0; max-width: 100%; }
 .fc-controls select { max-width: 100%; }
+
+/* Budgets kept in CostLens */
+.bg { min-width: 0; }
+.bg-head { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.bg-head .kpis { flex: 1 1 420px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.bg-table td { vertical-align: middle; }
+.bg-table th, .bg-table td { padding-left: 12px; padding-right: 12px; }
+.bg-table small { display: block; color: var(--ink-2); font-size: 12px; margin-top: 2px; }
+.bg-name { background: none; border: 0; padding: 0; font: inherit; font-weight: 600; color: var(--ink); cursor: pointer; text-align: left; }
+.bg-name:hover, .bg-name:focus-visible { color: var(--accent); }
+.bg-barcell { min-width: 120px; width: 16%; }
+.bg-bar { position: relative; height: 10px; background: var(--surface-2); border-radius: 5px; }
+.bg-fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 5px; background: var(--c1); }
+.bg-fill.warn { background: var(--c4); } .bg-fill.over { background: var(--up); }
+.bg-limit { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--ink); }
+.bg-exp { position: absolute; top: -3px; width: 8px; height: 16px; margin-left: -4px; border: 2px solid var(--ink-2); border-radius: 4px; background: var(--surface); }
+.bg-state { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12.5px; font-weight: 600; white-space: nowrap; background: var(--surface-2); color: var(--ink-2); }
+.bg-state.ok { background: var(--accent-soft); color: var(--accent); }
+.bg-state.warn { background: var(--warn-bg); color: var(--warn-ink); }
+.bg-state.over { background: var(--err-bg); color: var(--err-ink); }
+.bg-detail td { background: var(--surface-2); font-size: 13px; }
+.bg-detail p { margin: 4px 0; }
+.bg-acts { display: flex; gap: 8px; margin-top: 8px; }
+.bg-form { padding: 18px 22px; margin-bottom: 14px; }
+.bg-form h3 { margin: 0 0 12px; font-size: 16px; }
+.bg-block { display: grid; gap: 8px; margin-top: 16px; }
+.bg-block small { color: var(--ink-2); }
+.bg-block textarea, .bg-pick select, .bg-level select, .bg-level input { border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 9px; padding: 7px 10px; font: inherit; font-size: 13.5px; max-width: 100%; }
+.bg-pick { display: flex; flex-wrap: wrap; gap: 8px; }
+.bg-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.bg-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 4px 3px 10px; border: 1px solid var(--line); border-radius: 999px; font-size: 12.5px; }
+.bg-chip button { border: 0; background: none; cursor: pointer; font-size: 15px; line-height: 1; color: var(--ink-2); padding: 2px 6px; }
+.bg-levels { display: grid; gap: 8px; justify-items: start; }
+.bg-level { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.bg-level input { width: 84px; }
+.bg-said { margin: 0; color: var(--ink-2); font-size: 13px; }
+.bg-aws-title { margin: 26px 0 4px; font-size: 15px; }
+.bg :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }

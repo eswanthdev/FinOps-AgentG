@@ -97,7 +97,10 @@ def report(result: dict, months_ahead: int, today: date | None = None, until: da
         raise ValueError("Forecast to the end of this month, or 1, 3, 6 or 12 months further.")
     if result.get("status") != "ok" or not result.get("buckets"):
         return {"status": "no_data", "reason": result.get("message") or result.get("summary") or "There is no billing data for these choices."}
-    days = [date.fromisoformat(b) for b in result["buckets"]]
+    given = [date.fromisoformat(b) for b in result["buckets"]]
+    days = [given[0] + timedelta(days=i) for i in range((given[-1] - given[0]).days + 1)]  # a day without any cost is a day of zero, not a gap
+    place = {d: i for i, d in enumerate(given)}
+    whole_day = lambda values: [values[place[d]] if d in place else 0 for d in days]
     keep = len([d for d in days if today is None or d < today - timedelta(days=1)])
     if not keep:
         return {"status": "no_data", "reason": "The bill has no settled day yet for these choices."}
@@ -115,7 +118,7 @@ def report(result: dict, months_ahead: int, today: date | None = None, until: da
             past[f"{d.year:04d}-{d.month:02d}"] = past.get(f"{d.year:04d}-{d.month:02d}", 0) + v
         return {"past": [{"month": k, "actual": v} for k, v in sorted(past.items())], **project(history, until)}
 
-    whole = one(result["bucket_totals_cents"][:keep])
-    lines = [{"key": s["key"], "name": s.get("name") or s["key"], **one(s["values_cents"][:keep])} for s in result.get("series", [])] if result["query"].get("group_by") else []
+    whole = one(whole_day(result["bucket_totals_cents"])[:keep])
+    lines = [{"key": s["key"], "name": s.get("name") or s["key"], **one(whole_day(s["values_cents"])[:keep])} for s in result.get("series", [])] if result["query"].get("group_by") else []
     return {"status": whole["status"] if whole["status"] != "ok" else "ok", "whole": whole, "lines": lines, "until": until.isoformat(), "through": days[-1].isoformat(),
             "first_day": days[0].isoformat(), "group_label": result.get("group_label"), "metric_label": result.get("metric_label"), "warnings": result.get("warnings", [])}

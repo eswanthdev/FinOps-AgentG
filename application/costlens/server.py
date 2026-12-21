@@ -349,7 +349,7 @@ def make_handler(db_path: str, source_label: str):
                         read_operations = {"/api/query", "/api/dashboard/plan", "/api/virtual-tags/preview", "/api/whatif", "/api/whatif/check", "/api/whatif/ask", "/api/activity", "/api/activity/ask", "/api/ask", "/api/ask/stream", "/api/budgets/forecast", "/api/forecast", "/api/recommendations/investigate", "/api/recommendations/ask", "/api/recommendations/safety", "/api/commitments/analysis"}
                         personal = ("/api/conversations", "/api/reports", "/api/memories", "/api/agent/runs/")
                         if path not in read_operations and not path.startswith(personal):
-                            context.require("admin" if path.startswith(("/api/budgets", "/api/anomalies", "/api/govern", "/api/users")) else "write")
+                            context.require("admin" if path.startswith(("/api/budgets", "/api/cost-budgets", "/api/anomalies", "/api/govern", "/api/users")) else "write")
                     # Legacy modules are being migrated to scoped providers. Fail closed
                     # for restricted users until a route enforces their exact scope.
                     if (not context.unrestricted or context.teams) and path == "/api/status":
@@ -515,6 +515,22 @@ def make_handler(db_path: str, source_label: str):
                     from .agent import code_credit
                     from .query import policy_costs
                     return self._json(200, code_credit.view(conn, policy_costs.money))
+                if path == "/api/cost-budgets":  # budgets kept in CostLens, with what the last check found
+                    self._user()
+                    from . import alerts_sns
+                    from .workflow import cost_budgets
+                    context = workflow_access.CURRENT.get()
+                    can_edit = context is None or "admin" in workflow_access.ROLES[context.role]
+                    states = {}
+                    if can_edit and alerts_sns.topic():
+                        try:
+                            states = alerts_sns.states(alerts_sns.client(), alerts_sns.topic())
+                        except Exception:  # noqa: BLE001 - the list still opens when AWS does not answer
+                            states = {}
+                    found = cost_budgets.stored(conn)
+                    return self._json(200, {"can_edit": can_edit, "alerts_ready": bool(alerts_sns.topic()), "today": reference_day(conn).isoformat(),
+                                            "budgets": [{**b, "emails": [{"email": e, "state": states.get(e, "waiting" if alerts_sns.topic() else "off")} for e in b["emails"]] if can_edit else [],
+                                                         "limit": b["limit_nanos"] // cost_budgets.NANOS_PER_CENT, "told": cost_budgets.history(conn, b["id"])} for b in found]})
                 if path == "/api/users":  # who may sign in and with which role; only people who manage access may read it
                     self._user()
                     from .workflow import users
@@ -738,6 +754,27 @@ def make_handler(db_path: str, source_label: str):
                     authored_rules.save(conn, data["instruction"], key)
                     governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
                     return self._json(200, {"authored_rules": self._rules(conn, report)})
+                if path in ("/api/cost-budgets", "/api/cost-budgets/delete"):
+                    from . import alerts_sns
+                    from .workflow import cost_budgets
+                    if path.endswith("/delete"):
+                        cost_budgets.remove(conn, data.get("id"), user, utc_now())
+                        orch.audit.record("budget.remove", {"user": user, "id": str(data.get("id"))[:32]})
+                        return self._json(200, {"removed": True})
+                    saved = cost_budgets.save(conn, user, data, utc_now())
+                    orch.audit.record("budget.save", {"user": user, "id": saved["id"], "name": saved["name"], "limit_nanos": saved["limit_nanos"], "period": saved["period"]})
+                    note = ""
+                    try:  # look at the bill right away, so the list shows where the budget stands
+                        cost_budgets.keep(conn, saved["id"], cost_budgets.measure(saved, lambda q: orch.run_query(q)["result"], reference_day(conn)), utc_now())
+                    except Exception:  # noqa: BLE001 - the budget is saved; the hourly check measures it
+                        note = "Saved. The bill could not be read just now; the figures appear within the hour."
+                    if saved["emails"] and alerts_sns.topic():
+                        try:
+                            sns = alerts_sns.client()
+                            alerts_sns.subscribe(sns, alerts_sns.topic(), saved["emails"], alerts_sns.states(sns, alerts_sns.topic()))
+                        except Exception:  # noqa: BLE001
+                            note = (note + " " if note else "") + "The email addresses could not be registered for alerts. Save again in a few minutes."
+                    return self._json(200, {"id": saved["id"], "note": note})
                 if path in ("/api/users", "/api/users/role", "/api/users/enabled", "/api/users/resend"):
                     from .workflow import users
                     context = workflow_access.CURRENT.get()
