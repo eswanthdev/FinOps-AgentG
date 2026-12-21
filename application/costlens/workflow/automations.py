@@ -39,8 +39,9 @@ CATALOG = {
     "old_volume_type": dict(title="Move disks to gp3", reads="ebs", waits=False, deletes=False, share=Decimal("0.20"),
         looks_for="EBS volumes of the older gp2 type", does="Changes the volume type to gp3, without downtime",
         undo="Change the type back to gp2", saving_note="gp3 storage is priced up to a fifth below gp2; the figure is that fifth of what each disk costs now."),
-    "office_hours": dict(title="Stop servers outside working hours", reads="ec2", waits=False, deletes=False, share=None,
-        looks_for="Running EC2 instances with the tags you name", does="Stops them in the evening and starts them again in the morning, on working days",
+    "office_hours": dict(title="Stop servers outside working hours", reads="ec2", waits=False, deletes=False, share=None, needs_tags=True,
+        default_tags={"nightly-shutdown": ["true"]},
+        looks_for="Running EC2 instances tagged for it, such as nightly-shutdown: true", does="Stops them in the evening and starts them again in the morning, on working days",
         undo="Start the instance", saving_note="The figure is the share of the week the servers would be off, taken from what they cost now. Their disks are still billed."),
 }
 _ACCOUNT, _REGION = re.compile(r"\d{12}"), re.compile(r"[a-z]{2}(-[a-z]+)+-\d")
@@ -76,7 +77,7 @@ def clean(data) -> dict:
             for k, v in tags.items()):
         raise ValueError("A tag is a key with one or more values.")
     if kind == "office_hours" and not tags:
-        raise ValueError("Name the tags of the servers this rule may stop, for example environment: dev. It never applies to every server.")
+        raise ValueError("This rule needs a tag, such as nightly-shutdown: true. Only servers with that tag are stopped; it never applies to every server.")
 
     def whole(field, default, low, high, what):
         value = data.get(field, default)
@@ -297,7 +298,7 @@ def preview(conn, data, survey, resource_costs, now: datetime | None = None) -> 
 
 
 def catalog() -> list[dict]:
-    return [{"kind": kind, **{k: v for k, v in entry.items() if k not in ("share", "reads")}} for kind, entry in CATALOG.items()]
+    return [{"kind": kind, "needs_tags": False, "default_tags": {}, **{k: v for k, v in entry.items() if k not in ("share", "reads")}} for kind, entry in CATALOG.items()]
 
 
 def next_run(schedule: str, now: datetime) -> str:

@@ -42,6 +42,9 @@ def test_anything_else_and_any_mode_but_watch_is_refused(change):
 
 
 def test_a_rule_that_stops_servers_must_name_their_tags():
+    office = next(c for c in rules.catalog() if c["kind"] == "office_hours")
+    assert office["needs_tags"] is True and office["default_tags"] == {"nightly-shutdown": ["true"]}
+    assert all(c["needs_tags"] is False for c in rules.catalog() if c["kind"] != "office_hours")
     with pytest.raises(ValueError, match="never applies to every server"):
         rules.clean({"kind": "office_hours", "name": "Nights"})
     spec = rules.clean({"kind": "office_hours", "name": "Nights", "tags": {"environment": ["dev"]}})
@@ -96,6 +99,11 @@ def test_each_kind_looks_for_its_own_state():
     nights = rules.evaluate(rules.clean({"kind": "office_hours", "name": "x", "tags": {"environment": ["dev"]}}), servers, {}, NOW)
     assert [(i["id"], i["what"]) for i in nights["would_act"]] == [("i-1", "t3.large")]
     assert rules.evaluate(rules.clean(VOLUMES), {}, {}, NOW)["notes"] == ["These resources could not be read."]
+    tagged = account({"account": "111111111111", "region": "us-east-1", "resource_id": "i-4", "state": "running", "tag_nightly_shutdown": "true"},
+                     {"account": "111111111111", "region": "us-east-1", "resource_id": "i-5", "state": "running", "tag_nightly_shutdown": "false"},
+                     {"account": "111111111111", "region": "us-east-1", "resource_id": "i-6", "state": "running"}, kind="ec2")
+    only = rules.evaluate(rules.clean({"kind": "office_hours", "name": "x", "tags": {"nightly-shutdown": ["true"]}}), tagged, {}, NOW)
+    assert [i["id"] for i in only["would_act"]] == ["i-4"]  # only servers tagged nightly-shutdown: true
 
 
 def test_money_comes_from_the_bill_and_a_resource_the_bill_does_not_name_has_none():

@@ -908,3 +908,21 @@ button.cause-step:hover { border-color: var(--ink-3); }
 #actionsPage .act-where { max-width: 300px; }
 @media (max-width: 640px) { #actionsPage .act-where, #actionsPage .act-runs { display: none; } }
 .bg-detail td .tbl td, .bg-detail td .tbl th { white-space: nowrap; }  /* the small tables inside a detail row keep their cells whole and scroll */
+
+/* Actions: pick lists for accounts and Regions */
+.act-field { display: grid; gap: 6px; font-size: 13px; }
+.act-pick { position: relative; }
+.act-pick > summary { list-style: none; cursor: pointer; border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 8px; padding: 8px 32px 8px 10px; position: relative; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.act-pick > summary::-webkit-details-marker { display: none; }
+.act-pick > summary::after { content: ""; position: absolute; right: 12px; top: 50%; width: 7px; height: 7px; border-right: 1.5px solid var(--ink-2); border-bottom: 1.5px solid var(--ink-2); transform: translateY(-70%) rotate(45deg); }
+.act-pick[open] > summary { border-color: var(--accent); }
+.act-pick-body { position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 4px); background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.12); display: grid; gap: 8px; }
+.act-pick-list { max-height: 240px; overflow-y: auto; display: grid; gap: 2px; }
+.act-pick-list label { display: flex; gap: 8px; align-items: center; padding: 6px 6px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+.act-pick-list label:hover { background: var(--surface-2); }
+.act-pick-list label[hidden] { display: none; }
+#actionsPage .act-pick-search { border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 8px; padding: 6px 8px; font: inherit; width: 100%; }
+.act-pick-body .btn { justify-self: start; }
+#actionsPage textarea[aria-invalid="true"] { border-color: var(--danger, #b42318); }
+#actionsPage .act-pick-list input[type="checkbox"] { width: 16px; height: 16px; padding: 0; margin: 0; flex: 0 0 auto; border: 0; }
+.act-pick-list label { justify-content: flex-start; text-align: left; }
