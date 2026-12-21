@@ -27,6 +27,9 @@ Resources:
             Statement:
               - {Effect: Allow, Action: ["logs:CreateLogStream", "logs:PutLogEvents"], Resource: !GetAtt SetupLogs.Arn}
               - {Effect: Allow, Action: ["compute-optimizer:UpdateEnrollmentStatus", "compute-optimizer:GetEnrollmentStatus", "cost-optimization-hub:UpdateEnrollmentStatus", "cost-optimization-hub:ListEnrollmentStatuses", "cost-optimization-hub:GetPreferences"], Resource: "*"}
+              # in an account that belongs to an organisation, turning the hub on registers it with AWS Organizations
+              - {Effect: Allow, Action: ["organizations:DescribeOrganization", "organizations:ListAWSServiceAccessForOrganization"], Resource: "*"}
+              - {Effect: Allow, Action: "organizations:EnableAWSServiceAccess", Resource: "*", Condition: {StringEquals: {"organizations:ServicePrincipal": ["cost-optimization-hub.bcm.amazonaws.com", "compute-optimizer.amazonaws.com"]}}}
               - Effect: Allow  # the roles AWS itself uses for these three services, nothing else
                 Action: ["iam:CreateServiceLinkedRole", "iam:PutRolePolicy", "iam:AttachRolePolicy"]
                 Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/*"
