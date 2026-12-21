@@ -245,8 +245,22 @@
 
   // ------------------------------------------------------------ views
   const VISUALIZE = ["chat", "explorer", "whatif", "aicost", "kpis", "virtual", "topology", "azure"];  // the tabs of the Visualize section
-  // The pages that work on Azure data. The Azure workspace shows the same menu as AWS, with only these.
-  const AZURE_VIEWS = ["chat", "virtual", "azure", "dashboards", "data", "conversations", "reports", "memory"];
+  // The pages that work on Azure data. The Azure workspace shows the same menu as AWS; the others say what is coming.
+  const AZURE_VIEWS = ["chat", "virtual", "azure", "dashboards", "data", "conversations", "reports", "memory", "optimize"];
+  const AZURE_SOON = {
+    commitments: "Reservation and savings plan recommendations from Azure Advisor, and how well the reservations you hold are used.",
+    govern: "Tagging rules over the Azure cost export, and Azure Policy compliance for your subscriptions.",
+    actions: "The same review flow as AWS: identified, in review, approved, implemented and measured, for Azure recommendations.",
+    anomalies: "Unusual daily changes in Azure cost, found in the Azure cost export.",
+    budgets: "Your Azure budgets, and a month-end forecast from the Azure cost export.",
+    explorer: "The cost explorer over the Azure cost export: any split, any filter and your own dates.",
+    whatif: "What a change would cost, priced from the Azure retail price list.",
+    aicost: "The cost of Azure OpenAI and the other Azure AI services.",
+    kpis: "FinOps KPIs computed from the Azure cost export.",
+    topology: "How your Azure resources connect, read from Azure Resource Graph.",
+    runs: "The agent runs of the Azure workspace.",
+    workflow: "Workspace tools for Azure.",
+  };
   const AZURE_LABELS = { account: "Subscription", region: "Location", usage_type: "Meter", line_item_type: "Charge type", operation: "Meter subcategory", resource_group: "Resource group" };
   const cloudName = () => state.cloud === "azure" ? "Azure" : "AWS";
   // AWS and Azure are separate workspaces: Azure has its own pages, and no AWS page opens while Azure is chosen.
@@ -264,12 +278,14 @@
     if (!quiet) { try { sessionStorage.removeItem("costlens-thread"); } catch (e) { /* optional */ } location.replace(location.pathname); }
   }
   function showView(v, id) {
-    if (state.cloud === "azure" && !AZURE_VIEWS.includes(v)) v = "chat";
+    if (state.cloud === "azure" && !AZURE_VIEWS.includes(v) && !AZURE_SOON[v]) v = "chat";
     else if (state.cloud !== "azure" && v === "azure") v = "chat";
     if (state.cloud === "azure" && state.azureDown && v !== "azure") v = "azure";  // nothing to show until the Azure export is connected
     if (v !== "chat") cancelVoice();
     state.view = v;
-    ["chat", "explorer", "whatif", "aicost", "kpis", "virtual", "topology", "dashboards", "data", "optimize", "commitments", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workflow", "azure"].forEach(x => { $("view-" + x).hidden = x !== v; });
+    const soon = state.cloud === "azure" && AZURE_SOON[v];  // a module not built for Azure yet: say so, never show AWS figures
+    ["chat", "explorer", "whatif", "aicost", "kpis", "virtual", "topology", "dashboards", "data", "optimize", "commitments", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workflow", "azure"].forEach(x => { $("view-" + x).hidden = soon || x !== v; });
+    $("view-soon").hidden = !soon;
     document.querySelectorAll(".nav-item[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === (VISUALIZE.includes(v) ? "chat" : v)));
     $("visualizeTabs").hidden = !VISUALIZE.includes(v);
     $("visualizeTabs").querySelectorAll("[data-tab]").forEach(b => {
@@ -284,6 +300,7 @@
     C.hideTip();
     if (v === "dashboards") { if (id === "board") setLink(null); else if (id) openDashboard(id); else renderDashboards(); } else setLink(null);
     window.CostCharts.setCurrency(state.cloud === "azure" ? (state.status && state.status.currency) || "INR" : "USD");
+    if (soon) { renderSoon(v); return; }
     if (v === "azure") { window.CostLensAzure.render(); return; }
     if (v === "explorer") window.CostLensExplorer.page(ask);
     if (v === "whatif") window.CostLensWhatIf.page();
@@ -303,6 +320,19 @@
     if (v === "anomalies") window.CostLensFeatures.renderAnomalies();
     if (v === "budgets") window.CostLensFeatures.renderBudgets();
     if (v === "chat") $("question").focus();
+  }
+
+  function renderSoon(v) {
+    const page = $("soonPage");
+    page.textContent = "";
+    page.append(h("div", { class: "page-head" }, h("h2", { text: $("topbarTitle").textContent })),
+      h("div", { class: "azure-empty" },
+        h("p", { class: "azure-state", text: "Coming for Azure" }),
+        h("p", { text: AZURE_SOON[v] }),
+        h("p", { class: "muted", text: "Until then this page stays empty here, so no AWS figure is ever shown in the Azure workspace." }),
+        h("div", { class: "azure-actions" },
+          h("button", { class: "btn-secondary", type: "button", text: "Ask about Azure costs", onclick: () => showView("chat") }),
+          h("button", { class: "btn-ghost", type: "button", text: "Switch to AWS", onclick: () => setCloud("aws") }))));
   }
 
   // ------------------------------------------------------------ chat
@@ -1058,6 +1088,7 @@
     if (state.cloud === "azure" && state.azureDown) { $("app").dataset.azureDown = "1"; showView("azure"); return; }
     if (state.cloud === "azure") window.CostCharts.setCurrency(state.status.currency || "INR");
     window.CostLensWorkflow.setup();
+    if (state.cloud === "azure") $("actionsNav").hidden = false;  // the Azure menu lists every module, Actions too
     renderStarters();
     const linked = /^\?d=(\d{1,12})$/.exec(location.search);
     if (linked) showView("dashboards", linked[1]);
@@ -1065,7 +1096,11 @@
     await loadDims();
     window.CostLensExplorer.refresh();
     refreshPinCount();
-    if (state.cloud === "azure") { if (state.view === "chat") $("question").focus(); return; }  // the counts below come from AWS modules
+    if (state.cloud === "azure") {  // of the counts below, only Optimize has an Azure source so far
+      window.CostLensOptimize.refreshCount();
+      if (state.view === "chat") $("question").focus();
+      return;
+    }
     if (!(state.status && state.status.backend === "cloud")) window.CostLensFeatures.refreshCounts();
     window.CostLensOptimize.refreshCount();
     if (!(state.status && state.status.backend === "cloud")) window.CostLensGovern.refreshCount();

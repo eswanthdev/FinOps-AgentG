@@ -86,3 +86,8 @@ Put `feature-azure.bundle` (from Claude) in the FinOps-AgentG folder and run
 [`release-azure.ps1`](release-azure.ps1). It pushes only `feature/azure`, updates `costlens-lake`, builds the image of the
 newest commit and releases it, then copies the Azure export once. It prints the version that was live before, with the
 command to go back to it.
+
+A colleague works on `feature/visualize-live-dashboards`, and both branches release to the same site. So before each bundle,
+Claude fetches GitHub, merges `origin/feature/visualize-live-dashboards` (and any new `origin/feature/azure`) into
+`feature/azure`, and runs the tests. The script checks this before it pushes: if either branch on GitHub has work the release
+lacks, it lists those commits and stops with nothing changed. Azure releases never push to `feature/visualize-live-dashboards`.

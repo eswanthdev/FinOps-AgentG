@@ -206,7 +206,7 @@ Resources:
           COSTLENS_AZURE: !If [HasAzure, !Sub '{"storage_account": "${AzureStorageAccount}", "container": "${AzureContainer}", "prefix": "${AzurePrefix}", "bucket": "${LakePrefix}-azure-${AWS::AccountId}", "key_prefix": "azure/cost"}', ""]
           COSTLENS_AZURE_SECRET: !If [HasAzure, !Ref AzureSecretName, ""]
           COSTLENS_LOG_LEVEL: INFO
-  AzureCopy:  # only with Azure turned on: read the one secret, write only the Azure copy in the lake
+  AzureCopy:  # only with Azure turned on: read the one secret, write only the Azure copy and Advisor's recommendations in the lake
     Type: AWS::IAM::Policy
     Condition: HasAzure
     Properties:
@@ -216,7 +216,8 @@ Resources:
         Version: "2012-10-17"
         Statement:
           - {Effect: Allow, Action: "secretsmanager:GetSecretValue", Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${AzureSecretName}-??????"}
-          - {Effect: Allow, Action: "s3:PutObject", Resource: [!Sub "arn:aws:s3:::${LakePrefix}-azure-${AWS::AccountId}/azure/cost/*", !Sub "arn:aws:s3:::${LakePrefix}-azure-${AWS::AccountId}/azure/state.json"]}
+          - {Effect: Allow, Action: "s3:PutObject", Resource: [!Sub "arn:aws:s3:::${LakePrefix}-azure-${AWS::AccountId}/azure/cost/*", !Sub "arn:aws:s3:::${LakePrefix}-azure-${AWS::AccountId}/azure/state.json",
+                                                                !Sub "arn:aws:s3:::${LakePrefix}-azure-${AWS::AccountId}/azure/advisor/recommendations.json"]}
   ScheduleRole:
     Type: AWS::IAM::Role
     Properties:

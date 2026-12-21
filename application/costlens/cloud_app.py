@@ -516,6 +516,7 @@ def opportunities():
 
 def optimization(view="overview", group="", value=""):
     """One view of the Optimize report. group: the business group whose values are the applications."""
+    from . import clouds
     more = {}
     if group:
         from .query import virtual_tags
@@ -527,7 +528,8 @@ def optimization(view="overview", group="", value=""):
     if result.get("status") == "rejected":
         raise ValueError(result.get("reason", "Invalid optimization view"))
     if result.get("status")!="ok":
-        raise CloudUnavailable("Cloud optimization analysis is unavailable")
+        # Azure says why (for example no cost yet); the AWS message stays generic
+        raise CloudUnavailable(result.get("reason") if clouds.is_azure() and result.get("reason") else "Cloud optimization analysis is unavailable")
     return result["summary"]
 
 
