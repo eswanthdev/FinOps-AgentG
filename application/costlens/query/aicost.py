@@ -33,6 +33,12 @@ KINDS = {
     "other": ("Other AI services", "SageMaker, Amazon Q and Kiro."),
 }
 RUNNING = ("memory", "cpu")
+# Azure (query/azure_aicost.py): the kinds its export can tell apart.
+AZURE_KINDS = {
+    "tokens": ("Model tokens", "Text sent to and written by models in Azure OpenAI and Microsoft Foundry."),
+    "search": ("AI search", "Search units and index storage of Azure AI Search."),
+    "other": ("Other AI services", "Azure AI services such as speech, vision and language, and Azure Machine Learning."),
+}
 
 
 def check_days(value) -> int:
@@ -266,11 +272,13 @@ def around(facts: dict) -> list[dict]:
 
 def report(facts: dict, days: int, accounts: dict | None = None) -> dict:
     accounts = accounts or {}
+    azure = facts.get("cloud") == "azure"
+    kinds = AZURE_KINDS if azure else KINDS
     total = sum(d["n"] for d in facts["days"])
     if total <= 0:
         return {"status": "no_data", "days": days, "reason": f"There is no AI cost in the last {days} days of your bill."}
-    by_kind = {k: sum(d["n"] for d in facts["days"] if d["kind"] == k) for k in KINDS}
-    running, idle = sum(by_kind[k] for k in RUNNING), sum(d["n"] for d in facts["days"] if d["idle"])
+    by_kind = {k: sum(d["n"] for d in facts["days"] if d["kind"] == k) for k in kinds}
+    running, idle = sum(by_kind.get(k, 0) for k in RUNNING), sum(d["n"] for d in facts["days"] if d["idle"])
     idle_days = sorted({d["day"] for d in facts["days"] if d["idle"] and d["n"] > 0})
     run_days = sorted({d["day"] for d in facts["days"] if d["kind"] in RUNNING and d["n"] > 0})
     dates = sorted({d["day"] for d in facts["days"]})
@@ -299,7 +307,7 @@ def report(facts: dict, days: int, accounts: dict | None = None) -> dict:
         if w["owner"]:
             owned[w["owner"]] = owned.get(w["owner"], 0) + w["n"]
     unowned = total - sum(owned.values())  # a caller outside the list counts as unowned: it cannot be shown to have an owner
-    labels = {"tokens": "Model calls", "memory": "Agent runtime", "tools": "Agent tools", "bedrock": "Bedrock", "other": "AI service"}
+    labels = {"tokens": "Model calls", "memory": "Agent runtime", "tools": "Agent tools", "bedrock": "Bedrock", "other": "AI service", "search": "AI search"}
     people = [{"name": service_name(name) if set(x["kinds"]) == {"other"} else agent_name(name) if "tokens" not in x["kinds"] and "bedrock" not in x["kinds"] else caller_name(name), "id": name,
                "account": accounts.get(account, account), "what": labels[max(x["kinds"], key=x["kinds"].get)], "owner": max(x["owners"], key=x["owners"].get) or None,
                "cost": money(x["n"]), "share": percent(x["n"], total), "level": _level(x["n"], total)} for (name, account), x in sorted(who.items(), key=lambda p: -p[1]["n"])]
@@ -324,9 +332,11 @@ def report(facts: dict, days: int, accounts: dict | None = None) -> dict:
         {"id": "idle", "label": "Paid while idle", "value": money(idle) if running > 0 else None, "note": (f"{share['idle'] or '0%'} of the cost of keeping agents running" if idle > 0 else "No idle days found") if running > 0 else "No agent runtimes in this bill"},
         {"id": "unowned", "label": "Cost with no owner", "value": money(unowned), "note": f"{percent(unowned, total) or '0%'} of AI cost"},
     ]
+    if azure:  # no agent runtimes on an Azure bill: AI search in place of idle time
+        tiles[2] = {"id": "search", "label": "AI search", "value": money(by_kind["search"]), "note": f"{percent(by_kind['search'], total) or '0%'} of AI cost"}
     return {
-        "status": "ok", "days": days, "start": dates[0], "data_through": dates[-1], "lead": lead, "tiles": tiles,
-        "bill": {"rows": [{"id": k, "name": KINDS[k][0], "about": KINDS[k][1], "cost": money(n), "share": percent(n, total) or "0%", "level": _level(n, total)} for k, n in by_kind.items() if n > 0],
+        "status": "ok", "days": days, "start": dates[0], "data_through": dates[-1], "lead": lead, "tiles": tiles, "cloud": "azure" if azure else "aws",
+        "bill": {"rows": [{"id": k, "name": kinds[k][0], "about": kinds[k][1], "cost": money(n), "share": percent(n, total) or "0%", "level": _level(n, total)} for k, n in by_kind.items() if n > 0],
                  "ratio": f"For each $1 of model tokens, you paid {display(int(ratio * 1_000_000_000))} to keep agents running." if ratio and ratio >= 2 else None,
                  "around": [{**{k: v for k, v in a.items() if k != "n"}, "cost": money(a["n"])} for a in near], "around_total": money(sum(a["n"] for a in near)) if near else None,
                  "app_tag": _tag(facts["app_key"])},

@@ -13,7 +13,7 @@ from datetime import date
 from . import virtual_tags
 from .model import CostQuery, QueryError
 
-LIMITS = {"name": 100, "tag": 100, "account": 40}
+LIMITS = {"name": 100, "tag": 100, "account": 40, "group": 40}
 CENT = 10_000_000  # a clue worth less than a cent in 30 days is noise
 MAX_GROUPS, MAX_TAG_KEYS, WHY = 25, 8, 200
 # Words that say what kind of thing a resource is, not whose it is.
@@ -28,6 +28,12 @@ inference profile eipalloc mrk restapis stages listener rule rules certificate i
 ENV = frozenset("""prod production prd dev development stage staging stg test testing tst qa uat sandbox demo poc tmp temp new old backup bkp live
 east west north south central global primary secondary replica blue green canary team""".split())
 SKIP = STOP | ENV
+# Azure resource IDs: /subscriptions/<id>/resourceGroups/<group>/providers/Microsoft.<namespace>/<type>/<name>. These words say where, not whose.
+AZURE_SKIP = frozenset("""subscriptions resourcegroups providers microsoft compute network storage web serverfarms sites virtualmachines disks snapshots
+publicipaddresses networkinterfaces networksecuritygroups virtualnetworks storageaccounts cognitiveservices accounts searchservices containerregistry
+registries insights components operationalinsights workspaces keyvault vaults sql servers databases documentdb databaseaccounts cache redis containerapps
+managedenvironments containerservice managedclusters recoveryservices dbforpostgresql dbformysql flexibleservers loadbalancers applicationgateways
+natgateways bastionhosts machinelearningservices search""".split())
 # Tag keys, most telling first: what the resource is part of, then who owns it. A stack can hold several applications.
 APP_KEYS = frozenset("app application appname name project product service servicename system component workload".split())
 TEAM_KEYS = frozenset("team owner squad department dept businessunit costcenter tenant customer".split())
@@ -36,37 +42,48 @@ kind_of = lambda key: re.sub(r"^(user|aws)[:_]|[^a-z0-9]", "", key.lower())
 
 
 def athena_clues(backend, start: date, end: date) -> dict:
-    """Cost and resource count per word in a resource name, per tag value and per account, biggest first."""
+    """Cost and resource count per word in a resource name, per tag value and per account, biggest first. For Azure also per
+    resource group, from the Azure cost export."""
     where, params = backend._where(CostQuery(start=start, end=end, group_by=None, credits="exclude"))
+    azure = getattr(backend, "source", "cur") == "azure"
+    source, cost = ("azure", "cost") if azure else ("cur", "line_item_unblended_cost")
+    if azure:
+        where += f" AND currency = {virtual_tags.literal(backend.currency)}"
     d, keys = backend._dimension, list(backend.scope.tag_keys)[:MAX_TAG_KEYS]
-    tags = "".join(f", {d('tag:' + k)} AS t{n}" for n, k in enumerate(keys))
-    by = ", ".join(str(n) for n in range(1, len(keys) + 3))
+    tags = "".join(f", {d('tag:' + k)} AS t{n}" for n, k in enumerate(keys)) + (f", {d('resource_group')} AS rg" if azure else "")
+    by = ", ".join(str(n) for n in range(1, len(keys) + 3 + azure))
     text = "CAST('' AS VARCHAR)"
-    skip = ", ".join(virtual_tags.literal(w) for w in sorted(SKIP))
+    skip = ", ".join(virtual_tags.literal(w) for w in sorted(SKIP | AZURE_SKIP if azure else SKIP))
     words = "regexp_split(lower(regexp_extract(resource, '[^:]+$')), '[^a-z0-9]+')"
     last = "regexp_split(lower(regexp_extract(resource, '[^:/]+$')), '[^a-z0-9]+')"  # after the last slash: the name itself, not the kind of resource before it
     parts = [f"SELECT 'name' AS kind, {text} AS k, t AS v, count(*) AS resources, SUM(n) AS n, max_by(resource, n) AS example, SUM(CASE WHEN first = t THEN n ELSE 0 END) AS lead FROM tok GROUP BY t",
              f"SELECT 'account', {text}, account, count(DISTINCT resource), SUM(n), {text}, 0 FROM r WHERE coalesce(account, '') <> '' GROUP BY account"]
     parts += [f"SELECT 'tag', {virtual_tags.literal(k)}, lower(t{n}), count(DISTINCT resource), SUM(n), max_by(resource, n), 0 FROM r WHERE coalesce(t{n}, '') <> '' GROUP BY lower(t{n})"
               for n, k in enumerate(keys)]
-    sql = (f"WITH r AS (SELECT coalesce({d('resource')}, '') AS resource, {d('account')} AS account{tags}, SUM({backend._nanos('line_item_unblended_cost')}) AS n "
-           f"FROM {backend._table('cur')} WHERE {where} GROUP BY {by}), "
+    if azure:
+        parts.append(f"SELECT 'group', {text}, rg, count(DISTINCT resource), SUM(n), max_by(resource, n), 0 FROM r WHERE coalesce(rg, '') <> '' GROUP BY rg")
+    sql = (f"WITH r AS (SELECT coalesce({d('resource')}, '') AS resource, {d('account')} AS account{tags}, SUM({backend._nanos(cost)}) AS n "
+           f"FROM {backend._table(source)} WHERE {where} GROUP BY {by}), "
            # the first word of the name itself that is not a kind of resource or an environment is most often the application
            f"tok AS (SELECT DISTINCT resource, n, t, element_at(filter({last}, x -> regexp_like(x, '^[a-z]{{3,40}}$') AND NOT contains(ARRAY[{skip}], x)), 1) AS first "
            f"FROM r CROSS JOIN UNNEST({words}) AS x(t) WHERE resource <> '' AND regexp_like(t, '^[a-z]{{3,40}}$') AND t NOT IN ({skip})), "
            f"c AS ({' UNION ALL '.join(parts)}) "
            "SELECT kind, k, v, CAST(resources AS VARCHAR) AS resources, CAST(n AS VARCHAR) AS n, example, CAST(lead AS VARCHAR) AS lead FROM "
            "(SELECT c.*, row_number() OVER (PARTITION BY kind ORDER BY n DESC, v) AS place FROM c) y "
-           f"WHERE n > 0 AND place <= CASE kind WHEN 'name' THEN {LIMITS['name']} WHEN 'tag' THEN {LIMITS['tag']} ELSE {LIMITS['account']} END ORDER BY kind, n DESC, v")
-    rows, _ = backend._execute("cur", sql, params)
-    return clues(rows)
+           f"WHERE n > 0 AND place <= CASE kind WHEN 'name' THEN {LIMITS['name']} WHEN 'tag' THEN {LIMITS['tag']} WHEN 'group' THEN {LIMITS['group']} ELSE {LIMITS['account']} END ORDER BY kind, n DESC, v")
+    rows, _ = backend._execute(source, sql, params)
+    found = clues(rows, AZURE_SKIP if azure else frozenset())
+    if azure:  # names keep their case: a resource group rule compares in lower case anyway
+        found["groups"] = [{"value": (r["v"] or "").strip(), "resources": int(r["resources"]), "nanos": int(r["n"])} for r in rows
+                           if r["kind"] == "group" and (r["v"] or "").strip() and int(r["n"]) >= CENT][:LIMITS["group"]]
+    return found
 
 
-def clues(rows) -> dict:
+def clues(rows, more_skip=frozenset()) -> dict:
     found = {"name": [], "tag": [], "account": []}
     for r in rows:
         kind, value = r["kind"], (r["v"] or "").strip()
-        if kind not in found or not value or kind == "name" and value in SKIP or len(found[kind]) >= LIMITS[kind] or int(r["n"]) < CENT:
+        if kind not in found or not value or kind == "name" and (value in SKIP or value in more_skip) or len(found[kind]) >= LIMITS[kind] or int(r["n"]) < CENT:
             continue
         found[kind].append({"value": value, "resources": int(r["resources"]), "nanos": int(r["n"]),
                             **({"key": r["k"]} if kind == "tag" else {}), **({"lead": int(r.get("lead") or 0)} if kind == "name" else {}), **({"example": r["example"][-80:]} if r.get("example") else {})})
@@ -120,6 +137,21 @@ def build(proposal, found: dict) -> tuple[str, dict, list[dict]]:
     definition = virtual_tags.validate({"default": virtual_tags.DEFAULT, "rules": rules})
     first = next((part.strip() for part in re.split(r"[^A-Za-z0-9 ]+", title) if part.strip()), "Application")  # 'Application / Team' is Application
     return re.sub(r" +", " ", first)[:40], definition, groups
+
+
+def resource_groups(found: dict) -> tuple[str, dict, list[dict]]:
+    """Azure: one group per resource group with cost, biggest first. Azure keeps every resource in exactly one resource group."""
+    groups, seen = [], set()
+    for c in found.get("groups") or []:
+        name = re.sub(r"[\x00-\x1f\x7f]", " ", c["value"]).strip()[:60]
+        if not name or name.lower() in seen or len(groups) >= min(MAX_GROUPS, virtual_tags.MAX_RULES):
+            continue
+        seen.add(name.lower())
+        groups.append({"name": name, "why": f"Resource group {name}: {c['resources']} resource{'' if c['resources'] == 1 else 's'} with cost.",
+                       "rules": [{"value": name, "when": [{"field": "resource_group", "op": "is", "values": [c["value"][:200]]}]}]})
+    if not groups:
+        raise QueryError("No resource group has cost in the last 30 days.")
+    return "Application", virtual_tags.validate({"default": virtual_tags.DEFAULT, "rules": [r for g in groups for r in g["rules"]]}), groups
 
 
 def with_money(groups: list[dict], preview: dict) -> dict:

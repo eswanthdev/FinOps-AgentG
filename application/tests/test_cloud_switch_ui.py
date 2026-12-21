@@ -49,6 +49,9 @@ def serve_azure(page, seen):
                 body = {"result": cloud_dashboard.dashboard(azure_backend(), query)}
             finally:
                 clouds.CLOUD.reset(token)
+        if path in ("api/ai-costs", "api/kpis", "api/topology"):  # tests.test_azure_screens
+            from tests import test_azure_screens
+            body = test_azure_screens.page_answer(path)
         if path in ("api/whatif/sections", "api/whatif"):  # What-if over the Azure export (tests.test_azure_whatif)
             from tests import test_azure_whatif
             body = test_azure_whatif.answer(path, json.loads(request.post_data) if request.post_data else {})
@@ -136,10 +139,10 @@ def test_the_azure_workspace_has_the_aws_menu_and_says_which_modules_are_coming(
         opt.get_by_text("Largest savings").wait_for()
         page.screenshot(path=f"{os.environ['SHOTS']}/azure-optimize.png", full_page=True)
     page.locator(".nav-item[data-view='chat']").click()
-    for tab, words in (("Topology", "Azure Resource Graph"), ("KPI dashboard", "FinOps KPIs computed from the Azure cost export")):
-        page.locator("#visualizeTabs").get_by_role("button", name=tab).click()
+    for view, words in (("commitments", "Reservation and savings plan recommendations from Azure Advisor"), ("anomalies", "Unusual daily changes in Azure cost")):
+        page.locator(f".nav-item[data-view='{view}']").click()
         page.locator("#soonPage").get_by_text(words).wait_for()
-        assert page.locator("#view-explorer").is_hidden() and page.locator("#view-topology").is_hidden()  # never the AWS page
+        assert page.locator(f"#view-{view}").is_hidden()  # never the AWS page
     page.locator("#soonPage").get_by_role("button", name="Ask about Azure costs").click()
     page.locator("#view-chat").wait_for()
 
@@ -241,3 +244,46 @@ def test_the_azure_what_if_is_the_aws_screen_over_the_azure_export(page, app_url
     asked = [p for p, cloud in seen if cloud == "azure"]
     assert "/api/whatif/sections" in asked and "/api/whatif" in asked
     assert not any(p in asked for p in ("/api/whatif/stopped", "/api/whatif/check"))  # both read AWS
+
+
+def test_ai_costs_kpis_business_groups_and_topology_open_in_azure(page, app_url):  # noqa: F811
+    seen = []
+    serve_azure(page, seen)
+    page.goto(app_url)
+    page.wait_for_load_state("networkidle")
+    page.locator("#cloudSwitch").get_by_role("button", name="Azure").click()
+    page.wait_for_load_state("networkidle")
+    tabs = page.locator("#visualizeTabs")
+    # AI costs: the sections the Azure bill can answer, in rupees
+    tabs.get_by_role("button", name="AI costs").click()
+    ai = page.locator("#aicostPage")
+    ai.locator(".ai-tile").first.wait_for()
+    assert ai.locator(".ai-tile strong").all_inner_texts() == ["₹640.00", "₹240.00", "₹400.00", "₹400.00"]
+    assert ai.locator(".ai-topic").all_inner_texts() == ["What it pays for", "Owners"] and "From your Azure cost export" in ai.inner_text()
+    ai.get_by_role("button", name="Owners").click()
+    assert "Azure resource" in ai.locator("[data-section='owners'] thead").inner_text() and "costlens-ai" in ai.inner_text()
+    if os.environ.get("SHOTS"):
+        page.wait_for_timeout(300)  # buttons fade their colour over 0.15 s
+        page.screenshot(path=f"{os.environ['SHOTS']}/azure-aicost.png", full_page=True)
+    # KPI dashboard: the own KPIs in rupees, and why the AWS list is not there
+    tabs.get_by_role("button", name="KPI dashboard").click()
+    kp = page.locator("#kpiPage")
+    kp.locator(".kpi-card").first.wait_for()
+    assert kp.locator(".kt-tab").all_inner_texts() == ["Scorecard"] and "has no Azure version" in kp.inner_text()
+    cards = {c.locator("h3").inner_text(): c.locator(".kc-value").inner_text() for c in kp.locator(".kpi-card").all()}
+    assert cards == {"Cost so far": "₹1,640.00", "Month at this pace": "₹2,542.00", "Change on last month": "—", "AI spend": "₹640.00", "Cost with an owner": "75.6%"}
+    if os.environ.get("SHOTS"):
+        page.screenshot(path=f"{os.environ['SHOTS']}/azure-kpis.png", full_page=True)
+    # Business groups: open, with Azure fields
+    tabs.get_by_role("button", name="Business groups").click()
+    page.locator("#view-virtual").get_by_text("Find what belongs together").wait_for()
+    # Topology: resource groups as applications
+    tabs.get_by_role("button", name="Topology").click()
+    tp = page.locator("#topologyPage")
+    tp.locator(".tp").first.wait_for()
+    assert "one for each resource group, read from Azure" in tp.inner_text() and "costlens + network" in tp.inner_text() and "₹3,000.00 in 30 days" in tp.inner_text()
+    assert tp.locator(".tp-box").count() >= 5 and tp.locator(".tp-lines path").count() >= 2 and "From your Terraform code" not in tp.inner_text()
+    if os.environ.get("SHOTS"):
+        page.screenshot(path=f"{os.environ['SHOTS']}/azure-topology.png", full_page=True)
+    asked = [p for p, cloud in seen if cloud == "azure"]
+    assert {"/api/ai-costs", "/api/kpis", "/api/topology"} <= set(asked) and "/api/repositories" not in asked

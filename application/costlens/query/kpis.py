@@ -117,6 +117,15 @@ SPECS = [
     ("savings_rate", "Saved against on-demand prices", "Rates", "pct", "min", None, "1 − effective cost ÷ the same usage at public on-demand prices. Unused commitments count as cost.", "No usage with a public price."),
 ]
 IDS = {s[0]: s for s in SPECS}
+# Azure (azure_kpis.py): two KPIs need AWS evidence; the others are worded for the Azure bill.
+AZURE_HIDDEN = {"idle_ip", "savings_rate"}
+AZURE_TEXT = {
+    "month_cost": ("All charges this month in the Azure cost export (actual cost).", None),
+    "month_pace": ("Average cost per full day × days in the month. Yesterday is left out, because Azure is still adding to it. Set your monthly budget as the target.", None),
+    "ai_cost": ("Azure OpenAI, Microsoft Foundry, Azure AI services, Machine Learning and AI Search charges this month.", None),
+    "tagged": ("Cost with an owner, from a business group such as Team or an Azure tag, ÷ all cost.",
+               "No Azure tag such as team is on the bill yet. Make a business group called Team to fill this now."),
+}
 RATIOS = {"tagged": ("tagged", "used")}
 # What opens behind a KPI: grouping and filters of a normal dashboard.
 BEHIND = {
@@ -161,6 +170,10 @@ def _value(kpi: str, days: list[dict], last: int, before: list[dict], year: int,
 
 def _show(unit: str, value) -> str:
     if unit == "usd":
+        from ..clouds import CURRENCY
+        if CURRENCY.get() != "USD":  # the Azure bill's currency, set for the request with clouds.bill
+            from .azure_costs import money
+            return money(value, CURRENCY.get())
         return display(value)
     return f"{value.quantize(Decimal('0.1'), rounding=ROUND_HALF_EVEN) + 0:,}%"
 
@@ -178,7 +191,7 @@ def parse_target(kpi: str, raw) -> str | None:
     if raw is None or isinstance(raw, str) and not raw.strip():
         return None
     try:
-        value = Decimal(str(raw).strip().lstrip("$").rstrip("%").replace(",", ""))
+        value = Decimal(str(raw).strip().lstrip("$₹€£").rstrip("%").replace(",", ""))
     except InvalidOperation:
         value = None
     limit = Decimal(1_000_000_000) if IDS[kpi][3] == "usd" else Decimal(1000)
@@ -197,8 +210,12 @@ def report(facts: dict, targets: dict[str, str | None], today: date) -> dict:
     if not names:
         return {"status": "no_data", "reason": "There are no billed days in the last four months.", "kpis": []}
     current = names[-1]
-    cards = []
+    cards, azure = [], facts.get("cloud") == "azure"
     for kpi, title, group, unit, better, default, formula, missing in SPECS:
+        if azure:
+            if kpi in AZURE_HIDDEN:
+                continue
+            formula, missing = AZURE_TEXT.get(kpi, (formula, None))[0], AZURE_TEXT.get(kpi, (None, None))[1] or missing
         trend = []
         for name in names:
             days, (year, month) = months[name], map(int, name.split("-"))
@@ -223,8 +240,8 @@ def report(facts: dict, targets: dict[str, str | None], today: date) -> dict:
                       "behind": {"group_by": group_by, "filters": filters, "asked": "change" if kpi == "month_change" else None}})
     days, (year, month) = months[current], map(int, current.split("-"))
     cost, billed = sum(r["cost"] for r in days), sum(r["billed"] for r in days)
-    return {"status": "ok", "month": current, "start": days[0]["day"], "data_through": days[-1]["day"], "billed_days": len(days), "kpis": cards,
-            "tag": tag_name(facts["tag_key"].removeprefix("vtag:")) if facts["tag_key"] else None, "bill": {"cost": display(cost), "credits": display(billed - cost), "billed": display(billed)}}
+    return {"status": "ok", "month": current, "start": days[0]["day"], "data_through": days[-1]["day"], "billed_days": len(days), "kpis": cards, "cloud": "azure" if azure else "aws",
+            "tag": tag_name(facts["tag_key"].removeprefix("vtag:")) if facts["tag_key"] else None, "bill": {"cost": _show("usd", cost), "credits": _show("usd", billed - cost), "billed": _show("usd", billed)}}
 
 
 def month_target(conn, plan: dict) -> str | None:

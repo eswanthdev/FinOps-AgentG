@@ -1,4 +1,5 @@
 /* Topology: the shape of each application in one account, read from AWS (stacks, what refers to what, what is attached to what).
+   In the Azure workspace: each resource group of a subscription, from the resource list read hourly from Azure Resource Graph.
    The server sends boxes and lines; this draws them. All text is inserted with textContent. */
 (function () {
   "use strict";
@@ -25,7 +26,11 @@
     "firewall rule": "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z", network: NET, subnet: NET, "network card": "M7 7h10v10H7z M10 3v4 M14 3v4 M10 17v4 M14 17v4 M3 10h4 M3 14h4 M17 10h4 M17 14h4",
     build: GEAR, crawler: GEAR, "data job": GEAR, "image repository": CUBE, "container service": CUBE, "container cluster": CUBE, "data catalog": "M5 4h12a2 2 0 0 1 2 2v14H7a2 2 0 0 1-2-2z M5 18a2 2 0 0 1 2-2h12 M9 8h6",
     module: CUBE, "query workgroup": LENS, "search index": LENS, stream: "M3 8c3-3 6 3 9 0s6-3 9 0 M3 13c3-3 6 3 9 0s6-3 9 0 M3 18c3-3 6 3 9 0s6-3 9 0", agent: "M6 8h12v10H6z M12 4v4 M9.5 12.5h.01 M14.5 12.5h.01 M10 15.5h4",
-    workflow: "M4 5h6v5H4z M14 14h6v5h-6z M10 7.5h4a3 3 0 0 1 3 3V14", certificate: "M12 4a5 5 0 1 0 0 10 5 5 0 0 0 0-10z M9 13l-1 8 4-2 4 2-1-8" };
+    workflow: "M4 5h6v5H4z M14 14h6v5h-6z M10 7.5h4a3 3 0 0 1 3 3V14", certificate: "M12 4a5 5 0 1 0 0 10 5 5 0 0 0 0-10z M9 13l-1 8 4-2 4 2-1-8",
+    // Azure kinds (query/azure_topology.py)
+    "web app": GLOBE, "app plan": SERVER, "AI service": "M6 8h12v10H6z M12 4v4 M9.5 12.5h.01 M14.5 12.5h.01 M10 15.5h4", "storage account": "M4.5 6.5h15l-2 12.5h-11z M4.5 6.5c1.5 2 13.5 2 15 0",
+    "backup vault": "M12 4l8 4-8 4-8-4z M4 12l8 4 8-4 M4 16l8 4 8-4" };
+  const azure = () => !!window.CostLensCloud && window.CostLensCloud.get() === "azure";
   const icon = (kind, x, y) => svg("g", { class: "tp-icon", transform: `translate(${x} ${y})`, "data-icon": ICONS[kind] ? kind : "other" }, svg("rect", { x: 0, y: 0, width: 34, height: 34, rx: 8 }),
     svg("path", { d: ICONS[kind] || "M7 7h10v10H7z", transform: "translate(5 5)" }));
   let state = { account: "", data: null, code: null, open: "aws:0", all: false, loading: false, adding: false };
@@ -84,13 +89,17 @@
     const name = (d.accounts.find(a => a.id === d.account) || {}).name || d.account;
     const shown = state.all ? d.topologies : d.topologies.slice(0, 5);
     page().replaceChildren(...[
-      el("div", { class: "vt-owned" }, el("strong", { text: String(d.topologies.length) }), el("span", { text: `application${d.topologies.length === 1 ? "" : "s"} found in ${name}, read from AWS just now or within the last hour` })),
+      el("div", { class: "vt-owned" }, el("strong", { text: String(d.topologies.length) }), el("span", { text: azure() ? `application${d.topologies.length === 1 ? "" : "s"} found in ${name}: one for each resource group, read from Azure within the last hour`
+        : `application${d.topologies.length === 1 ? "" : "s"} found in ${name}, read from AWS just now or within the last hour` })),
       pick,
-      d.topologies.length ? null : el("div", { class: "notice neutral", text: "No CloudFormation stack and no attached resources were found in this account." }),
+      d.topologies.length ? null : el("div", { class: "notice neutral", text: azure() ? "No resources were found in this subscription yet." : "No CloudFormation stack and no attached resources were found in this account." }),
       ...shown.map((t, n) => card(t, "aws:" + n)),
       d.topologies.length > 5 && !state.all ? button(`Show all ${d.topologies.length}`, () => { state.all = true; render(); }, "kc-edit") : null,
-      code(),
-      U().how("How this is read", "CostLens reads, without changing anything: the resources of every CloudFormation stack and which of them refer to each other in the stack's template, and what is attached to what in AWS now (a disk to its server, a network card to what uses it).",
+      azure() ? null : code(),  // the Terraform reader looks for AWS resources
+      azure() ? U().how("How this is read", "CostLens reads, without changing anything, every resource of the subscription from Azure Resource Graph, once an hour: its resource group, and which other resources its settings name (a machine its disks and network card, a network card its network and public address, a web app its App Service plan). Only those names are kept, never the settings.",
+        "Each resource group is drawn as one application. Network cards, identities, private endpoints and other glue are not drawn; what they connect is drawn as connected. More than three of one kind are drawn as one box. The cost is the last 30 days of the Azure cost export for the resources in the picture.",
+        d.unknown.length ? "Could not be read: " + d.unknown.join(" ") : null)
+      : U().how("How this is read", "CostLens reads, without changing anything: the resources of every CloudFormation stack and which of them refer to each other in the stack's template, and what is attached to what in AWS now (a disk to its server, a network card to what uses it).",
         "Permissions, policies and roles are not drawn; what they connect is drawn as connected. More than three of one kind are drawn as one box. The cost is the last 30 days of the bill for the resources in the picture.",
         "From a connected GitHub repository it reads only the Terraform files: which resources and modules each folder declares and which of them mention each other. Nothing is run, no state file is read, and the code is not kept.",
         d.unknown.length ? "Could not be read: " + d.unknown.join(" ") : null)].filter(Boolean));
@@ -135,12 +144,12 @@
   async function load(account) {
     if (state.loading) return;
     state.loading = true;
-    page().replaceChildren(el("p", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), "Reading the stacks and what is attached to what in AWS…"));
+    page().replaceChildren(el("p", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), azure() ? "Reading the resource groups and what each resource uses in Azure…" : "Reading the stacks and what is attached to what in AWS…"));
     try {
       state.data = await U().api("/api/topology" + (account ? "?account=" + encodeURIComponent(account) : ""));
       state.account = state.data.account; state.open = "aws:0"; state.all = false;
       render();
-      if (!state.code) loadCode();
+      if (!state.code && !azure()) loadCode();
     } catch (e) { page().replaceChildren(el("div", { class: "notice error", text: e.message })); }
     state.loading = false;
   }

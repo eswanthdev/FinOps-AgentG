@@ -1,4 +1,5 @@
 /* KPI dashboard: the AWS KPI list as a tracker against goals, the page that sets the goals, and cards for CostLens's own KPIs.
+   In the Azure workspace only the cards apply (measured on the Azure bill, in its currency); the AWS KPI list has no Azure version.
    All text is inserted with textContent. */
 (function () {
   "use strict";
@@ -6,6 +7,7 @@
   const el = (...a) => U().h(...a);
   const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const monthName = m => MONTHS[+m.slice(5) - 1];
+  const azure = r => r && r.cloud === "azure";
   const STATUS = { met: ["On target", "st-on_track"], missed: ["Off target", "st-failed"], no_target: ["", ""], no_data: ["Not enough data", "st-dismissed"] };
 
   function trend(k) {
@@ -27,7 +29,8 @@
       if (k.better && r.can_edit) goal.appendChild(el("button", { class: "kc-edit", type: "button", text: k.target_display ? "Change" : "Set target", "aria-label": `${k.target_display ? "Change" : "Set"} the target for ${k.title}`, onclick: edit }));
     }
     function edit() {
-      const field = el("input", { type: "text", inputmode: "decimal", value: k.target || "", "aria-label": `Target for ${k.title} in ${k.unit === "usd" ? "US dollars" : "percent"}`, placeholder: k.unit === "usd" ? "USD" : "%" });
+      const cash = azure(r) ? ["the bill's currency", "₹"] : ["US dollars", "USD"];
+      const field = el("input", { type: "text", inputmode: "decimal", value: k.target || "", "aria-label": `Target for ${k.title} in ${k.unit === "usd" ? cash[0] : "percent"}`, placeholder: k.unit === "usd" ? cash[1] : "%" });
       goal.replaceChildren(el("form", { onsubmit: async e => {
         e.preventDefault();
         try { await U().api("/api/kpis/" + k.id, { method: "POST", body: { target: field.value.trim() || null } }); U().toast(field.value.trim() ? "Target saved for everybody" : "Target removed"); render(); }
@@ -43,7 +46,7 @@
       el("div", { class: "kc-value" + (k.display ? "" : " none"), text: k.display || "—" }),
       k.reason ? el("p", { class: "kc-note", text: k.reason }) : null,
       goal, k.display ? trend(k) : null,
-      el("div", { class: "kc-foot" }, U().how("How", k.formula, `From your AWS bill, ${U().fmtDate(r.start)} to ${U().fmtDate(r.data_through)}.`),
+      el("div", { class: "kc-foot" }, U().how("How", k.formula, `From your ${azure(r) ? "Azure cost export" : "AWS bill"}, ${U().fmtDate(r.start)} to ${U().fmtDate(r.data_through)}.`),
       k.display ? el("button", { class: "followup", type: "button", text: k.id === "ai_cost" ? "Open AI costs" : "See why", onclick: k.id === "ai_cost" ? () => U().showView("aicost") : behind }) : null));
   }
 
@@ -232,7 +235,8 @@
 
   function draw(focus) {
     const page = document.getElementById("kpiPage"), r = data;
-    const tabs = el("div", { class: "kt-tabs", role: "tablist", "aria-label": "KPI dashboard" }, [["score", "Scorecard"], ["tracker", "Month by month"], ["goals", "Goals"]].map(([id, text]) =>
+    if (azure(r)) tab = "score";  // the month-by-month list and its goals are the AWS KPI list
+    const tabs = el("div", { class: "kt-tabs", role: "tablist", "aria-label": "KPI dashboard" }, (azure(r) ? [["score", "Scorecard"]] : [["score", "Scorecard"], ["tracker", "Month by month"], ["goals", "Goals"]]).map(([id, text]) =>
       el("button", { class: "kt-tab" + (tab === id ? " active" : ""), type: "button", role: "tab", "aria-selected": String(tab === id), text, onclick: () => open(id) })));
 page.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "Is your spending efficient?" }), tabs), ...({ goals, tracker, score })[tab](r));
     const at = focus && page.querySelector(`[data-goal="${focus}"]`);

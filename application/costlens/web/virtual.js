@@ -109,7 +109,7 @@
   // kept is saved as an ordinary business group, with rules that can be opened and changed like any other.
   let offer = null;
   const clue = c => c.field === "resource" && c.op === "is" ? `${c.values.length} resource${c.values.length === 1 ? "" : "s"} by ID`
-    : (c.field === "resource" ? "name has " : c.field === "account" ? "account " : c.field.slice(4).replace(/^(user|aws)[:_]/, "").replace(/_/g, " ") + " tag is ") + c.values.join(", ");
+    : (c.field === "resource" ? "name has " : c.field === "account" ? "account " : c.field === "resource_group" ? "resource group " : c.field.slice(4).replace(/^(user|aws)[:_]/, "").replace(/_/g, " ") + " tag is ") + c.values.join(", ");
   const kept = () => offer.groups.filter(g => g.keep);
   const offered = () => ({ default: offer.default, rules: kept().flatMap(g => g.rules.map(r => ({ value: g.name.trim() || g.first, when: r.when }))) });
   const take = found => ({ title: found.title, default: found.default, by: found.by, total: found.total, covered: found.covered, all: false, touched: false, check: "",
@@ -131,10 +131,12 @@
   const row = (g, p) => ({ name: g.name, first: g.name, keep: true, display: g.display, share: g.share, parts: p || g.parts, rules: (p || g.parts).flatMap(x => x.rules) });
   async function together() {
     const box = document.getElementById("vtSuggest");
-    box.replaceChildren(el("p", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), "Reading how your resources are attached in AWS, and what was created together…"));
+    const azure = window.CostLensCloud && window.CostLensCloud.name() === "Azure";
+    box.replaceChildren(el("p", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), azure ? "Reading the resource groups on your bill…" : "Reading how your resources are attached in AWS, and what was created together…"));
     let found;
     try { found = await U().api("/api/virtual-tags/together", { method: "POST", body: {} }); }
     catch (e) { box.replaceChildren(el("div", { class: "notice error", text: e.message })); return; }
+    if (found.by === "groups") { offer = { ...take(found), kind: "groups" }; drawOffer(); box.scrollIntoView({ behavior: "smooth", block: "start" }); return; } // Azure: one per resource group
     if (!found.groups) { box.replaceChildren(el("div", { class: "notice neutral", text: found.clarification }), (found.unknown || []).length ? el("p", { class: "muted", text: found.unknown.join(" ") }) : null); return; }
     offer = { kind: "links", title: found.title, default: found.default, total: found.total, covered: found.covered, alone: found.alone, unknown: found.unknown, looked: found.looked, all: false, touched: false, check: "", groups: found.groups.map(g => row(g)) };
     drawOffer();
@@ -214,7 +216,9 @@
       el("div", { class: "vs-save" }, el("label", {}, "Save as ", el("input", { type: "text", value: offer.title, maxlength: "40", "aria-label": "Name for these groups", oninput: e => { offer.title = e.target.value; offer.touched = true; } })),
         el("button", { class: "btn primary", type: "button", text: "Create business group", ...(n ? {} : { disabled: true }), onclick: keepOffer }),
         button("Not now", () => { offer = null; box.replaceChildren(); }),
-        offer.kind === "links" ? U().how("Where these candidates come from", "CostLens read, without changing anything: how resources are attached in AWS now (a disk to its server, a network card to what uses it, everything in one CloudFormation stack), what the audit trail says was created by the same person or role within an hour, and the tags on the bill.",
+        offer.kind === "groups" ? U().how("Where these groups come from", "Azure keeps every resource in exactly one resource group, and a resource group usually holds one application or one environment. So each resource group with cost in the last 30 days is offered as a group.",
+          "The cost of each group is counted on the bill. Rename, untick or merge them before you save. Saving makes an ordinary business group with one rule per resource group, so new resources in those groups join it by themselves.")
+        : offer.kind === "links" ? U().how("Where these candidates come from", "CostLens read, without changing anything: how resources are attached in AWS now (a disk to its server, a network card to what uses it, everything in one CloudFormation stack), what the audit trail says was created by the same person or role within an hour, and the tags on the bill.",
           "Very likely: the links in AWS and the audit trail agree. Likely: attached in AWS, or deployed together by CloudFormation. Possibly: the only evidence is a shared name, or being created together by hand.",
           "The cost of each group is counted on the bill. Saving makes an ordinary business group: a stack tag where there is one, and a list of resource IDs for the rest. New resources join a group only through its stack tag, so run this again after big changes.",
           (offer.unknown || []).length ? "Could not be read: " + offer.unknown.join(" ") : null)

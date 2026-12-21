@@ -143,6 +143,14 @@ def azure_backend():
     return made
 
 
+def azure_currency() -> str | None:
+    """The Azure bill's currency, or None while Azure cannot be read."""
+    try:
+        return azure_backend().currency
+    except CloudUnavailable:
+        return None
+
+
 def backend():
     """The scoped backend of the cloud this request is about."""
     from . import clouds
@@ -344,7 +352,7 @@ def topology(account=None):
 def belonging():
     """Candidate groups of resources that may belong together, or a sentence saying why there are none."""
     result = Client().invoke("belonging")
-    if not isinstance(result, dict) or not ({"families", "clarification"} & set(result)):
+    if not isinstance(result, dict) or not ({"families", "groups", "clarification"} & set(result)):  # groups: Azure resource groups
         raise CloudUnavailable("The candidates could not be read")
     return result
 

@@ -39,6 +39,8 @@ from .workflow import api as workflow_api, access as workflow_access, storage as
 from .workflow import purchases, repositories
 
 WEB_DIR = Path(__file__).parent / "web"
+AZURE_KPI_LIST = ("The KPI list with goals is the AWS Cloud Intelligence KPI Dashboard's. It measures AWS services such as EC2, EBS, S3 and RDS, "
+                  "so it has no Azure version yet. The KPIs below are measured on the Azure bill.")
 STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "explorer.js": "text/javascript", "topology.js": "text/javascript", "kpis.js": "text/javascript", "virtual.js": "text/javascript", "whatif.js": "text/javascript", "activity.js": "text/javascript", "aicost.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
           "optimize.js": "text/javascript", "commitments.js": "text/javascript", "govern.js": "text/javascript", "aws-anomalies.js": "text/javascript", "aws-budgets.js": "text/javascript", "budget-settings.js": "text/javascript",
           "investigate.js": "text/javascript", "azure.js": "text/javascript", "agent.js": "text/javascript", "workflow.js": "text/javascript",
@@ -344,7 +346,7 @@ def make_handler(db_path: str, source_label: str):
         def _dispatch(self, fn):
             conn = None
             access_token = None
-            cloud_token = None
+            cloud_token = money = None
             self.conn = None
             try:
                 self._check_host()
@@ -355,6 +357,8 @@ def make_handler(db_path: str, source_label: str):
                     raise ApiError(400, str(exc)) from exc
                 if clouds.is_azure() and path.startswith("/api/") and not cloud_app.enabled() and path != "/api/azure":
                     raise cloud_app.CloudUnavailable("Azure is not connected to this CostLens server. It needs the cloud backend.")
+                money = clouds.bill(cloud_app.azure_currency() if clouds.is_azure() and path.startswith("/api/") else None)  # every amount in the Azure bill's currency
+                money.__enter__()
                 if login.enabled() and login.claims(self.headers) is None:
                     raise ApiError(401, "Your session ended. Sign in again.")
                 if workflow_enabled() and path.startswith("/api/"):
@@ -405,6 +409,8 @@ def make_handler(db_path: str, source_label: str):
                 log.error("unhandled error: %s", traceback.format_exc(limit=3))
                 self._json(500, {"error": "Internal error. Check the server log."})
             finally:
+                if money is not None:
+                    money.__exit__()
                 if cloud_token is not None:
                     clouds.CLOUD.reset(cloud_token)
                 if access_token is not None:
@@ -703,13 +709,14 @@ def make_handler(db_path: str, source_label: str):
                 if path == "/api/topology":
                     self._user()
                     account = parse_qs(urlparse(self.path).query).get("account", [""])[0]
-                    if account and not re.fullmatch(r"\d{12}", account):
+                    if account and not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}" if clouds.is_azure() else r"\d{12}", account):
                         raise ApiError(400, "Choose an account from the list.")
                     if not cloud_app.enabled():
                         raise ApiError(400, "The topology is read from AWS, which is not connected here.")
                     found = cloud_app.topology(account or None)
+                    size = 36 if clouds.is_azure() else 12  # a subscription ID is longer than an AWS account ID
                     text = lambda value, size: str(value)[:size]
-                    return self._json(200, {"account": text(found["account"], 12), "accounts": [{"id": text(a["id"], 12), "name": text(a.get("name") or "", 80)} for a in found["accounts"]][:200],
+                    return self._json(200, {"account": text(found["account"], size), "accounts": [{"id": text(a["id"], size), "name": text(a.get("name") or "", 80)} for a in found["accounts"]][:200],
                                             "others": int(found.get("others") or 0), "unknown": [text(u, 240) for u in found.get("unknown") or []][:20],
                                             "topologies": [{"name": text(t["name"], 80), "description": text(t["description"], 400), "resources": int(t["resources"]), "display": display(t["nanos"]) if t["nanos"] >= 5_000_000 else "less than 1 cent" if t["nanos"] else None,
                                                             "boxes": [{"id": text(b["id"], 200), "label": text(b["label"], 40), "kind": text(b["kind"], 40), "column": int(b["column"]), "count": int(b["count"])} for b in t["boxes"]],
@@ -725,11 +732,18 @@ def make_handler(db_path: str, source_label: str):
                         raise ApiError(400, "Choose a group from the list.")
                     live = cloud_app.enabled()
                     written = [{"id": r["id"], "spec": json.loads(r["spec"]), "words": r["words"]} for r in conn.execute("SELECT id, spec, words FROM kpi_goals ORDER BY id")]
+                    context = workflow_access.CURRENT.get()
+                    can_edit = context is None or "write" in workflow_access.ROLES[context.role]
+                    if clouds.is_azure():  # the own KPIs, in rupees, with their own targets; the AWS KPI list has no Azure version
+                        facts, _ = cloud_app.kpi_facts("", [])
+                        targets = {r["kpi"][6:]: r["target"] for r in conn.execute("SELECT kpi, target FROM kpi_targets WHERE kpi LIKE 'azure:%'")}
+                        with clouds.bill(facts.get("currency")):
+                            made = kpis.report(facts, targets, today)
+                        return self._json(200, {**made, "tracker": {"status": "unavailable", "groups": [], "specs": [], "months": [], "reason": AZURE_KPI_LIST}, "group": "", "can_edit": can_edit})
                     facts, tracked = cloud_app.kpi_facts(group, written) if live else (kpis.local_facts(conn, today), {"rows": []})
                     names = ({a["value"]: a["label"] for a in cloud_app.cached_dimensions().get("account", [])} if live else engine.account_names(conn)) if group == "account" else {}
-                    targets = {r["kpi"]: r["target"] for r in conn.execute("SELECT kpi, target FROM kpi_targets")}
-                    context = workflow_access.CURRENT.get()
-                    return self._json(200, {**kpis.report(facts, targets, today), "tracker": kpi_tracker.report(tracked, targets, today, names, written), "group": group, "can_edit": context is None or "write" in workflow_access.ROLES[context.role]})
+                    targets = {r["kpi"]: r["target"] for r in conn.execute("SELECT kpi, target FROM kpi_targets WHERE kpi NOT LIKE 'azure:%'")}
+                    return self._json(200, {**kpis.report(facts, targets, today), "tracker": kpi_tracker.report(tracked, targets, today, names, written), "group": group, "can_edit": can_edit})
                 if path == "/api/azure":
                     self._user()
                     try:
@@ -746,8 +760,9 @@ def make_handler(db_path: str, source_label: str):
                         raise ApiError(400, "Choose 30, 60 or 90 days.") from exc
                     facts = cloud_app.ai_cost_facts(days) if cloud_app.enabled() else aicost.local_facts(conn, days, reference_day(conn))
                     accounts = {a["value"]: a["label"] for a in cloud_app.cached_dimensions().get("account", [])} if cloud_app.enabled() else engine.account_names(conn)
-                    found = aicost.report(facts, days, accounts)
-                    if found["status"] == "ok":
+                    with clouds.bill(facts.get("currency")):
+                        found = aicost.report(facts, days, accounts)
+                    if found["status"] == "ok" and not clouds.is_azure():  # the cost of CostLens's own answers is read from its AWS model calls
                         found["answers"] = answers.report(conn, facts, days, date.today() if cloud_app.enabled() else reference_day(conn), user, cloud_app.own_role() if cloud_app.enabled() else None)
                     return self._json(200, found)
                 if path == "/api/dashboards":
@@ -1135,6 +1150,12 @@ def make_handler(db_path: str, source_label: str):
                     if not cloud_app.enabled():
                         raise ApiError(400, "Finding what belongs together needs the bill in the cloud, which is not connected here.")
                     found = cloud_app.belonging()
+                    if clouds.is_azure() and "groups" in found:  # Azure: one candidate per resource group, in the shape of a suggestion
+                        share = lambda nanos: None if not found["total"] else str((Decimal(nanos) * 100 / found["total"]).quantize(Decimal("0.1")))
+                        covered = found["total"] - found["rest"]
+                        orch.audit.record("virtual_tag.candidates", {"groups": len(found["groups"]), "user": user})
+                        return self._json(200, {"title": found["title"], "default": found["default"], "by": "groups", "total": display(found["total"]), "covered": {"display": display(covered), "share": share(covered)},
+                                                "groups": [{"name": g["name"], "why": g["why"], "rules": virtual_tags.validate({"rules": g["rules"]})["rules"], "display": display(g["nanos"]), "share": share(g["nanos"])} for g in found["groups"]]})
                     unknown = [str(u)[:200] for u in found.get("unknown") or []][:20]
                     if "families" not in found:
                         return self._json(200, {"clarification": str(found.get("clarification") or "Nothing could be linked.")[:400], "unknown": unknown})
@@ -1183,6 +1204,8 @@ def make_handler(db_path: str, source_label: str):
                     conn.execute(f"DELETE FROM kpi_targets WHERE kpi IN ({','.join('?' * len(kpi_tracker.GOALS))})", list(kpi_tracker.GOALS))
                     orch.audit.record("kpi.goals_reset", {"user": user})
                     return self._json(200, {"goals": kpi_tracker.GOALS})
+                if path.startswith("/api/kpi-goals") and clouds.is_azure():
+                    raise ApiError(400, "Goals in your own words are measured on the AWS bill. They are not available for Azure yet.")
                 if path == "/api/kpi-goals/draft":
                     words = data.get("words")
                     if set(data) != {"words"} or not isinstance(words, str) or not 0 < len(words.strip()) <= 1200:
@@ -1224,9 +1247,12 @@ def make_handler(db_path: str, source_label: str):
                 if goal:
                     if set(data) != {"target"}:
                         raise ApiError(400, "Send the target.")
+                    if clouds.is_azure() and goal.group(1) not in kpis.IDS:
+                        raise ApiError(400, "The AWS KPI list has no Azure version.")
                     target = kpis.parse_target(goal.group(1), data["target"])
+                    key = ("azure:" if clouds.is_azure() else "") + goal.group(1)  # an Azure target is in the Azure bill's currency, so it is kept apart
                     conn.execute("INSERT INTO kpi_targets(kpi, target, updated_by, updated_at) VALUES (?,?,?,?) ON CONFLICT(kpi) DO UPDATE SET "
-                                 "target=excluded.target, updated_by=excluded.updated_by, updated_at=excluded.updated_at", (goal.group(1), target, user, utc_now()))
+                                 "target=excluded.target, updated_by=excluded.updated_by, updated_at=excluded.updated_at", (key, target, user, utc_now()))
                     orch.audit.record("kpi.target", {"kpi": goal.group(1), "target": target, "user": user})
                     return self._json(200, {"kpi": goal.group(1), "target": target})
                 if path == "/api/dashboards":
@@ -1291,6 +1317,8 @@ def make_handler(db_path: str, source_label: str):
                     return self._json(200, {"deleted": int(repo.group(1))})
                 written = re.match(r"^/api/kpi-goals/(\d{1,12})$", path)
                 if written:
+                    if clouds.is_azure():
+                        raise ApiError(400, "Goals in your own words are measured on the AWS bill. Delete them in the AWS workspace.")
                     if not conn.execute("DELETE FROM kpi_goals WHERE id = ?", (int(written.group(1)),)).rowcount:
                         raise ApiError(404, "Goal not found")
                     Orchestrator(conn).audit.record("kpi.goal_deleted", {"id": int(written.group(1)), "user": user})

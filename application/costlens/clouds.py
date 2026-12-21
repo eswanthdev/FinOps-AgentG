@@ -37,6 +37,20 @@ def name() -> str:
     return "Azure" if is_azure() else "AWS"
 
 
+class bill:
+    """Within it, amounts are written in this currency: the Azure export's (often INR). Without one, US dollars stay."""
+    def __init__(self, currency: str | None):
+        self.currency = currency or None
+
+    def __enter__(self):
+        self.token = CURRENCY.set(self.currency) if self.currency else None
+        return self
+
+    def __exit__(self, *_):
+        if self.token is not None:
+            CURRENCY.reset(self.token)
+
+
 def symbol(currency: str | None = None) -> str:
     code = currency or CURRENCY.get()
     return SYMBOLS.get(code, code + " ")

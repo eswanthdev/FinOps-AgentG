@@ -64,6 +64,10 @@ def _literal(value: str) -> str:
 
 
 def display(nanos: int) -> str:
+    from ..clouds import CURRENCY
+    if CURRENCY.get() != "USD":  # an Azure request: the bill's own currency (see server: clouds.bill per request)
+        from .azure_costs import money
+        return money(nanos, CURRENCY.get())
     amount = nanos_to_cents_str(abs(nanos))
     whole, fraction = amount.split(".")
     return f"{'-' if nanos < 0 and amount != '0.00' else ''}${int(whole):,}.{fraction}"

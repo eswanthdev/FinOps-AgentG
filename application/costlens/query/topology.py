@@ -90,6 +90,10 @@ def _count(n: int, kind: str) -> str:
     return f"{n} {PLURAL.get(kind) or kind + ('es' if kind.endswith(('s', 'x', 'ch')) else 's')}"
 
 
+def _first(text: str) -> str:  # str.capitalize() would also lower the rest ("AI service")
+    return text[:1].upper() + text[1:]
+
+
 def _list(parts: list[str]) -> str:
     return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
 
@@ -99,17 +103,17 @@ def describe(counts: dict[tuple[str, int], int]) -> str:
     said = lambda column: [_count(n, kind) for (kind, col), n in sorted(counts.items(), key=lambda p: (-p[1], p[0][0])) if col == column][:4]
     entry, runs, data, support = said(ENTRY), said(RUNS), said(DATA), said(SUPPORT)
     if runs:
-        text = _list(runs).capitalize() + (" behind " + _list(entry) if entry else "") + (", using " + _list(data) if data else "")
+        text = _first(_list(runs)) + (" behind " + _list(entry) if entry else "") + (", using " + _list(data) if data else "")
     elif data:
-        text = _list(data).capitalize() + (", reached through " + _list(entry) if entry else "")
+        text = _first(_list(data)) + (", reached through " + _list(entry) if entry else "")
     elif entry:
-        text = _list(entry).capitalize()
+        text = _first(_list(entry))
     else:
-        text = _list(support).capitalize() if support else "Nothing that can be drawn"
+        text = _first(_list(support)) if support else "Nothing that can be drawn"
     return text + "."
 
 
-def build(account: str, aws: dict, refs: dict, bill: dict | None = None, origin: str = "CloudFormation stack") -> list[dict]:
+def build(account: str, aws: dict, refs: dict, bill: dict | None = None, origin: str = "CloudFormation stack", glue: str = "permissions and other glue") -> list[dict]:
     """The topologies of one account: every stack, and what is attached to its resources or to each other outside any stack.
     A resource may bring its own kind, column and label (Terraform code does); `origin` is what a stack is called in the description."""
     nodes, sets, wires = {}, _Sets(), set()  # node id -> {label, type kind, column, hidden, stack}
@@ -189,7 +193,7 @@ def build(account: str, aws: dict, refs: dict, bill: dict | None = None, origin:
         name = " + ".join(stacks[:3]) if stacks else nodes[top]["label"]
         many = f"{len(members)} resource{'' if len(members) == 1 else 's'}"
         where = (f"{many} in the {origin}{'s' if len(stacks) > 1 else ''} {_list(stacks[:3])}" if stacks else f"{many}, in no {origin}") \
-            + (f", {len(members) - len(shown)} of them permissions and other glue that is not drawn." if len(members) > len(shown) else ".")
+            + (f", {len(members) - len(shown)} of them {glue} that is not drawn." if len(members) > len(shown) else ".")
         out.append({"name": name[:80], "stacks": stacks, "description": describe({key: len(keys) for key, keys in counts.items()}) + " " + where, "resources": len(members),
                     "nanos": sum(cost.get(k, 0) for k in members), "boxes": boxes[:60], "edges": [list(e) for e in edges][:200]})
     out.sort(key=lambda t: (-t["nanos"], -t["resources"], t["name"]))

@@ -96,6 +96,20 @@ class Arm:
                 return
         raise AdvisorError(f"{what}: more than {MAX_PAGES} pages")
 
+    def post(self, url: str, body: dict, what: str) -> dict:
+        """One read-only query sent with POST (Azure Resource Graph answers queries this way). Resource Manager only."""
+        if not url.startswith(ARM + "/"):
+            raise AdvisorError(f"{what}: not a Resource Manager address")
+        try:
+            return json.loads(self.http(url, json.dumps(body).encode(), {**self._headers(), "Content-Type": "application/json"}))
+        except AdvisorError:
+            raise
+        except urllib.error.HTTPError as exc:
+            hint = " (the CostLens reader identity needs the Reader role on the subscription)" if exc.code in (401, 403) else ""
+            raise AdvisorError(f"{what} could not be read: HTTP {exc.code}{hint}") from exc
+        except Exception as exc:  # noqa: BLE001
+            raise AdvisorError(f"{what} could not be read: {type(exc).__name__}") from exc
+
 
 def subscriptions(arm: Arm) -> list[dict]:
     found = []
