@@ -52,7 +52,7 @@ def test_our_side_never_writes_to_the_customer():
 def test_the_site_template_is_unchanged_without_a_customer():
     assert 'CustomerAccountId: {Type: String, Default: ""' in APP and 'SecondFactor: {Type: String, Default: "OFF"' in APP
     assert APP.count("!If [HasCustomer, {Effect: Allow") == 2 and APP.count("COSTLENS_CUSTOMER_ACCOUNT: !Ref CustomerAccountId") == 2
-    assert 'Resource: !Sub "arn:aws:iam::${CustomerAccountId}:role/CostLensReadOnly"' in APP
+    assert 'Resource: !Sub "arn:aws:iam::${CustomerAccountId}:role/${CustomerLakePrefix}-reader"' in APP and 'RoleName: !Sub "${Prefix}-reader"' in CUSTOMER
 
 
 def test_the_image_build_refuses_a_commit_that_lacks_what_is_live():

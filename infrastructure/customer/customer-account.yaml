@@ -10,9 +10,8 @@ Parameters:
   CostLensAccountId: {Type: String, AllowedPattern: "^[0-9]{12}$", Description: The AWS account that runs CostLens for this customer}
   CostLensRolePrefix: {Type: String, AllowedPattern: "^[a-z][a-z0-9-]{2,24}$", Description: Start of the CostLens role names for this customer. Given by CostLens}
   ExternalId: {Type: String, AllowedPattern: "^[A-Za-z0-9-]{16,64}$", Description: Given by CostLens. The read-only role opens only with it}
-  Prefix: {Type: String, Default: costlens-lake, AllowedPattern: "^[a-z][a-z0-9-]{2,24}$", Description: Start of every bucket name}
+  Prefix: {Type: String, Default: costlens-lake, AllowedPattern: "^[a-z][a-z0-9-]{2,24}$", Description: "Start of every name this stack creates (buckets, exports, the read-only role). Use a new one if an earlier attempt left anything behind"}
   HubExport: {Type: String, Default: "true", AllowedValues: ["true", "false"], Description: "false if Cost Optimization Hub is still off in this account: the stack turns it on within the hour; then update the stack with true to add its export"}
-  ReadRoleName: {Type: String, Default: CostLensReadOnly, AllowedPattern: "^[A-Za-z0-9_+=,.@-]{1,64}$", Description: Name of the read-only role}
 Conditions:
   WithHubExport: !Equals [!Ref HubExport, "true"]
 Resources:
@@ -190,7 +189,7 @@ Resources:
     DependsOn: [CurPolicy]
     Properties:
       Export:
-        Name: costlens-cur  # part of the S3 path that the Glue table points to
+        Name: !Sub "${Prefix}-cur"  # part of the S3 path that the Glue table points to
         Description: CUR 2.0 for CostLens
         DataQuery:
           QueryStatement: >-
@@ -239,7 +238,7 @@ Resources:
     DependsOn: [CohPolicy]
     Properties:
       Export:
-        Name: costlens-coh  # part of the S3 path that the Glue table points to
+        Name: !Sub "${Prefix}-coh"  # part of the S3 path that the Glue table points to
         Description: Cost Optimization Hub recommendations for CostLens
         DataQuery:
           QueryStatement: >-
@@ -358,7 +357,7 @@ Resources:
   ReadRole:
     Type: AWS::IAM::Role
     Properties:
-      RoleName: !Ref ReadRoleName
+      RoleName: !Sub "${Prefix}-reader"
       Description: Read-only view of resources, settings and billing figures for CostLens. No stored data, no secrets, no changes, no purchases.
       MaxSessionDuration: 3600
       AssumeRolePolicyDocument:

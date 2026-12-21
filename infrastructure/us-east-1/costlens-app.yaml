@@ -92,7 +92,7 @@ Resources:
                 - !Ref AWS::NoValue
               - !If
                 - HasCustomer
-                - {Effect: Allow, Action: "sts:AssumeRole", Resource: !Sub "arn:aws:iam::${CustomerAccountId}:role/CostLensReadOnly"}  # this one customer's read-only role, nothing else
+                - {Effect: Allow, Action: "sts:AssumeRole", Resource: !Sub "arn:aws:iam::${CustomerAccountId}:role/${CustomerLakePrefix}-reader"}  # this one customer's read-only role, nothing else
                 - Effect: Allow  # What-if looks at live resources through the read-only role of each account in this organisation
                   Action: "sts:AssumeRole"
                   Resource: "arn:aws:iam::*:role/CostLensReadOnly"
@@ -112,7 +112,7 @@ Resources:
             Statement:
               - !If
                 - HasCustomer
-                - {Effect: Allow, Action: "sts:AssumeRole", Resource: !Sub "arn:aws:iam::${CustomerAccountId}:role/CostLensReadOnly"}  # this one customer's read-only role, nothing else
+                - {Effect: Allow, Action: "sts:AssumeRole", Resource: !Sub "arn:aws:iam::${CustomerAccountId}:role/${CustomerLakePrefix}-reader"}  # this one customer's read-only role, nothing else
                 - Effect: Allow  # the hourly ledger looks at live resources through the read-only role of each account in this organisation
                   Action: "sts:AssumeRole"
                   Resource: "arn:aws:iam::*:role/CostLensReadOnly"
@@ -167,7 +167,7 @@ Resources:
           COSTLENS_WORKSPACE_ID: production
           COSTLENS_WORKFLOW_ENABLED: "true"
           COSTLENS_WORKFLOW_SNAPSHOT_URI: !Sub "s3://${LakePrefix}-athena-${AWS::AccountId}/costlens/workflow/current.json"
-          COSTLENS_COLLECTOR_CONFIG: !If [HasCustomer, !Sub '{"accounts":["${CustomerAccountId}"],"regions":["${AWS::Region}"],"roles":{"${CustomerAccountId}":"arn:aws:iam::${CustomerAccountId}:role/CostLensReadOnly"}}', !Sub '{"accounts":["${AWS::AccountId}"],"regions":["${AWS::Region}"]}']
+          COSTLENS_COLLECTOR_CONFIG: !If [HasCustomer, !Sub '{"accounts":["${CustomerAccountId}"],"regions":["${AWS::Region}"],"roles":{"${CustomerAccountId}":"arn:aws:iam::${CustomerAccountId}:role/${CustomerLakePrefix}-reader"}}', !Sub '{"accounts":["${AWS::AccountId}"],"regions":["${AWS::Region}"]}']
           COSTLENS_CE_CACHE_DIR: /tmp/ce-cache
           COSTLENS_CE_MONTHLY_USD: "5"
           COSTLENS_NATIVE_PRICING: "true"
@@ -175,7 +175,7 @@ Resources:
           COSTLENS_BEDROCK_REGION: !Ref AWS::Region
           COSTLENS_BEDROCK_MODEL: us.amazon.ergo-1.0
           COSTLENS_ALLOWED_HOSTS: !Ref DomainName
-          COSTLENS_READ_ROLE: CostLensReadOnly
+          COSTLENS_READ_ROLE: !If [HasCustomer, !Sub "${CustomerLakePrefix}-reader", CostLensReadOnly]  # a customer's role is named after its prefix
           COSTLENS_AUDIT_LOCATION: !If [HasCustomer, "", !Sub "s3://${LakePrefix}-trail-${AWS::AccountId}/"]  # written by the stack costlens-audit; a customer's trail is not read
           COSTLENS_LOGIN: cognito
           COSTLENS_LOGIN_URL: !Sub "https://${UserPoolDomain}.auth.${AWS::Region}.amazoncognito.com"
@@ -214,8 +214,8 @@ Resources:
           COSTLENS_WORKSPACE_ID: production
           COSTLENS_WORKFLOW_ENABLED: "true"
           COSTLENS_WORKER_CONFIG: !Sub '{"sources": [], "publication": {"uri": "s3://${LakePrefix}-athena-${AWS::AccountId}/costlens/workflow/current.json", "region": "${AWS::Region}", "account_id": "${AWS::AccountId}"}}'
-          COSTLENS_COLLECTOR_CONFIG: !If [HasCustomer, !Sub '{"accounts":["${CustomerAccountId}"],"regions":["${AWS::Region}"],"roles":{"${CustomerAccountId}":"arn:aws:iam::${CustomerAccountId}:role/CostLensReadOnly"}}', !Sub '{"accounts":["${AWS::AccountId}"],"regions":["${AWS::Region}"]}']
-          COSTLENS_READ_ROLE: CostLensReadOnly
+          COSTLENS_COLLECTOR_CONFIG: !If [HasCustomer, !Sub '{"accounts":["${CustomerAccountId}"],"regions":["${AWS::Region}"],"roles":{"${CustomerAccountId}":"arn:aws:iam::${CustomerAccountId}:role/${CustomerLakePrefix}-reader"}}', !Sub '{"accounts":["${AWS::AccountId}"],"regions":["${AWS::Region}"]}']
+          COSTLENS_READ_ROLE: !If [HasCustomer, !Sub "${CustomerLakePrefix}-reader", CostLensReadOnly]  # a customer's role is named after its prefix
           COSTLENS_AZURE: !If [HasAzure, !Sub '{"storage_account": "${AzureStorageAccount}", "container": "${AzureContainer}", "prefix": "${AzurePrefix}", "bucket": "${LakePrefix}-azure-${AWS::AccountId}", "key_prefix": "azure/cost"}', ""]
           COSTLENS_AZURE_SECRET: !If [HasAzure, !Ref AzureSecretName, ""]
           COSTLENS_LOG_LEVEL: INFO
