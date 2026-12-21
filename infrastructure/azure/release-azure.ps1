@@ -5,7 +5,8 @@
 .DESCRIPTION
   Run it in PowerShell from your FinOps-AgentG folder (any branch checked out), with feature-azure.bundle in that folder.
   It asks once before changing anything, then:
-    1. pushes only the branch feature/azure to GitHub (the image build clones from there); no other branch is touched
+    1. checks that the release contains everything on GitHub's feature/visualize-live-dashboards (your colleague's branch) and
+       feature/azure, then pushes only the branch feature/azure (the image build clones from there); no other branch is touched
     2. checks that the secret costlens/azure-reader exists
     3. updates the costlens-lake stack (adds the Azure bucket and the azure_cost table)
     4. builds the image from the commit and waits for the build
@@ -65,6 +66,21 @@ if (-not $Commit) { $Commit = $head }
 if ($head -ne $Commit) { throw "feature/azure is at $head, not $Commit. Tell Claude." }
 $Tag = $Commit.Substring(0, 7)
 Write-Host "  Releasing commit $Tag."
+# A colleague works on feature/visualize-live-dashboards. A release must contain all of it, and all of feature/azure on GitHub,
+# or it would take their work off the site. Claude merges them before each bundle; this only checks, before anything is changed.
+foreach ($branch in "feature/visualize-live-dashboards", "feature/azure") {
+    $ErrorActionPreference = "Continue"
+    & git merge-base --is-ancestor "refs/remotes/origin/$branch" $Commit 2>$null
+    $contained = $LASTEXITCODE -eq 0
+    $ErrorActionPreference = "Stop"
+    if (-not $contained) {
+        Write-Host ""
+        Write-Host "  $branch on GitHub has work that $Tag does not contain:" -ForegroundColor Yellow
+        & git log --oneline "$Commit..refs/remotes/origin/$branch" | Select-Object -First 10 | ForEach-Object { Write-Host "    $_" }
+        throw "Stopped before pushing; nothing was changed. Tell Claude in the chat, so it merges $branch first."
+    }
+}
+Write-Host "  It contains everything on feature/visualize-live-dashboards and feature/azure."
 # Only this one branch is pushed, by its full name. No other branch is pushed or changed.
 # The templates are read from the commit itself, so the branch you have checked out does not matter and is not changed.
 $work = Join-Path $env:TEMP "costlens-release"
