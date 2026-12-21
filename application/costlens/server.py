@@ -346,7 +346,7 @@ def make_handler(db_path: str, source_label: str):
                     context = workflow_access.resolve(self.headers)
                     access_token = workflow_access.CURRENT.set(context)
                     if self.command in ("POST", "DELETE") and not path.startswith("/api/workflow/"):
-                        read_operations = {"/api/query", "/api/dashboard/plan", "/api/virtual-tags/preview", "/api/whatif", "/api/whatif/check", "/api/whatif/ask", "/api/activity", "/api/activity/ask", "/api/ask", "/api/ask/stream", "/api/budgets/forecast", "/api/recommendations/investigate", "/api/recommendations/ask", "/api/recommendations/safety", "/api/commitments/analysis"}
+                        read_operations = {"/api/query", "/api/dashboard/plan", "/api/virtual-tags/preview", "/api/whatif", "/api/whatif/check", "/api/whatif/ask", "/api/activity", "/api/activity/ask", "/api/ask", "/api/ask/stream", "/api/budgets/forecast", "/api/forecast", "/api/recommendations/investigate", "/api/recommendations/ask", "/api/recommendations/safety", "/api/commitments/analysis"}
                         personal = ("/api/conversations", "/api/reports", "/api/memories", "/api/agent/runs/")
                         if path not in read_operations and not path.startswith(personal):
                             context.require("admin" if path.startswith(("/api/budgets", "/api/anomalies", "/api/govern", "/api/users")) else "write")
@@ -927,6 +927,16 @@ def make_handler(db_path: str, source_label: str):
                     return self._json(200, orch.check_what_if(data))
                 if path == "/api/whatif/ask":
                     return self._json(200, orch.ask_what_if(data, user))
+                if path == "/api/forecast":  # CostLens's own forecast from the bill, for any split including business groups
+                    from .query import forecast
+                    months = data.get("months", 0)
+                    if type(months) is not int or months not in forecast.HORIZONS:
+                        raise ApiError(400, "Forecast to the end of this month, or 1, 3, 6 or 12 months further.")
+                    today = reference_day(conn)
+                    asked = {"start": (today - timedelta(days=91)).isoformat(), "end": (today + timedelta(days=1)).isoformat(), "kind": "explore", "granularity": "daily",
+                             "metric": data.get("metric", "amortized"), "credits": data.get("credits", "include"), "group_by": data.get("group_by") or None,
+                             "filters": data.get("filters") if isinstance(data.get("filters"), dict) else {}, "top_n": 12, "chart": "auto"}
+                    return self._json(200, forecast.report(orch.run_query(asked)["result"], months, today))
                 if path == "/api/query":
                     if not isinstance(data.get("query"), dict):
                         raise ApiError(400, "query must be an object")

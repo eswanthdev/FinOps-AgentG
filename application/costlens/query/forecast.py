@@ -1,0 +1,117 @@
+"""CostLens's own forecast from the bill, for anything the bill can be split by, business groups included.
+
+AWS's forecast cannot see groups whose rules live in CostLens, so this one is worked out here and always named as
+CostLens's estimate. The method is small enough to check by hand:
+
+  level    the average cost a day over the last 14 days
+  trend    half of the change between the 14 days before and the last 14 days, a day, followed for 30 days and then held
+  weekday  each weekday's usual share of an average day, from the last 28 days
+  range    how far single days strayed from that pattern over the last 28 days, added up over the days ahead
+
+Amounts are whole cents read from the exact bill figures; the arithmetic is decimal, never floating point.
+Fewer than 14 days of history gives no figure.
+"""
+from __future__ import annotations
+
+import calendar
+from datetime import date, timedelta
+from decimal import ROUND_HALF_EVEN, Decimal
+
+NEEDED, LEVEL_DAYS, PATTERN_DAYS, TREND_DAYS = 14, 14, 28, 30
+WIDTH = Decimal("1.2816")  # 8 of 10 days fall inside this many deviations when days stray independently
+HORIZONS = (0, 1, 3, 6, 12)  # months after the current one
+
+
+def _mean(values):
+    return sum(values, Decimal(0)) / len(values) if values else Decimal(0)
+
+
+def _cents(value: Decimal) -> int:
+    return int(value.quantize(Decimal(1), rounding=ROUND_HALF_EVEN))
+
+
+def month_end(day: date, months: int = 0) -> date:
+    """The last day of the month `months` after the month of `day`."""
+    month = day.month - 1 + months
+    year, month = day.year + month // 12, month % 12 + 1
+    return date(year, month, calendar.monthrange(year, month)[1])
+
+
+def model(history: list[tuple[date, int]]):
+    """What the recent days say about a usual day. `history` is consecutive days, oldest first, in cents. None when too short."""
+    if len(history) < NEEDED:
+        return None
+    values = [Decimal(v) for _, v in history]
+    level = _mean(values[-LEVEL_DAYS:])
+    before = values[-2 * LEVEL_DAYS:-LEVEL_DAYS]
+    trend = (level - _mean(before)) / LEVEL_DAYS / 2 if len(before) == LEVEL_DAYS else Decimal(0)
+    recent = history[-PATTERN_DAYS:]
+    usual = _mean([Decimal(v) for _, v in recent])
+    weekday = {}
+    if len(recent) == PATTERN_DAYS and usual > 0:
+        for w in range(7):
+            weekday[w] = _mean([Decimal(v) for d, v in recent if d.weekday() == w]) / usual
+    strays = [Decimal(v) - usual * weekday.get(d.weekday(), Decimal(1)) for d, v in recent]
+    spread = (_mean([s * s for s in strays])).sqrt() if strays else Decimal(0)
+    return {"level": level, "trend": trend, "weekday": weekday, "spread": spread, "last": history[-1][0]}
+
+
+def day_cost(m, day: date) -> Decimal:
+    ahead = min((day - m["last"]).days, TREND_DAYS)
+    return max(Decimal(0), (m["level"] + m["trend"] * ahead) * m["weekday"].get(day.weekday(), Decimal(1)))
+
+
+def project(history: list[tuple[date, int]], until: date) -> dict:
+    """Month by month from the day after the last known day to `until`: what is known, what is expected, and the likely range."""
+    m = model(history)
+    if m is None:
+        return {"status": "short", "days": len(history), "needed": NEEDED}
+    known = {}
+    for d, v in history:
+        known[(d.year, d.month)] = known.get((d.year, d.month), 0) + v
+    months, day, ahead = [], m["last"] + timedelta(days=1), 0
+    first = (m["last"].year, m["last"].month)
+    if day > until:
+        return {"status": "ok", "months": [], "level": _cents(m["level"]), "trend": _cents(m["trend"]), "through": m["last"].isoformat()}
+    cursor = date(m["last"].year, m["last"].month, 1)
+    while cursor <= until:
+        key, last_day, expected, days = (cursor.year, cursor.month), min(month_end(cursor), until), Decimal(0), 0
+        while day <= last_day:
+            expected += day_cost(m, day)
+            day, days = day + timedelta(days=1), days + 1
+        ahead += days
+        actual = known.get(key, 0) if key == first else 0
+        reach = WIDTH * m["spread"] * Decimal(ahead).sqrt()  # the range covers every forecast day up to the end of this month
+        months.append({"month": f"{key[0]:04d}-{key[1]:02d}", "actual": actual, "expected": _cents(expected), "total": actual + _cents(expected),
+                       "low": actual + max(0, _cents(expected - reach)), "high": actual + _cents(expected + reach), "days": days,
+                       "complete": last_day == month_end(cursor)})
+        cursor = month_end(cursor) + timedelta(days=1)
+    return {"status": "ok", "months": months, "level": _cents(m["level"]), "trend": _cents(m["trend"]), "through": m["last"].isoformat()}
+
+
+def report(result: dict, months_ahead: int, today: date | None = None) -> dict:
+    """A forecast for the whole and for each line of one daily cost query. `result` is an explore result by day.
+
+    The bill for today and yesterday is still filling up, so with `today` given those days count as not yet known."""
+    if months_ahead not in HORIZONS:
+        raise ValueError("Forecast to the end of this month, or 1, 3, 6 or 12 months further.")
+    if result.get("status") != "ok" or not result.get("buckets"):
+        return {"status": "no_data", "reason": result.get("message") or result.get("summary") or "There is no billing data for these choices."}
+    days = [date.fromisoformat(b) for b in result["buckets"]]
+    keep = len([d for d in days if today is None or d < today - timedelta(days=1)])
+    if not keep:
+        return {"status": "no_data", "reason": "The bill has no settled day yet for these choices."}
+    days = days[:keep]
+    until = month_end(today or days[-1], months_ahead)
+
+    def one(values):
+        history = list(zip(days, values))
+        past = {}
+        for d, v in history:
+            past[f"{d.year:04d}-{d.month:02d}"] = past.get(f"{d.year:04d}-{d.month:02d}", 0) + v
+        return {"past": [{"month": k, "actual": v} for k, v in sorted(past.items())], **project(history, until)}
+
+    whole = one(result["bucket_totals_cents"][:keep])
+    lines = [{"key": s["key"], "name": s.get("name") or s["key"], **one(s["values_cents"][:keep])} for s in result.get("series", [])] if result["query"].get("group_by") else []
+    return {"status": whole["status"] if whole["status"] != "ok" else "ok", "whole": whole, "lines": lines, "until": until.isoformat(), "through": days[-1].isoformat(),
+            "first_day": days[0].isoformat(), "group_label": result.get("group_label"), "metric_label": result.get("metric_label"), "warnings": result.get("warnings", [])}

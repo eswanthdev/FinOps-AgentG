@@ -177,7 +177,7 @@
         U().kpi("Forecast", spend(b.CalculatedSpend?.ForecastedSpend), "AWS Budgets")),
       h("div", { class: "card-foot" }, open, message), detail);
   }
-  function forecastView(today) {
+  function awsForecast(today) {
     const metric = select("Forecast metric", [...costMetrics, ["UsageQuantity", "Usage quantity"]]);
     const granularity = select("Forecast granularity", [["MONTHLY", "Monthly"], ["DAILY", "Daily"]]);
     const next = new Date(today + "T00:00:00Z");
@@ -201,6 +201,90 @@
                 h("td", { text: i === 0 ? value : value == null ? "Unavailable" : spend({ Amount: value, Unit: response.Total.Unit }) }))))))));
       }, "AWS forecast request completed.");
     return h("div", { class: "card" }, h("p", { class: "aws-help", text: "Cost Explorer predicts future cost or usage from AWS history. Forecasts start today. Usage forecasts require one usage type." }), editor, result);
+  }
+  // CostLens's own forecast from the bill. AWS cannot forecast a business group, so this is worked out here and named as such.
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = (tag, attrs, text) => { const n = document.createElementNS(NS, tag); Object.entries(attrs || {}).forEach(([k, v]) => n.setAttribute(k, v)); if (text != null) n.textContent = text; return n; };
+  const usd = cents => window.CostCharts.money(cents);
+  const monthName = m => ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][+m.slice(5) - 1] + " " + m.slice(0, 4);
+  const change = (now, before) => !before ? "" : `${now >= before ? "▲" : "▼"} ${Math.abs(Math.round((now - before) * 100 / before))}% against last month`;
+  function forecastChart(whole, firstDay) {
+    const past = whole.past.filter(p => p.month !== whole.months[0].month && (firstDay.slice(8) === "01" || p.month !== firstDay.slice(0, 7)));
+    const bars = past.map(p => ({ month: p.month, actual: p.actual, expected: 0, low: p.actual, high: p.actual })).concat(whole.months);
+    const W = 720, H = 260, left = 8, base = H - 34, top = 26, max = Math.max(1, ...bars.map(b => b.high || b.total || b.actual));
+    const step = (W - left * 2) / bars.length, wide = Math.min(64, step * 0.62), y = v => base - (base - top) * v / max;
+    const root = svg("svg", { viewBox: `0 0 ${W} ${H}`, class: "fc-chart", role: "img", "aria-label": "Cost by month: past months, then the forecast with its likely range" });
+    root.appendChild(svg("line", { x1: left, x2: W - left, y1: base, y2: base, class: "fc-axis" }));
+    bars.forEach((b, i) => {
+      const x = left + step * i + (step - wide) / 2, total = b.actual + b.expected;
+      if (b.actual) root.appendChild(svg("rect", { x, y: y(b.actual), width: wide, height: base - y(b.actual), rx: 4, class: "fc-actual" }));
+      if (b.expected) {
+        root.appendChild(svg("rect", { x, y: y(total), width: wide, height: Math.max(0, y(b.actual) - y(total) - (b.actual ? 2 : 0)), rx: 4, class: "fc-expected" }));
+        if (b.high > b.low) { const cx = x + wide / 2; root.append(svg("line", { x1: cx, x2: cx, y1: y(b.high), y2: y(b.low), class: "fc-range" }), svg("line", { x1: cx - 6, x2: cx + 6, y1: y(b.high), y2: y(b.high), class: "fc-range" }), svg("line", { x1: cx - 6, x2: cx + 6, y1: y(b.low), y2: y(b.low), class: "fc-range" })); }
+      }
+      root.append(svg("text", { x: x + wide / 2, y: Math.min(y(b.high || total), y(total)) - 7, class: "fc-value" }, usd(total)), svg("text", { x: x + wide / 2, y: base + 18, class: "fc-month" }, monthName(b.month)));
+      const tip = svg("title", {}, b.expected ? `${monthName(b.month)}: ${usd(total)} expected, likely between ${usd(b.low)} and ${usd(b.high)}${b.actual ? `. ${usd(b.actual)} already billed` : ""}` : `${monthName(b.month)}: ${usd(b.actual)} billed`);
+      const hit = svg("rect", { x: left + step * i, y: top - 20, width: step, height: base - top + 20, fill: "transparent" }); hit.appendChild(tip); root.appendChild(hit);
+    });
+    return h("div", { class: "fc-plot" }, root, h("div", { class: "fc-legend" }, h("span", {}, h("i", { class: "fc-key fc-actual" }), "Billed"), h("span", {}, h("i", { class: "fc-key fc-expected" }), "Expected"), h("span", {}, h("i", { class: "fc-key fc-range-key" }), "Likely range")));
+  }
+  function forecastView(today) {
+    let asked = { group_by: "", metric: "amortized", months: 0 }, turn = 0, shown = 5;
+    const out = h("div", { class: "fc-out", "aria-live": "polite" });
+    const pick = (label, value, options, change) => {
+      const s = h("select", { "aria-label": label, onchange: e => change(e.target.value) }, options.map(([v, t]) => h("option", { value: v, text: t })));
+      s.value = value;
+      return h("div", { class: "ctl" }, h("label", {}, label, s));
+    };
+    const controls = h("div", { class: "controls fc-controls" },
+      pick("Forecast for", "", [["", "Whole bill"]].concat(U().groupOptions(false).map(([v, t]) => [v, "By " + t.charAt(0).toLowerCase() + t.slice(1)])), v => { asked.group_by = v; shown = 5; load(); }),
+      pick("Until the end of", "0", [["0", "This month"], ["1", "Next month"], ["3", "3 months on"], ["6", "6 months on"], ["12", "12 months on"]], v => { asked.months = +v; load(); }),
+      pick("Cost", "amortized", [["amortized", "Amortized"], ["unblended", "Unblended"]], v => { asked.metric = v; load(); }));
+    const how = () => U().how("How this is worked out", "This is CostLens's estimate from your bill, not an AWS figure. AWS cannot forecast a business group, because the rules for groups live in CostLens.",
+      "The usual day is the average of the last 14 days. Half of the change against the 14 days before is carried forward for 30 days and then held. Each weekday keeps its usual share, so quiet weekends stay quiet.",
+      "The likely range comes from how far single days strayed from that pattern in the last 28 days. It gets wider the further ahead you look.",
+      "Today and yesterday are left out because their bill is still filling up. A line with fewer than 14 days of history gets no figure. Charges that land once a month, such as upfront fees, are spread best by amortized cost.");
+    function table(r) {
+      const end = r.whole.months[r.whole.months.length - 1].month, name = l => l.key === "Other" ? "Everything else" : l.name;
+      const sum = l => l.status === "ok" ? l.months.reduce((a, m) => a + m.total, 0) : null;
+      const lines = r.lines.slice().sort((a, b) => (sum(b) || 0) - (sum(a) || 0));
+      const last = l => (l.past.find(p => p.month === previous(r.whole.months[0].month)) || {}).actual || 0;
+      const row = l => { const m = l.status === "ok" ? l.months[0] : null, final = l.status === "ok" ? l.months[l.months.length - 1] : null;
+        return h("tr", {}, h("td", {}, h("b", { text: name(l) })), h("td", { class: "num", text: m ? usd(m.actual) : "–" }),
+          h("td", { class: "num", text: m ? usd(m.total) : "Not enough history" }), h("td", { class: "num", text: m ? `${usd(m.low)} – ${usd(m.high)}` : "" }),
+          r.whole.months.length > 1 ? h("td", { class: "num", text: final ? usd(final.total) : "" }) : null,
+          h("td", { class: "num", text: last(l) ? usd(last(l)) : "–" }), h("td", { class: "num " + (m && last(l) ? (m.total > last(l) ? "up" : "down") : ""), text: m ? change(m.total, last(l)).replace(" against last month", "") : "" })); };
+      const body = h("tbody", {}, lines.slice(0, shown).map(row));
+      return h("div", { class: "fc-lines" }, h("h3", { text: `By ${String(r.group_label || "group").toLowerCase()}` }),
+        h("div", { class: "tbl-wrap" }, h("table", { class: "tbl" }, h("thead", {}, h("tr", {}, [r.group_label || "Group", "This month so far", `Expected for ${monthName(r.whole.months[0].month)}`, "Likely range", r.whole.months.length > 1 ? `Expected for ${monthName(end)}` : null, "Last month", "Change"].filter(Boolean).map((t, i) => h("th", { class: i ? "num" : "", text: t })))), body)),
+        lines.length > shown ? h("button", { type: "button", class: "btn small", text: `Show all ${lines.length}`, onclick: () => { shown = lines.length; draw(r); } }) : null);
+    }
+    const previous = m => { const d = new Date(m + "-01T00:00:00Z"); d.setUTCMonth(d.getUTCMonth() - 1); return d.toISOString().slice(0, 7); };
+    function draw(r) {
+      if (r.status === "no_data") return out.replaceChildren(h("p", { class: "notice neutral", text: r.reason }));
+      if (r.whole.status !== "ok") return out.replaceChildren(h("p", { class: "notice neutral", text: `A forecast needs ${r.whole.needed} settled days of bill. There are ${r.whole.days} so far.` }), how());
+      const now = r.whole.months[0], before = (r.whole.past.find(p => p.month === previous(now.month)) || {}).actual || 0, all = r.whole.months.reduce((a, m) => a + m.total, 0);
+      out.replaceChildren(
+        h("div", { class: "kpis" }, U().kpi(`Expected for ${monthName(now.month)}`, usd(now.total), `Likely between ${usd(now.low)} and ${usd(now.high)}`),
+          U().kpi("Billed so far this month", usd(now.actual), `Through ${U().fmtDate(r.through)}`),
+          U().kpi("Last month", before ? usd(before) : "Not in the bill", change(now.total, before), now.total > before && before ? "up" : ""),
+          r.whole.months.length > 1 ? U().kpi(`Expected through ${monthName(r.whole.months[r.whole.months.length - 1].month)}`, usd(all), `${r.whole.months.length} months, this one included`) : null),
+        forecastChart(r.whole, r.first_day), r.lines.length ? table(r) : null,
+        r.warnings && r.warnings.length ? h("p", { class: "muted fc-note", text: r.warnings.join(" ") }) : null, how());
+    }
+    async function load() {
+      const mine = ++turn;
+      out.classList.add("loading");
+      if (!out.firstChild) out.replaceChildren(h("p", { class: "muted", text: "Reading your bill…" }));
+      let r;
+      try { r = await U().api("/api/forecast", { method: "POST", body: { group_by: asked.group_by || null, metric: asked.metric, months: asked.months } }); }
+      catch (e) { r = { status: "no_data", reason: e.message }; }
+      if (mine !== turn) return;
+      out.classList.remove("loading"); draw(r);
+    }
+    load();
+    return h("div", { class: "fc" }, h("div", { class: "card" }, controls, out),
+      h("details", { class: "fc-aws" }, h("summary", { text: "Ask AWS for its own forecast" }), awsForecast(today)));
   }
   function render(page, data) {
     const readOnly = data.read_only !== false;
