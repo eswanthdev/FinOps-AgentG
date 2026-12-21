@@ -304,3 +304,181 @@ def test_runtime_routes_the_commitments_operation_to_the_fixed_tool(monkeypatch)
     assert result["result"]["summary"]["page"] == "ri_recs"
     with pytest.raises(ValueError):
         cloud_runtime._invoke({"operation": "commitments", "page": "sp_util", "account": "1"}, tools=tools)
+
+
+# ------------------------------------------------------------------ Purchase Analyzer
+from costlens.query import purchase_analyzer as analyzer  # noqa: E402
+
+PLAN = "0a1b2c3d-1111-2222-3333-444455556666"
+RUN = "9f8e7d6c-aaaa-bbbb-cccc-ddddeeeeffff"
+
+
+def test_the_choices_for_an_analysis_are_checked_before_aws_is_asked():
+    made = analyzer.check({}, TODAY)
+    assert (made["plan_type"], made["scope"], made["term"], made["payment"], made["mode"], made["start"], made["end"], made["exclude"]) == (
+        "COMPUTE_SP", "PAYER", "ONE_YEAR", "NO_UPFRONT", "recommended", "2026-10-28", "2026-11-27", [])
+    sent = analyzer.configuration(analyzer.check({"plan_type": "EC2_INSTANCE_SP", "region": "us-east-1", "instance_family": "m5", "scope": "LINKED", "account_id": "111111111111", "term": "THREE_YEARS",
+                                                  "payment": "ALL_UPFRONT", "start": "2026-11-01", "end": "2026-11-20", "exclude": [PLAN], "mode": "custom", "hourly_commitment": "1.250"}, TODAY))
+    assert sent == {"SavingsPlansPurchaseAnalysisConfiguration": {
+        "AnalysisType": "CUSTOM_COMMITMENT", "AccountScope": "LINKED", "AccountId": "111111111111", "LookBackTimePeriod": {"Start": "2026-11-01T00:00:00Z", "End": "2026-11-20T00:00:00Z"},
+        "SavingsPlansToAdd": [{"SavingsPlansType": "EC2_INSTANCE_SP", "TermInYears": "THREE_YEARS", "PaymentOption": "ALL_UPFRONT", "Region": "us-east-1", "InstanceFamily": "m5", "SavingsPlansCommitment": 1.25}],
+        "SavingsPlansToExclude": [PLAN]}}
+    target = analyzer.configuration(analyzer.check({"plan_type": "DATABASE_SP", "mode": "coverage", "target_coverage": 80}, TODAY), timed=False)["SavingsPlansPurchaseAnalysisConfiguration"]
+    assert target["AnalysisType"] == "TARGET_AVERAGE_COVERAGE" and target["SavingsPlansTargetCoverage"] == 80 and target["LookBackTimePeriod"] == {"Start": "2026-10-28", "End": "2026-11-27"}
+    for wrong in ({"plan_type": "EC2_INSTANCE_SP"}, {"plan_type": "EC2_INSTANCE_SP", "region": "us-east-1; DROP", "instance_family": "m5"}, {"region": "us-east-1"}, {"scope": "LINKED"}, {"account_id": "111111111111"},
+                  {"start": "2026-09-01"}, {"start": "2026-11-20", "end": "2026-11-20"}, {"end": "2026-12-01"}, {"start": "yesterday"}, {"exclude": ["arn:aws:savingsplans::1:savingsplan/x"]},
+                  {"mode": "coverage"}, {"mode": "coverage", "target_coverage": 5}, {"mode": "coverage", "target_coverage": True}, {"mode": "custom"}, {"mode": "custom", "hourly_commitment": "0"},
+                  {"mode": "custom", "hourly_commitment": "1.2345"}, {"mode": "custom", "hourly_commitment": "6000"}, {"mode": "custom", "hourly_commitment": "NaN"}, {"term": "FIVE_YEARS"}, {"buy": True}, "x"):
+        with pytest.raises(ValueError):
+            analyzer.check(wrong, TODAY)
+
+
+DONE = {"AnalysisId": RUN, "AnalysisStatus": "SUCCEEDED", "AnalysisStartedTime": "2026-11-27T10:00:00Z", "AnalysisCompletionTime": "2026-11-27T10:00:40Z",
+        "CommitmentPurchaseAnalysisConfiguration": {"SavingsPlansPurchaseAnalysisConfiguration": {"AnalysisType": "MAX_SAVINGS", "AccountScope": "PAYER", "LookBackTimePeriod": {"Start": "2026-10-28T00:00:00Z", "End": "2026-11-27T00:00:00Z"},
+                                                                                                 "SavingsPlansToAdd": [{"SavingsPlansType": "COMPUTE_SP", "TermInYears": "ONE_YEAR", "PaymentOption": "NO_UPFRONT"}], "SavingsPlansToExclude": [PLAN]}},
+        "AnalysisDetails": {"SavingsPlansPurchaseAnalysisDetails": {
+            "CurrencyCode": "USD", "HourlyCommitmentToPurchase": "0.0123", "ExistingHourlyCommitment": "0", "EstimatedMonthlySavingsAmount": "3.4567", "EstimatedSavingsPercentage": "27.5", "EstimatedROI": "38.01",
+            "CurrentAverageCoverage": "0", "EstimatedAverageCoverage": "71.25", "EstimatedAverageUtilization": "96.4", "UpfrontCost": "0", "LookbackPeriodInHours": "720",
+            "MetricsOverLookbackPeriod": [{"StartTime": "2026-10-28T01:00:00Z", "EstimatedOnDemandCost": "0.004", "CurrentCoverage": "0", "EstimatedCoverage": "75", "EstimatedNewCommitmentUtilization": "100"},
+                                          {"StartTime": "2026-10-28T00:00:00Z", "EstimatedOnDemandCost": "0.0051", "CurrentCoverage": "0", "EstimatedCoverage": "70.5", "EstimatedNewCommitmentUtilization": "92.8"}]}}}
+
+
+class FakeAnalyzer(FakeCE):
+    def __init__(self, refuse_times=False, answers=None):
+        super().__init__()
+        self.refuse_times, self.answers = refuse_times, list(answers or [DONE])
+
+    def start_commitment_purchase_analysis(self, **kw):
+        self._log("start", kw)
+        period = kw["CommitmentPurchaseAnalysisConfiguration"]["SavingsPlansPurchaseAnalysisConfiguration"]["LookBackTimePeriod"]
+        if self.refuse_times and "T" in period["Start"]:
+            error = type("ClientError", (Exception,), {})("bad period")
+            error.response = {"Error": {"Code": "ValidationException", "Message": "LookBackTimePeriod must be yyyy-MM-dd"}}
+            raise error
+        return {"AnalysisId": RUN, "AnalysisStartedTime": "2026-11-27T10:00:00Z", "EstimatedCompletionTime": "2026-11-27T10:01:00Z"}
+
+    def get_commitment_purchase_analysis(self, **kw):
+        self._log("get", kw)
+        return dict(self.answers.pop(0) if len(self.answers) > 1 else self.answers[0])
+
+
+def test_an_analysis_is_asked_once_and_a_finished_one_is_kept():
+    aws, store = FakeAnalyzer(answers=[{"AnalysisId": RUN, "AnalysisStatus": "PROCESSING", "EstimatedCompletionTime": "2026-11-27T10:01:00Z"}, DONE]), ce.MemoryStore()
+    made = console.Console(aws, store, today=TODAY)
+    started = made.analyze({"exclude": [PLAN]})
+    assert (started["analysis_id"], started["estimated_completion"], started["params"]["exclude"], started["read_only"]) == (RUN, "2026-11-27T10:01:00Z", [PLAN], True)
+    assert console.Console(aws, store, today=TODAY).analyze({"exclude": [PLAN]})["analysis_id"] == RUN and [c[0] for c in aws.calls] == ["start"]  # the same choices reuse the analysis
+    assert made.analysis(RUN)["status"] == "PROCESSING"
+    done = made.analysis(RUN)
+    s = done["summary"]
+    assert (done["status"], s["estimated_monthly_savings_usd"], s["hourly_commitment_usd"], s["estimated_coverage_pct"], s["estimated_utilization_pct"], s["lookback_hours"]) == ("SUCCEEDED", 3.46, 0.012, 71.25, 96.4, 720.0)
+    assert [m["start"] for m in done["series"]] == ["2026-10-28T00:00:00Z", "2026-10-28T01:00:00Z"] and done["series"][0]["on_demand_usd"] == 0.0051  # in the order of the hours
+    assert (done["chosen"]["plan_type"], done["chosen"]["mode"], done["chosen"]["start"], done["chosen"]["excluded"]) == ("COMPUTE_SP", "recommended", "2026-10-28", 1)
+    assert made.analysis(RUN)["status"] == "SUCCEEDED" and [c[0] for c in aws.calls] == ["start", "get", "get"]  # read from AWS until it is done, then kept
+    assert made.c.budget.calls == 3
+    with pytest.raises(ValueError):
+        made.analysis("not-an-id")
+
+
+def test_the_look_back_period_is_sent_as_days_when_aws_asks_for_days_and_refusals_are_told():
+    aws = FakeAnalyzer(refuse_times=True)
+    assert console.Console(aws, ce.MemoryStore(), today=TODAY).analyze({})["analysis_id"] == RUN and len(aws.calls) == 2
+    failed = analyzer.shape({"AnalysisId": RUN, "AnalysisStatus": "FAILED", "ErrorCode": "NO_USAGE_FOUND"})
+    assert failed["status"] == "FAILED" and failed["error"].startswith("AWS found no usage") and "summary" not in failed
+    with pytest.raises(PermissionError):
+        console.Console(FakeAnalyzer(), ce.MemoryStore(), today=TODAY).analyze({"scope": "LINKED", "account_id": "999999999999"}, accounts=("111111111111",))
+    capped = console.Console(FakeAnalyzer(), ce.MemoryStore(), monthly_usd=0, today=TODAY)
+    with pytest.raises(ValueError, match="monthly limit"):
+        capped.analyze({})
+
+
+def test_the_analyzer_goes_through_the_fixed_tool_and_the_routes(monkeypatch):
+    from costlens import server as app
+    from tests.test_server import call, serve
+    import threading
+    aws, backend = FakeAnalyzer(), type("Backend", (), {"scope": type("Scope", (), {"accounts": ("111111111111",)})()})()
+    made = console.Console(aws, ce.MemoryStore(), today=TODAY)
+    started = console.dashboard(backend, "sp_analyze", {"mode": "custom", "hourly_commitment": "0.5"}, made)["summary"]
+    assert started["analysis_id"] == RUN and console.dashboard(backend, "sp_analysis", {"id": RUN}, made)["summary"]["status"] == "SUCCEEDED"
+    with pytest.raises(ValueError):
+        console.dashboard(backend, "sp_analyze", "x", made)
+    asked = []
+    monkeypatch.setattr(app.cloud_app, "enabled", lambda: True)
+    monkeypatch.setattr(app.cloud_app, "commitments", lambda page, params: asked.append((page, params)) or {"analysis_id": RUN, "params": params, "status": "PROCESSING"})
+    import tempfile
+    httpd = serve(tempfile.mkdtemp() + "/t.sqlite", "127.0.0.1", 0)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        port = httpd.server_address[1]
+        assert call(port, "POST", "/api/commitments/analysis", {"mode": "recommended"})[0] == 200 and call(port, "GET", f"/api/commitments/analysis?id={RUN}")[0] == 200
+        assert asked == [("sp_analyze", {"mode": "recommended"}), ("sp_analysis", {"id": RUN})]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+from tests.test_kpi_tracker import needs_browser  # noqa: E402
+from tests.test_ui import app_url, browser, page, playwright  # noqa: E402,F401 - fixtures
+
+
+@needs_browser
+def test_purchase_analyzer_on_the_page(page):  # noqa: F811
+    import json
+    import os
+    hours = [{"start": f"2026-11-{d:02d}T{h:02d}:00:00Z", "on_demand_usd": 0.004 + (h % 6) / 1000, "current_coverage_pct": 0, "estimated_coverage_pct": 60 + h, "utilization_pct": 100 - (h % 5) * 3} for d in range(1, 15) for h in range(24)]
+    result = {**analyzer.shape(DONE), "series": hours}
+    sent, looks = [], []
+    plans = [{"id": PLAN, "type": "Compute", "hourly_commitment_usd": 0.02, "end": "2027-01-20T00:00:00Z", "days_remaining": 30, "status": "Active"},
+             {"id": RUN, "type": "Compute", "hourly_commitment_usd": 0.05, "end": "2027-10-20T00:00:00Z", "days_remaining": 300, "status": "Active"}]
+    page.route("**/api/commitments?*", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps({"page": "sp_inventory", "params": {"period": "30d"}, "plans": plans, "totals": {}, "apis": [], "notes": []})))
+
+    def analysis(route):
+        if route.request.method == "POST":
+            sent.append(json.loads(route.request.post_data))
+            return route.fulfill(status=200, content_type="application/json", body=json.dumps({"analysis_id": RUN, "estimated_completion": None}))
+        looks.append(route.request.url)
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(result))
+    page.route("**/api/commitments/analysis*", analysis)
+    page.evaluate("window.CostLensUI.showView('commitments')")
+    root = page.locator("#commitmentsPage")
+    root.get_by_role("button", name="Purchase Analyzer").click()
+    root.get_by_text("Choose a Savings Plan and run the analysis.").wait_for()
+    assert root.locator(".cm-check").count() == 1 and "ends" in root.locator(".cm-check").inner_text()  # only the plan that ends within 90 days
+    assert root.locator('select[aria-label="Savings Plans type"] option').all_inner_texts() == ["Compute Savings Plans", "EC2 Instance Savings Plans", "SageMaker AI Savings Plans", "Database Savings Plans"]
+    root.locator(".cm-check input").check()
+    root.get_by_text("Custom", exact=True).click()
+    root.locator('input[aria-label="Hourly commitment ($)"]').fill("0.012")
+    root.get_by_role("button", name="Run analysis").click()
+    root.get_by_text("Estimated monthly savings").wait_for(timeout=15000)
+    assert sent[0]["mode"] == "custom" and sent[0]["hourly_commitment"] == "0.012" and sent[0]["exclude"] == [PLAN] and "region" not in sent[0] and len(looks) == 1
+    text = root.inner_text()
+    assert "$3.46" in text and "+71.3 points" in text and "96.4%" in text and "Nothing was bought" in text and root.locator(".cm-lines path").count() == 2
+    root.get_by_role("tab", name="Coverage").click()
+    assert root.locator(".cm-lines path").count() == 2 and "Coverage with this plan" in root.inner_text()
+    root.get_by_role("tab", name="Utilization").click()
+    assert root.locator(".cm-lines path").count() == 1 and root.locator("#cmAnalysis table tbody tr").count() >= 5
+    for name, width in (("phone", 390), ("wide", 1440)):
+        page.set_viewport_size({"width": width, "height": 1000})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), name
+        if os.environ.get("SHOTS"):
+            for scheme in ("light", "dark"):
+                page.emulate_media(color_scheme=scheme)
+                page.wait_for_timeout(200)
+                page.screenshot(path=f"{os.environ['SHOTS']}/analyzer-{name}-{scheme}.png", full_page=True)
+            page.emulate_media(color_scheme="light")
+    assert "undefined" not in root.inner_text() and "NaN" not in root.inner_text() and not page.errors
+
+
+def test_chosen_dates_are_accepted_beside_the_presets_and_checked():
+    from datetime import date
+    from costlens.query import commitments_console as console
+    today = date(2026, 12, 21)
+    assert console.validate("sp_util", {"period": "2026-11-01..2026-11-30"})["period"] == "2026-11-01..2026-11-30"
+    assert console.period_for("2026-11-01..2026-11-30", today) == {"Start": "2026-11-01", "End": "2026-12-01"}
+    assert console.period_for("2026-12-10..2026-12-21", today) == {"Start": "2026-12-10", "End": "2026-12-21"}, "today itself has no figures yet"
+    for bad in ("2026-11-30..2026-11-01", "2026-13-01..2026-13-02", "2024-01-01..2026-11-01", "x..y", "2026-11-01..", "2026-11-01..2026-11-30; DROP"):
+        with pytest.raises(ValueError):
+            console.validate("sp_util", {"period": bad})
+    for late in ("2026-12-21..2026-12-25", "2027-01-01..2027-01-05", "2025-10-01..2026-10-20"):
+        with pytest.raises(ValueError):
+            console.period_for(late, today)

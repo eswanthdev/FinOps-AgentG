@@ -1,0 +1,190 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  CostLens data catalog for one customer whose data stays in the customer's own buckets: a Glue database, a limited Athena
+  workgroup, a bucket for query results and one daily job that registers newly delivered data. Deploy in the CostLens account,
+  in the Region of the customer's buckets, after the customer has run customer-account.yaml.
+Metadata:
+  AWSToolsMetrics: {AWSAgentToolkit: aws-cloudformation@3}
+Parameters:
+  Prefix: {Type: String, AllowedPattern: "^[a-z][a-z0-9-]{2,24}$", Description: "Workgroup name and start of the results bucket name, for example warnerbros-lake"}
+  Database: {Type: String, AllowedPattern: "^[a-z][a-z0-9_]{2,60}$", Description: Glue database name}
+  CustomerAccountId: {Type: String, AllowedPattern: "^[0-9]{12}$", Description: The customer's AWS account}
+  CustomerPrefix: {Type: String, Default: costlens-lake, AllowedPattern: "^[a-z][a-z0-9-]{2,24}$", Description: Prefix parameter of customer-account.yaml}
+  ScanLimitBytes: {Type: Number, Default: 1073741824, MinValue: 10000000, MaxValue: 10737418240, Description: Most data one Athena query may read}
+Resources:
+  AthenaBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub "${Prefix}-athena-${AWS::AccountId}"
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      BucketEncryption: {ServerSideEncryptionConfiguration: [{ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}}]}
+      LifecycleConfiguration: {Rules: [{Id: old-results, Status: Enabled, ExpirationInDays: 30, AbortIncompleteMultipartUpload: {DaysAfterInitiation: 7}}]}
+  AthenaPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref AthenaBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Sid: HttpsOnly, Effect: Deny, Principal: "*", Action: "s3:*", Resource: [!GetAtt AthenaBucket.Arn, !Sub "${AthenaBucket.Arn}/*"], Condition: {Bool: {"aws:SecureTransport": "false"}}}
+  GlueDatabase:
+    Type: AWS::Glue::Database
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseInput: {Name: !Ref Database, Description: Real billing and recommendation data for CostLens (metadata only)}
+  Workgroup:
+    Type: AWS::Athena::WorkGroup
+    Properties:
+      Name: !Ref Prefix
+      Description: CostLens queries on real data, with a fixed result location and scan limit
+      WorkGroupConfiguration:
+        EnforceWorkGroupConfiguration: true
+        PublishCloudWatchMetricsEnabled: true
+        BytesScannedCutoffPerQuery: !Ref ScanLimitBytes
+        EngineVersion: {SelectedEngineVersion: Athena engine version 3}
+        ResultConfiguration: {OutputLocation: !Sub "s3://${AthenaBucket}/costlens/", ExpectedBucketOwner: !Ref "AWS::AccountId", EncryptionConfiguration: {EncryptionOption: SSE_S3}}
+  RefreshRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument: {Version: "2012-10-17", Statement: [{Effect: Allow, Principal: {Service: lambda.amazonaws.com}, Action: "sts:AssumeRole"}]}
+      Policies:
+        - PolicyName: refresh-lake
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - {Effect: Allow, Action: ["logs:CreateLogStream", "logs:PutLogEvents"], Resource: !GetAtt RefreshLogs.Arn}
+              - {Effect: Allow, Action: "s3:ListBucket", Resource: !Sub "arn:${AWS::Partition}:s3:::${CustomerPrefix}-*-${CustomerAccountId}"}
+              - {Effect: Allow, Action: "s3:GetObject", Resource: !Sub "arn:${AWS::Partition}:s3:::${CustomerPrefix}-compute-optimizer-${CustomerAccountId}/*"}
+              - {Effect: Allow, Action: ["glue:GetDatabase", "glue:GetTable", "glue:CreateTable", "glue:UpdateTable", "glue:GetPartitions", "glue:BatchCreatePartition"], Resource: [!Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:catalog", !Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:database/${Database}", !Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:table/${Database}/*"]}
+              - {Effect: Allow, Action: "bcm-data-exports:GetTable", Resource: "*"}
+  RefreshLogs:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties: {LogGroupName: !Sub "/aws/lambda/${Prefix}-refresh", RetentionInDays: 30}
+  Refresh:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${Prefix}-refresh"
+      Description: Daily. Registers the customer's newly delivered data in Glue.
+      Runtime: python3.13
+      Handler: index.handler
+      Role: !GetAtt RefreshRole.Arn
+      Timeout: 180
+      MemorySize: 256
+      Environment:
+        Variables: {DATABASE: !Ref GlueDatabase, CUR: !Sub "${CustomerPrefix}-cur-${CustomerAccountId}", COH: !Sub "${CustomerPrefix}-coh-${CustomerAccountId}", CO: !Sub "${CustomerPrefix}-compute-optimizer-${CustomerAccountId}", LENS: !Sub "${CustomerPrefix}-storage-lens-${CustomerAccountId}", LENS_ID: !Ref CustomerPrefix, ACCOUNT: !Ref CustomerAccountId}
+      Code:
+        ZipFile: |
+          import csv, io, os
+          import boto3
+          E, DB = os.environ, os.environ["DATABASE"]
+          s3, glue = boto3.client("s3"), boto3.client("glue")
+          bcm = boto3.client("bcm-data-exports", region_name="us-east-1")
+          HIVE = "org.apache.hadoop.hive.ql.io."
+          FMT = {"parquet": (HIVE + "parquet.MapredParquetInputFormat", HIVE + "parquet.MapredParquetOutputFormat",
+                             {"SerializationLibrary": HIVE + "parquet.serde.ParquetHiveSerDe"}),
+                 "csv": ("org.apache.hadoop.mapred.TextInputFormat", HIVE + "HiveIgnoreKeyTextOutputFormat",
+                         {"SerializationLibrary": "org.apache.hadoop.hive.serde2.OpenCSVSerde",
+                          "Parameters": {"separatorChar": ",", "quoteChar": '"', "escapeChar": "\\"}})}
+          CUR = {"TIME_GRANULARITY": "HOURLY", "INCLUDE_RESOURCES": "TRUE", "INCLUDE_MANUAL_DISCOUNT_COMPATIBILITY": "FALSE",
+                 "INCLUDE_SPLIT_COST_ALLOCATION_DATA": "FALSE"}
+          CUR_ADDED = {"INCLUDE_STANDARDIZED_COST_AND_RATE": "TRUE", "INCLUDE_IAM_PRINCIPAL_DATA": "TRUE"}
+          LENS = ("version_number configuration_id report_date aws_account_number aws_region storage_class record_type "
+                  "record_value bucket_name metric_name metric_value").split()
+          EXPORTS = {"ec2": "ec2_instance", "ebs": "ebs_volume", "rds": "rds_database", "lambda": "lambda_function",
+                     "ecs": "ecs_service", "idle": "idle", "autoscaling": "auto_scaling_group", "license": "license"}
+
+          def kind(c):
+              t = c["Type"].lower()
+              if c["Name"] == "last_refresh_timestamp": return "string"
+              if t.startswith("map"): return "map<string,double>" if c["Name"] == "discount" else "map<string,string>"
+              return {"number": "double"}.get(t, t)
+
+          def schema(table, props):
+              return [(c["Name"], kind(c)) for c in bcm.get_table(TableName=table, TableProperties=props)["Schema"]]
+
+          def cur_schema():  # added columns go last: Athena matches older partitions to the table by position
+              first = schema("COST_AND_USAGE_REPORT", CUR)
+              return first + [c for c in schema("COST_AND_USAGE_REPORT", {**CUR, **CUR_ADDED}) if c not in first]
+
+          def table(name, location, columns, part, fmt, source):
+              i, o, serde = FMT[fmt]
+              sd = {"Columns": [{"Name": n, "Type": t} for n, t in columns], "Location": location, "InputFormat": i,
+                    "OutputFormat": o, "SerdeInfo": serde}
+              params = {"classification": fmt, **({"costlens.source": source} if source else {}),
+                        **({"skip.header.line.count": "1"} if fmt == "csv" else {})}
+              new = {"Name": name, "TableType": "EXTERNAL_TABLE", "Parameters": params, "StorageDescriptor": sd,
+                     "PartitionKeys": [{"Name": part, "Type": "string"}] if part else []}
+              try:
+                  old = glue.get_table(DatabaseName=DB, Name=name)["Table"]["StorageDescriptor"]
+                  if (old["Columns"], old["Location"]) != (sd["Columns"], location):
+                      glue.update_table(DatabaseName=DB, TableInput=new)
+              except glue.exceptions.EntityNotFoundException:
+                  glue.create_table(DatabaseName=DB, TableInput=new)
+              return sd
+
+          def partitions(name, sd, part):
+              bucket, _, prefix = sd["Location"][5:].partition("/")
+              found = {}
+              for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix, Delimiter="/"):
+                  for p in page.get("CommonPrefixes", []):
+                      key, _, value = p["Prefix"][len(prefix):].rstrip("/").partition("=")
+                      if key.lower() == part: found[value] = f"s3://{bucket}/{p['Prefix']}"
+              pages = glue.get_paginator("get_partitions").paginate(DatabaseName=DB, TableName=name)
+              known = {p["Values"][0] for page in pages for p in page["Partitions"]}
+              new = sorted(set(found) - known)
+              for n in range(0, len(new), 100):
+                  batch = [{"Values": [v], "StorageDescriptor": {**sd, "Location": found[v]}} for v in new[n:n + 100]]
+                  bad = glue.batch_create_partition(DatabaseName=DB, TableName=name, PartitionInputList=batch).get("Errors")
+                  if bad: raise RuntimeError(str(bad[0]))
+              return {"partitions": len(found), "new": len(new)}
+
+          def optimizer(k):
+              prefix = f"{k}/compute-optimizer/"
+              files = [o for page in s3.get_paginator("list_objects_v2").paginate(Bucket=E["CO"], Prefix=prefix)
+                       for o in page.get("Contents", []) if o["Key"].endswith(".csv")]
+              if files:
+                  last = max(files, key=lambda o: o["LastModified"])["Key"]
+                  head = s3.get_object(Bucket=E["CO"], Key=last, Range="bytes=0-131071")["Body"].read().decode("utf-8-sig")
+                  names = [h.strip().lower() for h in next(csv.reader(io.StringIO(head.splitlines()[0])))]
+                  if len(set(names)) != len(names) or not all(n.replace("_", "").isalnum() for n in names):
+                      raise ValueError("unexpected header in " + last)
+                  table("co_" + k, f"s3://{E['CO']}/{prefix}", [(n, "string") for n in names], None, "csv", "compute-optimizer-" + k)
+              return {"files": len(files)}  # the exports are started in the customer's account
+
+          def handler(event, context):
+              cur = lambda: partitions("cur", table("cur", f"s3://{E['CUR']}/cur/costlens-cur/data/", cur_schema(),
+                                                    "billing_period", "parquet", None), "billing_period")
+              coh = lambda: partitions("coh", table("coh", f"s3://{E['COH']}/coh/costlens-coh/data/",
+                                                    schema("COST_OPTIMIZATION_RECOMMENDATIONS", {}), "date", "parquet",
+                                                    "cost-optimization-hub"), "date")
+              lens = lambda: partitions("storage_lens", table("storage_lens",
+                  f"s3://{E['LENS']}/lens/StorageLens/{E['ACCOUNT']}/{E['LENS_ID']}/V_1/reports/", [(n, "string") for n in LENS],
+                  "dt", "csv", "storage-lens"), "dt")
+              steps = {"cur": cur, "coh": coh, "storage_lens": lens, **{"co_" + k: (lambda k=k: optimizer(k)) for k in EXPORTS}}
+              done, failed = {}, {}
+              for name, step in steps.items():  # one broken source must not stop the others
+                  try: done[name] = step()
+                  except Exception as e: failed[name] = f"{type(e).__name__}: {e}"[:300]
+              print({"done": done, "failed": failed})
+              if failed: raise RuntimeError(f"failed: {failed}; done: {done}")
+              return done
+  ScheduleRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument: {Version: "2012-10-17", Statement: [{Effect: Allow, Principal: {Service: scheduler.amazonaws.com}, Action: "sts:AssumeRole", Condition: {StringEquals: {"aws:SourceAccount": !Ref "AWS::AccountId"}}}]}
+      Policies:
+        - {PolicyName: start-refresh, PolicyDocument: {Version: "2012-10-17", Statement: [{Effect: Allow, Action: "lambda:InvokeFunction", Resource: !GetAtt Refresh.Arn}]}}
+  RefreshSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Description: Runs the CostLens data refresh every day at 06:00 UTC
+      ScheduleExpression: cron(0 6 * * ? *)
+      FlexibleTimeWindow: {Mode: "OFF"}
+      Target: {Arn: !GetAtt Refresh.Arn, RoleArn: !GetAtt ScheduleRole.Arn, RetryPolicy: {MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 3600}}
+Outputs:
+  WorkgroupName: {Description: LakePrefix parameter of costlens-app.yaml, Value: !Ref Workgroup}
+  RefreshFunction: {Description: Run it once after the customer's first data arrives, Value: !Ref Refresh}

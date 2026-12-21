@@ -488,7 +488,7 @@ class ActionPlanningWorker(_Worker):
                 validation=[f"Recalculate the commitment. It should be near {size}/hour, not the source figure.",
                             "After purchase, check utilisation stays near 100% for 30 days."],
                 rollback=["No rollback after the return window. Size the commitment on the low side."],
-                execution="Proposal only. CostLens never buys a commitment.")
+                execution="Proposal only. The agent never buys a commitment; an administrator can buy a Savings Plan on the Commitments page.")
         elif cand["action"] == "Stop":
             base.update(prerequisites=["Confirm the owner.", "Confirm nothing depends on this instance.", "Take a snapshot or AMI if the data matters."],
                         validation=["Check no errors or alarms for 7 days.", "Check the instance cost goes to zero in CUR."],

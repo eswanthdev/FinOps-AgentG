@@ -11,9 +11,9 @@ class Prices:
     def __init__(self, client, store=None):
         self.client, self.store, self.memory, self.errors = client, store, {}, []
 
-    def unit_price(self, service, filters):
-        """First-tier on-demand USD price for the unique product matching all filters, or None."""
-        key = "price-" + service + "-" + "-".join(f"{k}={v}" for k, v in sorted(filters.items())).replace("/", "_").replace(" ", "_") + ".json"
+    def unit_price(self, service, filters, top=False):
+        """First-tier on-demand USD price for the unique product matching all filters, or None. top: the last tier instead, past a free allowance."""
+        key = "price-" + service + "-" + "-".join(f"{k}={v}" for k, v in sorted(filters.items())).replace("/", "_").replace(" ", "_") + ("-top" if top else "") + ".json"
         if key in self.memory:
             return self.memory[key]
         cached = self.store.get(key) if self.store else None
@@ -30,7 +30,7 @@ class Prices:
                     product = json.loads(item)
                     for term in product.get("terms", {}).get("OnDemand", {}).values():
                         for dimension in term.get("priceDimensions", {}).values():
-                            if str(dimension.get("beginRange", "0")) == "0" and dimension.get("pricePerUnit", {}).get("USD"):
+                            if (dimension.get("endRange") == "Inf" if top else str(dimension.get("beginRange", "0")) == "0") and dimension.get("pricePerUnit", {}).get("USD"):
                                 candidates.add(float(dimension["pricePerUnit"]["USD"]))
                 # Ambiguous matches are not guessed.
                 price = candidates.pop() if len(candidates) == 1 else None

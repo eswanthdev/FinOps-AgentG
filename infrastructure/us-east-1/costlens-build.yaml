@@ -1,11 +1,15 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
   CostLens image repository and image build. A build clones one exact commit from GitHub, builds Dockerfile.cloud and pushes the
-  image with the short commit ID as its tag. Deploy before costlens-app.yaml.
+  image with the short commit ID as its tag. A commit that lacks what is live on the site is refused, so one person's release
+  cannot drop another's. Deploy before costlens-app.yaml.
 Metadata:
   AWSToolsMetrics: {AWSAgentToolkit: aws-cloudformation@3}
 Parameters:
   RepositoryUrl: {Type: String, Default: "https://github.com/eswanthdev/FinOps-AgentG.git", AllowedPattern: "^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\\.git$", Description: "Public Git repository. A private one needs a CodeConnections source instead"}
+  SiteStack: {Type: String, Default: costlens, AllowedPattern: "^([A-Za-z][A-Za-z0-9-]{0,127})?$", Description: "Stack of the live site. A build must contain the commit that stack runs. Empty turns the check off"}
+Conditions:
+  HasSite: !Not [!Equals [!Ref SiteStack, ""]]
 Resources:
   Repository:
     Type: AWS::ECR::Repository
@@ -34,11 +38,13 @@ Resources:
               - {Effect: Allow, Action: "ecr:GetAuthorizationToken", Resource: "*"}
               - {Effect: Allow, Action: ["ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart", "ecr:CompleteLayerUpload", "ecr:PutImage"], Resource: !GetAtt Repository.Arn}
               - {Effect: Allow, Action: ["logs:CreateLogStream", "logs:PutLogEvents"], Resource: !GetAtt BuildLogs.Arn}
+              # read which commit the live site runs, and nothing else about it
+              - !If [HasSite, {Effect: Allow, Action: "cloudformation:DescribeStacks", Resource: !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${SiteStack}/*"}, !Ref "AWS::NoValue"]
   Build:
     Type: AWS::CodeBuild::Project
     Properties:
       Name: costlens-image
-      Description: Start with the environment variable COMMIT set to a full 40-character commit ID
+      Description: Start with the environment variable COMMIT set to a full 40-character commit ID. The commit must contain what is live
       ServiceRole: !GetAtt BuildRole.Arn
       TimeoutInMinutes: 20
       Artifacts: {Type: NO_ARTIFACTS}
@@ -51,6 +57,7 @@ Resources:
         EnvironmentVariables:
           - {Name: REPO_URL, Value: !Ref RepositoryUrl}
           - {Name: IMAGE, Value: !GetAtt Repository.RepositoryUri}
+          - {Name: SITE_STACK, Value: !Ref SiteStack}
       Source:
         Type: NO_SOURCE
         BuildSpec: |
@@ -60,6 +67,19 @@ Resources:
               commands:
                 - echo "$COMMIT" | grep -Eq '^[0-9a-f]{40}$'
                 - git clone --quiet "$REPO_URL" src && cd src && git checkout --quiet "$COMMIT"
+                # Two people release to one site. A release that lacks the commit now live would silently remove that work,
+                # so it is refused here. REPLACES=<the live tag> is the deliberate way past it.
+                - |
+                  if [ -n "$SITE_STACK" ]; then
+                    LIVE="$(aws cloudformation describe-stacks --stack-name "$SITE_STACK" --query "Stacks[0].Parameters[?ParameterKey=='ImageTag'].ParameterValue | [0]" --output text)"
+                    echo "$LIVE" | grep -Eq '^[0-9a-f]{7,40}$' || { echo "Could not read which commit is live on $SITE_STACK (got '$LIVE'). Nothing was built."; exit 1; }
+                    if [ "$REPLACES" != "$LIVE" ] && ! git merge-base --is-ancestor "$LIVE" "$COMMIT"; then
+                      echo "REFUSED. The live site runs $LIVE and this commit does not contain it, so releasing it would remove work that is live."
+                      echo "Bring that work in first:  git fetch origin && git merge $LIVE   then test, push and build again."
+                      echo "Live commits this one lacks:"; git log --oneline "$COMMIT..$LIVE" 2>/dev/null | head -20
+                      exit 1
+                    fi
+                  fi
                 - if [ -d application ]; then cd application; fi  # commits before the folder split keep the code at the top
                 - sed -i 's#^FROM python:#FROM public.ecr.aws/docker/library/python:#' Dockerfile.cloud
                 - cp .dockerignore Dockerfile.cloud.dockerignore

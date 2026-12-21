@@ -124,6 +124,32 @@ CREATE TABLE IF NOT EXISTS kpi_targets (
     updated_at TEXT NOT NULL
 );
 
+-- Savings Plans bought through CostLens: each order is written down before AWS is asked, and never sent twice.
+CREATE TABLE IF NOT EXISTS sp_purchases (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL, order_json TEXT NOT NULL, offering_id TEXT NOT NULL,
+    status TEXT NOT NULL, savings_plan_id TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
+
+-- GitHub repositories connected for their Terraform code. No credential is kept here.
+CREATE TABLE IF NOT EXISTS repositories (
+    id INTEGER PRIMARY KEY,
+    owner TEXT NOT NULL,
+    name TEXT NOT NULL,
+    branch TEXT NOT NULL DEFAULT '',
+    folder TEXT NOT NULL DEFAULT '',
+    added_by TEXT NOT NULL,
+    added_at TEXT NOT NULL,
+    UNIQUE(owner, name, branch, folder)
+);
+
+-- Goals people write in their own words, kept as the checked goal they were turned into.
+CREATE TABLE IF NOT EXISTS kpi_goals (
+    id INTEGER PRIMARY KEY,
+    words TEXT NOT NULL,
+    spec TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS dashboards (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     owner TEXT NOT NULL,
@@ -311,6 +337,120 @@ CREATE TABLE IF NOT EXISTS gov_authored_rules (
     rule_key TEXT PRIMARY KEY,
     instruction TEXT NOT NULL,
     created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS gov_ledger_state (
+    rule_key TEXT NOT NULL,
+    account TEXT NOT NULL,
+    region TEXT NOT NULL,
+    resource_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    since TEXT NOT NULL,
+    cost_nanos INTEGER,
+    PRIMARY KEY (rule_key, account, region, resource_id)
+);
+CREATE TABLE IF NOT EXISTS gov_ledger_events (
+    day TEXT NOT NULL,
+    rule_key TEXT NOT NULL,
+    account TEXT NOT NULL,
+    region TEXT NOT NULL,
+    resource_id TEXT NOT NULL,
+    change TEXT NOT NULL,
+    at TEXT NOT NULL,
+    instruction TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    open_since TEXT,
+    cost_nanos INTEGER,
+    PRIMARY KEY (rule_key, account, region, resource_id, change, day)
+);
+CREATE TABLE IF NOT EXISTS gov_ledger_days (
+    day TEXT NOT NULL,
+    rule_key TEXT NOT NULL,
+    checked INTEGER NOT NULL,
+    non_compliant INTEGER NOT NULL,
+    compliant INTEGER NOT NULL,
+    excepted INTEGER NOT NULL,
+    unknown INTEGER NOT NULL,
+    cost_nanos INTEGER,
+    PRIMARY KEY (day, rule_key)
+);
+CREATE TABLE IF NOT EXISTS pipeline_keys (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    key_hash TEXT NOT NULL UNIQUE,
+    hint TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    revoked_at TEXT
+);
+CREATE TABLE IF NOT EXISTS pipeline_key_uses (
+    key_hash TEXT NOT NULL,
+    used_at TEXT NOT NULL,
+    repository TEXT NOT NULL,
+    result TEXT NOT NULL,
+    PRIMARY KEY (key_hash, used_at)
+);
+CREATE TABLE IF NOT EXISTS cost_budgets (
+    id TEXT PRIMARY KEY,
+    spec TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_by TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS cost_budget_state (
+    budget_id TEXT PRIMARY KEY,
+    measured TEXT NOT NULL,
+    measured_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cost_budget_alerts (
+    budget_id TEXT NOT NULL,
+    period_start TEXT NOT NULL,
+    percent INTEGER NOT NULL,
+    on_what TEXT NOT NULL,
+    value INTEGER NOT NULL,
+    sent_to INTEGER NOT NULL,
+    told_at TEXT NOT NULL,
+    PRIMARY KEY (budget_id, period_start, percent, on_what)
+);
+CREATE TABLE IF NOT EXISTS code_pulls (
+    repository TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    author TEXT NOT NULL,
+    state TEXT NOT NULL,
+    first_at TEXT NOT NULL,
+    last_at TEXT NOT NULL,
+    result TEXT NOT NULL,
+    new_breaches INTEGER NOT NULL,
+    avoided INTEGER NOT NULL,
+    fixed INTEGER NOT NULL,
+    saved_nanos INTEGER NOT NULL,
+    cost_nanos INTEGER,
+    flagged TEXT NOT NULL,
+    PRIMARY KEY (repository, number)
+);
+CREATE TABLE IF NOT EXISTS gov_rule_pull_requests (
+    rule_key TEXT PRIMARY KEY,
+    mode TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS gov_suggestions_dismissed (
+    rule_key TEXT PRIMARY KEY,
+    dismissed_by TEXT NOT NULL,
+    dismissed_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS gov_rule_exceptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    rule_key TEXT NOT NULL,
+    account TEXT NOT NULL,
+    region TEXT NOT NULL,
+    resource_id TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    expires_on TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    ended_at TEXT
 );
 CREATE TABLE IF NOT EXISTS rec_investigations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

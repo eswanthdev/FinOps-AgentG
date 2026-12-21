@@ -178,7 +178,8 @@
   }
 
   // ------------------------------------------------------------ v2: AWS-native + CostLens rules (cloud data lake)
-  const v2 = { view: "overview", section: "", source: "all", component: "all", open: new Set(), cache: new Map(), cloud: "aws" };
+  const v2 = { view: "overview", section: "", source: "all", component: "all", open: new Set(), cache: new Map(), mode: "service", group: "", app: "", safe: new Map(), shown: new Map(), tags: null, cloud: "aws" };
+  const APART = "\u0000";  // what belongs to no application: never the name of a business group
   const CACHE_MS = 5 * 60 * 1000;
   // The Azure report is in the bill's currency (often INR) and says so; the AWS report is in USD.
   const CURRENCIES = { USD: ["$", "en-US"], INR: ["₹", "en-IN"], EUR: ["€", "en-IE"], GBP: ["£", "en-GB"], JPY: ["¥", "ja-JP"] };
@@ -209,14 +210,25 @@
   function dl(pairs) { return el("dl", {}, pairs.filter(([, v]) => v !== null && v !== undefined && v !== "" && !(Array.isArray(v) && !v.length))
     .map(([k, v]) => [el("dt", { text: k }), el("dd", {}, Array.isArray(v) ? (v.length > 1 ? list(v) : v[0]) : v)])); }
 
-  async function loadView(name) {
-    const hit = v2.cache.get(name);
+  async function loadView(name, more) {
+    const ask = "view=" + encodeURIComponent(name) + Object.entries(more || {}).filter(([, v]) => v).map(([k, v]) => `&${k}=${encodeURIComponent(v)}`).join("");
+    const hit = v2.cache.get(ask);
     if (hit && Date.now() - hit.at < CACHE_MS) return hit.data;
-    const data = await U().api("/api/optimize?view=" + encodeURIComponent(name));
-    v2.cache.set(name, { at: Date.now(), data });
+    const data = await U().api("/api/optimize?" + ask);
+    v2.cache.set(ask, { at: Date.now(), data });
     return data;
   }
-  function go(view, component, section) { v2.view = view; v2.source = "all"; v2.component = component || "all"; v2.section = section || ""; v2.open.clear(); render(); }
+  function go(view, component, section) { v2.mode = "service"; v2.view = view; v2.source = "all"; v2.component = component || "all"; v2.section = section || ""; v2.open.clear(); render(); }
+  // By application: the values of one business group. app is "" for the list, a name, or APART.
+  function goApp(app, group) { v2.mode = "app"; v2.app = app || ""; if (group) remember(group); v2.open.clear(); render(); }
+  function remember(group) { v2.group = group; try { localStorage.setItem("costlens.optimize.group", group); } catch (e) { /* a private window: the choice lasts for this visit */ } }
+  async function groups() {
+    if (!v2.tags) v2.tags = (await U().api("/api/virtual-tags")).tags || [];
+    let last = "";
+    try { last = localStorage.getItem("costlens.optimize.group") || ""; } catch (e) { /* see remember */ }
+    if (!v2.tags.some(t => t.key === v2.group)) v2.group = (v2.tags.find(t => t.key === last) || v2.tags[0] || { key: "" }).key;
+    return v2.tags;
+  }
 
   // The kinds of service, with the colours that What-if uses.
   const HUES = { compute: "--c1", storage: "--c2", ai: "--c3", databases: "--c4", network: "--c5", monitoring: "--c6", analytics: "--c7", security: "--c8", other: "--c-other" };
@@ -261,9 +273,20 @@
     return el("div", { class: "opt-plain" }, dl([["What it looks at", pl.what], ["When it flags", pl.flag], ["Why it matters", pl.why], ["What to do", pl.next]]));
   }
   // ------------------------------------------------------------ recommendation investigations and outcomes
-  async function loadReviews(service) {
-    try { v2.reviews = await U().api("/api/recommendations/reviews?service=" + encodeURIComponent(service)); }
-    catch (e) { v2.reviews = { service, reviews: {}, outcomes: {}, investigation_available: false, error: e.message }; }
+  // Investigations and outcomes are kept per service. A list can hold several services, so all of them are read: a recommendation can be
+  // investigated wherever it is shown.
+  async function loadReviews(services) {
+    const wanted = [...new Set(services)].filter(x => /^[a-z0-9_]{1,40}$/.test(x || "")).slice(0, 24);
+    const all = { reviews: {}, outcomes: {}, investigation_available: false };
+    await Promise.all(wanted.map(async service => {
+      try {
+        const found = await U().api("/api/recommendations/reviews?service=" + encodeURIComponent(service));
+        Object.assign(all.reviews, found.reviews);
+        Object.assign(all.outcomes, found.outcomes);
+        all.investigation_available = all.investigation_available || Boolean(found.investigation_available);
+      } catch (e) { all.error = e.message; }
+    }));
+    v2.reviews = all;
   }
   function reviewOf(r) { return ((v2.reviews || {}).reviews || {})[r.id] || {}; }
   function setReview(r, part) {
@@ -279,9 +302,8 @@
   }
   function investigationBlock(r) {
     if (azure()) return el("p", { class: "muted", text: "Agent investigation of Azure recommendations comes later. Azure Advisor in the Azure portal has the full details." });
-    if (!v2.reviews || v2.reviews.service !== r.service)
-      return el("p", { class: "muted", text: "Open this service's tab to investigate this recommendation or record an outcome." });
-    return window.CostLensInvestigation.block(r, { info: v2.reviews, review: () => reviewOf(r), set: part => setReview(r, part), changed: () => refreshBadges(r), slug });
+    if (!v2.reviews) v2.reviews = { reviews: {}, outcomes: {}, investigation_available: false };
+    return window.CostLensInvestigation.block(r, { info: v2.reviews, review: () => reviewOf(r), set: part => setReview(r, part), changed: () => { refreshBadges(r); recheck(r); }, slug });
   }
   function refreshBadges(r) {
     document.querySelectorAll(`#view-optimize .opt-row[data-rec="${CSS.escape(r.id)}"] .opt-review`).forEach(span => {
@@ -289,8 +311,77 @@
     });
   }
 
+  // ------------------------------------------------------------ is it safe: go ahead, check first, or keep
+  const SAFE_AT_ONCE = 36, SAFE_PER_CALL = 12;
+  const cents = n => Math.round((n || 0) * 100);
+  function safeText(v) {
+    return [el("span", { class: "opt-safe opt-safe-" + v.verdict, text: v.label }), el("span", { class: "opt-safe-why", text: v.reason })];
+  }
+  function safeCell(r) {
+    const v = v2.safe.get(r.id);
+    return el("td", { class: "opt-safe-cell", "data-label": "Safe to do?", dataset: { safe: r.id } }, v ? safeText(v) : el("span", { class: "muted", text: r.kind && r.kind !== "resource" ? "" : "Checking…" }));
+  }
+  function safeBlock(r) {
+    const v = v2.safe.get(r.id);
+    if (!v) return null;
+    return el("div", { class: "opt-safe-box" }, el("h4", {}, "Safe to do? ", el("span", { class: "opt-safe opt-safe-" + v.verdict, text: v.label })), el("p", { text: v.reason }),
+      v.facts.length ? [el("h5", { text: "What the check found" }), list(v.facts)] : null,
+      v.steps.length ? [el("h5", { text: "Before you do it" }), list(v.steps)] : null,
+      v.unknown.length ? [el("h5", { text: "What could not be read" }), list(v.unknown)] : null,
+      el("p", { class: "muted", text: v.by === "person" ? "This is what a person recorded for this recommendation." : v.by === "check" ? "From a read-only check in AWS, made a few minutes ago at most. Nothing was changed." : "No check was made in AWS." }));
+  }
+  function showSafe(id) {
+    const v = v2.safe.get(id);
+    document.querySelectorAll("#view-optimize [data-safe]").forEach(cell => { if (cell.dataset.safe === id) { cell.textContent = ""; (v ? safeText(v) : [el("span", { class: "muted", text: "Not checked" })]).forEach(x => cell.appendChild(x)); } });
+    // A recommendation that is already open gets the answer too, also when it arrives or changes later.
+    const r = v2.shown.get(id);
+    document.querySelectorAll("#view-optimize tr.opt-row.open").forEach(row => {
+      const detail = row.dataset.rec === id && r && row.nextElementSibling ? row.nextElementSibling.querySelector(".opt-detail") : null;
+      if (!detail) return;
+      const old = detail.querySelector(".opt-safe-box"), box = safeBlock(r);
+      if (old) old.remove();
+      if (box) detail.prepend(box);
+    });
+  }
+  // Asks for the answers that are not here yet, twelve at a time, and fills the cells as they come. then() runs after each part.
+  async function checkSafety(items, then) {
+    if (azure()) return;  // the live check reads AWS; Azure has none yet
+    const want = items.filter(r => (r.kind || "resource") === "resource" && !v2.safe.has(r.id)).slice(0, SAFE_AT_ONCE).map(r => r.id);
+    const parts = [];
+    for (let i = 0; i < want.length; i += SAFE_PER_CALL) parts.push(want.slice(i, i + SAFE_PER_CALL));
+    await Promise.all(parts.map(async ids => {
+      try {
+        const found = (await U().api("/api/recommendations/safety", { method: "POST", body: { ids } })).verdicts || {};
+        Object.entries(found).forEach(([id, v]) => v2.safe.set(id, v));
+      } catch (e) { /* the cells say "Not checked" */ }
+      ids.forEach(showSafe);
+      if (then) then(false);
+    }));
+    items.forEach(r => { if (!v2.safe.has(r.id)) showSafe(r.id); });  // beyond the largest, or the check did not answer
+    if (then) then(true);
+  }
+  // A person recorded a decision: it counts in the answer, so the answer is asked again.
+  function recheck(r) { v2.safe.delete(r.id); checkSafety([r], v2.refill); }
+  // What of the counted saving is safe now, and what needs a look first.
+  function safeSplit(items) {
+    const counted = items.filter(r => r.counted && (r.kind || "resource") === "resource"), sum = k => counted.filter(r => (v2.safe.get(r.id) || {}).verdict === k).reduce((n, r) => n + cents(r.monthly_savings_usd), 0) / 100;
+    return { go: sum("go"), check: sum("check"), keep: sum("keep"), waiting: counted.filter(r => !v2.safe.has(r.id)).length, counted: counted.length };
+  }
+  function safeHero(items, total) {
+    const go = el("b", { text: "…" }), goNote = el("small", { text: "checking in AWS" }), check = el("b", { text: "…" }), checkNote = el("small", { text: "checking in AWS" });
+    const fill = done => {
+      const x = safeSplit(items), checked = x.counted - x.waiting, part = total > items.length || x.waiting ? `, of the ${checked} largest` : "";
+      if (!done && x.waiting === x.counted) return;
+      go.textContent = checked ? usd(x.go) : "—"; check.textContent = checked ? usd(x.check) : "—";
+      goNote.textContent = !done ? `so far, ${x.waiting} still being checked` : !checked ? "the check did not answer" : "by a live check or a person's word" + part;
+      checkNote.textContent = !done ? "" : !checked ? "try again in a moment" : x.keep ? `and ${usd(x.keep)} is in use: keep it` : "ask the owner or look closer";
+    };
+    v2.refill = fill;
+    return { blocks: [el("div", { class: "opt-safe-sum" }, el("span", { text: "Safe to do now" }), go, goNote), el("div", { class: "opt-safe-sum" }, el("span", { text: "Check first" }), check, checkNote)], fill };
+  }
+
   function recDetail(r) {
-    return el("div", { class: "opt-detail opt-section" }, investigationBlock(r), r.plain ? el("h4", { text: "How this rule works" }) : null, plainBlock(r.plain),
+    return el("div", { class: "opt-detail opt-section" }, safeBlock(r), investigationBlock(r), r.plain ? el("h4", { text: "How this rule works" }) : null, plainBlock(r.plain),
       r.plain ? el("h4", { text: "This finding" }) : null, dl([
       ["recommendationSource", r.recommendation_source],
       ["Rule source", awsLink(r.rule_source_url)],
@@ -333,6 +424,7 @@
   function recTable(items, showService) {
     const body = el("tbody");
     items.forEach(r => {
+      v2.shown.set(r.id, r);
       const isOpen = v2.open.has(r.id);
       const row = el("tr", { class: "opt-row" + (isOpen ? " open" : ""), tabindex: "0", "aria-expanded": String(isOpen), dataset: { rec: r.id } },
         el("td", { "data-label": "Recommendation" }, el("div", { class: "opt-title" }, r.title, r.classification ? el("span", { class: "opt-level opt-conf-medium opt-policy", text: r.classification.replace(/_/g, " ").toLowerCase() }) : null,
@@ -341,8 +433,7 @@
         el("td", { "data-label": "Source" }, srcBadge(r.source_type)),
         el("td", { class: "num", "data-label": "Monthly savings" }, savingsCell(r)),
         azure() ? el("td", { "data-label": "Advisor impact" }, level("conf", r.impact)) : el("td", { "data-label": "Confidence" }, level("conf", r.confidence)),
-        azure() ? el("td", { "data-label": "Updated", text: r.last_evaluated ? U().fmtDate(r.last_evaluated) : "—" })
-          : el("td", { "data-label": "Risk / effort" }, level("risk", r.risk), el("span", { class: "muted", text: " / " + (r.effort || "—") })));
+        azure() ? el("td", { "data-label": "Updated", text: r.last_evaluated ? U().fmtDate(r.last_evaluated) : "—" }) : safeCell(r));
       const open = el("tr", { class: "opt-open", hidden: !isOpen }, el("td", { colspan: "5" }, isOpen ? recDetail(r) : null));
       const toggle = () => {
         if (v2.open.has(r.id)) { v2.open.delete(r.id); open.hidden = true; row.classList.remove("open"); row.setAttribute("aria-expanded", "false"); }
@@ -353,7 +444,7 @@
       body.append(row, open);
     });
     return el("div", { class: "tbl-wrap opt-rec-list" }, el("table", { class: "tbl opt-table opt-v2-recs" },
-      el("thead", {}, el("tr", {}, (azure() ? ["Recommendation", "Source", "Monthly savings", "Advisor impact", "Updated"] : ["Recommendation", "Source", "Monthly savings", "Confidence", "Risk / effort"])
+      el("thead", {}, el("tr", {}, (azure() ? ["Recommendation", "Source", "Monthly savings", "Advisor impact", "Updated"] : ["Recommendation", "Source", "Monthly savings", "Confidence", "Safe to do?"])
         .map((t, i) => el("th", { class: i === 2 ? "num" : "", text: t })))),
       body));
   }
@@ -374,11 +465,13 @@
   }
 
   function overview(s) {
-    const t = s.totals, c = t.commitments, sections = s.sections || [];
+    const t = s.totals, c = t.commitments, sections = s.sections || [], top = s.top_recommendations || [], safe = safeHero(top, top.length);
+    if (top.length) checkSafety(top, safe.fill);
     const strip = el("div", { class: "opt-strip", "aria-hidden": "true" }, sections.filter(x => x.monthly_cost_usd > 0).map(x => { const i = el("i", { title: `${x.name}: ${usd(x.monthly_cost_usd)}` }); i.style.flexGrow = x.monthly_cost_usd; i.style.background = hue(x.id); return i; }));
     return [
       el("div", { class: "opt-hero" },
         el("div", {}, el("span", { text: "You could save" }), el("strong", { text: usd(t.potential_monthly_savings_usd) }), el("small", { text: `a month, from ${t.recommendation_count} recommendations` })),
+        top.length && !azure() ? safe.blocks : null,
         c ? el("div", {}, el("span", { text: azure() ? "With a savings plan" : "With one Savings Plan" }), el("b", { text: usd(c.best_single_savings_plan_usd) }), el("small", { text: "not in the total" })) : null,
         c ? el("div", {}, el("span", { text: "With reservations" }), el("b", { text: usd(c.reservations_usd) }), el("small", { text: "not in the total" })) : null),
       el("div", {}, strip, el("div", { class: "opt-sections" }, sections.map(x => el("section", { class: "opt-section-card", dataset: { section: x.id }, "aria-label": x.name },
@@ -400,6 +493,7 @@
 
   function sectionView(s) {
     const x = s.section, items = s.recommendations || [];
+    if (items.length) checkSafety(items);
     return [
       el("div", { class: "opt-hero" },
         el("div", {}, el("span", { text: `You could save in ${x.name}` }), el("strong", { text: usd(x.potential_monthly_savings_usd) }), el("small", { text: x.monthly_cost_usd ? `a month. ${usd(x.monthly_cost_usd)} was spent in the last 30 days` : "a month" }))),
@@ -426,6 +520,98 @@
       s.truncated ? el("div", { class: "notice neutral", text: `Showing the first ${items.length} of ${s.total_recommendations || items.length} recommendations, sorted by counted savings.` }) : null];
   }
 
+  // ------------------------------------------------------------ by application: the values of a business group
+  const plural = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
+  function modeBar() {
+    const pick = (text, mode, run) => el("button", { type: "button", class: "opt-pick" + (v2.mode === mode ? " on" : ""), "aria-pressed": String(v2.mode === mode), text, onclick: run });
+    return el("div", { class: "opt-picks opt-mode", role: "group", "aria-label": "How to look at the savings" }, pick("By kind of service", "service", () => go("overview")), pick("By application", "app", () => goApp("")));
+  }
+  function noGroups() {
+    return [el("div", { class: "empty-pins" }, el("p", { text: "There are no applications yet." }),
+      el("p", { class: "muted", text: "An application here is a business group: the resources that belong together, whatever their tags say. Make one, and Optimize shows what each application could save." }),
+      el("button", { class: "btn primary", type: "button", text: "Make business groups", onclick: () => U().showView("virtual") }))];
+  }
+  function groupPick(tags) {
+    if (tags.length < 2) return null;
+    const pick = el("select", { "aria-label": "Business group" }, tags.map(t => el("option", { value: t.key, text: t.key })));
+    pick.value = v2.group;
+    pick.addEventListener("change", () => goApp("", pick.value));
+    return el("label", { class: "ctl opt-group" }, "Applications from the business group", pick);
+  }
+  function appNav(s) {
+    const pill = (text, on, run) => el("button", { type: "button", class: "opt-pick" + (on ? " on" : ""), "aria-pressed": String(on), text, onclick: run });
+    const names = s.names || (s.applications || []).map(a => a.name), apart = s.has_apart === undefined ? ((s.apart || {}).recommendation_count || 0) > 0 : s.has_apart;
+    return el("nav", { class: "opt-nav", "aria-label": "Applications" }, el("div", { class: "opt-picks opt-inner", role: "group", "aria-label": "Application" },
+      pill("All applications", !v2.app, () => goApp("")), names.map(n => pill(n, v2.app === n, () => goApp(n))), apart ? pill("In no application", v2.app === APART, () => goApp(APART)) : null));
+  }
+  function appRow(a, most) {
+    const bar = el("i", { class: "opt-app-bar", "aria-hidden": "true" }), part = el("i");
+    bar.style.width = `${Math.max(4, Math.round((a.monthly_cost_usd || 0) / (most || 1) * 100))}%`;
+    part.style.width = `${a.monthly_cost_usd ? Math.min(100, Math.round(a.potential_monthly_savings_usd / a.monthly_cost_usd * 100)) : 0}%`;
+    bar.appendChild(part);
+    return el("button", { type: "button", class: "opt-service opt-app", dataset: { app: a.name }, onclick: () => goApp(a.name) },
+      el("span", { class: "opt-service-name" }, el("b", { text: a.name }), a.rest ? el("small", { text: "in no business group yet" }) : null),
+      el("span", { class: "opt-service-cost", text: money(a.monthly_cost_usd) }),
+      el("span", { class: "opt-service-recs", text: a.recommendation_count ? `${plural(a.recommendation_count, "recommendation")} for ${plural(a.resources_with_recommendations, "resource")}` : "Nothing to improve right now" }),
+      el("strong", { text: a.potential_monthly_savings_usd ? "Save " + usd(a.potential_monthly_savings_usd) : "" }), bar);
+  }
+  function appsView(s, tags) {
+    const t = s.totals, apps = s.applications || [], most = Math.max(0, ...apps.map(a => a.monthly_cost_usd || 0)), apart = s.apart || {};
+    const named = apps.filter(a => !a.rest), saving = named.filter(a => a.potential_monthly_savings_usd > 0), best = saving.length > 1 ? saving[0] : null;  // with one application there is nothing to compare
+    return [
+      el("div", { class: "opt-hero" },
+        el("div", {}, el("span", { text: "You could save" }), el("strong", { text: usd(t.potential_monthly_savings_usd) }), el("small", { text: `a month, across ${plural(named.length, "application")}` })),
+        best ? el("div", {}, el("span", { text: "Most to save" }), el("b", { text: best.name }), el("small", { text: usd(best.potential_monthly_savings_usd) + " a month" })) : null),
+      groupPick(tags),
+      el("div", { class: "opt-sections one" }, el("section", { class: "opt-section-card", "aria-label": "Applications" }, apps.map(a => appRow(a, most)),
+        apart.recommendation_count ? el("button", { type: "button", class: "opt-service opt-app", dataset: { app: "" }, onclick: () => goApp(APART) },
+          el("span", { class: "opt-service-name" }, el("b", { text: "In no application" }), el("small", { text: "about an account or a kind of usage" })),
+          el("span", { class: "opt-service-cost", text: "" }), el("span", { class: "opt-service-recs", text: plural(apart.recommendation_count, "recommendation") }),
+          el("strong", { text: apart.potential_monthly_savings_usd ? "Save " + usd(apart.potential_monthly_savings_usd) : "" })) : null)),
+      U().how("How applications are formed", `An application is one value of the business group ${s.group}. A recommendation follows its resource: it belongs to the application its resource is billed in, over the 30 days to ${U().fmtDate(s.window.end)}.`,
+        "The bar shows what the application cost. The dark part is what it could save.",
+        `Anything that is in no business group yet is under ${s.rest}. A recommendation about a whole account or a kind of usage has no resource, so it is in no application.`,
+        s.left_out ? `${s.left_out} resources with the smallest savings were not placed, to keep this page fast.` : "Each recommendation is in one place, so the applications add up to the total.")];
+  }
+  function resourceList(s) {
+    const rows = (s.resources || []).map(x => el("div", { class: "opt-res", dataset: { find: (x.name + " " + x.resource + " " + x.service).toLowerCase() } },
+      el("span", { class: "opt-service-name" }, el("b", { text: x.name }), el("small", { text: x.service })), el("span", { class: "opt-service-cost", text: usd(x.monthly_cost_usd) }),
+      el("strong", { text: x.potential_monthly_savings_usd ? "Save " + usd(x.potential_monthly_savings_usd) : x.recommendation_count ? plural(x.recommendation_count, "recommendation") : "" })));
+    if (!rows.length) return null;
+    let all = rows.length <= FEW + 1;
+    const none = el("p", { class: "muted", text: "No resource with that name.", hidden: true });
+    const more = all ? null : el("button", { type: "button", class: "btn-ghost", text: `Show all ${rows.length}`, onclick: () => { all = true; more.remove(); show(); } });
+    const find = rows.length > FEW + 1 ? el("input", { type: "search", class: "opt-find", placeholder: "Find a resource", "aria-label": "Find a resource" }) : null;
+    const show = () => {
+      const q = find ? find.value.trim().toLowerCase() : "";
+      let shown = 0;
+      rows.forEach(r => { const fits = !q || r.dataset.find.includes(q); r.hidden = !fits || (!all && !q && shown >= FEW); if (fits) shown += 1; });
+      none.hidden = shown > 0;
+      if (more) more.hidden = Boolean(q);
+    };
+    if (find) find.addEventListener("input", show);
+    show();
+    return el("div", { class: "card" }, el("div", { class: "card-head" }, el("div", {}, el("div", { class: "card-title", text: "What it is made of" }),
+        el("div", { class: "card-range", text: s.more_resources ? `The ${rows.length} resources that cost the most in the last 30 days` : `${plural(rows.length, "resource")} with a cost in the last 30 days` })), find),
+      el("div", { class: "opt-res-list" }, rows, none, more));
+  }
+  function appView(s) {
+    const a = s.application, items = s.recommendations || [], name = v2.app === APART ? "no application" : a.name, safe = safeHero(items, s.total_recommendations);
+    items.forEach(x => { if (!x.plain && x.rule_id && s.rule_plain) x.plain = s.rule_plain[x.rule_id]; });
+    if (items.length) checkSafety(items, safe.fill);
+    return [
+      el("div", { class: "opt-hero" },
+        el("div", {}, el("span", { text: v2.app === APART ? "You could save outside the applications" : `You could save in ${a.name}` }), el("strong", { text: usd(a.potential_monthly_savings_usd) }),
+          el("small", { text: a.monthly_cost_usd ? `a month. ${usd(a.monthly_cost_usd)} was spent in the last 30 days` : "a month" })),
+        items.some(r => r.counted) ? safe.blocks : null),
+      items.length ? el("div", { class: "card" }, el("div", { class: "card-head" }, el("div", {}, el("div", { class: "card-title", text: "Recommendations" }),
+          el("div", { class: "card-range", text: s.total_recommendations > items.length ? `The ${items.length} largest of ${s.total_recommendations}` : `Each resource is counted once, with its largest saving` }))), recTable(items, true))
+        : el("div", { class: "empty-pins" }, el("p", { text: `Nothing to improve in ${name} right now.` })),
+      resourceList(s),
+      v2.app === APART ? U().how("Why these are in no application", "These are about a whole account or a kind of usage, or about a resource that the bill did not show in the last 30 days.",
+        "An application is made of resources, so there is nothing to place them by.") : null];
+  }
+
   function serviceView(s) {
     if (azure()) return azureServiceView(s);
     const part = here(s).row && here(s).row.component ? here(s).row : null; // one part of EC2-Other, such as Disks
@@ -439,6 +625,7 @@
     const inComp = x => part || v2.component === "all" || x.component === v2.component;
     const shown = items.filter(x => (v2.source === "all" || x.source_type === v2.source) && inComp(x));
     const n = k => items.filter(x => x.source_type === k && inComp(x)).length;
+    if (shown.length) checkSafety(shown);
     // EC2-Other groups several billed features (EBS, snapshots, public IPv4, NAT, data transfer, CPU credits).
     const compBar = comps.length && r.key !== "ec2_other" ? el("div", { class: "gov-tabs opt-comp", role: "tablist", "aria-label": "Component" },
       [{ label: "All components", recommendation_count: r.recommendation_count, monthly_cost_usd: r.monthly_cost_usd, all: true }, ...comps].map(c => {
@@ -496,9 +683,11 @@
   function renderV2(page, s) {
     page.appendChild(el("div", { class: "page-head" }, el("h2", { text: "Optimize" }),
       el("p", { class: "muted", text: `Where you can spend less. CostLens changes nothing in ${azure() ? "Azure" : "AWS"}.` })));
-    page.appendChild(nav(s));
+    if (!azure()) page.appendChild(modeBar());  // applications are business groups over AWS evidence; Azure has the kinds of service only
+    const apps = v2.mode === "app" && !azure();
+    page.appendChild(!apps ? nav(s) : s.tags.length ? appNav(s) : el("span", { hidden: true }));
     if ((s.notes || []).length) page.appendChild(el("details", { class: "notice neutral opt-notes" }, el("summary", { text: `Data notes (${s.notes.length})` }), list(s.notes)));
-    const content = s.view === "service" ? serviceView(s) : s.view === "section" ? sectionView(s) : overview(s);
+    const content = apps ? (!s.tags.length ? noGroups() : s.view === "applications" ? appsView(s, s.tags) : appView(s)) : s.view === "service" ? serviceView(s) : s.view === "section" ? sectionView(s) : overview(s);
     page.appendChild(el("div", { class: "stack" }, content,
       el("details", { class: "calc panel" }, el("summary", { text: "Sources and method" }),
         azure() ? el("div", { class: "calc-body" }, el("p", { class: "muted", text: "Recommendations come from Azure Advisor (cost category), next to cost from the Azure cost export." }), dl([...Object.entries(s.method || {}),
@@ -513,8 +702,17 @@
     page.textContent = "";
     page.appendChild(el("div", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), "Checking the evidence…"));
     let s;
-    try { s = v2.enabled === false ? await U().api("/api/optimize?service="+encodeURIComponent(local.service)) : await loadView(v2.view); }
+    let tags = [];
+    try {
+      if (v2.enabled && v2.mode === "app") {
+        tags = await groups();
+        s = !tags.length ? await loadView("overview") : await loadView(!v2.app ? "applications" : v2.app === APART ? "unplaced" : "application", { group: v2.group, value: v2.app === APART ? "" : v2.app });
+        if (tags.length && v2.app) { const all = await loadView("applications", { group: v2.group }); s = Object.assign({}, s, { names: all.applications.map(a => a.name), has_apart: all.apart.recommendation_count > 0 }); }
+        s = Object.assign({}, s, { tags });
+      } else s = v2.enabled === false ? await U().api("/api/optimize?service="+encodeURIComponent(local.service)) : await loadView(v2.view);
+    }
     catch (e) {
+      if (v2.mode === "app" && v2.app) { v2.app = ""; v2.cache.clear(); v2.tags = null; return render(); }  // the application or its group was renamed or removed
       if (v2.view !== "overview" && /view/i.test(e.message)) { v2.view = "overview"; return render(); }
       page.textContent = ""; page.appendChild(el("div", { class: "notice error", text: e.message })); return;
     }
@@ -522,8 +720,9 @@
       v2.enabled = true;
       v2.cloud = s.cloud || "aws";
       unit = CURRENCIES[s.currency || "USD"] || [(s.currency || "USD") + " ", "en-US"];
-      if (s.view === "service" && s.service && !azure()) await loadReviews(s.service.key);
-      else if (s.view === "overview") v2.reviews = null;
+      v2.refill = null;
+      if (azure()) v2.reviews = null;  // reviews and live checks read AWS
+      else await loadReviews(s.view === "service" && s.service ? [s.service.key] : (s.recommendations || s.top_recommendations || []).map(r => r.service));
       page.textContent = ""; renderV2(page, s); return;
     }
     if (v2.enabled === undefined) { v2.enabled = false; if (local.service !== "all") return render(); }

@@ -13,11 +13,13 @@
 <script src="/static/charts.js" defer></script>
 <script src="/static/app.js" defer></script>
 <script src="/static/dashboard.js" defer></script>
+<script src="/static/explorer.js" defer></script>
 <script src="/static/kpis.js" defer></script>
 <script src="/static/whatif.js" defer></script>
 <script src="/static/activity.js" defer></script>
 <script src="/static/aicost.js" defer></script>
 <script src="/static/virtual.js" defer></script>
+<script src="/static/topology.js" defer></script>
 <script src="/static/features.js" defer></script>
 <script src="/static/aws-anomalies.js" defer></script>
 <script src="/static/aws-budgets.js" defer></script>
@@ -30,6 +32,7 @@
 <script src="/static/agent.js" defer></script>
 <script src="/static/workflow.js" defer></script>
 <script src="/static/onboarding.js" defer></script>
+<script src="/static/users.js" defer></script>
 <script src="/static/shell.js" defer></script>
 </head>
 <body>
@@ -62,6 +65,7 @@
       <button class="nav-item" data-view="dashboards" data-azure type="button">Saved dashboards<span class="count" id="pinCount"></span></button>
       <button class="nav-item" data-view="data" data-azure type="button">Data &amp; coverage</button>
       <button class="nav-item" id="onboardingNav" type="button">AWS onboarding</button>
+      <button class="nav-item" id="usersNav" type="button" hidden>People</button>
     </nav>
     <div class="history" id="historyWrap" hidden>
       <div class="nav-label">This conversation</div>
@@ -86,10 +90,12 @@
       <div class="topbar-location"><span class="topbar-kicker" id="topbarKicker">Workspace</span><span class="topbar-separator" aria-hidden="true">/</span><div class="topbar-title" id="topbarTitle">Visualize</div></div>
       <nav class="section-tabs" id="visualizeTabs" aria-label="Visualize">
         <button class="section-tab active" data-tab="chat" data-azure type="button" aria-current="page">Ask</button>
+        <button class="section-tab" data-tab="explorer" type="button">Cost explorer</button>
         <button class="section-tab" data-tab="whatif" type="button">What-if</button>
         <button class="section-tab" data-tab="aicost" type="button">AI costs</button>
         <button class="section-tab" data-tab="kpis" type="button">KPI dashboard</button>
         <button class="section-tab" data-tab="virtual" data-azure type="button">Business groups</button>
+        <button class="section-tab" data-tab="topology" type="button">Topology</button>
         <button class="section-tab" data-tab="azure" data-azure data-azure-only type="button">Overview</button>
       </nav>
       <div class="topbar-right">
@@ -132,6 +138,9 @@
       <div class="page" id="whatifPage"></div>
     </section>
 
+    <section class="view view-kpis" id="view-explorer" hidden>
+      <div class="page" id="explorerPage"></div>
+    </section>
     <section class="view view-kpis" id="view-aicost" hidden>
       <div class="page" id="aicostPage"></div>
     </section>
@@ -142,6 +151,9 @@
 
     <section class="view view-virtual" id="view-virtual" hidden>
       <div class="page" id="virtualPage"></div>
+    </section>
+    <section class="view view-virtual" id="view-topology" hidden>
+      <div class="page" id="topologyPage"></div>
     </section>
 
     <section class="view view-dashboards" id="view-dashboards" hidden>

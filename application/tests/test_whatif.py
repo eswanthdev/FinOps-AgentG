@@ -285,9 +285,20 @@ def test_sections_on_the_page(page):
     page.on("request", lambda r: planned.append(json.loads(r.post_data)) if r.url.endswith("/api/dashboard/plan") else None)
     page.locator('[data-tab="whatif"]').click()
     page.locator(".whatif-section").first.wait_for()
-    assert page.locator(".whatif-section").count() == 2 and "Servers 2, Functions 4" in page.locator('[data-section="compute"]').inner_text()
+    assert page.locator(".whatif-section").count() == 2 and "Servers 2, Functions 4" in page.locator('[data-section="compute"]').get_attribute("title")
+    assert page.locator(".whatif-small .whatif-section").count() == 2  # every section the same small chip: colour, name, monthly cost
+    if __import__("os").environ.get("SHOTS"):
+        for width in (1440, 390):
+            page.set_viewport_size({"width": width, "height": 700})
+            for scheme in ("light", "dark"):
+                page.emulate_media(color_scheme=scheme)
+                page.wait_for_timeout(500)
+                page.screenshot(path=f"{__import__('os').environ['SHOTS']}/whatif-home-{width}-{scheme}.png")
+        page.set_viewport_size({"width": 1280, "height": 900})
+        page.emulate_media(color_scheme="light")
+    assert page.locator("#whatifPage .whatif-ask").count() == 0 and page.locator("#whatifPage .followup").count() == 0  # no question box on the home page
     assert "null" not in page.locator("#whatifPage").inner_text()
-    page.get_by_text("What is not on this map").click()
+    page.get_by_text("What is not shown here").click()
     assert "Nothing running in: Network" in page.locator("#whatifPage").inner_text()
     page.locator('[data-section="compute"]').click()
     page.get_by_text("Compute: running now").wait_for()
@@ -296,7 +307,7 @@ def test_sections_on_the_page(page):
     assert (posted[-1]["section"], posted[-1]["kind"], posted[-1]["items"]) == ("compute", "Servers", [])
     page.get_by_label("Find in Compute").fill("shop")
     page.keyboard.press("Enter")
-    page.wait_for_function("document.querySelector('.whatif-find input').value === 'shop'")
+    page.wait_for_function("() => document.querySelector('.whatif-find input').value === 'shop'")
     page.get_by_role("button", name="All 6").click()
     page.get_by_text("Compute: running now").wait_for()
     assert page.locator("#whatifPage .whatif-talk h4").inner_text() == "Ask about it"  # the chat is there before anything is ticked
@@ -384,14 +395,14 @@ def test_stopped_servers_accounts_and_pages(page):
     page.route("**/api/whatif", answer)
     page.locator('[data-tab="whatif"]').click()
     page.get_by_text("1 stopped server still costs money").wait_for()
-    page.get_by_text("What is not on this map").click()
+    page.get_by_text("What is not shown here").click()
     assert "No costs on the bill yet for staging" in page.locator("#whatifPage").inner_text()
     page.get_by_label("What if I delete old-shop?").click()
     page.get_by_text("What if you delete what is left of old-shop?").wait_for()
     assert posted[-1]["items"] == ["1|AmazonEC2|vol-0aa"] and posted[-1]["words"] == ["vol-0aa"]
     page.get_by_role("button", name="← All sections").click()
     page.get_by_label("Account", exact=True).select_option("2" * 12)
-    page.wait_for_function("!document.querySelector('#whatifPage .whatif-off')")
+    page.wait_for_function("() => !document.querySelector('#whatifPage .whatif-off')")
     page.locator('[data-section="compute"]').click()
     page.get_by_text("1–80 of 170").wait_for()
     assert asked[-1].endswith("account=" + "2" * 12) and posted[-1]["filters"] == {"account": ["2" * 12]}
@@ -421,7 +432,7 @@ def test_ask_about_it_after_the_live_check(page):
     page.route("**/api/whatif/ask", reply)
     page.route("**/api/whatif/check", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps({"status": "ok", "total": 0, "summary": "", "checks": []})))
     page.goto(page.url)
-    page.wait_for_function("window.CostLensUI && window.CostLensUI.state.status")
+    page.wait_for_function("() => !!(window.CostLensUI && window.CostLensUI.state.status)")
     page.evaluate("window.CostLensUI.state.status.model = { mode: 'model' }")
     page.locator("#question").fill("What if I switch S3 off at night?")
     page.keyboard.press("Enter")
@@ -440,6 +451,8 @@ def test_ask_about_it_after_the_live_check(page):
     talk.get_by_text("Answer 3: nothing reads it.").wait_for()
     assert [a["question"] for a in asked] == ["What if I switch S3 off at night?", "What breaks if I remove logs-bucket?", "And if I do not delete it?"]
     assert asked[2]["first"] is False and asked[2]["conversation_id"] == 7 and talk.locator(".whatif-q").count() == 3
+    red = talk.locator(".whatif-q").first.evaluate("e => getComputedStyle(e).color")
+    assert red == "rgb(200, 54, 27)" and red != talk.locator(".whatif-text p").first.evaluate("e => getComputedStyle(e).color")  # questions in red
     assert "What breaks if I remove logs-bucket?" not in talk.locator(".followup").all_inner_texts()  # asked ones go away
     if os.environ.get("SHOTS"):
         for width in (1440, 390):

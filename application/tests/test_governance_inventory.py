@@ -82,7 +82,7 @@ def test_live_policies_list_all_paginated_matching_resources_and_filter_scope():
 def test_inaccessible_scopes_and_unsupported_services_never_pass():
     conn = connect(":memory:")
     saved(conn, "ebs", "volume_type", "gp2")
-    saved(conn, "s3", "public", "true")
+    saved(conn, "glue", "public", "true")
     collector = Collector(Client(denied=True))
     report = {"registered_accounts": [ACCOUNT, "999999999999"], "service_checks": []}
     governance_inventory.augment(conn, report, AccessContext("admin", unrestricted=True), lambda: collector)
@@ -91,8 +91,8 @@ def test_inaccessible_scopes_and_unsupported_services_never_pass():
     assert results["ebs policy"]["truncated"]
     assert "ClientError" in results["ebs policy"]["limitation"]
     assert "not registered" in results["ebs policy"]["limitation"]
-    assert results["s3 policy"]["status"] == "awaiting_evidence"
-    assert "not supported" in results["s3 policy"]["limitation"]
+    assert results["glue policy"]["status"] == "awaiting_evidence"
+    assert "cannot read glue resources yet" in results["glue policy"]["limitation"]  # a kind CostLens cannot read never passes
 
 
 def test_missing_field_is_unknown_not_compliant():

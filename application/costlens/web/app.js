@@ -179,6 +179,20 @@
     return card;
   }
 
+  // Two dates in place of a preset. `to` is the last day shown. Nothing is asked until both dates make sense.
+  function datePair(from, to, change, opts = {}) {
+    const last = opts.max || (state.status && state.status.reference_date) || new Date().toISOString().slice(0, 10);
+    const box = (label, value) => { const i = h("input", { type: "date", "aria-label": label, max: last, ...(opts.min ? { min: opts.min } : {}) }); i.value = value || ""; return i; };
+    const a = box("From", from), b = box("To", to), note = h("small", { class: "date-pair-note", role: "status" });
+    const go = () => {
+      if (!a.value || !b.value) return;
+      const wrong = a.value > b.value ? "The first date is after the last date." : b.value > last ? `Choose dates up to ${fmtDate(last)}.` : opts.min && a.value < opts.min ? `Choose dates from ${fmtDate(opts.min)}.` : "";
+      note.textContent = wrong;
+      if (!wrong) change(a.value, b.value);
+    };
+    a.addEventListener("change", go); b.addEventListener("change", go);
+    return h("div", { class: "date-pair" }, h("label", {}, h("span", { text: "From" }), a), h("label", {}, h("span", { text: "To" }), b), note);
+  }
   // ------------------------------------------------------------ presets
   function presets() {
     const ref = (state.status && state.status.reference_date) || new Date().toISOString().slice(0, 10);
@@ -230,7 +244,7 @@
   }
 
   // ------------------------------------------------------------ views
-  const VISUALIZE = ["chat", "whatif", "aicost", "kpis", "virtual", "azure"];  // the tabs of the Visualize section
+  const VISUALIZE = ["chat", "explorer", "whatif", "aicost", "kpis", "virtual", "topology", "azure"];  // the tabs of the Visualize section
   // The pages that work on Azure data. The Azure workspace shows the same menu as AWS; the others say what is coming.
   const AZURE_VIEWS = ["chat", "virtual", "azure", "dashboards", "data", "conversations", "reports", "memory", "optimize"];
   const AZURE_SOON = {
@@ -239,9 +253,11 @@
     actions: "The same review flow as AWS: identified, in review, approved, implemented and measured, for Azure recommendations.",
     anomalies: "Unusual daily changes in Azure cost, found in the Azure cost export.",
     budgets: "Your Azure budgets, and a month-end forecast from the Azure cost export.",
+    explorer: "The cost explorer over the Azure cost export: any split, any filter and your own dates.",
     whatif: "What a change would cost, priced from the Azure retail price list.",
     aicost: "The cost of Azure OpenAI and the other Azure AI services.",
     kpis: "FinOps KPIs computed from the Azure cost export.",
+    topology: "How your Azure resources connect, read from Azure Resource Graph.",
     runs: "The agent runs of the Azure workspace.",
     workflow: "Workspace tools for Azure.",
   };
@@ -268,7 +284,7 @@
     if (v !== "chat") cancelVoice();
     state.view = v;
     const soon = state.cloud === "azure" && AZURE_SOON[v];  // a module not built for Azure yet: say so, never show AWS figures
-    ["chat", "whatif", "aicost", "kpis", "virtual", "dashboards", "data", "optimize", "commitments", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workflow", "azure"].forEach(x => { $("view-" + x).hidden = soon || x !== v; });
+    ["chat", "explorer", "whatif", "aicost", "kpis", "virtual", "topology", "dashboards", "data", "optimize", "commitments", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workflow", "azure"].forEach(x => { $("view-" + x).hidden = soon || x !== v; });
     $("view-soon").hidden = !soon;
     document.querySelectorAll(".nav-item[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === (VISUALIZE.includes(v) ? "chat" : v)));
     $("visualizeTabs").hidden = !VISUALIZE.includes(v);
@@ -277,7 +293,7 @@
       if (b.dataset.tab === v) { b.setAttribute("aria-current", "page"); b.parentNode.scrollLeft = b.offsetLeft - b.parentNode.offsetLeft - 40; } else b.removeAttribute("aria-current");
     });
     $("topbarKicker").textContent = state.cloud === "azure" && state.azureDown ? "Azure" : v !== "chat" && VISUALIZE.includes(v) ? "Visualize" : "Workspace";
-    $("topbarTitle").textContent = { chat: "Visualize", whatif: "What-if", aicost: "AI costs", kpis: "KPI dashboard", virtual: "Business groups", dashboards: "Saved dashboards", data: "Data & coverage",
+    $("topbarTitle").textContent = { chat: "Visualize", explorer: "Cost explorer", whatif: "What-if", aicost: "AI costs", kpis: "KPI dashboard", virtual: "Business groups", topology: "Topology", dashboards: "Saved dashboards", data: "Data & coverage",
                                      conversations: "Conversations", reports: "Reports", memory: "Memory", runs: "Agent runs", actions:"Actions",workflow:"Workspace tools",
                                      azure: "Overview", optimize: "Optimize", commitments: "Commitments", govern: "Govern", anomalies: "Anomalies", budgets: "Budgets & forecasting" }[v];
     $("app").classList.remove("nav-open");
@@ -286,10 +302,12 @@
     window.CostCharts.setCurrency(state.cloud === "azure" ? (state.status && state.status.currency) || "INR" : "USD");
     if (soon) { renderSoon(v); return; }
     if (v === "azure") { window.CostLensAzure.render(); return; }
+    if (v === "explorer") window.CostLensExplorer.page(ask);
     if (v === "whatif") window.CostLensWhatIf.page();
     if (v === "aicost") window.CostLensAiCost.page();
     if (v === "kpis") window.CostLensKpis.render();
     if (v === "virtual") window.CostLensVirtual.render();
+    if (v === "topology") window.CostLensTopology.page();
     if (v === "data") renderDataPage();
     if (v === "conversations") window.CostLensAgent.renderConversations();
     if (v === "reports") window.CostLensAgent.renderReports();
@@ -1076,6 +1094,7 @@
     if (linked) showView("dashboards", linked[1]);
     window.CostLensDashboard.glance($("glance"), ask);
     await loadDims();
+    window.CostLensExplorer.refresh();
     refreshPinCount();
     if (state.cloud === "azure") {  // of the counts below, only Optimize has an Azure source so far
       window.CostLensOptimize.refreshCount();
@@ -1107,6 +1126,6 @@
   document.addEventListener("DOMContentLoaded", boot);
   window.CostLens = { ask, showView };
   window.CostLensCloud = { get: () => state.cloud, set: setCloud, name: cloudName, label: (dim, fallback) => state.cloud === "azure" && AZURE_LABELS[dim] || fallback };
-  window.CostLensUI = { presets, groupOptions, downloadCsv, pin, saveDashboard, observeResize, h, api, toast, kpi, statusPill, fmtDate, fmtTs, localTimes, addDays, mountCard, showView, ask, openQuery, openConversation,
+  window.CostLensUI = { datePair, presets, groupOptions, downloadCsv, pin, saveDashboard, observeResize, h, api, toast, kpi, statusPill, fmtDate, fmtTs, localTimes, addDays, mountCard, showView, ask, openQuery, openConversation,
                         state, icon, how, loadStatus, loadDims };
 })();

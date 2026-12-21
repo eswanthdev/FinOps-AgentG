@@ -19,11 +19,12 @@
     dashboards: "M3 3h7v8H3zM14 3h7v5h-7zM3 15h7v6H3zM14 12h7v9h-7z",
     data: "M20 6c0 2-4 3-8 3S4 8 4 6s4-3 8-3 8 1 8 3zM4 6v6c0 2 4 3 8 3s8-1 8-3V6M4 12v6c0 2 4 3 8 3s8-1 8-3v-6",
     azure: "M7 18h10a4 4 0 0 0 .5-8A6 6 0 0 0 6 9.5 4.3 4.3 0 0 0 7 18z",
-    onboarding: "M8 14H7a4 4 0 0 1 0-8 6 6 0 0 1 11 2 3 3 0 0 1 0 6h-2M12 11v10M8 17l4 4 4-4"
+    onboarding: "M8 14H7a4 4 0 0 1 0-8 6 6 0 0 1 11 2 3 3 0 0 1 0 6h-2M12 11v10M8 17l4 4 4-4",
+    users: "M16 20v-1a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v1M9.5 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM21 20v-1a4 4 0 0 0-3-3.9M15.5 4.2a3.5 3.5 0 0 1 0 6.6"
   };
   const nav = document.querySelector(".sidebar") || document.querySelector(".nav");  // both workspaces' menus
   nav.querySelectorAll(".nav-item").forEach(button => {
-    const key = button.dataset.view || (button.id === "architectureNav" ? "architecture" : "onboarding");
+    const key = button.dataset.view || (button.id === "architectureNav" ? "architecture" : button.id === "usersNav" ? "users" : "onboarding");
     if (!paths[key]) return;
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     for (const [key, value] of Object.entries({ viewBox: "0 0 24 24", class: "nav-icon", "aria-hidden": "true", fill: "none", stroke: "currentColor", "stroke-width": "1.6", "stroke-linecap": "round", "stroke-linejoin": "round" })) svg.setAttribute(key, value);

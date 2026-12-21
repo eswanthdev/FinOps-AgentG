@@ -11,6 +11,7 @@ bedrock = ["anthropic[bedrock]"]
 bedrock-nova = ["boto3"]
 parquet = ["pyarrow>=18"]
 cloud = ["boto3>=1.43"]
+templates = ["PyYAML>=6,<7"]  # reading CloudFormation templates written in YAML for the code check
 workflow = ["PyJWT[crypto]>=2.10,<3", "pyarrow>=18", "boto3>=1.43"]
 observability = ["aws-opentelemetry-distro==0.21.0"]
 

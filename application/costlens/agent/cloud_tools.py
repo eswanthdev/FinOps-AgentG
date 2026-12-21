@@ -34,24 +34,36 @@ SPECS += [
 MODEL_SPECS = list(SPECS)
 SPECS += [
     {"name":"dashboard_optimization","description":"Optimize report from the data lake: AWS-native recommendations (Cost Optimization Hub, Compute Optimizer, Cost Explorer commitments) and CostLens catalogue rules. view: overview (services, totals, top items), commitments, or service:<key> such as service:ec2.","input_schema":{"type":"object","additionalProperties":False,"properties":{
-        "view":{"type":"string","description":"overview | commitments | section:<id> (compute, storage, network, databases, ai, monitoring, security, analytics, other) | service:<key> (for example service:ec2, service:rds, service:s3)"}},"required":[]}},
+        "view":{"type":"string","description":"overview | commitments | section:<id> (compute, storage, network, databases, ai, monitoring, security, analytics, other) | service:<key> (for example service:ec2, service:rds, service:s3) | applications, application, unplaced (by business group; these need virtual)"},
+        "virtual":{"type":"object","description":"One business group, as {key: definition}: its values are the applications"},
+        "value":{"type":"string","description":"For view application: the application, a value of the business group"}},"required":[]}},
+    {"name":"dashboard_resource_costs","description":"What named resources cost on the bill over the last 30 days, and the application each is billed in. Read-only; up to 2000 resources.","input_schema":{"type":"object","additionalProperties":False,"properties":{
+        "resources":{"type":"array","minItems":1,"maxItems":2000,"items":{"type":"object","additionalProperties":False,"properties":{"kind":{"type":"string"},"account":{"type":"string"},"id":{"type":"string"}},"required":["kind","account","id"]}},
+        "virtual":{"type":"object"},"daily":{"type":"boolean"}},"required":["resources"]}},
+    {"name":"dashboard_safety","description":"Whether acting on Optimize recommendations is safe: a live read-only check of what uses each resource, for up to 12 recommendation IDs.","input_schema":{"type":"object","additionalProperties":False,"properties":{
+        "ids":{"type":"array","items":{"type":"string"},"description":"Recommendation IDs from the Optimize report"}},"required":["ids"]}},
     {"name":"dashboard_query","description":"Render a validated dashboard query for the application.","input_schema":{
         "type":"object","additionalProperties":False,"properties":{"query":{"type":"object","description":"CostQuery JSON object, validated by the service"},"virtual":{"type":"object","description":"Virtual tag definitions used by the query"}},"required":["query"]}},
     {"name":"dashboard_virtual","description":"Cost matched by each rule of a virtual tag over the last 30 days.","input_schema":{"type":"object","additionalProperties":False,"properties":{"definition":{"type":"object","description":"Virtual tag definition"}},"required":["definition"]}},
+    {"name":"dashboard_topology","description":"The shape of each application in one account: stacks, what their resources refer to, what is attached to what, with the cost of what is drawn. Read-only.","input_schema":{"type":"object","additionalProperties":False,"properties":{"account":{"type":"string","pattern":"^[0-9]{12}$"}},"required":[]}},
+    {"name":"dashboard_belonging","description":"Candidate groups of resources that may belong to the same application, from links read in AWS now, what was created together in the audit trail, and tags on the bill. Read-only.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
+    {"name":"dashboard_group_clues","description":"Clues for sorting cost into business groups over the last 30 days: cost per word in resource names, per tag value and per account.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
     {"name":"dashboard_sections","description":"What is running now by section and group, with the monthly cost, for the What-if page.","input_schema":{"type":"object","additionalProperties":False,"properties":{"account":{"type":"string","description":"One account ID, or empty"}},"required":[]}},
     {"name":"dashboard_stopped","description":"Stopped servers and the monthly cost of the disks and fixed IP addresses that stay with them.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
     {"name":"dashboard_whatif","description":"Cost, first and last hour and weekly pattern of each billed item over the last 30 days, for a what-if.","input_schema":{"type":"object","additionalProperties":False,"properties":{"filters":{"type":"object","description":"CostQuery filters"},"words":{"type":"array","items":{"type":"string"},"description":"Parts of resource names to list first"},"topic":{"type":"string","description":"A known kind of cost, or empty"},"section":{"type":"string","description":"A section such as compute, or empty"},"kind":{"type":"string","description":"A group of the section, or empty"},"find":{"type":"string","description":"Part of a name or an ID, or empty"},"page":{"type":"integer","description":"Page of the list, from 1"},"virtual":{"type":"object","description":"Virtual tag definitions used by the filters"}},"required":["filters","words","topic"]}},
     {"name":"dashboard_prices","description":"AWS public on-demand list prices for exact usage types.","input_schema":{"type":"object","additionalProperties":False,"properties":{"wanted":{"type":"array","items":{"type":"object"},"description":"service, usage_type, operation and region of each price"}},"required":["wanted"]}},
+    {"name":"dashboard_code_prices","description":"AWS on-demand list prices for resources that exist only as code: one unit price per ask, each ask a kind of price from a fixed list with a Region and a size.","input_schema":{"type":"object","additionalProperties":False,"properties":{"asks":{"type":"array","maxItems":80,"items":{"type":"object","additionalProperties":False,"properties":{
+        "what":{"type":"string"},"region":{"type":"string"},"size":{"type":"string"},"engine":{"type":"string"},"multi_az":{"type":"boolean"}},"required":["what","region"]}}},"required":["asks"]}},
     {"name":"dashboard_checks","description":"Live read-only checks: what resources are attached to, what uses them and whether a change is safe.","input_schema":{"type":"object","additionalProperties":False,"properties":{"items":{"type":"array","items":{"type":"object"}},"action":{"type":"string"},"off":{"type":"object"},"zone":{"type":"integer"},"lines":{"type":"object"},"trails":{"type":"boolean"}},"required":["items","action"]}},
     {"name":"dashboard_names","description":"Name tags of resources in billed accounts and Regions.","input_schema":{"type":"object","additionalProperties":False,"properties":{"places":{"type":"array","items":{"type":"array"}}},"required":["places"]}},
     {"name":"dashboard_audit","description":"Who changed what: changes in every account of the organisation from the CloudTrail organisation trail.","input_schema":{"type":"object","additionalProperties":False,"properties":{"filters":{"type":"object"}},"required":["filters"]}},
     {"name":"dashboard_dimensions","description":"Scoped dimension values for application filters.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
     {"name":"dashboard_status","description":"Live source coverage for the application.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
-    {"name":"dashboard_kpis","description":"Billing sums behind the KPI dashboard: the AWS KPI list by month, and daily sums.","input_schema":{"type":"object","additionalProperties":False,"properties":{"group":{"type":"string","description":"Empty, or the dimension to show the KPIs for"},"virtual":{"type":"object","description":"The virtual tag that names an owner"}},"required":[]}},
+    {"name":"dashboard_kpis","description":"Billing sums behind the KPI dashboard: the AWS KPI list by month, the goals people wrote, and daily sums.","input_schema":{"type":"object","additionalProperties":False,"properties":{"group":{"type":"string","description":"Empty, or the dimension to show the KPIs for"},"virtual":{"type":"object","description":"The virtual tag that names an owner"},"goals":{"type":"array","description":"Saved goals people wrote, each {id, spec}"}},"required":[]}},
     {"name":"dashboard_azure","description":"Sums behind the Azure page from the Azure cost export in the lake: total, previous period, daily cost by service, breakdowns and top resources. Azure only; never AWS.","input_schema":{"type":"object","additionalProperties":False,"properties":{"period":{"type":"string","description":"mtd, last_month, 30d or 90d"}},"required":["period"]}},
     {"name":"dashboard_aicost","description":"Sums behind the AI costs page: each AI charge per day, agent runtimes on days without a model call, prompt cache use, callers and owners.","input_schema":{"type":"object","additionalProperties":False,"properties":{"days":{"type":"integer","description":"30, 60 or 90"},"virtual":{"type":"object","description":"Virtual tags that name an owner or an app"}},"required":["days"]}},
     {"name":"dashboard_commitments","description":"Commitments console (read-only, payer level): Savings Plans and Reservations overview, inventory, recommendations, utilization and coverage from AWS Cost Explorer, cached and capped.","input_schema":{"type":"object","additionalProperties":False,"properties":{
-        "page":{"type":"string","description":"sp_overview | sp_inventory | sp_recs | sp_util | sp_cov | ri_overview | ri_inventory | ri_util | ri_cov | ri_recs"},
+        "page":{"type":"string","description":"sp_overview | sp_inventory | sp_recs | sp_util | sp_cov | ri_overview | ri_inventory | ri_util | ri_cov | ri_recs | sp_analyze (Purchase Analyzer: start an analysis of one planned Savings Plan) | sp_analysis (its result, by id)"},
         "params":{"type":"object","description":"Page selectors, each from a fixed list (period, granularity, group_by, plan_type, term, payment, lookback, scope, service, offering_class)"}},"required":["page"]}},
 ]
 # Recommendation investigation: one recommendation, one resource, and its peers (read-only billing evidence).
@@ -196,6 +208,70 @@ def _account_names(backend) -> dict:
     return _ACCOUNTS["value"]
 
 
+def _links(backend, clients, bill, accounts):
+    """How resources are attached now, in the Regions where these accounts have cost. Without a read role that is said, not guessed."""
+    from concurrent.futures import ThreadPoolExecutor
+    from ..query import belonging
+    aws = {"links": [], "stacks": {}, "names": {}, "roles": {}, "unknown": [], "laid": {}}
+    if not clients:
+        aws["unknown"].append("No read-only role is set, so how resources are attached in AWS could not be read.")
+        return aws
+    cost = {(a, backend.scope.region): 0 for a in accounts}
+    for r in bill["resources"]:
+        if r["account"] in accounts and re.fullmatch(r"[a-z]{2}(-[a-z]+)+-\d", r["region"] or ""):
+            cost[(r["account"], r["region"])] = cost.get((r["account"], r["region"]), 0) + r["nanos"]
+    places = sorted(cost, key=lambda k: -cost[k])[:belonging.MAX_REGIONS]
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        for found in pool.map(lambda k: belonging.aws_links(clients, k[0], [k[1]]), places):
+            aws["links"] += found["links"]
+            aws["unknown"] += found["unknown"]
+            aws["names"].update(found["names"])
+            aws["roles"].update(found["roles"])
+            aws["laid"].update(found["laid"])
+            for stack, members in found["stacks"].items():
+                aws["stacks"].setdefault(stack, []).extend(members)
+    return aws
+
+
+def _topology(backend, account):
+    """The topologies of one account, with the accounts that can be chosen."""
+    from ..query import belonging, topology
+    today = date.fromisoformat(backend.scope.reference_date)
+    names = _account_names(backend)
+    out = {"account": account, "accounts": [{"id": a, "name": names.get(a, "")} for a in backend.scope.accounts], "others": len([a for a in names if a not in backend.scope.accounts]), "topologies": [], "unknown": []}
+    clients = _read_clients()
+    bill = belonging.athena_resources(backend, today - timedelta(days=30), today)
+    aws = _links(backend, clients, bill, (account,))
+    refs, unread = topology.read(clients, account, aws["laid"]) if clients else ({}, [])
+    return {**out, "topologies": topology.build(account, aws, refs, bill), "unknown": list(dict.fromkeys(aws["unknown"] + unread))}
+
+
+def _belonging(backend):
+    """Bill, links in AWS and the audit trail, put together as candidate groups. Every part that cannot be read is named, not hidden."""
+    from concurrent.futures import ThreadPoolExecutor
+    from ..query import audit, belonging
+    today = date.fromisoformat(backend.scope.reference_date)
+    bill = belonging.athena_resources(backend, today - timedelta(days=30), today)
+    made, callers = [], []
+    clients, place = _read_clients(), os.environ.get("COSTLENS_AUDIT_LOCATION", "").strip()
+    aws = _links(backend, clients, bill, backend.scope.accounts)
+    if place:
+        try:
+            records = audit.AuditBackend(backend, place)
+            made = belonging.sessions(audit.search(records, audit.validate({"kind": "created", "start": (today - timedelta(days=90)).isoformat()}, today))["events"])
+        except Exception as exc:  # noqa: BLE001 - the links in AWS stay useful without the trail
+            log.warning("belonging trail: %s", type(exc).__name__)
+            aws["unknown"].append("The activity records could not be read, so nothing is known about what was created together.")
+        try:
+            callers = belonging.model_callers(audit.AuditBackend(backend, place), today - timedelta(days=30), today)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("belonging model callers: %s", type(exc).__name__)
+            aws["unknown"].append("Could not read which role calls which AI model.")
+    else:
+        aws["unknown"].append("No organisation trail is connected, so nothing is known about what was created together.")
+    return belonging.candidates(bill, aws, made, callers)
+
+
 def _read_clients():
     """Read-only AWS clients through the role the operator named, or None."""
     role = os.environ.get("COSTLENS_READ_ROLE", "").strip()
@@ -254,19 +330,38 @@ def _resource_facts(backend, account, region, resource, compare_to):
         return {**facts, **records.result()}
 
 
+def _bucket_storage(backend):
+    """What S3 Storage Lens says about each bucket: stored bytes and the bytes held by old versions. None when it is not connected."""
+    if "storage-lens" not in backend.scope.tables:
+        return None
+    try:
+        from ..query.athena import _literal
+        table, accounts = backend._table("storage-lens"), ",".join("?" for _ in backend.scope.accounts)
+        metric = lambda name, alias: f"sum(CASE WHEN metric_name = '{name}' THEN try_cast(metric_value AS DOUBLE) END) AS {alias}"
+        sql = (f"WITH b AS (SELECT aws_account_number AS account_id, bucket_name, max(report_date) AS report_date, {metric('StorageBytes', 'storage')}, "
+               f"{metric('NonCurrentVersionStorageBytes', 'noncurrent')} FROM {table} WHERE dt = (SELECT max(dt) FROM {table}) AND record_type = 'BUCKET' "
+               f"AND storage_class <> '' AND aws_account_number IN ({accounts}) GROUP BY 1, 2) SELECT account_id, bucket_name, report_date, "
+               f"CAST(storage AS VARCHAR) AS storage_bytes, CAST(coalesce(noncurrent, 0) AS VARCHAR) AS noncurrent_bytes FROM b WHERE storage > 0 ORDER BY storage DESC LIMIT {backend.scope.max_rows}")
+        return backend._execute("storage-lens", sql, list(map(_literal, backend.scope.accounts)))[0]
+    except Exception:  # noqa: BLE001 - without these figures a policy about bucket size says that it is not known
+        return None
+
+
 def _governance(backend):
     from ..query.cloud_governance_report import CloudGovernance, load_policies
     config = load_policies()
     budgets = organizations = None
     try:
-        import boto3
+        import boto3  # noqa: F401 - absent in the local build
+        from .. import customer
         if config and any(p["kind"] == "budget_coverage" for p in config["policies"]):
-            budgets = boto3.client("budgets", region_name="us-east-1")
+            budgets = customer.client("budgets", "us-east-1")
         if config and config.get("organization"):
-            organizations = boto3.client("organizations", region_name="us-east-1")
+            organizations = customer.client("organizations", "us-east-1")
     except ImportError:
         pass
     report = CloudGovernance(backend, config, budgets, organizations).run()
+    report["bucket_storage"] = _bucket_storage(backend)
     if report.get("state") != "ok":
         return {"status": "unavailable", "reason": report.get("reason", "No governance evidence")}
     return {"status": "ok", "summary": report}
@@ -394,6 +489,94 @@ def _only_alive(backend, result: dict, field: str) -> dict:
     return {**result, field: rows, "note": f"{result.get('note', '')} {left_out} more are about resources that no longer exist, and are left out.".strip()} if left_out else result
 
 
+def _by_application(backend, report, view, definitions, value):
+    """Optimize by application: the recommendations of the report, each in the business group its resource is billed in."""
+    import hashlib
+    from ..query import optimize_apps, optimize_lake, virtual_tags
+    if not isinstance(definitions, dict) or len(definitions) != 1:
+        raise ValueError("choose one business group")
+    key, definition = next(iter(definitions.items()))
+    definition = virtual_tags.validate(definition)
+    if view == "application" and (not isinstance(value, str) or value not in virtual_tags.values(definition)):
+        raise ValueError("unknown application")
+    today = date.fromisoformat(backend.scope.reference_date)
+    start = today - timedelta(days=30)
+    recs = sorted((r for r in report["recommendations"] if r.get("kind", "resource") == "resource"), key=lambda r: -(r.get("monthly_savings_usd") or 0))
+    mark = hashlib.sha256(json.dumps([definition, [r["id"] for r in recs]], sort_keys=True).encode()).hexdigest()[:20]
+    held = _cached(backend, "optimize_places" + mark, lambda: {"status": "ok", "found": optimize_apps.athena_places(backend, definition, recs, start, today),
+                                                              "preview": virtual_tags.athena_preview(backend, definition, start, today)})
+    base = {**optimize_lake.common(report), "view": view, "group": str(key), "rest": definition["default"]}
+    if view == "applications":
+        return {**base, **optimize_apps.applications(report, definition, held["preview"], held["found"])}
+    name = value if view == "application" else None
+    resources = _cached(backend, "optimize_resources" + mark + json.dumps(name), lambda: {"status": "ok", **optimize_apps.athena_resources(backend, definition, name, start, today)}) if name is not None else None
+    found = optimize_apps.application(report, definition, held["preview"], held["found"], name, resources)
+    found["recommendations"], found["rule_plain"] = optimize_lake._compact(found["recommendations"])
+    return optimize_lake._bounded({**base, **found}, "recommendations")
+
+
+def _resource_costs(backend, resources, definitions, daily=False):
+    """The cost of each named resource over the last 30 days, or day by day over the last 95, in the accounts of this scope only."""
+    import hashlib
+    from ..query import policy_costs, virtual_tags
+    if (not isinstance(resources, list) or not 1 <= len(resources) <= 2000 or any(
+            not isinstance(r, dict) or set(r) != {"kind", "account", "id"} or r["kind"] not in policy_costs.MARKS
+            or not isinstance(r["account"], str) or not re.fullmatch(r"\d{12}", r["account"])
+            or not isinstance(r["id"], str) or not policy_costs.ID.fullmatch(r["id"]) for r in resources)):
+        raise ValueError("give 1 to 2000 resources, each with a kind, an account and an ID")
+    definition = None
+    if definitions:
+        if not isinstance(definitions, dict) or len(definitions) != 1:
+            raise ValueError("choose one business group")
+        definition = virtual_tags.validate(next(iter(definitions.values())))
+    today = date.fromisoformat(backend.scope.reference_date)
+    if daily is True:
+        start = today - timedelta(days=95)
+        mark = hashlib.sha256(json.dumps(["days", resources], sort_keys=True).encode()).hexdigest()[:20]
+        return _cached(backend, "resource_days" + mark, lambda: {"status": "ok", "window": {"start": start.isoformat(), "end": today.isoformat()},
+                                                                 "days": policy_costs.athena_days(backend, resources, start, today)})
+    start = today - timedelta(days=30)
+    mark = hashlib.sha256(json.dumps([definition, resources], sort_keys=True).encode()).hexdigest()[:20]
+    return _cached(backend, "resource_costs" + mark, lambda: {"status": "ok", "window": {"start": start.isoformat(), "end": today.isoformat()},
+                                                              **policy_costs.athena_costs(backend, resources, start, today, definition)})
+
+
+_SAFE, SAFE_SECONDS = {}, 900
+
+
+def _safety(backend, ids):
+    """A live check of what uses the resource of each recommendation. Each answer is kept for fifteen minutes."""
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from ..query import dependencies, safety
+    if not isinstance(ids, list) or not 1 <= len(ids) <= safety.MAX_IDS or any(not isinstance(i, str) or not 0 < len(i) <= 200 for i in ids):
+        raise ValueError(f"give 1 to {safety.MAX_IDS} recommendation IDs")
+    report = _live_report(backend)
+    if report.get("state") != "ok":
+        return {"status": "unavailable", "reason": report.get("reason", "No optimization evidence")}
+    wanted = set(ids)
+    recs = [r for r in report["recommendations"] if r["id"] in wanted and str(r.get("account_id")) in backend.scope.accounts]
+    plan, clients, checks, now = safety.plan(recs), _read_clients(), {}, time.monotonic()
+    if clients is not None:
+        todo = []
+        for what, items in plan["wanted"].items():
+            for one in items:
+                hit = _SAFE.get((backend.scope.workspace_id, one["id"], what))
+                if hit and now - hit[0] < SAFE_SECONDS:
+                    checks[one["id"]] = hit[1]
+                else:
+                    todo.append((what, one))
+        if len(_SAFE) > 2000:
+            _SAFE.clear()
+        with ThreadPoolExecutor(6) as pool:
+            for (what, one), found in zip(todo, pool.map(lambda job: dependencies.check(clients, job[1], job[0]), todo)):
+                found = {k: found.get(k) for k in ("verdict", "headline", "facts", "steps", "unknown")}
+                checks[one["id"]] = found
+                _SAFE[(backend.scope.workspace_id, one["id"], what)] = (now, found)
+    return {"status": "ok", "checks": checks, "why": plan["why"], "read": clients is not None,
+            "known": [{"id": r["id"], "rollback_possible": r.get("rollback_possible")} for r in recs]}
+
+
 def dispatch(backend: AthenaBackend, name: str, arguments: dict):
     from ..workflow import tools as workflow_tools
     arguments = dict(arguments)
@@ -427,7 +610,13 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             tags = json.dumps(made.virtual, sort_keys=True)
             with ThreadPoolExecutor(1) as side:  # both read the same bill, side by side
                 own = side.submit(_cached, backend, name + tags, lambda: {"status": "ok", "facts": kpis.athena_facts(made, today)})
-                tracker = _cached(backend, name + "tracker" + json.dumps(group) + tags, lambda: {"status": "ok", "facts": kpi_tracker.athena_facts(made, group, today)})
+                from ..query import custom_goals
+                raw = arguments.get("goals") or []
+                if not isinstance(raw, list) or len(raw) > custom_goals.MAX_GOALS or any(not isinstance(g, dict) or set(g) != {"id", "spec"} or not isinstance(g["id"], int) or isinstance(g["id"], bool) or not 0 < g["id"] < 10**9 for g in raw):
+                    raise ValueError("invalid goals")
+                written = [{"id": g["id"], "spec": custom_goals.validate(g["spec"])} for g in raw]  # checked again here: only checked goals reach the bill
+                tracker = _cached(backend, name + "tracker" + json.dumps(group) + tags + json.dumps(written, sort_keys=True),
+                                  lambda: {"status": "ok", "facts": kpi_tracker.athena_facts(made, group, today, written)})
                 return {"status": "ok", "facts": own.result()["facts"], "tracker": tracker["facts"]}
         if name == "dashboard_azure":
             from ..query import azure_costs
@@ -444,18 +633,27 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
         if name == "dashboard_optimization":
             from ..query import optimize_lake
             view = arguments.get("view") or "overview"
-            if not isinstance(view, str) or not re.fullmatch(r"overview|actions|commitments|governance|section:[a-z]{1,20}|service:[a-z0-9_]{1,40}", view):
-                raise ValueError("view must be overview, actions, commitments, governance, section:<id> or service:<key>")
+            if not isinstance(view, str) or not re.fullmatch(r"overview|actions|commitments|governance|applications|application|unplaced|section:[a-z]{1,20}|service:[a-z0-9_]{1,40}", view):
+                raise ValueError("view must be overview, actions, commitments, governance, applications, application, unplaced, section:<id> or service:<key>")
             if getattr(backend, "source", "cur") == "azure":
                 from ..query import azure_optimize
-                if view in ("actions", "commitments", "governance"):  # Actions, Commitments and Govern for Azure come later
+                # Actions, Commitments, Govern and the views by application come later for Azure
+                if view in ("actions", "commitments", "governance", "applications", "application", "unplaced"):
                     raise PermissionError("This is not available for Azure yet.")
                 report = azure_optimize.report(backend)
             else:
                 report = _live_report(backend)
             if report.get("state") != "ok":
                 return {"status": "unavailable", "reason": report.get("reason", "No optimization evidence")}
+            if view in ("applications", "application", "unplaced"):
+                return {"status": "ok", "summary": _by_application(backend, report, view, arguments.get("virtual"), arguments.get("value"))}
+            if arguments.get("virtual") or arguments.get("value"):
+                raise ValueError("only the application views take a business group")
             return {"status": "ok", "summary": optimize_lake.view(report, view)}
+        if name == "dashboard_safety":
+            return _safety(backend, arguments["ids"])
+        if name == "dashboard_resource_costs":
+            return _resource_costs(backend, arguments.get("resources"), arguments.get("virtual"), arguments.get("daily"))
         if name == "dashboard_commitments":
             from ..query import commitments_console
             return commitments_console.dashboard(backend, arguments.get("page"), arguments.get("params") or {})
@@ -465,6 +663,17 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             from ..query import virtual_tags
             today = date.fromisoformat(backend.scope.reference_date)
             return {"status": "ok", "preview": virtual_tags.athena_preview(backend, arguments["definition"], today - timedelta(days=30), today)}
+        if name == "dashboard_topology":
+            account = arguments.get("account") or backend.scope.accounts[0]
+            if set(arguments) - {"account"} or not isinstance(account, str) or account not in backend.scope.accounts:
+                raise PermissionError("requested account is outside the configured CostLens scope")
+            return _cached(backend, f"{name}:{account}", lambda: {"status": "ok", "found": _topology(backend, account)})
+        if name == "dashboard_belonging":
+            return _cached(backend, name, lambda: {"status": "ok", "found": _belonging(backend)})
+        if name == "dashboard_group_clues":
+            from ..query import group_clues
+            today = date.fromisoformat(backend.scope.reference_date)
+            return _cached(backend, name, lambda: {"status": "ok", "clues": group_clues.athena_clues(backend, today - timedelta(days=30), today)})
         if name == "dashboard_sections":
             from ..query import whatif
             account = arguments.get("account") or ""
@@ -512,6 +721,9 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             records = audit.AuditBackend(backend, place)
             found = audit.search(records, audit.validate(arguments["filters"], date.fromisoformat(backend.scope.reference_date)))
             return {"status": "ok", "found": found, "names": _account_names(backend)}
+        if name == "dashboard_code_prices":
+            from ..query import code_prices
+            return {"status": "ok", "prices": code_prices.lookup(_list_prices(backend), arguments.get("asks"))}
         if name == "dashboard_prices":
             from ..query import whatif
             return {"status": "ok", "prices": whatif.list_prices(_list_prices(backend), arguments["wanted"])}

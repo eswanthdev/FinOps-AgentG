@@ -11,6 +11,7 @@ import re
 import threading
 import time
 
+from . import customer
 from .query.athena import AthenaScope
 from .query.model import tag_name
 
@@ -53,7 +54,7 @@ def build(glue, athena, sleep=time.sleep) -> dict:
             source = "cur" if table["Name"] == "cur" else table.get("Parameters", {}).get("costlens.source")
             if source:
                 tables[source], locations[source] = table["Name"], table["StorageDescriptor"]["Location"]
-    names, tags = {account: None}, []
+    names, tags = {customer.billed(account): None}, []
     pages = glue.get_paginator("get_partitions").paginate(DatabaseName=database, TableName="cur")
     periods = sorted(p["Values"][0] for page in pages for p in page["Partitions"] if re.fullmatch(r"\d{4}-\d{2}", p["Values"][0]))[-2:]
     if periods:

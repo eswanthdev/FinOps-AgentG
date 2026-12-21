@@ -24,6 +24,7 @@ configured with the actual AWS accounts, bucket prefixes, Glue tables, workgroup
 | [Common database](COMMON_DATABASE.md) | Resource identity, evidence, and recommendation deduplication |
 | [Cloud UI](CLOUD_UI.md) | Cloud UI and runtime configuration |
 | [Cloud governance](CLOUD_GOVERNANCE.md) | Governance boundaries and source requirements |
+| [Code check](CODE_CHECK.md) | Policies and cost for Terraform and CloudFormation before deployment; pipeline keys; the GitHub Action |
 | [Module agents](MODULE_AGENTS.md) | Coordinator and specialist contracts |
 | [Security](SECURITY.md) | Security controls and remaining requirements |
 | [Roadmap](ROADMAP.md) | Implemented capabilities and outstanding integration work |

@@ -177,7 +177,7 @@
         U().kpi("Forecast", spend(b.CalculatedSpend?.ForecastedSpend), "AWS Budgets")),
       h("div", { class: "card-foot" }, open, message), detail);
   }
-  function forecastView(today) {
+  function awsForecast(today) {
     const metric = select("Forecast metric", [...costMetrics, ["UsageQuantity", "Usage quantity"]]);
     const granularity = select("Forecast granularity", [["MONTHLY", "Monthly"], ["DAILY", "Daily"]]);
     const next = new Date(today + "T00:00:00Z");
@@ -202,12 +202,230 @@
       }, "AWS forecast request completed.");
     return h("div", { class: "card" }, h("p", { class: "aws-help", text: "Cost Explorer predicts future cost or usage from AWS history. Forecasts start today. Usage forecasts require one usage type." }), editor, result);
   }
+  // CostLens's own forecast from the bill. AWS cannot forecast a business group, so this is worked out here and named as such.
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = (tag, attrs, text) => { const n = document.createElementNS(NS, tag); Object.entries(attrs || {}).forEach(([k, v]) => n.setAttribute(k, v)); if (text != null) n.textContent = text; return n; };
+  const usd = cents => window.CostCharts.money(cents);
+  const monthName = m => ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][+m.slice(5) - 1] + " " + m.slice(0, 4);
+  const change = (now, before) => !before ? "" : `${now >= before ? "▲" : "▼"} ${Math.abs(Math.round((now - before) * 100 / before))}% against last month`;
+  function forecastChart(whole, firstDay) {
+    const past = whole.past.filter(p => p.month !== whole.months[0].month && (firstDay.slice(8) === "01" || p.month !== firstDay.slice(0, 7)));
+    const bars = past.map(p => ({ month: p.month, actual: p.actual, expected: 0, low: p.actual, high: p.actual })).concat(whole.months);
+    const W = 720, H = 260, left = 8, base = H - 34, top = 26, max = Math.max(1, ...bars.map(b => b.high || b.total || b.actual));
+    const step = (W - left * 2) / bars.length, wide = Math.min(64, step * 0.62), y = v => base - (base - top) * v / max;
+    const root = svg("svg", { viewBox: `0 0 ${W} ${H}`, class: "fc-chart", role: "img", "aria-label": "Cost by month: past months, then the forecast with its likely range" });
+    root.appendChild(svg("line", { x1: left, x2: W - left, y1: base, y2: base, class: "fc-axis" }));
+    bars.forEach((b, i) => {
+      const x = left + step * i + (step - wide) / 2, total = b.actual + b.expected;
+      if (b.actual) root.appendChild(svg("rect", { x, y: y(b.actual), width: wide, height: base - y(b.actual), rx: 4, class: "fc-actual" }));
+      if (b.expected) {
+        root.appendChild(svg("rect", { x, y: y(total), width: wide, height: Math.max(0, y(b.actual) - y(total) - (b.actual ? 2 : 0)), rx: 4, class: "fc-expected" }));
+        if (b.high > b.low) { const cx = x + wide / 2; root.append(svg("line", { x1: cx, x2: cx, y1: y(b.high), y2: y(b.low), class: "fc-range" }), svg("line", { x1: cx - 6, x2: cx + 6, y1: y(b.high), y2: y(b.high), class: "fc-range" }), svg("line", { x1: cx - 6, x2: cx + 6, y1: y(b.low), y2: y(b.low), class: "fc-range" })); }
+      }
+      root.append(svg("text", { x: x + wide / 2, y: Math.min(y(b.high || total), y(total)) - 7, class: "fc-value" }, usd(total)), svg("text", { x: x + wide / 2, y: base + 18, class: "fc-month" }, monthName(b.month) + (b.complete === false ? "*" : "")));
+      const tip = svg("title", {}, b.expected ? `${monthName(b.month)}: ${usd(total)} expected, likely between ${usd(b.low)} and ${usd(b.high)}${b.actual ? `. ${usd(b.actual)} already billed` : ""}` : `${monthName(b.month)}: ${usd(b.actual)} billed`);
+      const hit = svg("rect", { x: left + step * i, y: top - 20, width: step, height: base - top + 20, fill: "transparent" }); hit.appendChild(tip); root.appendChild(hit);
+    });
+    return h("div", { class: "fc-plot" }, root, h("div", { class: "fc-legend" }, h("span", {}, h("i", { class: "fc-key fc-actual" }), "Billed"), h("span", {}, h("i", { class: "fc-key fc-expected" }), "Expected"), h("span", {}, h("i", { class: "fc-key fc-range-key" }), "Likely range")));
+  }
+  const CREDITS = [["exclude", "Before credits"], ["include", "After credits"]];
+  function forecastView(today) {
+    let asked = { group_by: "", metric: "amortized", credits: "exclude", months: 0, until: null }, turn = 0, shown = 5;
+    const last = h("input", { type: "date", "aria-label": "Last day of the forecast", min: U().addDays(today, 1), max: U().addDays(today, 366) });
+    const lastNote = h("small", { class: "date-pair-note", role: "status" });
+    const custom = h("div", { class: "ctl ctl-dates", hidden: true }, h("div", { class: "date-pair" }, h("label", {}, h("span", { text: "Last day" }), last), lastNote));
+    last.addEventListener("change", () => {
+      const wrong = !last.value ? "" : last.value <= today ? "Choose a day after today." : last.value > U().addDays(today, 366) ? "Choose a day within the next 12 months." : "";
+      lastNote.textContent = wrong;
+      if (last.value && !wrong) { asked.until = last.value; load(); }
+    });
+    const out = h("div", { class: "fc-out", "aria-live": "polite" });
+    const pick = (label, value, options, change) => {
+      const id = "fc" + Math.random().toString(36).slice(2, 9);
+      const s = h("select", { id, onchange: e => change(e.target.value) }, options.map(([v, t]) => h("option", { value: v, text: t })));
+      s.value = value;
+      return h("div", { class: "ctl" }, h("label", { for: id, text: label }), s);
+    };
+    const controls = h("div", { class: "controls fc-controls" },
+      pick("Forecast for", "", [["", "Whole bill"]].concat(U().groupOptions(false).map(([v, t]) => [v, "By " + t.charAt(0).toLowerCase() + t.slice(1)])), v => { asked.group_by = v; shown = 5; load(); }),
+      pick("Until the end of", "0", [["0", "This month"], ["1", "Next month"], ["3", "3 months on"], ["6", "6 months on"], ["12", "12 months on"], ["custom", "A date I choose…"]], v => {
+        custom.hidden = v !== "custom";
+        if (v === "custom") { asked.until = last.value || null; if (asked.until) load(); else last.focus(); } else { asked.until = null; asked.months = +v; load(); }
+      }),
+      custom,
+      pick("Cost", "amortized", [["amortized", "Amortized"], ["unblended", "Unblended"]], v => { asked.metric = v; load(); }),
+      pick("Credits", "exclude", CREDITS, v => { asked.credits = v; load(); }));
+    const how = () => U().how("How this is worked out", "This is CostLens's estimate from your bill, not an AWS figure. AWS cannot forecast a business group, because the rules for groups live in CostLens.",
+      "The usual day is the average of the last 14 days. Half of the change against the 14 days before is carried forward for 30 days and then held. Each weekday keeps its usual share, so quiet weekends stay quiet.",
+      "The likely range comes from how far single days strayed from that pattern in the last 28 days. It gets wider the further ahead you look.",
+      "Today and yesterday are left out because their bill is still filling up. A line with fewer than 14 days of history gets no figure. Charges that land once a month, such as upfront fees, are spread best by amortized cost.",
+      "Before credits is what your usage costs. After credits is what is left to pay once AWS credits are taken off, which is zero while credits cover the whole bill.");
+    function table(r) {
+      const end = r.whole.months[r.whole.months.length - 1].month, name = l => l.key === "Other" ? "Everything else" : l.name;
+      const sum = l => l.status === "ok" ? l.months.reduce((a, m) => a + m.total, 0) : null;
+      const lines = r.lines.slice().sort((a, b) => (sum(b) || 0) - (sum(a) || 0));
+      const last = l => (l.past.find(p => p.month === previous(r.whole.months[0].month)) || {}).actual || 0;
+      const row = l => { const m = l.status === "ok" ? l.months[0] : null, final = l.status === "ok" ? l.months[l.months.length - 1] : null;
+        return h("tr", {}, h("td", {}, h("b", { text: name(l) })), h("td", { class: "num", text: m ? usd(m.actual) : "–" }),
+          h("td", { class: "num", text: m ? usd(m.total) : "Not enough history" }), h("td", { class: "num", text: m ? `${usd(m.low)} – ${usd(m.high)}` : "" }),
+          r.whole.months.length > 1 ? h("td", { class: "num", text: final ? usd(final.total) : "" }) : null,
+          h("td", { class: "num", text: last(l) ? usd(last(l)) : "–" }), h("td", { class: "num " + (m && last(l) ? (m.total > last(l) ? "up" : "down") : ""), text: m ? change(m.total, last(l)).replace(" against last month", "") : "" })); };
+      const body = h("tbody", {}, lines.slice(0, shown).map(row));
+      return h("div", { class: "fc-lines" }, h("h3", { text: `By ${String(r.group_label || "group").toLowerCase()}` }),
+        h("div", { class: "tbl-wrap" }, h("table", { class: "tbl" }, h("thead", {}, h("tr", {}, [r.group_label || "Group", "This month so far", `Expected for ${monthName(r.whole.months[0].month)}`, "Likely range", r.whole.months.length > 1 ? `Expected for ${monthName(end)}` : null, "Last month", "Change"].filter(Boolean).map((t, i) => h("th", { class: i ? "num" : "", text: t })))), body)),
+        lines.length > shown ? h("button", { type: "button", class: "btn small", text: `Show all ${lines.length}`, onclick: () => { shown = lines.length; draw(r); } }) : null);
+    }
+    const previous = m => { const d = new Date(m + "-01T00:00:00Z"); d.setUTCMonth(d.getUTCMonth() - 1); return d.toISOString().slice(0, 7); };
+    function draw(r) {
+      if (r.status === "no_data") return out.replaceChildren(h("p", { class: "notice neutral", text: r.reason }));
+      if (r.whole.status !== "ok") return out.replaceChildren(h("p", { class: "notice neutral", text: `A forecast needs ${r.whole.needed} settled days of bill. There are ${r.whole.days} so far.` }), how());
+      const now = r.whole.months[0], before = (r.whole.past.find(p => p.month === previous(now.month)) || {}).actual || 0, all = r.whole.months.reduce((a, m) => a + m.total, 0);
+      out.replaceChildren(...[
+        h("div", { class: "kpis" }, U().kpi(`Expected for ${monthName(now.month)}`, usd(now.total), `Likely between ${usd(now.low)} and ${usd(now.high)}`),
+          U().kpi("Billed so far this month", usd(now.actual), `Through ${U().fmtDate(r.through)}`),
+          U().kpi("Last month", before ? usd(before) : "Not in the bill", change(now.total, before)),
+          r.whole.months.length > 1 ? U().kpi(`Expected through ${monthName(r.whole.months[r.whole.months.length - 1].month)}`, usd(all), `${r.whole.months.length} months, this one included`) : null),
+        forecastChart(r.whole, r.first_day),
+        r.whole.months.some(m => m.complete === false) ? h("p", { class: "muted fc-note", text: `* Only up to ${U().fmtDate(r.until)}, the last day you chose.` }) : null,
+        r.lines.length ? table(r) : null,
+        r.warnings && r.warnings.length ? h("p", { class: "muted fc-note", text: r.warnings.join(" ") }) : null, how()].filter(Boolean));  // replaceChildren would print a missing part as the word null
+    }
+    async function load() {
+      const mine = ++turn;
+      out.classList.add("loading");
+      if (!out.firstChild) out.replaceChildren(h("p", { class: "muted", text: "Reading your bill…" }));
+      let r;
+      try { r = await U().api("/api/forecast", { method: "POST", body: Object.assign({ group_by: asked.group_by || null, metric: asked.metric, credits: asked.credits }, asked.until ? { until: asked.until } : { months: asked.months }) }); }
+      catch (e) { r = { status: "no_data", reason: e.message }; }
+      if (mine !== turn) return;
+      out.classList.remove("loading"); draw(r);
+    }
+    load();
+    return h("div", { class: "fc" }, h("div", { class: "card" }, controls, out),
+      h("details", { class: "fc-aws" }, h("summary", { text: "Ask AWS for its own forecast" }), awsForecast(today)));
+  }
+  // Budgets kept in CostLens: any filter of the bill, business groups included. AWS cannot hold these, so CostLens checks them each hour.
+  const STATE = { on_track: ["On track", "ok"], will_exceed: ["Expected to go over", "warn"], exceeded: ["Over the limit", "over"], no_data: ["No cost found yet", "none"] };
+  const DIMS = [["service", "Service"], ["account", "Account"], ["region", "Region"], ["usage_type", "Usage type"], ["line_item_type", "Charge type"]];
+  const dimLabel = d => d.startsWith("vtag:") ? "Business group " + d.slice(5).replace(/_/g, " ") : d.startsWith("tag:") ? "Tag " + d.slice(4).replace(/^user[:_]/, "") : (DIMS.find(([k]) => k === d) || [d, d])[1];
+  function dimValues(d) {
+    const dims = U().state.dims || {};
+    if (d.startsWith("vtag:")) return ((dims.virtual || {})[d.slice(5)] || []).map(v => [v, v]);
+    if (d.startsWith("tag:")) return ((dims.tags || {})[d.slice(4)] || []).map(v => [v, v]);
+    return (dims[d] || []).map(x => [x.value || x, x.label || x.value || x]);
+  }
+  const scopeText = f => Object.keys(f || {}).length ? Object.entries(f).map(([d, v]) => `${dimLabel(d)}: ${v.map(x => (dimValues(d).find(([k]) => k === x) || [x, x])[1]).join(", ")}`).join(" · ") : "Whole bill";
+  function budgetForm(current, alertsReady, done, cancel) {
+    const dims = U().state.dims || {};
+    const all = DIMS.filter(([k]) => (dims[k] || []).length).concat(Object.keys(dims.tags || {}).map(k => ["tag:" + k, dimLabel("tag:" + k)]), Object.keys(dims.virtual || {}).map(k => ["vtag:" + k, dimLabel("vtag:" + k)]));
+    let filters = JSON.parse(JSON.stringify((current && current.filters) || {})), levels = current ? current.alerts.map(a => ({ ...a })) : [{ percent: 80, on: "actual" }, { percent: 100, on: "forecast" }];
+    const name = input("Budget name", current ? current.name : "", { required: true, maxlength: 100 });
+    const period = select("Budget period", [["monthly", "Monthly"], ["quarterly", "Quarterly"], ["yearly", "Yearly"]]);
+    const limit = input("Limit in US dollars", current ? (current.limit / 100).toFixed(2) : "", { type: "number", min: "0.01", step: "0.01", required: true });
+    const metric = select("Cost type", [["amortized", "Amortized cost"], ["unblended", "Unblended cost"]]);
+    const credits = select("Credits", CREDITS);
+    if (current) { period.value = current.period; metric.value = current.metric; credits.value = current.credits || "exclude"; }
+    const emails = h("textarea", { "aria-label": "Email addresses to alert, one per line", rows: 3, placeholder: "name@company.com" });
+    emails.value = current ? current.emails.map(e => e.email).join("\n") : "";
+    const chips = h("div", { class: "bg-chips" }), values = h("span", {}), levelBox = h("div", { class: "bg-levels" });
+    const pickDim = select("Add a filter", [["", "Add a filter…"]].concat(all));
+    function drawChips() {
+      chips.replaceChildren(...Object.entries(filters).flatMap(([d, vals]) => vals.map(v => h("span", { class: "bg-chip" }, `${dimLabel(d)}: ${(dimValues(d).find(([k]) => k === v) || [v, v])[1]}`,
+        h("button", { type: "button", "aria-label": `Remove ${v}`, text: "×", onclick: () => { filters[d] = filters[d].filter(x => x !== v); if (!filters[d].length) delete filters[d]; drawChips(); } })))));
+      if (!Object.keys(filters).length) chips.appendChild(h("small", { text: "No filter: the budget covers the whole bill." }));
+    }
+    pickDim.addEventListener("change", () => {
+      const d = pickDim.value;
+      values.replaceChildren();
+      if (!d) return;
+      const pickValue = select(dimLabel(d), [["", "Choose…"]].concat(dimValues(d).filter(([k]) => !(filters[d] || []).includes(k))));
+      pickValue.addEventListener("change", () => { if (pickValue.value) { filters[d] = (filters[d] || []).concat([pickValue.value]).slice(0, 50); drawChips(); pickDim.value = ""; values.replaceChildren(); } });
+      values.appendChild(pickValue); pickValue.focus();
+    });
+    function drawLevels() {
+      levelBox.replaceChildren(...[...levels.map((a, i) => {
+        const pct = input("Alert at percent of the limit", String(a.percent), { type: "number", min: 1, max: 1000, step: 1 });
+        const on = select("Alert on", [["actual", "of the limit is billed"], ["forecast", "of the limit is expected by the end of the period"]]);
+        on.value = a.on;
+        pct.addEventListener("change", () => { levels[i].percent = Math.round(Number(pct.value)) || 0; });
+        on.addEventListener("change", () => { levels[i].on = on.value; });
+        return h("div", { class: "bg-level" }, h("span", { text: "When" }), pct, h("span", { text: "%" }), on, h("button", { type: "button", class: "btn small", text: "Remove", onclick: () => { levels.splice(i, 1); drawLevels(); } }));
+      }), levels.length < 10 ? h("button", { type: "button", class: "btn small", text: "Add an alert level", onclick: () => { levels.push({ percent: 100, on: "actual" }); drawLevels(); } }) : null].filter(Boolean));
+    }
+    drawChips(); drawLevels();
+    const said = h("p", { role: "status", class: "bg-said" });
+    const saveBtn = h("button", { type: "submit", class: "btn primary", text: current ? "Save budget" : "Create budget" });
+    return h("form", { class: "card bg-form", onsubmit: async e => {
+      e.preventDefault(); saveBtn.disabled = true; said.textContent = "Saving and reading the bill…";
+      try {
+        const r = await U().api("/api/cost-budgets", { method: "POST", body: { ...(current ? { id: current.id } : {}), name: name.value, period: period.value, limit: limit.value, metric: metric.value, credits: credits.value, filters,
+          alerts: levels.map(a => ({ percent: a.percent, on: a.on })), emails: emails.value.split(/[\n,;]+/).map(x => x.trim()).filter(Boolean) } });
+        await done(r.note || (current ? "Budget saved." : "Budget created."));
+      } catch (error) { said.textContent = error.message; saveBtn.disabled = false; }
+    } },
+      h("h3", { text: current ? "Change budget" : "New budget" }),
+      h("div", { class: "aws-form-grid" }, field("Name", name), field("Period", period), field("Limit (USD)", limit), field("Cost type", metric), field("Credits", credits)),
+      h("div", { class: "bg-block" }, h("b", { text: "What it covers" }), chips, h("div", { class: "bg-pick" }, pickDim, values)),
+      h("div", { class: "bg-block" }, h("b", { text: "When to alert" }), levelBox),
+      h("div", { class: "bg-block" }, h("b", { text: "Who to alert by email" }), emails,
+        h("small", { text: alertsReady ? "One address per line. AWS sends each new address one confirmation email; alerts arrive only after the link in it is clicked." : "Email alerts are not switched on in this copy of CostLens yet. Levels are still checked and shown here." })),
+      h("div", { class: "card-foot" }, saveBtn, h("button", { type: "button", class: "btn", text: "Cancel", onclick: cancel }), said));
+  }
+  function costBudgets() {
+    const box = h("section", { class: "bg", "aria-label": "CostLens budgets" });
+    let state, editing = null, shown = 5, open = null, said = "";
+    async function load(message) { state = await U().api("/api/cost-budgets"); editing = null; said = message || ""; draw(); }
+    const bar = b => {
+      const m = b.measured, top = Math.max(m.limit, m.high || 0, m.actual, 1) * 1.05, pc = v => Math.min(100, v * 100 / top) + "%";
+      const fill = h("i", { class: "bg-fill " + STATE[m.state][1] }); fill.style.width = pc(m.actual);
+      const mark = h("i", { class: "bg-limit", title: "Limit " + usd(m.limit) }); mark.style.left = pc(m.limit);
+      const exp = m.expected != null ? h("i", { class: "bg-exp", title: "Expected " + usd(m.expected) }) : null; if (exp) exp.style.left = pc(m.expected);
+      return h("div", { class: "bg-bar", role: "img", "aria-label": `${usd(m.actual)} billed of a ${usd(m.limit)} limit${m.expected != null ? `, ${usd(m.expected)} expected` : ""}` }, fill, exp, mark);
+    };
+    function detail(b) {
+      return h("tr", { class: "bg-detail" }, h("td", { colspan: 7 },
+        h("p", {}, h("b", { text: "Alert levels: " }), b.alerts.length ? b.alerts.map(a => `${a.percent}% ${a.on === "actual" ? "billed" : "expected"}`).join(", ") : "none"),
+        state.can_edit ? h("p", {}, h("b", { text: "Email: " }), b.emails.length ? b.emails.map(e => `${e.email} (${e.state === "confirmed" ? "confirmed" : e.state === "off" ? "alerts not switched on" : "waiting for the confirmation click"})`).join(", ") : "nobody") : null,
+        h("p", {}, h("b", { text: "Alerts told: " }), b.told.length ? b.told.map(t => `${U().fmtDate(t.told_at)}: ${t.percent}% ${t.on === "actual" ? "billed" : "expected"} at ${usd(t.value)}, sent to ${t.sent_to}`).join("; ") : "none yet"),
+        b.measured ? h("p", { class: "muted", text: `Period ${U().fmtDate(b.measured.period_start)} to ${U().fmtDate(b.measured.period_end)}. Checked ${U().fmtTs ? U().fmtTs(b.measured_at) : b.measured_at}. Expected cost is CostLens's estimate from the bill.` }) : null,
+        state.can_edit ? h("div", { class: "bg-acts" }, h("button", { type: "button", class: "btn small", text: "Change", onclick: () => { editing = b; draw(); } }),
+          h("button", { type: "button", class: "btn small danger", text: "Remove", onclick: async () => { if (!window.confirm(`Remove the budget ${b.name}? Its alert history goes with it.`)) return; try { await U().api("/api/cost-budgets/delete", { method: "POST", body: { id: b.id } }); await load("Budget removed."); } catch (e) { said = e.message; draw(); } } })) : null));
+    }
+    function row(b) {
+      const m = b.measured, st = m ? STATE[m.state] : ["Being checked", "none"];
+      const main = h("tr", { class: "bg-row" },
+        h("td", {}, h("button", { type: "button", class: "bg-name", "aria-expanded": String(open === b.id), text: b.name, onclick: () => { open = open === b.id ? null : b.id; draw(); } }), h("small", { text: scopeText(b.filters) })),
+        h("td", { text: b.period.charAt(0).toUpperCase() + b.period.slice(1) }), h("td", { class: "num", text: usd(b.limit) }),
+        h("td", { class: "num" }, m ? usd(m.actual) : "–", m ? h("small", { text: Math.round(m.actual * 100 / m.limit) + "% of the limit" }) : null),
+        h("td", { class: "bg-barcell" }, m ? bar(b) : null),
+        h("td", { class: "num" }, m && m.expected != null ? usd(m.expected) : "–", m && m.expected != null ? h("small", { text: Math.round(m.expected * 100 / m.limit) + "% of the limit" }) : m ? h("small", { text: "Not enough history" }) : null),
+        h("td", {}, h("span", { class: "bg-state " + st[1], text: st[0] })));
+      return open === b.id ? [main, detail(b)] : [main];
+    }
+    function draw() {
+      const list = state.budgets, over = list.filter(b => b.measured && b.measured.state === "exceeded").length, will = list.filter(b => b.measured && b.measured.state === "will_exceed").length;
+      box.replaceChildren(...[
+        h("div", { class: "bg-head" }, h("div", { class: "kpis" }, U().kpi("Budgets", String(list.length), "Checked every hour against the bill"), U().kpi("Over the limit", String(over), over ? "Billed cost passed the limit" : ""), U().kpi("Expected to go over", String(will), will ? "By the end of the period" : "")),
+          state.can_edit && !editing ? h("button", { type: "button", class: "btn primary", text: "Create budget", onclick: () => { editing = {}; draw(); } }) : null),
+        said ? h("p", { class: "notice neutral", role: "status", text: said }) : null,
+        editing ? budgetForm(editing.id ? editing : null, state.alerts_ready, load, () => { editing = null; draw(); }) : null,
+        list.length ? h("div", { class: "tbl-wrap" }, h("table", { class: "tbl bg-table" }, h("thead", {}, h("tr", {}, ["Budget", "Period", "Limit", "Billed so far", "", "Expected", "State"].map((t, i) => h("th", { class: [2, 3, 5].includes(i) ? "num" : "", text: t })))),
+          h("tbody", {}, list.slice(0, shown).flatMap(row)))) : h("p", { class: "gov-empty", text: state.can_edit ? "No budgets yet. Create one for the whole bill, a service, a usage type or a business group." : "No budgets yet." }),
+        list.length > shown ? h("button", { type: "button", class: "btn small", text: `Show all ${list.length}`, onclick: () => { shown = list.length; draw(); } }) : null,
+        U().how("How budgets work here", "These budgets are kept in CostLens, so they can cover anything the bill can be split by: a service, a usage type, an account, a Region, a tag or a business group. AWS Budgets cannot see business groups.",
+          "Every hour CostLens reads the bill for each budget. Billed so far is the cost in the current period. Expected is CostLens's estimate for the end of the period, from the last weeks of the bill.",
+          "Each alert level is told once in each period, by email to the addresses on the budget. An address gets alerts only after its owner clicked the confirmation link AWS sent.")].filter(Boolean));
+    }
+    box.appendChild(h("p", { class: "muted", text: "Reading budgets…" }));
+    load().catch(e => box.replaceChildren(h("p", { class: "notice error", role: "alert", text: e.message })));
+    return box;
+  }
   function render(page, data) {
     const readOnly = data.read_only !== false;
     page.replaceChildren(h("div", { class: "page-head" }, h("h2", { text: "Budgets & forecasting" }),
-      h("p", { class: "muted", text: "AWS Budgets and Cost Explorer · Account " + data.account })),
-      h("p", { class: "notice neutral", text: "Live AWS billing data. Actual and forecasted amounts come directly from AWS." +
-        (readOnly ? " Read-only: CostLens does not create, change or delete AWS Budgets." : "") }));
+      h("p", { class: "muted", text: "Account " + data.account })),
+      h("p", { class: "notice neutral", text: "Budgets kept in CostLens are checked against your bill every hour. Budgets in AWS Budgets are shown below them with AWS's own figures." +
+        (readOnly ? " CostLens does not create, change or delete budgets in AWS." : "") }));
     const nav = h("div", { class: "gov-tabs", role: "tablist", "aria-label": "Budget views" });
     const body = h("div", { class: "stack" });
     function show(key) {
@@ -215,6 +433,7 @@
       body.replaceChildren();
       if (key === "forecast") body.appendChild(forecastView(data.today));
       else {
+        body.append(costBudgets(), h("h3", { class: "bg-aws-title", text: "Budgets in AWS Budgets" }));
         if (!readOnly) body.append(createForm(page), advancedEditor(page, null, data.today));
         body.append(...data.budgets.map(b => budgetCard(page, b, data.today, readOnly)));
         if (!data.budgets.length) body.appendChild(h("p", { class: "gov-empty", text: readOnly ? "No AWS budgets are configured in this account." : "No AWS budgets configured. Create your first budget above." }));

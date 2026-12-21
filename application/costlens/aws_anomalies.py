@@ -168,10 +168,12 @@ def backend():
         raise AnomalyError("The AWS account is not configured.")
     config = Config(connect_timeout=10, read_timeout=30, retries={"total_max_attempts": 1})
     session = boto3.Session(profile_name=os.environ.get("COSTLENS_AWS_PROFILE") or None)
+    from . import customer
     try:
-        account = session.client("sts", region_name=arn.split(":")[3], config=config).get_caller_identity()["Account"]
+        account = customer.client("sts", arn.split(":")[3], config, session).get_caller_identity()["Account"]
     except Exception as exc:
         raise AnomalyError("AWS account verification failed. Refresh to retry.") from exc
-    if account != match[1]:
+    expected = customer.billed(match[1])
+    if account != expected:
         raise AnomalyError("The AWS credentials do not match the configured account.")
-    return AWSAnomalies(session.client("ce", region_name="us-east-1", config=config), match[1])
+    return AWSAnomalies(customer.Fresh("ce", "us-east-1", config, session), expected)

@@ -1,9 +1,15 @@
 """Persist workspace guardrails and evaluate them against the current scoped report."""
 import re
 import json
+from datetime import date, datetime, timedelta, timezone
 
 from ..store import utc_now
-from . import policy_language
+from . import policy_language, policy_usage
+
+
+MAX_LISTED = 500  # compliant resources named in one answer; the count is always complete
+MAX_EXCEPTION_DAYS = 365
+OUTCOME = {True: "non_compliant", False: "compliant", None: "unknown"}
 
 
 def compile_rule(text, compiler=None):
@@ -23,9 +29,55 @@ def compile_rule(text, compiler=None):
     return policy_language.key_for(spec)
 
 
+def remove(conn, key):
+    """Takes one written policy away, with its exceptions. False when it was not there."""
+    conn.execute("DELETE FROM gov_rule_exceptions WHERE rule_key = ?", (key,))
+    for table in ("gov_ledger_state", "gov_ledger_days"):  # what the ledger already wrote about fixed resources stays
+        conn.execute(f"DELETE FROM {table} WHERE rule_key = ?", (key,))
+    return conn.execute("DELETE FROM gov_authored_rules WHERE rule_key = ?", (key,)).rowcount == 1
+
+
 def save(conn, text, key):
     conn.execute("INSERT INTO gov_authored_rules VALUES (?, ?, ?) ON CONFLICT(rule_key) DO NOTHING",
                  (key, text.strip(), utc_now()))
+
+
+def add_exception(conn, key, item, owner, reason, expires_on, user, today=None):
+    """Lets one resource break one policy until a date, with a named owner and a reason. A newer exception replaces the older one."""
+    today = today or datetime.now(timezone.utc).date()
+    owner, reason = str(owner or "").strip(), str(reason or "").strip()
+    if not 0 < len(owner) <= 120:
+        raise ValueError("Name the owner of the exception (up to 120 characters).")
+    if not 0 < len(reason) <= 500:
+        raise ValueError("Give the reason for the exception (up to 500 characters).")
+    try:
+        expiry = date.fromisoformat(str(expires_on))
+    except ValueError as exc:
+        raise ValueError("Choose the date the exception ends.") from exc
+    if not today < expiry <= today + timedelta(days=MAX_EXCEPTION_DAYS):
+        raise ValueError(f"The exception must end after today and within {MAX_EXCEPTION_DAYS} days.")
+    place = (key, str(item["account"]), str(item["region"]), str(item["id"]))
+    conn.execute("UPDATE gov_rule_exceptions SET ended_at = ? WHERE rule_key = ? AND account = ? AND region = ? AND resource_id = ? AND ended_at IS NULL", (utc_now(), *place))
+    conn.execute("INSERT INTO gov_rule_exceptions(rule_key, account, region, resource_id, owner, reason, expires_on, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                 (*place, owner, reason, expiry.isoformat(), str(user), utc_now()))
+    return expiry.isoformat()
+
+
+def end_exception(conn, exception_id):
+    """Ends one exception now. False when it was not there or had ended."""
+    return conn.execute("UPDATE gov_rule_exceptions SET ended_at = ? WHERE id = ? AND ended_at IS NULL", (utc_now(), exception_id)).rowcount == 1
+
+
+def _exceptions(conn, today):
+    """Exceptions in force, and for each place the last one that ran out, so the page can say that it ended."""
+    active, over = {}, {}
+    for row in conn.execute("SELECT * FROM gov_rule_exceptions WHERE ended_at IS NULL ORDER BY id"):
+        place = (row["rule_key"], row["account"], row["region"], row["resource_id"])
+        if row["expires_on"] >= today.isoformat():
+            active[place] = dict(exception_id=row["id"], owner=row["owner"], reason=row["reason"], expires_on=row["expires_on"])
+        else:
+            over[place] = dict(owner=row["owner"], expires_on=row["expires_on"])
+    return active, over
 
 
 def _facts(report):
@@ -46,45 +98,75 @@ def _facts(report):
     return resources.values()
 
 
-def results(conn, report):
+def results(conn, report, detail=False, today=None):
+    """Each saved policy with what it decided. detail adds every resource with its outcome, for the cost of the policies."""
+    from .governance_inventory import where
+    today = today or datetime.now(timezone.utc).date()
+    active, over = _exceptions(conn, today)
     inventory = report.get("volume_checks")
     rules = []
     for saved in conn.execute("SELECT * FROM gov_authored_rules ORDER BY created_at, rule_key"):
         key = saved["rule_key"]
         if key.startswith("v1:"):
             spec = policy_language.validate(json.loads(key[3:]))
-            live = (report.get("live_policy_inventory") or {}).get(spec["service"])
-            rows = live["records"] if live else [r for r in _facts(report) if r["service"] == spec["service"]]
-            failed, unknown = [], 0
-            for r in rows:
-                outcome = policy_language.matches(r, spec)
-                if outcome is True:
-                    failed.append(f"{r['resource_id']} ({r['account']}, {r['region']})")
-                unknown += outcome is None
-            fields = sorted({a[k] for group in spec["any_of"] for a in group for k in ("field","other_field") if k in a})
+            kind = spec["service"]
+            live = (report.get("live_policy_inventory") or {}).get(kind)
+            rows = live["records"] if live else [r for r in _facts(report) if r["service"] == kind]
+            items = [dict(id=r["resource_id"], account=r["account"], region=r["region"], outcome=OUTCOME[policy_language.matches(r, spec)]) for r in rows]
+            unknown = sum(i["outcome"] == "unknown" for i in items)
+            fields = sorted({a[k] for group in spec["any_of"] for a in group for k in ("field", "other_field") if k in a})
             incomplete = bool(live and not live["complete"])
             scope_note = ("Only ELBv2 load balancers are included; Classic Load Balancers are excluded."
-                          if spec["service"] == "elb" and live and live.get("covered") else "")
-            rules.append(dict(saved, policy=spec, failed=failed, unknown=unknown, checked=len(rows),
-                              required_fields=fields, as_of=live["as_of"] if live else report.get("source_snapshot_as_of"),
-                              source=live["source"] if live else inventory.get("source") if inventory and spec["service"] == "ebs" else None,
-                              limitation=" ".join(filter(None, [scope_note] + live["errors"])) or None if live else inventory.get("limitation") if inventory and spec["service"] == "ebs" else None,
-                              truncated=incomplete if live else inventory.get("truncated", False) if inventory and spec["service"] == "ebs" else False,
-                              total_observed=inventory.get("total_observed") if inventory and spec["service"] == "ebs" else None,
-                              status="awaiting_evidence" if (not rows and (not live or incomplete)) or (rows and unknown == len(rows)) else "evaluated"))
-            continue
-        volumes = inventory.get("volumes", []) if inventory else []
-        live = (report.get("live_policy_inventory") or {}).get("ebs")
-        failed = [f"{v['volume_id']} ({v.get('account', inventory.get('account'))}, {v.get('region', inventory.get('region'))})"
-                  for v in volumes if v.get(key) == "Non-compliant"]
-        unknown = sum(v.get(key) not in ("Non-compliant", "Pass") for v in volumes)
-        rules.append(dict(saved, failed=failed, checked=len(volumes), unknown=unknown,
-                          source=inventory.get("source") if inventory else None,
-                          account=inventory.get("account") if inventory else None,
-                          region=inventory.get("region") if inventory else None,
-                          as_of=inventory.get("as_of") if inventory else None,
-                          limitation=" ".join(live["errors"]) if live and live["errors"] else inventory.get("limitation") if inventory else None,
-                          truncated=inventory.get("truncated", False) if inventory else False,
-                          total_observed=inventory.get("total_observed") if inventory else None,
-                          status="evaluated" if live and live["complete"] else "awaiting_evidence" if not volumes else "evaluated"))
+                          if kind == "elb" and live and live.get("covered") else "")
+            if live and live.get("covered"):
+                scope_note = " ".join(filter(None, [scope_note, where(live["covered"])]))
+            known = {k for r in rows for k in r}
+            usage = [f for f in fields if policy_usage.wanted(kind, [f])]
+            missing = [f for f in fields if rows and f not in known and f not in usage]
+            if missing and unknown:
+                scope_note += f" No resource has the fact {', '.join(missing)}, so this policy cannot be decided yet."
+            if usage and unknown:
+                scope_note += (f" {unknown} not known: usage over a period is known only for a resource that is at least as old as the period"
+                               " and, for an average or a maximum, was measured in it.")
+            ebs = bool(inventory and kind == "ebs")
+            more = dict(policy=spec, required_fields=fields, as_of=live["as_of"] if live else report.get("source_snapshot_as_of"),
+                        source=live["source"] if live else inventory.get("source") if ebs else None,
+                        limitation=" ".join(filter(None, [scope_note] + live["errors"])) or None if live else inventory.get("limitation") if ebs else None,
+                        truncated=incomplete if live else inventory.get("truncated", False) if ebs else False,
+                        total_observed=inventory.get("total_observed") if ebs else None,
+                        status="awaiting_evidence" if (not rows and (not live or incomplete)) or (rows and unknown == len(rows)) else "evaluated")
+        else:
+            kind = "ebs"
+            volumes = inventory.get("volumes", []) if inventory else []
+            live = (report.get("live_policy_inventory") or {}).get("ebs")
+            items = [dict(id=v["volume_id"], account=v.get("account", inventory.get("account")), region=v.get("region", inventory.get("region")),
+                          outcome={"Non-compliant": "non_compliant", "Pass": "compliant"}.get(v.get(key), "unknown")) for v in volumes]
+            more = dict(source=inventory.get("source") if inventory else None,
+                        account=inventory.get("account") if inventory else None,
+                        region=inventory.get("region") if inventory else None,
+                        as_of=inventory.get("as_of") if inventory else None,
+                        limitation=" ".join(live["errors"]) if live and live["errors"] else inventory.get("limitation") if inventory else None,
+                        truncated=inventory.get("truncated", False) if inventory else False,
+                        total_observed=inventory.get("total_observed") if inventory else None,
+                        status="evaluated" if live and live["complete"] else "awaiting_evidence" if not volumes else "evaluated")
+        excepted, failed = [], []
+        for item in items:
+            place = (key, str(item["account"]), str(item["region"]), str(item["id"]))
+            if item["outcome"] != "non_compliant":
+                continue
+            if place in active:
+                item["outcome"] = "excepted"
+                excepted.append(dict(id=item["id"], account=item["account"], region=item["region"], **active[place]))
+            else:
+                failed.append(dict(id=item["id"], account=item["account"], region=item["region"], **({"ended": over[place]} if place in over else {})))
+        compliant = [_label(i) for i in items if i["outcome"] == "compliant"]
+        rule = dict(saved, failed=[_label(i) for i in failed], failed_items=failed, excepted=excepted, checked=len(items),
+                    unknown=sum(i["outcome"] == "unknown" for i in items), passed=len(compliant), compliant=compliant[:MAX_LISTED], **more)
+        if detail:
+            rule["resources"] = [dict(kind=kind, id=str(i["id"]), account=str(i["account"]), region=str(i["region"]), outcome=i["outcome"]) for i in items]
+        rules.append(rule)
     return rules
+
+
+def _label(item):
+    return f"{item['id']} ({item['account']}, {item['region']})"

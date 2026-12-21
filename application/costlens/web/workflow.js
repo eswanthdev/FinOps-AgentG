@@ -102,7 +102,7 @@
   }
   async function open(mode) {
     U().showView("workflow");const page=document.getElementById("workflowPage");
-    const titles={sources:"Source deliveries and jobs",policies:"Continuous governance",commitments:"Commitment planning",previews:"Change previews",efficiency:"Agent efficiency"};
+    const titles={sources:"Source deliveries and jobs",policies:"Continuous governance",previews:"Change previews",efficiency:"Agent efficiency"};
     page.replaceChildren(heading(titles[mode],"Scoped evidence and reviewable decisions inside CostLens."));
     try {
       if(mode==="sources"){
@@ -116,7 +116,6 @@
         const p=await get("policies");page.append(panel("Policies",table(["Policy","Version","Status","Edit"],p.records.map(x=>[x.instruction,x.version,x.active?(x.has_draft?"Active with unpublished draft":"Active"):"Draft",button("Edit",()=>{instruction.field.value=x.instruction;currentId=x.id;currentVersion=x.version;instruction.field.focus();})]))));
         const v=await get("violations");page.append(panel("Resource results",...v.records.map(x=>h("details",{class:"wf-comment"},h("summary",{text:`${x.resource_id} · ${label(x.result)}`}),h("p",{text:"Missing evidence: "+(x.missing_fields.join(", ")||"None")}),button("Create action",async()=>{await post("actions",{source:"govern",finding_id:x.id});U().toast("Action created");}),exceptionForm(x)))));
       }
-      if(mode==="commitments")await commitmentsView(page);
       if(mode==="previews"){
         const account=input("AWS account"),region=input("AWS region","text","eu-central-1"),hours=input("Monthly operating hours","number","730"),file=input("Terraform plan JSON","file");file.field.accept=".json";
         page.append(panel("Review a proposed change",h("p",{text:"Upload the JSON output of terraform show -json. Only supported, non-sensitive configuration fields are retained."}),h("div",{class:"wf-form"},account.el,region.el,hours.el,file.el),button("Review plan",async()=>{
@@ -132,18 +131,6 @@
     }catch(e){page.append(h("div",{class:"notice error",text:e.message}));}
   }
   function exceptionForm(violation){const owner=input("Exception owner"),reason=input("Exception reason"),expiry=input("Exception expiry","date");return h("div",{class:"wf-form"},owner.el,reason.el,expiry.el,button("Save exception",async()=>{await post("exceptions/"+violation.id,{owner:owner.field.value,reason:reason.field.value,expires_on:expiry.field.value});await post("evaluate");await open("policies");}));}
-  async function commitmentsView(page){
-    const nativeAccount=input("Commitment account"),nativeRegion=input("Commitment region","text","eu-central-1"),nativeStart=input("Coverage start","date"),nativeEnd=input("Coverage end (exclusive)","date");
-    page.append(panel("AWS recommendations and coverage",h("div",{class:"wf-form"},nativeAccount.el,nativeRegion.el,nativeStart.el,nativeEnd.el),button("Refresh from AWS",async()=>{await post("native-commitments",{account_id:nativeAccount.field.value,region:nativeRegion.field.value,start:nativeStart.field.value,end:nativeEnd.field.value});await open("commitments");})));
-    const native=await get("native-commitments");for(const r of native.records)page.append(h("details",{class:"panel wf-panel"},h("summary",{text:`AWS evidence · ${r.account_id} · ${r.collected_at}`}),evidenceDetails(r.results)));
-    const available=await get("commitment-evidence");
-    const candidates=await get("actions"),picked=new Set(),selection=h("div");
-    for(const a of candidates.records.filter(a=>a.source==="optimize"&&!['dismissed','closed'].includes(a.status))){const check=h("input",{type:"checkbox","aria-label":"Include "+a.title});check.addEventListener("change",()=>check.checked?picked.add(a.id):picked.delete(a.id));selection.append(h("label",{class:"wf-comment"},check,` ${a.title} · ${a.account_id}`));}
-    const account=input("AWS account"),name=input("Scenario name"),evidence=select("Eligible demand evidence",[["","Select available evidence"],...available.records.map(r=>[r.id,`${r.account_id} · ${r.as_of} · ${r.source}`])]),demand=input("Demand change (%)","number","0"),hourly=input("New hourly commitment (USD)","number","0"),discount=input("Effective discount (%)","number","0");
-    evidence.field.addEventListener("change",()=>{const row=available.records.find(r=>r.id===evidence.field.value);if(row)account.field.value=row.account_id;});
-    page.append(panel("Compare a commitment scenario",h("p",{text:"Requires dated hourly eligible demand after existing commitments. Monthly savings estimates cannot substitute for hourly demand."}),h("div",{class:"wf-form"},account.el,name.el,evidence.el,demand.el,hourly.el,discount.el),h("h3",{text:"Include optimization changes"}),selection,button("Save comparison",async()=>{await post("scenarios",{account_id:account.field.value,name:name.field.value,evidence_id:evidence.field.value,action_ids:[...picked],demand_change_pct:demand.field.value,hourly_commitment_usd:hourly.field.value,discount_pct:discount.field.value});await open("commitments");})));
-    const records=await get("scenarios");page.append(panel("Saved scenarios",...records.records.map(r=>h("details",{class:"wf-comment"},h("summary",{text:`${r.name} · ${r.account_id} · ${label(r.result.status)}`}),evidenceDetails(r.result),button("Create review action",async()=>{await post("actions",{source:"scenario",finding_id:r.id});U().toast("Review action created");})))));
-  }
   function available(mode){return (U().state.status?.workflow_stages||["actions","savings","governance","commitments","previews","efficiency"]).includes(mode==="policies"?"governance":mode);}
   function links(entries){return h("div",{class:"wf-toolbar"},entries.filter(([,mode])=>available(mode)).map(([title,mode])=>button(title,()=>open(mode))));}
   function setup(){
@@ -154,5 +141,5 @@
     window.CostLensGovern.render=async()=>{await oldGovern();document.getElementById("governPage").prepend(links([["Continuous policies","policies"],["Change previews","previews"]]));};
     window.CostLensAgent.renderRuns=async()=>{await oldRuns();document.getElementById("runsPage").prepend(links([["Agent efficiency","efficiency"]]));};
   }
-  window.CostLensWorkflow={setup,renderActions,open,planning:()=>active&&available("commitments")?links([["Plan a commitment","commitments"]]):null};
+  window.CostLensWorkflow={setup,renderActions,open};
 })();
