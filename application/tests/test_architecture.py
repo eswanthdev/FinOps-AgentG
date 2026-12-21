@@ -166,3 +166,14 @@ def test_usage_that_cannot_be_read_is_unknown_never_idle():
             raise RuntimeError("AccessDenied")
     values, unknown = usage.read(lambda s, a, r: Refused(), ACCOUNT, ["us-east-1"], [{"resource": "function:shop-web", "kind": "function"}])
     assert values == {} and unknown == ["Could not read usage in us-east-1 (RuntimeError)."]
+
+
+def test_config_links_to_another_accounts_resources_are_left_out():
+    cert = {"describe_configuration_recorder_status": {"ConfigurationRecordersStatus": [{"name": "costlens-map", "recording": True}]},
+            "select_resource_config": {"Results": [
+                f'{{"resourceId": "arn:aws:acm:us-east-1:{ACCOUNT}:certificate/abc", "resourceType": "AWS::ACM::Certificate", "relationships": ['
+                '{"resourceId": "arn:aws:elasticloadbalancing:us-east-1:999999999999:loadbalancer/app/prod-iad-1/0123", "resourceType": "AWS::ElasticLoadBalancingV2::LoadBalancer", "relationshipName": "Is associated with LoadBalancer"},'
+                f'{{"resourceId": "arn:aws:elasticloadbalancing:us-east-1:{ACCOUNT}:loadbalancer/app/web/4567", "resourceType": "AWS::ElasticLoadBalancingV2::LoadBalancer", "relationshipName": "Is associated with LoadBalancer"}}]}}']}}
+    links = []
+    assert belonging.config_links(clients(cert), ACCOUNT, "us-east-1", links) == "used: 1 links"
+    assert [l[1].rsplit(":", 1)[-1] for l in links] == ["loadbalancer/app/web/4567"]

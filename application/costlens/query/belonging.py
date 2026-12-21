@@ -168,6 +168,9 @@ def config_links(clients, account: str, region: str, links: list) -> str:
                     continue
                 for rel in item.get("relationships") or []:
                     other = rel.get("resourceId") or rel.get("resourceName")
+                    owner = re.match(r"arn:aws[\w-]*:[\w-]+:[\w-]*:(\d{12}):", other or "")
+                    if owner and owner[1] != account:  # run by AWS or another account for this one (API Gateway's own load balancers): not this account's
+                        continue
                     if other and item.get("resourceId") and added < CONFIG_LINKS and not SHARED_TYPES.match(rel.get("resourceType") or ""):
                         links.append((item["resourceId"], other, "AWS Config: " + str(rel.get("relationshipName") or rel.get("name") or "related").lower()[:60]))
                         added += 1
