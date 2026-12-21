@@ -3,6 +3,7 @@
 A large bill has thousands of resources, so the page first shows what each section costs and then reads one section at a time.
 Every billing line has one place. All lines of a resource get the same one: the data transfer of a server belongs to the server.
 The same rules run in Athena and in Python. They only decide where an item is shown, never what it costs.
+Azure has its own rules over "service|meter|resource ID": the resource type in the ID decides the group, the service the section.
 """
 from __future__ import annotations
 
@@ -49,10 +50,57 @@ RULES = [
     ("compute", "", r"^[^|]*(Lightsail|ElasticBeanstalk|AWSBatch|AWSOutposts)"),
     ("other", "", r""),
 ]
+# Azure: (section, group, pattern over "service|meter|resource ID"). The resource type in the ID names the group; otherwise the service
+# decides the section, by the same words as Optimize for Azure (azure_optimize.SECTION_RULES).
+def _azure_rules():
+    from .azure_optimize import SECTION_RULES
+    typed = [
+        ("compute", "Virtual machines", r"^Virtual Machines[^|]*\|.*/microsoft\.compute/virtualmachines(scalesets)?/"),
+        ("storage", "Disk snapshots", r"/microsoft\.compute/snapshots/"),
+        ("storage", "Disks", r"/microsoft\.compute/disks/"),
+        ("network", "Public IP addresses", r"/microsoft\.network/publicipaddresses/"),
+        ("network", "Load balancers", r"/microsoft\.network/loadbalancers/"),
+        ("network", "Application gateways", r"/microsoft\.network/applicationgateways/"),
+        ("network", "NAT gateways", r"/microsoft\.network/natgateways/"),
+        ("network", "VPN gateways", r"/microsoft\.network/virtualnetworkgateways/"),
+        ("network", "Data transfer", r"^Bandwidth\|"),
+        ("compute", "App Service plans", r"/microsoft\.web/serverfarms/"),
+        ("compute", "Web apps and functions", r"/microsoft\.web/sites/"),
+        ("compute", "Kubernetes clusters", r"/microsoft\.containerservice/managedclusters/"),
+        ("compute", "Container apps", r"/microsoft\.app/"),
+        ("compute", "Container instances", r"/microsoft\.containerinstance/"),
+        ("storage", "Container registries", r"/microsoft\.containerregistry/registries/"),
+        ("storage", "Storage accounts", r"/microsoft\.storage/storageaccounts/"),
+        ("storage", "Backups", r"/microsoft\.recoveryservices/vaults/"),
+        ("databases", "SQL databases", r"/microsoft\.sql/"),
+        ("databases", "PostgreSQL and MySQL servers", r"/microsoft\.dbfor(postgresql|mysql|mariadb)/"),
+        ("databases", "Cosmos DB accounts", r"/microsoft\.documentdb/"),
+        ("databases", "Caches", r"/microsoft\.cache/"),
+        ("ai", "AI search services", r"/microsoft\.search/searchservices/"),
+        ("ai", "AI services", r"/microsoft\.(cognitiveservices|machinelearningservices)/"),
+        ("monitoring", "Log Analytics workspaces", r"/microsoft\.operationalinsights/workspaces/"),
+        ("monitoring", "Application Insights", r"/microsoft\.insights/components/"),
+        ("security", "Key vaults", r"/microsoft\.keyvault/vaults/"),
+    ]
+    by_service = [(section, "", r"^[^|]*(" + pattern.replace("^storage$|", "") + ")") for section, pattern in SECTION_RULES]
+    return typed + by_service + [("other", "", r"")]
+
+
+AZURE_RULES = _azure_rules()
+
+
+def _rules():
+    from ..clouds import is_azure
+    return AZURE_RULES if is_azure() else RULES
+
+
 # Other words for a group in a question.
 WORDS = {"Servers": r"servers?|instances?|machines?|vms?|ec2", "S3 buckets": r"(?:s3 )?buckets?|s3(?! (?:ia|standard))", "Disks": r"disks?|volumes?", "Disk snapshots": r"(?:disk |ebs )?snapshots?", "Functions": r"functions?|lambdas?",
          "Public IP addresses": r"(?:public |elastic )?ips?(?: address(?:es)?)?", "AI models": r"(?:ai )?models?", "AI agents": r"(?:ai )?agents?|agent ?core", "Encryption keys": r"(?:encryption |kms )?keys?", "Databases": r"databases?|rds",
-         "Kubernetes clusters": r"(?:kubernetes |eks )?clusters?|kubernetes", "VPN and transit gateways": r"vpns?|transit gateways?"}
+         "Kubernetes clusters": r"(?:kubernetes |eks |aks )?clusters?|kubernetes|aks", "VPN and transit gateways": r"vpns?|transit gateways?",
+         "Virtual machines": r"(?:virtual )?machines?|vms?|servers?", "App Service plans": r"(?:app service )?plans?", "Web apps and functions": r"(?:web )?apps?|functions?",
+         "Storage accounts": r"storage accounts?", "Container registries": r"(?:container )?registr(?:y|ies)|acr", "AI search services": r"(?:ai |cognitive )?search(?: services?)?",
+         "Log Analytics workspaces": r"log analytics|workspaces?|logs?", "SQL databases": r"(?:sql )?databases?"}
 KIND = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,79}")
 FIND = re.compile(r"[a-z0-9][a-z0-9 _.:/@+=-]{0,79}")
 
@@ -60,13 +108,13 @@ FIND = re.compile(r"[a-z0-9][a-z0-9 _.:/@+=-]{0,79}")
 def place(service: str, usage_type: str, resource: str) -> tuple[str, str]:
     """(section, group) of a billing line."""
     text = f"{service}|{usage_type}|{resource}"
-    return next((s, g or service) for s, g, pattern in RULES if re.search(pattern, text, re.I))
+    return next((s, g or service) for s, g, pattern in _rules() if re.search(pattern, text, re.I))
 
 
 def sql(service: str, usage_type: str, resource: str) -> str:
     """The same in Athena, as 'section/group'."""
     text = f"concat({service}, '|', {usage_type}, '|', {resource})"
-    whens = " ".join(f"WHEN regexp_like({text}, {_literal('(?i)' + p)}) THEN " + (_literal(f"{s}/{g}") if g else f"concat({_literal(s + '/')}, {service})") for s, g, p in RULES[:-1])
+    whens = " ".join(f"WHEN regexp_like({text}, {_literal('(?i)' + p)}) THEN " + (_literal(f"{s}/{g}") if g else f"concat({_literal(s + '/')}, {service})") for s, g, p in _rules()[:-1])
     return f"CASE {whens} ELSE concat('other/', {service}) END"
 
 
@@ -79,7 +127,7 @@ def narrow(section: str, kind: str, place_sql: str) -> str:
 
 def label(kind: str) -> str:
     from .whatif import service_name
-    return kind if any(kind == g for _, g, _ in RULES) else service_name(kind)
+    return kind if any(kind == g for _, g, _ in _rules()) else service_name(kind)
 
 
 def subject(section: str, kind: str, find: str = "") -> str:
@@ -95,7 +143,7 @@ def subject(section: str, kind: str, find: str = "") -> str:
 def named(section: str, kinds: list[str], text: str) -> str:
     """The group of this section that a question names, or an empty text. The longest name counts."""
     best = ("", 0)
-    for kind in dict.fromkeys([*(g for s, g, _ in RULES if s == section and g), *kinds]):
+    for kind in dict.fromkeys([*(g for s, g, _ in _rules() if s == section and g), *kinds]):
         m = re.search(rf"(?<![a-z0-9-])(?:{WORDS.get(kind) or re.escape(label(kind).lower()) + 's?'})(?![a-z0-9-])", text)
         if m and len(m[0]) > best[1]:
             best = (kind, len(m[0]))

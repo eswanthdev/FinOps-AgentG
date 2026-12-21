@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
 
+from .. import clouds
 from ..query import engine, kpis
 from ..query.model import CostQuery, QueryError
 from ..store import utc_now
@@ -43,6 +44,20 @@ _ANOMALY_RE = re.compile(r"\b(anomal\w*|unusual|unexpected|abnormal|outliers?)\b
 _FORECAST_RE = re.compile(r"\b(forecast\w*|predict\w*|projection|projected|end of (the )?(month|quarter|year)|"
                           r"run[- ]?rate|where will .* land)\b", re.I)
 _LIST_BUDGETS_RE = re.compile(r"\b(list|show|what are|which|my|all)\b.*\bbudgets\b|^budgets\??$", re.I)
+
+
+class _bill_currency:
+    """Within it, What-if amounts are written in the bill's currency: the Azure export's (often INR), else US dollars."""
+    def __init__(self, facts):
+        self.currency = facts.get("currency") if isinstance(facts, dict) else None
+
+    def __enter__(self):
+        self.token = clouds.CURRENCY.set(self.currency) if self.currency else None
+
+    def __exit__(self, *_):
+        if self.token is not None:
+            clouds.CURRENCY.reset(self.token)
+
 
 _SECRET_PATTERNS = [
     re.compile(r"\b(AKIA|ASIA)[A-Z0-9]{16}\b"),
@@ -253,7 +268,11 @@ class Orchestrator:
             prices = {tuple(p[k] for k in ("service", "usage_type", "operation", "region")): p["price"] for p in found}
         now = datetime.now(timezone.utc).replace(tzinfo=None) if live else datetime(today.year, today.month, today.day)
         accounts = {a["value"]: a["label"] for a in cloud_app.cached_dimensions().get("account", [])} if live else engine.account_names(self.conn)
-        result = whatif.assess(facts, scenario, now, prices, accounts)
+        with _bill_currency(facts):
+            result = whatif.assess(facts, scenario, now, prices, accounts)
+        if clouds.is_azure() and scenario["action"] in ("type", "region") and result["state"] in ("ok", "misfit"):
+            result["lead"] = ("Switching size or Region cannot be priced for Azure yet: CostLens does not read the Azure retail price list yet. "
+                              "Stopping, deleting, fewer hours or using less can be worked out from the bill.")
         if scenario["words"] and scenario["items"] is None and result["state"] == "ok":
             result["notes"].insert(0, f"No resource name contains {' or '.join(scenario['words'][:3])}, so this covers all of {scenario['label'] or 'the bill'}.")
         if unknown:
@@ -266,6 +285,8 @@ class Orchestrator:
         from ..query import dependencies, whatif
         from ..query.athena import display
         empty = {"status": "ok", "checks": [], "summary": "", "total": 0}
+        if clouds.is_azure():  # live checks read AWS; Azure resources are not checked live yet
+            return {**empty, "status": "unavailable"}
         if not cloud_app.enabled():
             return {**empty, "status": "unavailable", "summary": "Live checks need a connected AWS account. This figure comes from the bill only."}
         if not result["items"] and scenario["topic"] == "CloudTrail":
@@ -417,12 +438,16 @@ class Orchestrator:
         from ..query import sections, whatif
         live = cloud_app.enabled()
         facts = cloud_app.whatif_sections(account) if live else whatif.local_sections(self.conn, engine.reference_date(self.conn))
-        return {**sections.overview(facts["rows"], facts["latest"]), "account": account, "accounts": facts.get("accounts", []), "live": live}
+        with _bill_currency(facts):
+            found = sections.overview(facts["rows"], facts["latest"])
+        return {**found, "account": account, "accounts": facts.get("accounts", []), "live": live, "cloud": clouds.current()}
 
     def stopped_servers(self) -> dict:
         """Servers that are switched off and still cost money: their disks and fixed IP addresses, with the cost from the bill."""
         from .. import cloud_app
         from ..query import whatif
+        if clouds.is_azure():  # read live from AWS; Azure has no such check yet
+            return {"status": "unavailable", "servers": []}
         found = cloud_app.stopped_servers() if cloud_app.enabled() else None
         if found is None:
             return {"status": "unavailable", "servers": []}

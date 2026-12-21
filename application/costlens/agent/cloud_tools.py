@@ -109,7 +109,7 @@ for _spec in SPECS:
 NAMES = frozenset(spec["name"] for spec in SPECS)
 # The tools that read the Azure cost export. Everything else reads an AWS source and is refused for Azure.
 AZURE_TOOLS = frozenset({"query_costs", "data_coverage", "dashboard_query", "dashboard_dimensions", "dashboard_status", "dashboard_virtual", "dashboard_azure",
-                         "dashboard_optimization"})
+                         "dashboard_optimization", "dashboard_sections", "dashboard_whatif"})
 
 
 def azure_specs() -> list[dict]:
@@ -676,11 +676,14 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             return _cached(backend, name, lambda: {"status": "ok", "clues": group_clues.athena_clues(backend, today - timedelta(days=30), today)})
         if name == "dashboard_sections":
             from ..query import whatif
+            azure = getattr(backend, "source", "cur") == "azure"
+            if azure:  # the same answer from the Azure cost export
+                from ..query import azure_whatif as whatif
             account = arguments.get("account") or ""
             if account and account not in backend.scope.accounts:
                 raise PermissionError("requested account is outside this workspace")
             made = _cached(backend, name + account, lambda: {"status": "ok", "facts": whatif.athena_sections(backend, date.fromisoformat(backend.scope.reference_date), account)})
-            names = _account_names(backend)
+            names = dict(backend.scope.account_names or {}) if azure else _account_names(backend)
             return {**made, "accounts": [{"id": a, "name": n or a, "billed": a in backend.scope.accounts} for a, n in names.items()] if names else []}
         if name == "dashboard_stopped":
             from ..query import dependencies, whatif
@@ -697,6 +700,8 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             return _cached(backend, name, find)
         if name == "dashboard_whatif":
             from ..query import whatif
+            if getattr(backend, "source", "cur") == "azure":
+                from ..query import azure_whatif as whatif
             return _cached(backend, name + json.dumps(arguments, sort_keys=True),
                            lambda: {"status": "ok", "facts": whatif.athena_facts(backend.with_virtual(arguments.get("virtual") or {}), arguments["filters"], arguments["words"], arguments["topic"], date.fromisoformat(backend.scope.reference_date),
                                                                                  arguments.get("section") or "", arguments.get("kind") or "", arguments.get("find") or "", arguments.get("page") or 1)})

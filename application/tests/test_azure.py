@@ -344,6 +344,12 @@ class AzureAthena:
             columns, rows = ["dimension", "value"], [["service", "Storage"], ["account", SUB], ["resource_group", "web"], ["tag:team", "data"]]
         elif "AS period" in sql:
             columns, rows = ["period", "first_day", "data_through", "rows"], [["2026-12", "2026-12-01", "2026-12-17", "40"]]
+        elif "substr(day, 1, 7) AS bucket" in sql:  # by month, as the Cost explorer asks
+            columns = ["bucket", "group_key", "nanos", "invalid_rows", "observed_days"]
+            split = sql.split("AS bucket,", 1)[1].split("AS group_key", 1)[0]
+            names = ["Azure App Service", "Foundry Models"] if "service" in split else ["web", "costlens"] if "resource_group" in split else ["Total", None]
+            rows = [[month, name, str(int(rupees * 10**9)), "0", f"{month}-01,{month}-02"] for month, amounts in (("2026-11", (500, 200)), ("2026-12", (700, 300)))
+                    for name, rupees in zip(names, amounts) if name]
         else:
             columns, rows = ["bucket", "group_key", "nanos", "invalid_rows", "observed_days"], [["Total", "web", "12340000000", "0", "2026-12-01,2026-12-02"]]
         return {"ResultSet": {"ResultSetMetadata": {"ColumnInfo": [{"Name": c} for c in columns]},

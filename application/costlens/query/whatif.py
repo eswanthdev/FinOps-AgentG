@@ -54,6 +54,27 @@ KINDS = [
     (r"", r"(TimedStorage|StorageUsage|ByteHrs|StorageLens|Storage)", "Stored data", "storage", "Deleted data is gone. Check who still reads it."),
 ]
 USE = ("Use", "use", "Whatever uses it stops working. It only costs money while it is used.")
+# Azure: (pattern over "service|meter|resource ID", name, how it behaves, what to check first). The first match counts.
+AZURE_KINDS = [
+    (r"^Virtual Machines[^|]*\|.*/microsoft\.compute/virtualmachines(scalesets)?/", "Virtual machine", "pause",
+     "Everything on the machine goes offline. Stop it from the Azure portal (deallocate) or Azure keeps charging for it. Its disks and public IP addresses keep costing money while it is stopped."),
+    (r"/microsoft\.compute/snapshots/", "Disk snapshot", "storage", "You can no longer restore from a deleted snapshot."),
+    (r"/microsoft\.compute/disks/", "Disk", "storage", "Data on a deleted disk is gone. Take a snapshot first."),
+    (r"/microsoft\.network/publicipaddresses/", "Public IP address", "fixed", "Whatever uses this address loses it. A static address you release cannot be got back."),
+    (r"/microsoft\.network/(loadbalancers|applicationgateways)/", "Load balancer", "fixed", "Everything behind it becomes unreachable. It cannot be paused, only deleted."),
+    (r"/microsoft\.network/(natgateways|virtualnetworkgateways|bastionhosts|azurefirewalls)/", "Gateway", "fixed", "Whatever connects through it loses the connection. It cannot be paused, only deleted."),
+    (r"/microsoft\.web/serverfarms/", "App Service plan", "fixed",
+     "Every app on this plan goes offline. A plan costs the same whether its apps are running or stopped: only scaling it down or deleting it saves money."),
+    (r"/microsoft\.containerservice/managedclusters/", "Kubernetes cluster", "pause", "Everything on the cluster stops while it is stopped. Its disks keep costing money."),
+    (r"/microsoft\.containerregistry/registries/", "Container registry", "fixed", "Deployments that pull images from it fail. Images are gone once it is deleted."),
+    (r"/microsoft\.dbfor(postgresql|mysql)/flexibleservers/", "Database", "pause", "Applications lose the database. Azure starts a stopped server again after 7 days."),
+    (r"/microsoft\.(sql|documentdb|dbforpostgresql|dbformysql|dbformariadb)/", "Database", "fixed", "Applications lose the database. Take a backup first; a provisioned database cannot be paused."),
+    (r"/microsoft\.cache/", "Cache", "fixed", "Applications lose the cache and the data in it. It cannot be paused, only deleted."),
+    (r"/microsoft\.search/searchservices/", "Search service", "fixed", "Search stops and its indexes are gone. It cannot be paused, only deleted."),
+    (r"/microsoft\.recoveryservices/vaults/", "Backup", "storage", "You can no longer restore from deleted backups. Check your retention rules."),
+    (r"/microsoft\.storage/storageaccounts/.*", "Stored data", "use", "Whatever reads or writes this storage account stops working."),
+]
+AZURE_STORED = re.compile(r"(?i)\|[^|]*(data stored|capacity|stored)[^|]*\|")  # a storage account's stored data costs money until it is deleted
 # Services where switching off has an effect that people often miss, and why some of them cost nothing.
 SERVICES = [
     (r"CloudTrail", "You lose the record of who did what in the account. Keep at least one trail for security.",
@@ -297,6 +318,13 @@ def local_facts(conn, filters: dict, words: list[str], topic: str, today: date, 
 
 # ------------------------------------------------------------------ what each line is
 def kind(line: dict) -> dict:
+    from ..clouds import is_azure
+    if is_azure():
+        text = f"{line['service']}|{line['usage_type']}|{line['resource']}"
+        name, behaves, check = next((k[1:] for k in AZURE_KINDS if re.search(k[0], text, re.I)), USE)
+        if name == "Stored data":  # in a storage account only the stored data keeps costing; reads and writes cost only when used
+            name, behaves = ("Stored data", "storage") if AZURE_STORED.search(text) else ("Storage use", "use")
+        return {"name": name, "behaves": behaves, "check": check}
     name, behaves, check = next((k[2:] for k in KINDS if re.search(k[0], line["service"]) and re.search(k[1], line["usage_type"])), USE)
     special = next((s[1] for s in SERVICES if re.search(s[0], line["service"])), None)
     if special and behaves == "use":
@@ -534,7 +562,17 @@ def describe(s: dict) -> str:
 
 
 def _money(nanos: int) -> str:
+    from ..clouds import CURRENCY, symbol
+    currency = CURRENCY.get()
+    if currency != "USD":  # the Azure bill's currency, set for the request (see Orchestrator.what_if)
+        from .azure_costs import money
+        return f"less than {symbol(currency)}0.01" if 0 < abs(nanos) < 5_000_000 else money(nanos, currency)
     return "less than $0.01" if 0 < abs(nanos) < 5_000_000 else display(nanos)
+
+
+def _daily() -> bool:
+    from ..clouds import is_azure
+    return is_azure()
 
 
 def _day(text: str) -> str:
@@ -558,7 +596,7 @@ def assess(facts: dict, scenario: dict, now: datetime, prices: dict | None = Non
     s, prices, names, latest = scenario, prices or {}, names or {}, facts["latest"]
     title = "What if you " + describe(s) + "?" if s["action"] != "none" else "What if…"
     base = {"status": "ok", "scenario": s, "title": title, "items": [], "ended": [], "checks": [], "notes": [], "zone": _zone(s["zone"]), "data_through": latest,
-            "choices": [], "regions": list(REGIONS), "regions_now": []}
+            "choices": [], "regions": [] if _daily() else list(REGIONS), "regions_now": []}
     subject = s["label"] or "This"
     if s["section"]:
         base["section"] = {"id": s["section"], "name": sections.SECTIONS[s["section"]], "kind": s["kind"], "find": s["find"]}
@@ -620,7 +658,8 @@ def assess(facts: dict, scenario: dict, now: datetime, prices: dict | None = Non
     if not count:
         if gone and chosen is not None or gone and not items:
             last = max(e["last"] for e in gone)
-            lead, state = f"Nothing left to save: {s['label'] or 'this'} looks stopped already. The last charge was on {_day(last)}, {last[11:13]}:00 UTC.", "ended"
+            at = "" if _daily() else f", {last[11:13]}:00 UTC"  # the Azure export is daily
+            lead, state = f"Nothing left to save: {s['label'] or 'this'} looks stopped already. The last charge was on {_day(last)}{at}.", "ended"
         else:
             lead, state = "Choose one or more items below to see what a change would do.", "choose"
     elif s["action"] != "none" and not fit[s["action"]]:
