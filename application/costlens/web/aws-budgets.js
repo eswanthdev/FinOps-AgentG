@@ -320,7 +320,7 @@
       return h("p", { class: "fc-decided" }, h("b", { text: "With decided changes: " }),
         `${usd(Math.max(0, Math.round(total - off)))} instead of ${usd(total)}${r.whole.months.length > 1 ? " over these months" : ""}. `,
         h("span", { class: "muted", text: `${d.count} change${d.count === 1 ? "" : "s"} decided in Optimize would take off about ${usd(Math.round(d.monthly_nanos / 1e7))} a month once made${d.unpriced ? `; ${d.unpriced} more have no estimate` : ""}.` }),
-        h("button", { type: "button", class: "btn-ghost", text: "See decisions", onclick: () => U().showView("decisions") }));
+        h("button", { type: "button", class: "btn-ghost", text: "Open the savings logbook", onclick: () => U().showView("decisions") }));
     }
     function draw(r) {
       if (r.status === "no_data") return out.replaceChildren(h("p", { class: "notice neutral", text: r.reason }));

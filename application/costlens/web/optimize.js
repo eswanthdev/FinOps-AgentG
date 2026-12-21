@@ -11,7 +11,7 @@
   function el(...a) { return U().h(...a); }
   // Every decision taken on a recommendation, service by service: owner, approval, done, confirmed and measured. Recurring clean-up rules are in Actions.
   function queueLink() {
-    return !azure() ? el("button", { type: "button", class: "btn small opt-queue", text: "Decisions", title: "Every decision taken on a recommendation, by service",
+    return !azure() ? el("button", { type: "button", class: "btn small opt-queue", text: "Savings logbook", title: "What was decided on each recommendation, and what it saved",
       onclick: () => U().showView("decisions") }) : null;
   }
   function pill(cls, text) { return el("span", { class: "status-pill st-" + cls, text }); }

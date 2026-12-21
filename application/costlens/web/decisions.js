@@ -1,4 +1,4 @@
-/* Decisions: the form on a recommendation, and the page that shows every decision by service. Text is set with textContent only. */
+/* The Savings logbook: the decision form on a recommendation, and the page that shows every decision by service. Text is set with textContent only. */
 (() => {
   "use strict";
   const U = () => window.CostLensUI;
@@ -110,7 +110,7 @@
     draw();
   }
 
-  // ------------------------------------------------------------------ the Decisions page
+  // ------------------------------------------------------------------ the Savings logbook page
   let state = null, view = null;
   const fresh = () => ({ family: "all", owner: "", account: "", flag: "", text: "", open: {}, shown: {}, picked: new Set() });
   const matches = d => (view.family === "all" || d.family === view.family) && (!view.owner || d.owner === view.owner) && (!view.account || d.account === view.account)
@@ -124,7 +124,7 @@
     const lines = [head].concat(rows.map(d => [d.family_label, d.resource_id, d.account, d.region, d.choice_label, statusText(d.status), d.owner, d.team, d.planned_on,
       d.decided_by, d.decided_at, d.approved_by, d.done_on, money(d.saving_nanos), money(d.measured_nanos), d.note, d.title]));
     const blob = new Blob([lines.map(l => l.map(cell).join(",")).join("\r\n")], { type: "text/csv;charset=utf-8" });
-    const a = h("a", { href: URL.createObjectURL(blob), download: `costlens-decisions-${new Date().toISOString().slice(0, 10)}.csv` });
+    const a = h("a", { href: URL.createObjectURL(blob), download: `costlens-savings-logbook-${new Date().toISOString().slice(0, 10)}.csv` });
     document.body.appendChild(a); a.click(); a.remove();
   }
 
@@ -171,10 +171,10 @@
     rows.forEach(d => { const key = (view.family === "all" ? d.family_label + " · " : "") + d.choice_label; if (!groups.has(key)) groups.set(key, []); groups.get(key).push(d); });
     const picked = all.filter(d => view.picked.has(d.recommendation_id));
     const select = (label, value, list, set) => { const s = h("select", { "aria-label": label, onchange: e => { set(e.target.value); draw(); } }, h("option", { value: "", text: label }), list.map(v => h("option", { value: v, text: v }))); s.value = value; return s; };
-    const search = h("input", { type: "search", class: "dec-search", placeholder: "Search resource, note, owner", "aria-label": "Search decisions", value: view.text,
+    const search = h("input", { type: "search", class: "dec-search", placeholder: "Search resource, note, owner", "aria-label": "Search the savings logbook", value: view.text,
       oninput: e => { view.text = e.target.value; const at = e.target.selectionStart; draw(); const again = document.querySelector(".dec-search"); again.focus(); again.setSelectionRange(at, at); } });
     page.replaceChildren(...[
-      h("div", { class: "page-head opt-head" }, h("h2", { text: "Decisions" }), h("p", { class: "muted", text: "Every decision taken on an Optimize recommendation, by service." }),
+      h("div", { class: "page-head opt-head" }, h("h2", { text: "Savings logbook" }), h("p", { class: "muted", text: "What was decided on each recommendation, and what it saved." }),
         h("button", { type: "button", class: "btn small opt-queue", text: "Back to Optimize", onclick: () => U().showView("optimize") })),
       h("div", { class: "kpis" },
         U().kpi("Decided changes", String(active.length), expected ? `${usd(expected)} a month expected` : "Nothing priced yet"),
@@ -192,7 +192,7 @@
           accounts.length > 1 ? select("Every account", view.account, accounts, v => { view.account = v; }) : null, search,
           h("button", { type: "button", class: "btn small", text: picked.length ? `Export ${picked.length} picked` : `Export ${rows.length} shown`, disabled: !rows.length && !picked.length,
             onclick: () => csv(picked.length ? picked : rows) }))) : null,
-      !all.length ? h("p", { class: "gov-empty", text: "No decisions yet. Open a recommendation in Optimize and record what you will do with it." }) :
+      !all.length ? h("p", { class: "gov-empty", text: "The logbook is empty. Open a recommendation in Optimize and record what you will do with it." }) :
         !rows.length ? h("p", { class: "gov-empty", text: "No decision matches these filters." }) : null,
       ...[...groups.entries()].map(([key, list]) => {
         const exp = list.filter(d => d.saving_nanos != null && !ENDS.includes(d.status)).reduce((a, d) => a + d.saving_nanos, 0);
@@ -206,7 +206,7 @@
       }),
       state.wrong_by_rule.length ? h("details", { class: "card dec-wrong" }, h("summary", { text: `Findings marked wrong · ${state.wrong_by_rule.reduce((a, w) => a + w.times, 0)}` }),
         h("ul", {}, state.wrong_by_rule.map(w => h("li", {}, h("b", { text: `${w.check} · ${plural(w.times, "time")}` }), h("small", { text: w.reasons.join(" · ") }))))) : null,
-      U().how("How decisions work", "Each recommendation in Optimize offers choices that fit the resource: a server can be rightsized, shut down at night, stopped or terminated; a disk can be snapshotted and deleted or moved to gp3. Each choice shows its own saving.",
+      U().how("How the savings logbook works", "Each recommendation in Optimize offers choices that fit the resource: a server can be rightsized, shut down at night, stopped or terminated; a disk can be snapshotted and deleted or moved to gp3. Each choice shows its own saving.",
         "A change that cannot be undone, such as terminate or delete without a snapshot, waits for an approver or an administrator. Other changes are approved when decided.",
         "Mark a change done once it is made. CostLens then checks the account every hour and marks it confirmed when it sees the change, and flags it if it comes back. After " + state.measure_days + " days on the bill, the saving is measured from what the resource costs then.",
         `A change approved but not done within ${state.overdue_days} days, or past its planned date, is flagged. Kept resources come back on their review date. ` + (state.emails_ready ? "Owners get one email a week when something needs them." : "Weekly owner emails are not switched on for this site."),
@@ -217,7 +217,7 @@
   async function render() {
     const page = document.getElementById("decisionsPage");
     view = fresh();
-    page.replaceChildren(h("p", { class: "muted", text: "Reading decisions…" }));
+    page.replaceChildren(h("p", { class: "muted", text: "Reading the savings logbook…" }));
     try { await load(); } catch (e) { page.replaceChildren(h("p", { class: "notice error", role: "alert", text: e.message })); }
   }
   window.CostLensDecisions = { render, form, statusText };

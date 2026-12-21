@@ -449,11 +449,11 @@ def digest(rows: list[dict], today: date, site: str) -> dict[str, tuple[str, str
     words = {"not_done": "decided but not done", "review_due": "kept, review due", "came_back": "changed, but it came back"}
     out = {}
     for owner, items in sorted(mine.items()):
-        lines = [f"CostLens decisions that need you, {today.isoformat()}", ""]
+        lines = [f"CostLens savings logbook: what needs you, {today.isoformat()}", ""]
         for d, flags in items[:50]:
             lines.append(f"- {ONE.get(d['family'], 'resource')} {d['resource_id']} ({d['account']}, {d['region']}): {d['choice_label']}, {', '.join(words[f] for f in flags)}")
-        lines += ["", f"Open Optimize, then Decisions: {site}", "You get this once a week while something needs you."]
-        out[owner] = (f"CostLens: {len(items)} decision{'s' if len(items) != 1 else ''} need you", "\n".join(lines))
+        lines += ["", f"Open Optimize, then Savings logbook: {site}", "You get this once a week while something needs you."]
+        out[owner] = (f"Savings logbook: {len(items)} item{'s' if len(items) != 1 else ''} need{'' if len(items) != 1 else 's'} you", "\n".join(lines))
     return out
 
 

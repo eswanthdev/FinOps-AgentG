@@ -146,7 +146,7 @@ def test_the_weekly_email_names_what_needs_each_owner():
     made.decide(conn, EC2, {"choice": "stop", "owner": "ops@example.com", "planned_on": "2026-12-22"}, "amy", False, TODAY, NOW)
     made.decide(conn, VOL, {"choice": "stop"} if False else {"choice": "gp3"}, "amy", False, TODAY, NOW)  # no owner: no email
     mails = made.digest(made.listing(conn, date(2026, 12, 28)), date(2026, 12, 28), "https://site.example")
-    assert list(mails) == ["ops@example.com"] and mails["ops@example.com"][0] == "CostLens: 1 decision need you"
+    assert list(mails) == ["ops@example.com"] and mails["ops@example.com"][0] == "Savings logbook: 1 item needs you"
     assert "EC2 instance i-0abc12345678 (111111111111, us-east-1): Stop, decided but not done" in mails["ops@example.com"][1]
 
 
