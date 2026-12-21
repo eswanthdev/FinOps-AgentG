@@ -31,8 +31,10 @@ def test_each_customer_bucket_lets_only_the_costlens_roles_read():
     assert CUSTOMER.count("BlockPublicPolicy: true") == 4 and CUSTOMER.count("DeletionPolicy: Retain") == 4
 
 
-def test_the_customer_template_runs_no_lambda_and_schedules_call_aws_directly():
-    assert "AWS::Lambda::" not in CUSTOMER and "lambda.amazonaws.com" not in CUSTOMER, "Lambda may be blocked in the customer's account"
+def test_the_setup_always_answers_and_the_schedules_call_aws_directly():
+    assert "cfnresponse" not in CUSTOMER and "never leave CloudFormation waiting" in CUSTOMER, "the setup must answer CloudFormation itself"
+    assert "bcm-data-exports.amazonaws.com" in CUSTOMER.split("  Setup:")[1], "Data Exports needs its service-linked role for the hub export"
+    assert "DependsOn: [CohPolicy, TurnOn]" in CUSTOMER and "DependsOn: [CurPolicy, TurnOn]" in CUSTOMER
     for api in ("computeoptimizer:updateEnrollmentStatus", "costoptimizationhub:updateEnrollmentStatus", "computeoptimizer:exportEC2InstanceRecommendations",
                 "computeoptimizer:exportEBSVolumeRecommendations", "computeoptimizer:exportIdleRecommendations"):
         assert f"aws-sdk:{api}" in CUSTOMER, api

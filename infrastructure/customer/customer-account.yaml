@@ -2,7 +2,7 @@ AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
   Run once in the customer's account, in us-east-1. Creates four private buckets and the AWS exports that fill them (CUR 2.0,
   Cost Optimization Hub, Compute Optimizer, S3 Storage Lens), turns on Cost Optimization Hub and Compute Optimizer if they are off
-  (EventBridge Scheduler calls AWS directly: no Lambda function), and creates one read-only role. Only the CostLens roles for this customer, in the CostLens account, may read the buckets and use
+  (one setup function at creation; the daily exports are EventBridge Scheduler calls), and creates one read-only role. Only the CostLens roles for this customer, in the CostLens account, may read the buckets and use
   the role. Nothing here can change or delete the customer's resources.
 Metadata:
   AWSToolsMetrics: {AWSAgentToolkit: aws-cloudformation@3}
@@ -11,11 +11,98 @@ Parameters:
   CostLensRolePrefix: {Type: String, AllowedPattern: "^[a-z][a-z0-9-]{2,24}$", Description: Start of the CostLens role names for this customer. Given by CostLens}
   ExternalId: {Type: String, AllowedPattern: "^[A-Za-z0-9-]{16,64}$", Description: Given by CostLens. The read-only role opens only with it}
   Prefix: {Type: String, Default: costlens-lake, AllowedPattern: "^[a-z][a-z0-9-]{2,24}$", Description: "Start of every name this stack creates (buckets, exports, the read-only role). Use a new one if an earlier attempt left anything behind"}
-  HubExport: {Type: String, Default: "true", AllowedValues: ["true", "false"], Description: "false if Cost Optimization Hub is still off in this account: the stack turns it on within the hour; then update the stack with true to add its export"}
+  HubExport: {Type: String, Default: "true", AllowedValues: ["true", "false"], Description: "true adds the Cost Optimization Hub export. false only if the setup step cannot turn the hub on in this account"}
 Conditions:
   WithHubExport: !Equals [!Ref HubExport, "true"]
 Resources:
-  AutomationRole:  # what the schedules below may call; there is no Lambda function in this template
+  SetupRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: Runs once when the stack is created. Creates the role Data Exports needs and turns on Compute Optimizer and Cost Optimization Hub.
+      AssumeRolePolicyDocument: {Version: "2012-10-17", Statement: [{Effect: Allow, Principal: {Service: lambda.amazonaws.com}, Action: "sts:AssumeRole", Condition: {StringEquals: {"aws:SourceAccount": !Ref "AWS::AccountId"}}}]}
+      Policies:
+        - PolicyName: turn-on-cost-services
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - {Effect: Allow, Action: ["logs:CreateLogStream", "logs:PutLogEvents"], Resource: !GetAtt SetupLogs.Arn}
+              - {Effect: Allow, Action: ["compute-optimizer:UpdateEnrollmentStatus", "compute-optimizer:GetEnrollmentStatus", "cost-optimization-hub:UpdateEnrollmentStatus", "cost-optimization-hub:ListEnrollmentStatuses", "cost-optimization-hub:GetPreferences"], Resource: "*"}
+              - Effect: Allow  # the roles AWS itself uses for these three services, nothing else
+                Action: ["iam:CreateServiceLinkedRole", "iam:PutRolePolicy", "iam:AttachRolePolicy"]
+                Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/*"
+                Condition: {StringLikeIfExists: {"iam:AWSServiceName": ["bcm-data-exports.amazonaws.com", "compute-optimizer.amazonaws.com", "cost-optimization-hub.bcm.amazonaws.com"]}}
+  SetupLogs:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties: {LogGroupName: !Sub "/aws/lambda/${Prefix}-setup", RetentionInDays: 30}
+  Setup:  # answers CloudFormation itself over HTTPS (no helper module), and always answers, so the stack never hangs
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${Prefix}-setup"
+      Description: Runs once. Creates the Data Exports role, turns on Compute Optimizer and Cost Optimization Hub if they are off.
+      Runtime: python3.13
+      Handler: index.handler
+      Role: !GetAtt SetupRole.Arn
+      Timeout: 120
+      LoggingConfig: {LogGroup: !Ref SetupLogs}
+      Code:
+        ZipFile: |
+          import json, time, urllib.request
+          import boto3
+
+          def answer(event, status, reason="", data=None):
+              body = json.dumps({"Status": status, "Reason": reason[:900] or "See the log group of this function", "PhysicalResourceId": "costlens-setup",
+                                 "StackId": event["StackId"], "RequestId": event["RequestId"], "LogicalResourceId": event["LogicalResourceId"], "Data": data or {}}).encode()
+              req = urllib.request.Request(event["ResponseURL"], data=body, method="PUT", headers={"Content-Type": "", "Content-Length": str(len(body))})
+              urllib.request.urlopen(req, timeout=20).read()
+
+          def exports_role():
+              try:
+                  boto3.client("iam").create_service_linked_role(AWSServiceName="bcm-data-exports.amazonaws.com")
+                  return "created"
+              except Exception as e:
+                  if "has been taken" in str(e) or "InvalidInput" in type(e).__name__: return "already there"
+                  raise
+
+          def optimizer():
+              co = boto3.client("compute-optimizer", region_name="us-east-1")
+              if co.get_enrollment_status().get("status") == "Active": return "already on"
+              co.update_enrollment_status(status="Active")
+              return "turned on"
+
+          def hub():
+              h = boto3.client("cost-optimization-hub", region_name="us-east-1")
+              try:
+                  h.get_preferences()
+                  return "already on"
+              except Exception:
+                  pass
+              h.update_enrollment_status(status="Active")
+              for _ in range(12):  # wait until the hub answers, so the export after this step finds it on
+                  try:
+                      h.get_preferences()
+                      return "turned on"
+                  except Exception:
+                      time.sleep(5)
+              return "turned on, not answering yet"
+
+          def handler(event, context):
+              if event["RequestType"] == "Delete":  # deleting the stack leaves the services as they are
+                  return answer(event, "SUCCESS", "Nothing to undo")
+              done, failed = {}, {}
+              try:
+                  for name, step in (("Data Exports role", exports_role), ("Compute Optimizer", optimizer), ("Cost Optimization Hub", hub)):
+                      try: done[name] = step()
+                      except Exception as e: failed[name] = f"{type(e).__name__}: {e}"[:250]
+                  print(json.dumps({"done": done, "failed": failed}))
+                  answer(event, "FAILED" if failed else "SUCCESS", ("Could not: " + json.dumps(failed)) if failed else "Done: " + json.dumps(done), done)
+              except Exception as e:  # never leave CloudFormation waiting
+                  answer(event, "FAILED", f"Setup error: {type(e).__name__}: {e}")
+  TurnOn:
+    Type: Custom::CostLensSetup
+    Properties: {ServiceToken: !GetAtt Setup.Arn, ServiceTimeout: 180}
+  AutomationRole:  # what the daily schedules below may call
     Type: AWS::IAM::Role
     Properties:
       Description: Lets EventBridge Scheduler turn on Compute Optimizer and Cost Optimization Hub and start the daily Compute Optimizer exports for CostLens.
@@ -186,7 +273,7 @@ Resources:
           S3BucketDestination: {AccountId: !Ref "AWS::AccountId", Arn: !GetAtt StorageLensBucket.Arn, Format: CSV, OutputSchemaVersion: V_1, Prefix: lens}
   CurExport:
     Type: AWS::BCMDataExports::Export
-    DependsOn: [CurPolicy]
+    DependsOn: [CurPolicy, TurnOn]
     Properties:
       Export:
         Name: !Sub "${Prefix}-cur"  # part of the S3 path that the Glue table points to
@@ -235,7 +322,7 @@ Resources:
   CohExport:  # AWS refuses this export while Cost Optimization Hub is off ("unable to create an export against this Table")
     Type: AWS::BCMDataExports::Export
     Condition: WithHubExport
-    DependsOn: [CohPolicy]
+    DependsOn: [CohPolicy, TurnOn]
     Properties:
       Export:
         Name: !Sub "${Prefix}-coh"  # part of the S3 path that the Glue table points to
