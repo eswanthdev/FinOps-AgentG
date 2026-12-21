@@ -285,7 +285,7 @@ def test_the_endpoint_checks_the_period_and_works_without_the_lake(tmp_path):
 
 
 @pytest.mark.skipif(not chrome, reason="needs a browser")
-def test_the_azure_overview_shows_rupees_and_aws_goes_back_to_dollars(page, app_url):  # noqa: F811
+def test_the_azure_workspace_shows_rupees_without_an_overview_tab_and_aws_goes_back_to_dollars(page, app_url):  # noqa: F811
     from tests.test_cloud_switch_ui import serve_azure
     seen = []
     serve_azure(page, seen)
@@ -293,20 +293,8 @@ def test_the_azure_overview_shows_rupees_and_aws_goes_back_to_dollars(page, app_
     page.wait_for_load_state("networkidle")
     page.locator("#cloudSwitch").get_by_role("button", name="Azure").click()
     page.wait_for_load_state("networkidle")
-    page.locator("#visualizeTabs").get_by_role("button", name="Overview").click()
-    root = page.locator("#azurePage")
-    root.get_by_text("₹1,000.00").first.wait_for()
-    assert root.locator(".kpi").count() == 4 and root.locator('[data-section="daily"] svg').count() >= 1
-    assert "₹" in root.locator('[data-section="daily"]').inner_text() and "$" not in root.locator('[data-section="split"]').inner_text()
-    root.get_by_role("button", name="Resource group").click()
-    assert root.locator('[data-section="split"] tbody tr').first.inner_text().startswith("web")
-    root.get_by_role("button", name="Resource", exact=True).click()
-    assert root.locator('[data-section="split"] tbody tr:visible').count() == 5
-    root.get_by_role("button", name="Show all 11 resources").click()
-    assert root.locator('[data-section="split"] tbody tr:visible').count() == 11
-    root.get_by_role("button", name="Last month").click()
-    root.locator(".ai-period.active").get_by_text("Last month").wait_for()
-    assert [p for p, cloud in seen if p == "/api/azure"] == ["/api/azure", "/api/azure"]
+    assert page.locator("#visualizeTabs").get_by_role("button", name="Overview").count() == 0  # Ask has the month at a glance
+    assert page.evaluate("window.CostCharts.money(12345)") == "₹123.45"
     for width in (1440, 390):
         page.set_viewport_size({"width": width, "height": 900})
         page.wait_for_timeout(300)

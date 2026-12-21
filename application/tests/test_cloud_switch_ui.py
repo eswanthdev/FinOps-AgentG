@@ -86,7 +86,8 @@ def test_the_azure_workspace_has_the_aws_menu_and_says_which_modules_are_coming(
     menu = page.locator(".nav-item[data-view]:visible").all_inner_texts()
     assert [m.split("\n")[0] for m in menu] == ["Visualize", "Optimize", "Commitments", "Govern", "Actions", "Anomalies", "Budgets & forecasting",
                                                 "Conversations", "Reports", "Memory", "Agent runs", "Saved dashboards", "Data & coverage"]
-    assert page.locator("#visualizeTabs .section-tab:visible").all_inner_texts() == ["Ask", "Cost explorer", "What-if", "AI costs", "KPI dashboard", "Business groups", "Topology", "Overview"]
+    assert page.locator("#visualizeTabs .section-tab:visible").all_inner_texts() == ["Ask", "Cost explorer", "What-if", "AI costs", "KPI dashboard", "Business groups",
+                                                                                         "Topology"]  # no Overview tab: Ask has the month at a glance
     assert page.locator("#onboardingNav").is_hidden()  # AWS account setup
     assert page.locator("#starterSuggestions").get_by_text("Cost by resource group this month").is_visible()  # the data starts this month
     assert {"Subscription", "Location", "Resource group", "Meter"} <= set(page.evaluate("window.CostLensUI.groupOptions(false).map(o => o[1])"))
@@ -119,13 +120,15 @@ def test_the_azure_workspace_has_the_aws_menu_and_says_which_modules_are_coming(
         opt.get_by_text("Largest savings").wait_for()
         page.screenshot(path=f"{os.environ['SHOTS']}/azure-optimize.png", full_page=True)
     page.locator(".nav-item[data-view='chat']").click()
-    page.locator("#visualizeTabs").get_by_role("button", name="What-if").click()
-    page.locator("#soonPage").get_by_text("Azure retail price list").wait_for()
+    for tab, words in (("Cost explorer", "any split, any filter"), ("Topology", "Azure Resource Graph"), ("What-if", "Azure retail price list")):
+        page.locator("#visualizeTabs").get_by_role("button", name=tab).click()
+        page.locator("#soonPage").get_by_text(words).wait_for()
+        assert page.locator("#view-explorer").is_hidden() and page.locator("#view-topology").is_hidden()  # never the AWS page
     page.locator("#soonPage").get_by_role("button", name="Ask about Azure costs").click()
     page.locator("#view-chat").wait_for()
 
-    page.locator("#visualizeTabs").get_by_role("button", name="Overview").click()
-    page.locator("#azurePage").get_by_text("₹1,000.00").first.wait_for()
+    page.evaluate("window.CostLens.showView('azure')")  # the overview opens only while Azure is not connected
+    assert page.locator("#view-chat").is_visible() and page.locator("#view-azure").is_hidden()
     page.locator("#visualizeTabs").get_by_role("button", name="Business groups").click()
     page.locator("#virtualPage").get_by_text("Nothing changes in Azure").wait_for()
     page.locator(".nav-item[data-view='data']").click()
@@ -140,7 +143,7 @@ def test_the_azure_workspace_has_the_aws_menu_and_says_which_modules_are_coming(
     page.wait_for_timeout(800)
     assert ("/api/ask/stream", "azure") in seen or ("/api/dashboard/plan", "azure") in seen
     azure_calls = [p for p, cloud in seen if cloud == "azure"]
-    assert {"/api/status", "/api/dimensions", "/api/azure", "/api/optimize"} <= set(azure_calls)
+    assert {"/api/status", "/api/dimensions", "/api/optimize"} <= set(azure_calls) and "/api/azure" not in azure_calls
     assert not any(p.startswith(("/api/govern", "/api/anomalies", "/api/budgets", "/api/recommendations")) for p in azure_calls)  # no AWS-only module is asked
 
     seen.clear()
