@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
-  Run once in the customer's account, in us-east-1. Creates four private buckets and the AWS exports that fill them (CUR 2.0,
+  Run once in the customer's account, in any Region (the buckets are made there; the bill exports are made through us-east-1). Creates four private buckets and the AWS exports that fill them (CUR 2.0,
   Cost Optimization Hub, Compute Optimizer, S3 Storage Lens), turns on Cost Optimization Hub and Compute Optimizer if they are off
   and leaves them alone if they are already on, and creates one read-only role. The setup of these optional services never fails
   this stack: what could not be done is named in the SetupResult output and tried again every hour. Only the CostLens roles for this customer, in the CostLens account, may read the buckets and use
@@ -33,8 +33,9 @@ Resources:
                 Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/*"
                 Condition: {StringLikeIfExists: {"iam:AWSServiceName": ["bcm-data-exports.amazonaws.com", "compute-optimizer.amazonaws.com", "cost-optimization-hub.bcm.amazonaws.com"]}}
               - {Effect: Allow, Action: "bcm-data-exports:ListExports", Resource: "*"}
-              - {Effect: Allow, Action: "bcm-data-exports:CreateExport", Resource: [!Sub "arn:${AWS::Partition}:bcm-data-exports:${AWS::Region}:${AWS::AccountId}:table/COST_OPTIMIZATION_RECOMMENDATIONS", !Sub "arn:${AWS::Partition}:bcm-data-exports:${AWS::Region}:${AWS::AccountId}:export/*"]}  # AWS checks this before the new export has a name
-              - {Effect: Allow, Action: "bcm-data-exports:DeleteExport", Resource: !Sub "arn:${AWS::Partition}:bcm-data-exports:${AWS::Region}:${AWS::AccountId}:export/${Prefix}-coh-*"}  # only the export made here
+              - {Effect: Allow, Action: "bcm-data-exports:CreateExport", Resource: [!Sub "arn:${AWS::Partition}:bcm-data-exports:us-east-1:${AWS::AccountId}:table/COST_OPTIMIZATION_RECOMMENDATIONS", !Sub "arn:${AWS::Partition}:bcm-data-exports:us-east-1:${AWS::AccountId}:table/COST_AND_USAGE_REPORT", !Sub "arn:${AWS::Partition}:bcm-data-exports:us-east-1:${AWS::AccountId}:export/*"]}
+              - {Effect: Allow, Action: ["cur:PutReportDefinition", "cur:DescribeReportDefinitions"], Resource: "*"}  # AWS also asks for these to export the bill  # AWS checks this before the new export has a name
+              - {Effect: Allow, Action: "bcm-data-exports:DeleteExport", Resource: [!Sub "arn:${AWS::Partition}:bcm-data-exports:us-east-1:${AWS::AccountId}:export/${Prefix}-coh-*", !Sub "arn:${AWS::Partition}:bcm-data-exports:us-east-1:${AWS::AccountId}:export/${Prefix}-cur-*"]}  # only the exports made here
               - {Effect: Allow, Action: ["cost-optimization-hub:ListRecommendations", "cost-optimization-hub:GetRecommendation"], Resource: "*"}
   SetupLogs:
     Type: AWS::Logs::LogGroup
@@ -51,12 +52,50 @@ Resources:
       Role: !GetAtt SetupRole.Arn
       Timeout: 150
       LoggingConfig: {LogGroup: !Ref SetupLogs}
-      Environment: {Variables: {EXPORT: !Sub "${Prefix}-coh", BUCKET: !Ref CohBucket}}
+      Environment: {Variables: {EXPORT: !Sub "${Prefix}-coh", BUCKET: !Ref CohBucket, CUR_EXPORT: !Sub "${Prefix}-cur", CUR_BUCKET: !Ref CurBucket, REGION: !Ref "AWS::Region"}}
       Code:
         ZipFile: |
           import json, os, time, urllib.request
           import boto3
           R = "us-east-1"
+          CUR_COLUMNS = (
+                     "identity_line_item_id, identity_time_interval, bill_invoice_id, bill_invoicing_entity, "
+                     "bill_billing_entity, bill_bill_type, bill_payer_account_id, bill_payer_account_name, "
+                     "bill_billing_period_start_date, bill_billing_period_end_date, line_item_usage_account_id, "
+                     "line_item_usage_account_name, line_item_line_item_type, line_item_usage_start_date, "
+                     "line_item_usage_end_date, line_item_product_code, line_item_usage_type, line_item_operation, "
+                     "line_item_availability_zone, line_item_resource_id, line_item_usage_amount, "
+                     "line_item_normalization_factor, line_item_normalized_usage_amount, line_item_currency_code, "
+                     "line_item_unblended_rate, line_item_unblended_cost, line_item_blended_rate, line_item_blended_cost, "
+                     "line_item_line_item_description, line_item_tax_type, line_item_net_unblended_rate, "
+                     "line_item_net_unblended_cost, line_item_legal_entity, product_servicecode, product_operation, "
+                     "product_usagetype, product_sku, product_product_family, product_location, product_region_code, "
+                     "product_from_region_code, product_to_region_code, product_instance_family, product_instance_type, "
+                     "product_pricing_unit, product, pricing_lease_contract_length, pricing_offering_class, "
+                     "pricing_purchase_option, pricing_currency, pricing_public_on_demand_rate, pricing_public_on_demand_cost, "
+                     "pricing_term, pricing_unit, reservation_availability_zone, reservation_start_time, reservation_end_time, "
+                     "reservation_modification_status, reservation_amortized_upfront_cost_for_usage, "
+                     "reservation_amortized_upfront_fee_for_billing_period, "
+                     "reservation_unused_amortized_upfront_fee_for_billing_period, reservation_recurring_fee_for_usage, "
+                     "reservation_unused_recurring_fee, reservation_effective_cost, reservation_upfront_value, "
+                     "reservation_net_effective_cost, reservation_normalized_units_per_reservation, "
+                     "reservation_number_of_reservations, reservation_reservation_a_r_n, reservation_subscription_id, "
+                     "reservation_total_reserved_normalized_units, reservation_total_reserved_units, "
+                     "reservation_units_per_reservation, reservation_unused_normalized_unit_quantity, "
+                     "reservation_unused_quantity, savings_plan_total_commitment_to_date, savings_plan_savings_plan_a_r_n, "
+                     "savings_plan_savings_plan_rate, savings_plan_used_commitment, savings_plan_savings_plan_effective_cost, "
+                     "savings_plan_amortized_upfront_commitment_for_billing_period, "
+                     "savings_plan_recurring_commitment_for_billing_period, savings_plan_net_savings_plan_effective_cost, "
+                     "savings_plan_start_time, savings_plan_end_time, savings_plan_instance_type_family, "
+                     "savings_plan_offering_type, savings_plan_payment_option, savings_plan_purchase_term, savings_plan_region, "
+                     "discount_bundled_discount, discount_total_discount, discount, resource_tags, tags, cost_category, "
+                     "line_item_iam_principal, cost_analytics_billed_cost, cost_analytics_billed_rate, "
+                     "cost_analytics_effective_cost, cost_analytics_effective_rate, cost_analytics_contracted_cost, "
+                     "cost_analytics_contracted_rate, cost_analytics_list_cost, cost_analytics_list_rate, "
+                     "cost_analytics_public_on_demand_cost, cost_analytics_public_on_demand_rate, "
+                     "cost_analytics_public_equivalent_billed_cost, cost_analytics_public_equivalent_billed_rate, "
+                     "cost_analytics_public_equivalent_effective_cost, cost_analytics_public_equivalent_effective_rate"
+          )
           COLUMNS = (
                      "account_id, account_name, action_type, currency_code, current_resource_details, current_resource_summary, "
                      "current_resource_type, estimated_monthly_cost_after_discount, estimated_monthly_cost_before_discount, "
@@ -67,9 +106,9 @@ Resources:
                      "recommended_resource_type, region, resource_arn, restart_needed, rollback_possible, tags"
           )
 
-          def answer(event, summary):
+          def answer(event, summary, status="SUCCESS"):
               if not event.get("ResponseURL"): return  # the hourly retry: nobody is waiting
-              body = json.dumps({"Status": "SUCCESS", "Reason": summary[:900], "PhysicalResourceId": "costlens-setup", "StackId": event["StackId"],
+              body = json.dumps({"Status": status, "Reason": summary[:900], "PhysicalResourceId": "costlens-setup", "StackId": event["StackId"],
                                  "RequestId": event["RequestId"], "LogicalResourceId": event["LogicalResourceId"], "Data": {"Summary": summary[:900]}}).encode()
               req = urllib.request.Request(event["ResponseURL"], data=body, method="PUT", headers={"Content-Type": "", "Content-Length": str(len(body))})
               urllib.request.urlopen(req, timeout=20).read()
@@ -104,19 +143,20 @@ Resources:
                   time.sleep(4)
               return "turned on"
 
-          def mine(x):
-              return [e for page in x.get_paginator("list_exports").paginate() for e in page["Exports"] if e["ExportName"] == os.environ["EXPORT"]]
+          HERE = os.environ["REGION"]  # where the buckets are; Data Exports itself is only run from us-east-1
 
-          def hub_export():
+          def mine(x, name):
+              return [e for page in x.get_paginator("list_exports").paginate() for e in page["Exports"] if e["ExportName"] == name]
+
+          def make_export(name, bucket, prefix, query, table, settings, description):
               x = boto3.client("bcm-data-exports", region_name=R)
-              if mine(x): return "already there"
-              export = {"Name": os.environ["EXPORT"], "Description": "Cost Optimization Hub recommendations for CostLens",
-                        "DataQuery": {"QueryStatement": "SELECT " + COLUMNS + " FROM COST_OPTIMIZATION_RECOMMENDATIONS",
-                                      "TableConfigurations": {"COST_OPTIMIZATION_RECOMMENDATIONS": {"INCLUDE_ALL_RECOMMENDATIONS": "FALSE", "FILTER": "{}"}}},
-                        "DestinationConfigurations": {"S3Destination": {"S3Bucket": os.environ["BUCKET"], "S3Prefix": "coh", "S3Region": R,
+              if mine(x, name): return "already there"
+              export = {"Name": name, "Description": description,
+                        "DataQuery": {"QueryStatement": query, "TableConfigurations": {table: settings}},
+                        "DestinationConfigurations": {"S3Destination": {"S3Bucket": bucket, "S3Prefix": prefix, "S3Region": HERE,
                             "S3OutputConfigurations": {"Compression": "PARQUET", "Format": "PARQUET", "OutputType": "CUSTOM", "Overwrite": "OVERWRITE_REPORT"}}},
                         "RefreshCadence": {"Frequency": "SYNCHRONOUS"}}
-              for left in (3, 2, 1, 0):  # just after the hub is turned on AWS may refuse for a moment
+              for left in (3, 2, 1, 0):  # just after a service is turned on AWS may refuse for a moment
                   try:
                       x.create_export(Export=export)
                       return "created"
@@ -124,25 +164,40 @@ Resources:
                       if not left: raise
                       time.sleep(8)
 
+          def bill_export():
+              return make_export(os.environ["CUR_EXPORT"], os.environ["CUR_BUCKET"], "cur", "SELECT " + CUR_COLUMNS + " FROM COST_AND_USAGE_REPORT", "COST_AND_USAGE_REPORT",
+                                 {"TIME_GRANULARITY": "HOURLY", "INCLUDE_RESOURCES": "TRUE", "INCLUDE_MANUAL_DISCOUNT_COMPATIBILITY": "FALSE", "INCLUDE_SPLIT_COST_ALLOCATION_DATA": "FALSE",
+                                  "INCLUDE_STANDARDIZED_COST_AND_RATE": "TRUE", "INCLUDE_IAM_PRINCIPAL_DATA": "TRUE"}, "CUR 2.0 for CostLens")
+
+          def hub_export():
+              return make_export(os.environ["EXPORT"], os.environ["BUCKET"], "coh", "SELECT " + COLUMNS + " FROM COST_OPTIMIZATION_RECOMMENDATIONS", "COST_OPTIMIZATION_RECOMMENDATIONS",
+                                 {"INCLUDE_ALL_RECOMMENDATIONS": "FALSE", "FILTER": "{}"}, "Cost Optimization Hub recommendations for CostLens")
+
           def handler(event, context):
-              if event.get("RequestType") == "Delete":  # the services stay on; only the export made here is removed
+              if event.get("RequestType") == "Delete":  # the services stay on; only the exports made here are removed
                   try:
                       x = boto3.client("bcm-data-exports", region_name=R)
-                      for e in mine(x): x.delete_export(ExportArn=e["ExportArn"])
-                      said = "Export removed"
+                      for name in (os.environ["CUR_EXPORT"], os.environ["EXPORT"]):
+                          for e in mine(x, name): x.delete_export(ExportArn=e["ExportArn"])
+                      said = "Exports removed"
                   except Exception as e:
-                      said = f"Export not removed: {e}"
+                      said = f"Exports not removed: {e}"
                   print(said)
                   return answer(event, said)
-              said = []
-              for name, step in (("Data Exports role", exports_role), ("Compute Optimizer", optimizer), ("Cost Optimization Hub", hub), ("Hub export", hub_export)):
+              said, bill_failed = [], None
+              for name, step in (("Data Exports role", exports_role), ("Bill export", bill_export), ("Compute Optimizer", optimizer), ("Cost Optimization Hub", hub), ("Hub export", hub_export)):
                   try: said.append(f"{name}: {step()}")
-                  except Exception as e: said.append(f"{name}: NOT DONE, tried again every hour ({str(e).split("not authorized to perform: ")[-1].split("operation: ")[-1][:190]})")
+                  except Exception as e:
+                      reason = str(e).split("not authorized to perform: ")[-1].split("operation: ")[-1][:190]
+                      if name == "Bill export": bill_failed = reason  # CostLens cannot work without the bill, so this one fails the stack
+                      said.append(f"{name}: NOT DONE, tried again every hour ({reason})")
               print(json.dumps(said))
+              if bill_failed and event.get("ResponseURL"):
+                  return answer(event, "The bill export could not be created: " + bill_failed, status="FAILED")
               answer(event, "; ".join(said))
   TurnOn:
     Type: Custom::CostLensSetup
-    DependsOn: CohPolicy
+    DependsOn: [CohPolicy, CurPolicy]
     Properties: {ServiceToken: !GetAtt Setup.Arn, ServiceTimeout: 240}
   AutomationRole:  # what the daily schedules below may call
     Type: AWS::IAM::Role
@@ -301,54 +356,6 @@ Resources:
         AccountLevel: {BucketLevel: {}}
         DataExport:
           S3BucketDestination: {AccountId: !Ref "AWS::AccountId", Arn: !GetAtt StorageLensBucket.Arn, Format: CSV, OutputSchemaVersion: V_1, Prefix: lens}
-  CurExport:
-    Type: AWS::BCMDataExports::Export
-    DependsOn: CurPolicy
-    Properties:
-      Export:
-        Name: !Sub "${Prefix}-cur"  # part of the S3 path that the Glue table points to
-        Description: CUR 2.0 for CostLens
-        DataQuery:
-          QueryStatement: >-
-            SELECT identity_line_item_id, identity_time_interval, bill_invoice_id, bill_invoicing_entity, bill_billing_entity, bill_bill_type,
-            bill_payer_account_id, bill_payer_account_name, bill_billing_period_start_date, bill_billing_period_end_date,
-            line_item_usage_account_id, line_item_usage_account_name, line_item_line_item_type, line_item_usage_start_date,
-            line_item_usage_end_date, line_item_product_code, line_item_usage_type, line_item_operation, line_item_availability_zone,
-            line_item_resource_id, line_item_usage_amount, line_item_normalization_factor, line_item_normalized_usage_amount,
-            line_item_currency_code, line_item_unblended_rate, line_item_unblended_cost, line_item_blended_rate, line_item_blended_cost,
-            line_item_line_item_description, line_item_tax_type, line_item_net_unblended_rate, line_item_net_unblended_cost,
-            line_item_legal_entity, product_servicecode, product_operation, product_usagetype, product_sku, product_product_family,
-            product_location, product_region_code, product_from_region_code, product_to_region_code, product_instance_family,
-            product_instance_type, product_pricing_unit, product, pricing_lease_contract_length, pricing_offering_class,
-            pricing_purchase_option, pricing_currency, pricing_public_on_demand_rate, pricing_public_on_demand_cost, pricing_term,
-            pricing_unit, reservation_availability_zone, reservation_start_time, reservation_end_time, reservation_modification_status,
-            reservation_amortized_upfront_cost_for_usage, reservation_amortized_upfront_fee_for_billing_period,
-            reservation_unused_amortized_upfront_fee_for_billing_period, reservation_recurring_fee_for_usage,
-            reservation_unused_recurring_fee, reservation_effective_cost, reservation_upfront_value, reservation_net_effective_cost,
-            reservation_normalized_units_per_reservation, reservation_number_of_reservations, reservation_reservation_a_r_n,
-            reservation_subscription_id, reservation_total_reserved_normalized_units, reservation_total_reserved_units,
-            reservation_units_per_reservation, reservation_unused_normalized_unit_quantity, reservation_unused_quantity,
-            savings_plan_total_commitment_to_date, savings_plan_savings_plan_a_r_n, savings_plan_savings_plan_rate,
-            savings_plan_used_commitment, savings_plan_savings_plan_effective_cost,
-            savings_plan_amortized_upfront_commitment_for_billing_period, savings_plan_recurring_commitment_for_billing_period,
-            savings_plan_net_savings_plan_effective_cost, savings_plan_start_time, savings_plan_end_time,
-            savings_plan_instance_type_family, savings_plan_offering_type, savings_plan_payment_option, savings_plan_purchase_term,
-            savings_plan_region, discount_bundled_discount, discount_total_discount, discount, resource_tags, tags, cost_category,
-            line_item_iam_principal, cost_analytics_billed_cost, cost_analytics_billed_rate, cost_analytics_effective_cost,
-            cost_analytics_effective_rate, cost_analytics_contracted_cost, cost_analytics_contracted_rate, cost_analytics_list_cost,
-            cost_analytics_list_rate, cost_analytics_public_on_demand_cost, cost_analytics_public_on_demand_rate,
-            cost_analytics_public_equivalent_billed_cost, cost_analytics_public_equivalent_billed_rate,
-            cost_analytics_public_equivalent_effective_cost, cost_analytics_public_equivalent_effective_rate
-            FROM COST_AND_USAGE_REPORT
-          TableConfigurations:
-            COST_AND_USAGE_REPORT: {TIME_GRANULARITY: HOURLY, INCLUDE_RESOURCES: "TRUE", INCLUDE_MANUAL_DISCOUNT_COMPATIBILITY: "FALSE", INCLUDE_SPLIT_COST_ALLOCATION_DATA: "FALSE", INCLUDE_STANDARDIZED_COST_AND_RATE: "TRUE", INCLUDE_IAM_PRINCIPAL_DATA: "TRUE"}
-        DestinationConfigurations:
-          S3Destination:
-            S3Bucket: !Ref CurBucket
-            S3Prefix: cur
-            S3Region: !Ref AWS::Region
-            S3OutputConfigurations: {Compression: PARQUET, Format: PARQUET, OutputType: CUSTOM, Overwrite: OVERWRITE_REPORT}
-        RefreshCadence: {Frequency: SYNCHRONOUS}
   ExportEc2:  # daily; Compute Optimizer has no schedule of its own. One export failing does not stop the others
     Type: AWS::Scheduler::Schedule
     DependsOn: ComputeOptimizerPolicy
@@ -481,5 +488,4 @@ Resources:
 Outputs:
   ReadRoleArn: {Description: Send this to CostLens, Value: !GetAtt ReadRole.Arn}
   BucketPrefix: {Description: Send this to CostLens, Value: !Ref Prefix}
-  CurExportArn: {Description: CUR 2.0 export. First data arrives within about a day, Value: !GetAtt CurExport.ExportArn}
   SetupResult: {Description: "What was turned on, already on, or not possible", Value: !GetAtt TurnOn.Summary}

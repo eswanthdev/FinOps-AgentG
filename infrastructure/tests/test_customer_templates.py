@@ -33,10 +33,11 @@ def test_each_customer_bucket_lets_only_the_costlens_roles_read():
 
 def test_the_setup_skips_what_is_on_and_never_fails_the_stack():
     setup = CUSTOMER.split("  Setup:")[1].split("  AutomationRole:")[0]
-    assert "FAILED" not in setup and '"Status": "SUCCESS"' in setup and "cfnresponse" not in setup
+    assert setup.count('status="FAILED"') == 1 and "bill_failed" in setup and "cfnresponse" not in setup, "only the bill export may fail the stack"
     for words in ("already on", "already there", "NOT DONE, tried again every hour", "bcm-data-exports.amazonaws.com", "delete_export"):
         assert words in setup, words
-    assert "HubExport" not in CUSTOMER and "CohExport:" not in CUSTOMER, "the hub export is optional, so CloudFormation must not own it"
+    assert "HubExport" not in CUSTOMER and "CohExport:" not in CUSTOMER and "AWS::BCMDataExports::Export" not in CUSTOMER, "CloudFormation offers that type in only a few Regions"
+    assert "bcm-data-exports:${AWS::Region}" not in CUSTOMER, "Data Exports is always us-east-1"
     assert "SetupResult" in CUSTOMER and "rate(1 hour)" in CUSTOMER
     role = CUSTOMER.split("  AutomationRole:")[1].split("  SetupCheck:")[0]
     assert not re.search(r"(Delete|Terminate|Stop|Purchase|Create|Update)", role), "the schedules only read, export and start the setup check"
@@ -64,10 +65,10 @@ def _setup(monkeypatch, broken=(), on=False):
                 return {}
             return run
         def get_paginator(self, _):
-            return types.SimpleNamespace(paginate=lambda: [{"Exports": [{"ExportName": "p-coh", "ExportArn": "arn"}] if on else []}])
+            return types.SimpleNamespace(paginate=lambda: [{"Exports": [{"ExportName": n, "ExportArn": "arn"} for n in ("p-coh", "p-cur")] if on else []}])
     code = CUSTOMER.split("        ZipFile: |\n")[1].split("  TurnOn:")[0]
     monkeypatch.setitem(sys.modules, "boto3", types.SimpleNamespace(client=lambda name, **kw: Client(name)))
-    monkeypatch.setenv("EXPORT", "p-coh"); monkeypatch.setenv("BUCKET", "b")
+    for k, v in {"EXPORT": "p-coh", "BUCKET": "b", "CUR_EXPORT": "p-cur", "CUR_BUCKET": "c", "REGION": "ap-south-1"}.items(): monkeypatch.setenv(k, v)
     space = {}
     exec(compile(textwrap.dedent(code), "setup", "exec"), space)
     monkeypatch.setattr(space["time"], "sleep", lambda _: None)
@@ -79,19 +80,19 @@ def _setup(monkeypatch, broken=(), on=False):
 def test_setup_turns_on_what_is_off(monkeypatch):
     handler, event, calls, sent = _setup(monkeypatch)
     handler(event, None)
-    assert sent[0]["Status"] == "SUCCESS" and sent[0]["Data"]["Summary"] == "Data Exports role: created; Compute Optimizer: turned on; Cost Optimization Hub: turned on; Hub export: created"
+    assert sent[0]["Status"] == "SUCCESS" and sent[0]["Data"]["Summary"] == "Data Exports role: created; Bill export: created; Compute Optimizer: turned on; Cost Optimization Hub: turned on; Hub export: created"
 
 
 def test_setup_changes_nothing_when_everything_is_on(monkeypatch):
     handler, event, calls, sent = _setup(monkeypatch, on=True)
     handler(event, None)
-    assert sent[0]["Data"]["Summary"].count("already") == 4 and "update_enrollment_status" not in calls and "create_export" not in calls
+    assert sent[0]["Data"]["Summary"].count("already") == 5 and "update_enrollment_status" not in calls and "create_export" not in calls
 
 
 def test_setup_reports_what_it_could_not_do_and_still_succeeds(monkeypatch):
-    handler, event, calls, sent = _setup(monkeypatch, broken=("update_enrollment_status", "create_export", "create_service_linked_role"))
+    handler, event, calls, sent = _setup(monkeypatch, broken=("update_enrollment_status", "create_service_linked_role"))
     handler(event, None)
-    assert sent[0]["Status"] == "SUCCESS" and sent[0]["Data"]["Summary"].count("NOT DONE") == 4
+    assert sent[0]["Status"] == "SUCCESS" and sent[0]["Data"]["Summary"].count("NOT DONE") == 3
     handler({"RequestType": "Check"}, None)  # the hourly check has nobody to answer
     assert len(sent) == 1
 
@@ -204,3 +205,26 @@ def test_only_our_recorder_is_stopped_and_only_after_two_hours(monkeypatch):
                                          "eu-west-1": [{"name": "default", "recording": True, "lastStartTime": ago(900)}]})
     space["handler"]({"RequestType": "Check"}, None)
     assert [(c[0], c[1]) for c in calls] == [("stop_configuration_recorder", "us-east-1")]
+
+
+
+def test_only_a_missing_bill_export_fails_the_stack(monkeypatch):
+    handler, event, calls, sent = _setup(monkeypatch, broken=("create_export",))
+    handler(event, None)
+    assert sent[0]["Status"] == "FAILED" and sent[0]["Reason"].startswith("The bill export could not be created")
+
+
+def test_exports_are_made_in_us_east_1_and_delivered_to_the_stack_region(monkeypatch):
+    import types, sys
+    made = []
+    handler, event, calls, sent = _setup(monkeypatch)
+    real = sys.modules["boto3"].client
+    def client(name, **kw):
+        c = real(name, **kw)
+        if name == "bcm-data-exports":
+            made.append(kw.get("region_name"))
+            c.create_export = lambda Export: made.append(Export["DestinationConfigurations"]["S3Destination"]["S3Region"]) or {}
+        return c
+    monkeypatch.setattr(sys.modules["boto3"], "client", client)
+    handler(event, None)
+    assert set(made) == {"us-east-1", "ap-south-1"} and made.count("ap-south-1") == 2
