@@ -148,7 +148,7 @@ SHARED_TYPES = re.compile(r"^AWS::(EC2::(VPC|Subnet|SecurityGroup|RouteTable|Net
 
 
 def config_links(clients, account: str, region: str, links: list) -> str:
-    """Links that AWS Config holds, where the account has a recorder: its own, or the one-off map (infrastructure/customer/config-map.yaml),
+    """Links that AWS Config holds, where the account has a recorder: its own, or the optional map (infrastructure/customer/config-map.yaml),
     which keeps answering after it stopped recording. CostLens never switches Config on: it is paid per recorded change.
     Links through shared network pieces, roles and keys are left out. Returns what happened in this Region, in a few words."""
     try:
