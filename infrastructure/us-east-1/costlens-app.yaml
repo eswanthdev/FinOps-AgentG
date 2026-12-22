@@ -6,8 +6,8 @@ Description: >-
 Metadata:
   AWSToolsMetrics: {AWSAgentToolkit: aws-cloudformation@3}
 Parameters:
-  DomainName: {Type: String, AllowedPattern: "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$", Description: "Hostname users open, for example costlens.example.com"}
-  CertificateArn: {Type: String, AllowedPattern: "^arn:aws:acm:.+", Description: "Issued ACM certificate for DomainName, in this region"}
+  DomainName: {Type: String, Default: "", AllowedPattern: "^$|^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$", Description: "Hostname users open, for example costlens.example.com. Empty: CostLens gets a CloudFront address instead, with no DNS or certificate"}
+  CertificateArn: {Type: String, Default: "", AllowedPattern: "^$|^arn:aws:acm:.+", Description: "Issued ACM certificate for DomainName, in this region. Empty with an empty DomainName"}
   ImageTag: {Type: String, AllowedPattern: "^[A-Za-z0-9_.-]{1,128}$", Description: "Image tag in the costlens ECR repository. Change it to release"}
   AdminEmail: {Type: String, AllowedPattern: "^[^@\\s]+@[^@\\s]+$", Description: "First administrator. Also gets cost and health alerts"}
   CognitoDomainPrefix: {Type: String, AllowedPattern: "^[a-z0-9-]{3,40}$", Description: Prefix of the sign-in page address}
@@ -28,6 +28,8 @@ Conditions:
   HasCustomer: !Not [!Equals [!Ref CustomerAccountId, ""]]
   SecondFactorOn: !Equals [!Ref SecondFactor, "ON"]
   HasMail: !Not [!Equals [!Ref MailFrom, ""]]
+  HasDomain: !Not [!Equals [!Ref DomainName, ""]]
+  NoDomain: !Equals [!Ref DomainName, ""]
 Resources:
   StateBucket:  # conversations, saved dashboards, reports and actions (one SQLite file), and the current data scope
     Type: AWS::S3::Bucket
@@ -174,7 +176,7 @@ Resources:
           COSTLENS_MODEL_PROVIDER: bedrock-converse
           COSTLENS_BEDROCK_REGION: !Ref AWS::Region
           COSTLENS_BEDROCK_MODEL: us.amazon.ergo-1.0
-          COSTLENS_ALLOWED_HOSTS: !Ref DomainName
+          COSTLENS_ALLOWED_HOSTS: !If [HasDomain, !Ref DomainName, !Sub "${Site.DomainName},${Api}.execute-api.${AWS::Region}.amazonaws.com"]  # the first is the address users open; CloudFront passes the API's own name
           COSTLENS_READ_ROLE: !If [HasCustomer, !Sub "${CustomerLakePrefix}-reader", CostLensReadOnly]  # a customer's role is named after its prefix
           COSTLENS_AUDIT_LOCATION: !If [HasCustomer, "", !Sub "s3://${LakePrefix}-trail-${AWS::AccountId}/"]  # written by the stack costlens-audit; a customer's trail is not read
           COSTLENS_LOGIN: cognito
@@ -202,7 +204,7 @@ Resources:
           COSTLENS_ACCOUNT: !Ref AWS::AccountId
           COSTLENS_ALERT_TOPIC: !Ref BudgetTopic
           COSTLENS_MAIL_FROM: !Ref MailFrom
-          COSTLENS_ALLOWED_HOSTS: !Ref DomainName  # links in emails point here
+          COSTLENS_ALLOWED_HOSTS: !If [HasDomain, !Ref DomainName, !GetAtt Site.DomainName]  # links in emails point here
           COSTLENS_CUSTOMER_ACCOUNT: !Ref CustomerAccountId
           COSTLENS_EXTERNAL_ID: !Ref ExternalId
           COSTLENS_LAKE: !Ref LakePrefix
@@ -249,7 +251,7 @@ Resources:
       Name: !Ref AWS::StackName
       Description: CostLens. The application checks the login
       EndpointConfiguration: {Types: [REGIONAL]}
-      DisableExecuteApiEndpoint: true  # only DomainName works
+      DisableExecuteApiEndpoint: !If [HasDomain, true, false]  # with a domain only it works; without one CloudFront reaches the API's own address
   AnyPath:
     Type: AWS::ApiGateway::Resource
     Properties: {RestApiId: !Ref Api, ParentId: !GetAtt Api.RootResourceId, PathPart: "{proxy+}"}
@@ -300,10 +302,35 @@ Resources:
         Format: '{"id":"$context.requestId","time":"$context.requestTime","ip":"$context.identity.sourceIp","method":"$context.httpMethod","path":"$context.path","status":"$context.status","ms":"$context.responseLatency","bytes":"$context.responseLength","error":"$context.integrationErrorMessage"}'
   Domain:
     Type: AWS::ApiGateway::DomainName
+    Condition: HasDomain
     Properties: {DomainName: !Ref DomainName, RegionalCertificateArn: !Ref CertificateArn, EndpointConfiguration: {Types: [REGIONAL]}, SecurityPolicy: TLS_1_2}
   DomainMapping:
     Type: AWS::ApiGateway::BasePathMapping
+    Condition: HasDomain
     Properties: {DomainName: !Ref Domain, RestApiId: !Ref Api, Stage: !Ref Live}
+  Site:  # without a domain of our own: an HTTPS address from CloudFront, the site at / as with a domain
+    Type: AWS::CloudFront::Distribution
+    Condition: NoDomain
+    Metadata: {com.aws.cloudformation.Context: {why: "A test copy needs no DNS or certificate", must: "Never cache: every answer depends on who is signed in. Never pass the viewer's Host: API Gateway needs its own"}}
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Sub "CostLens ${AWS::StackName}"
+        HttpVersion: http2
+        PriceClass: PriceClass_100
+        Origins:
+          - Id: api
+            DomainName: !Sub "${Api}.execute-api.${AWS::Region}.amazonaws.com"
+            OriginPath: /live
+            CustomOriginConfig: {OriginProtocolPolicy: https-only, OriginSSLProtocols: [TLSv1.2], OriginReadTimeout: 60, OriginKeepaliveTimeout: 60}
+        DefaultCacheBehavior:
+          TargetOriginId: api
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+          CachedMethods: [GET, HEAD]
+          Compress: false
+          CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad  # CachingDisabled
+          OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac  # AllViewerExceptHostHeader
   UserPool:
     Type: AWS::Cognito::UserPool
     DeletionPolicy: Retain
@@ -328,8 +355,8 @@ Resources:
       AllowedOAuthFlows: [code]
       AllowedOAuthScopes: [openid, email]
       SupportedIdentityProviders: [COGNITO]
-      CallbackURLs: [!Sub "https://${DomainName}/oauth2/idpresponse"]
-      LogoutURLs: [!Sub "https://${DomainName}/oauth2/signed-out"]
+      CallbackURLs: [!If [HasDomain, !Sub "https://${DomainName}/oauth2/idpresponse", !Sub "https://${Site.DomainName}/oauth2/idpresponse"]]
+      LogoutURLs: [!If [HasDomain, !Sub "https://${DomainName}/oauth2/signed-out", !Sub "https://${Site.DomainName}/oauth2/signed-out"]]
       PreventUserExistenceErrors: ENABLED
       IdTokenValidity: 8  # a working day; then users sign in again
       AccessTokenValidity: 1
@@ -408,7 +435,8 @@ Resources:
       NotificationsWithSubscribers:
         - {Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 80, ThresholdType: PERCENTAGE}, Subscribers: [{SubscriptionType: EMAIL, Address: !Ref AdminEmail}]}
 Outputs:
-  DnsTarget: {Description: Point DomainName at this with a CNAME record, Value: !GetAtt Domain.RegionalDomainName}
+  DnsTarget: {Condition: HasDomain, Description: Point DomainName at this with a CNAME record, Value: !GetAtt Domain.RegionalDomainName}
+  SiteUrl: {Description: The address users open, Value: !If [HasDomain, !Sub "https://${DomainName}", !Sub "https://${Site.DomainName}"]}
   UserPoolId: {Description: Add users here and put each in one group, Value: !Ref UserPool}
   WebFunction: {Description: Application, Value: !Ref Web}
   JobsFunction: {Description: Scheduled work, Value: !Ref Jobs}

@@ -177,6 +177,11 @@ def make_handler(db_path: str, source_label: str):
             self._headers(status, ctype, len(body), packed=packed, **options)
             self.wfile.write(body)
 
+        def _site(self) -> str:
+            """The address users open: the first allowed host, or this request's host when there is none."""
+            first = os.environ.get("COSTLENS_ALLOWED_HOSTS", "").split(",")[0].strip()
+            return "https://" + (first if first.lower() in extra_hosts else self.headers.get("Host", ""))
+
         def _check_host(self):
             host = self.headers.get("Host", "")
             if not _HOST_RE.match(host) and host.rsplit(":", 1)[0].lower() not in extra_hosts:
@@ -188,7 +193,7 @@ def make_handler(db_path: str, source_label: str):
             origin = self.headers.get("Origin")
             if origin:
                 host = urlparse(origin).netloc
-                if host != self.headers.get("Host"):
+                if host != self.headers.get("Host") and host.lower() not in extra_hosts:  # behind CloudFront the Host is the API's own name
                     raise ApiError(403, "Cross-origin requests are not allowed.")
             length = int(self.headers.get("Content-Length") or 0)
             limit = 5 * 1024 * 1024 if urlparse(self.path).path in ("/api/workflow/change-previews", "/api/workflow/metrics") else MAX_BODY
@@ -903,7 +908,7 @@ def make_handler(db_path: str, source_label: str):
                         if not mail_ses.sender():
                             raise ApiError(400, "Email is not switched on for this site.")
                         saved, token = decisions.ask(conn, rec_id, user, now)
-                        link = f"https://{self.headers.get('Host')}/owner/answer?t={token}"
+                        link = f"{self._site()}/owner/answer?t={token}"
                         problem = mail_ses.send(saved["owner"], *decisions.owner_email(saved, link, user, False))
                         if problem:
                             raise ApiError(502, problem)
@@ -938,7 +943,7 @@ def make_handler(db_path: str, source_label: str):
                         if saved["status"] == "waiting_owner":  # asked for: the owner's email goes now
                             from . import mail_ses
                             saved, token = decisions.ask(conn, rec_id, user, now)
-                            problem = mail_ses.send(saved["owner"], *decisions.owner_email(saved, f"https://{self.headers.get('Host')}/owner/answer?t={token}", user, False))
+                            problem = mail_ses.send(saved["owner"], *decisions.owner_email(saved, f"{self._site()}/owner/answer?t={token}", user, False))
                             if problem:
                                 saved = {**saved, "mail_problem": problem + " The decision is kept; send it again from the logbook."}
                         if saved.get("owner"):  # the owner gets the weekly email; AWS sends them one confirmation first

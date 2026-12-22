@@ -315,3 +315,26 @@ def test_one_failed_job_does_not_stop_the_others(monkeypatch, tmp_path):
     result = jobs.run(str(tmp_path / "jobs.sqlite"))
     assert result["failed"] == {"scope": "ZeroDivisionError"} and set(result["done"]) == {"workflow", "ledger", "budgets", "decisions", "automations", "architecture", "purge"}
     assert result["done"]["ledger"].startswith("skipped") and result["done"]["automations"].startswith("skipped") and result["done"]["decisions"].startswith("skipped") and result["done"]["architecture"].startswith("skipped")  # the ledger step waits until this function is given the read-only role
+
+
+def test_behind_cloudfront_the_site_answers_for_its_address(signin, monkeypatch, tmp_path):
+    front, api = "d1abc.cloudfront.net", "abc123.execute-api.us-east-1.amazonaws.com"
+    monkeypatch.setenv("COSTLENS_ALLOWED_HOSTS", f"{front},{api}")
+    assert login.begin("/")[0].count(f"redirect_uri=https%3A%2F%2F{front}%2Foauth2%2Fidpresponse") == 1
+    httpd = serve(str(tmp_path / "site.sqlite"), "127.0.0.1", 0)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        def post(origin):
+            connection = http.client.HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=10)
+            connection.request("POST", "/api/pins", body=b"{}", headers={"Host": api, "Origin": origin, "Content-Type": "application/json", **with_session(token())})
+            response = connection.getresponse()
+            body = response.read()
+            connection.close()
+            return response.status, body
+        status, body = post(f"https://{front}")  # CloudFront passes the API's name as Host, the browser its own address as Origin
+        assert b"Cross-origin" not in body
+        status, body = post("https://evil.example")
+        assert status == 403 and b"Cross-origin" in body
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
