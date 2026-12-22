@@ -132,8 +132,16 @@ def run(db: str) -> dict:
             return {"accounts": len(accounts), "mapped": mapped}
         finally:
             conn.close()
+    def connections():
+        """Connections waiting for the customer's stack are checked again each hour, for a week."""
+        from .workflow import connect as aws_connect
+        conn = connect(db)
+        try:
+            return {row["prefix"]: aws_connect.check(conn, row)["status"] for row in aws_connect.due(conn)}
+        finally:
+            conn.close()
     from .ingest import azure_export
-    steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("budgets", budgets), ("decisions", decisions), ("automations", automations), ("architecture", architecture), ("purge", purge)]
+    steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("budgets", budgets), ("decisions", decisions), ("automations", automations), ("architecture", architecture), ("connections", connections), ("purge", purge)]
     if azure_export.enabled():  # copies the Azure cost export into the lake when it changed; nothing is written to Azure
         from .ingest import azure_advisor
         steps[:0] = [("azure", azure_export.run), ("azure_advisor", azure_advisor.run)]  # Advisor failing never stops the cost copy

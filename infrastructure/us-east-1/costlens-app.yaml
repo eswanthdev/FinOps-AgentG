@@ -43,6 +43,24 @@ Resources:
       OwnershipControls: {Rules: [{ObjectOwnership: BucketOwnerEnforced}]}
       VersioningConfiguration: {Status: Enabled}
       LifecycleConfiguration: {Rules: [{Id: old-versions, Status: Enabled, NoncurrentVersionExpiration: {NoncurrentDays: 30}, AbortIncompleteMultipartUpload: {DaysAfterInitiation: 7}}]}
+  CustomerTemplate:  # the stack customers run in their own account; CloudFormation in their account must be able to fetch it
+    Type: AWS::S3::Bucket
+    Metadata: {com.aws.cloudformation.Context: {why: "Connect AWS hands out a Launch stack link that names this file", must: "Holds only the public customer template: no account numbers, names or keys"}}
+    Properties:
+      BucketName: !Sub "${AWS::StackName}-onboarding-${AWS::AccountId}"
+      BucketEncryption: {ServerSideEncryptionConfiguration: [{ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}}]}
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, IgnorePublicAcls: true, BlockPublicPolicy: false, RestrictPublicBuckets: false}
+      OwnershipControls: {Rules: [{ObjectOwnership: BucketOwnerEnforced}]}
+      VersioningConfiguration: {Status: Enabled}
+  CustomerTemplatePolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref CustomerTemplate
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Sid: HttpsOnly, Effect: Deny, Principal: "*", Action: "s3:*", Resource: [!GetAtt CustomerTemplate.Arn, !Sub "${CustomerTemplate.Arn}/*"], Condition: {Bool: {"aws:SecureTransport": "false"}}}
+          - {Sid: AnyoneReadsTheTemplate, Effect: Allow, Principal: "*", Action: "s3:GetObject", Resource: !Sub "${CustomerTemplate.Arn}/customer/*"}
   StateBucketPolicy:
     Type: AWS::S3::BucketPolicy
     Properties:
@@ -99,6 +117,7 @@ Resources:
                   Action: "sts:AssumeRole"
                   Resource: "arn:aws:iam::*:role/CostLensReadOnly"
                   Condition: {StringEquals: {"aws:ResourceOrgID": "${aws:PrincipalOrgID}"}}
+              - {Effect: Allow, Action: "sts:AssumeRole", Resource: "arn:aws:iam::*:role/cl-*-reader"}  # Connect AWS checks the read-only roles a customer's stack made; each opens only with its ExternalId
               - Effect: Allow  # Amazon Ergo through its US profile: prompts stay in US regions
                 Action: "bedrock:InvokeModel"
                 Resource: [!Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/us.amazon.ergo-1.0", "arn:aws:bedrock:us-*::foundation-model/amazon.ergo-1.0"]
@@ -120,6 +139,7 @@ Resources:
                   Resource: "arn:aws:iam::*:role/CostLensReadOnly"
                   Condition: {StringEquals: {"aws:ResourceOrgID": "${aws:PrincipalOrgID}"}}
               - {Effect: Allow, Action: "sns:Publish", Resource: !Ref BudgetTopic}  # the hourly check tells a reached budget level by email
+              - {Effect: Allow, Action: "sts:AssumeRole", Resource: "arn:aws:iam::*:role/cl-*-reader"}  # the hourly check of connections waiting for the customer's stack
               - !If  # an owner's reminder email: from the one verified address, nothing else
                 - HasMail
                 - {Effect: Allow, Action: "ses:SendEmail", Resource: !Sub "arn:aws:ses:${AWS::Region}:${AWS::AccountId}:identity/*", Condition: {StringEquals: {"ses:FromAddress": !Ref MailFrom}}}
@@ -156,6 +176,8 @@ Resources:
           AWS_LWA_INVOKE_MODE: response_stream
           AWS_LWA_ASYNC_INIT: "true"
           COSTLENS_ACCOUNT: !Ref AWS::AccountId
+          COSTLENS_ROLE_PREFIX: !Ref AWS::StackName  # every role of this stack starts with it; a customer's role lets in only these
+          COSTLENS_CUSTOMER_TEMPLATE_URL: !Sub "https://${CustomerTemplate}.s3.amazonaws.com/customer/customer-account.yaml"
           COSTLENS_ALERT_TOPIC: !Ref BudgetTopic
           COSTLENS_MAIL_FROM: !Ref MailFrom
           COSTLENS_CUSTOMER_ACCOUNT: !Ref CustomerAccountId
@@ -202,6 +224,8 @@ Resources:
           AWS_LWA_ASYNC_INIT: "true"
           AWS_LWA_ERROR_STATUS_CODES: "500-599"
           COSTLENS_ACCOUNT: !Ref AWS::AccountId
+          COSTLENS_ROLE_PREFIX: !Ref AWS::StackName  # every role of this stack starts with it; a customer's role lets in only these
+          COSTLENS_CUSTOMER_TEMPLATE_URL: !Sub "https://${CustomerTemplate}.s3.amazonaws.com/customer/customer-account.yaml"
           COSTLENS_ALERT_TOPIC: !Ref BudgetTopic
           COSTLENS_MAIL_FROM: !Ref MailFrom
           COSTLENS_ALLOWED_HOSTS: !If [HasDomain, !Ref DomainName, !GetAtt Site.DomainName]  # links in emails point here
@@ -441,3 +465,4 @@ Outputs:
   WebFunction: {Description: Application, Value: !Ref Web}
   JobsFunction: {Description: Scheduled work, Value: !Ref Jobs}
   StateBucketName: {Description: What users create in CostLens, Value: !Ref StateBucket}
+  CustomerTemplateBucket: {Description: "Put infrastructure/customer/customer-account.yaml at customer/customer-account.yaml with each release", Value: !Ref CustomerTemplate}

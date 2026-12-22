@@ -467,6 +467,19 @@ CREATE TABLE IF NOT EXISTS arch_scans (
     gone INTEGER NOT NULL,
     PRIMARY KEY (account, scanned_at)
 );
+CREATE TABLE IF NOT EXISTS aws_connections (
+    id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL,
+    region TEXT NOT NULL,
+    organization INTEGER NOT NULL,
+    prefix TEXT NOT NULL UNIQUE,
+    external_id TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    status TEXT NOT NULL,
+    checked_at TEXT,
+    result TEXT
+);
 CREATE TABLE IF NOT EXISTS automation_rules (
     id TEXT PRIMARY KEY,
     spec TEXT NOT NULL,

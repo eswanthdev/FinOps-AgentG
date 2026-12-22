@@ -42,6 +42,9 @@ def dispatch(conn, context, method, path, data=None, query=None):
     if name == "onboarding":
         from . import onboarding
         return onboarding.dispatch(conn, context, method, part[1:], data)
+    if name == "connect":  # the payer account ID in, a pre-filled stack out, then a check of the roles it made
+        from . import connect as aws_connect
+        return aws_connect.dispatch(conn, context, method, [p for p in part[1:] if p], data)
     from . import stages
     stage = {"overview": "actions", "actions": "actions", "activity": "actions", "savings": "savings", "verify-savings": "savings",
              "policies": "governance", "violations": "governance", "exceptions": "governance", "evaluate": "governance",
