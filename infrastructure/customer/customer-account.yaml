@@ -33,7 +33,7 @@ Resources:
                 Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/*"
                 Condition: {StringLikeIfExists: {"iam:AWSServiceName": ["bcm-data-exports.amazonaws.com", "compute-optimizer.amazonaws.com", "cost-optimization-hub.bcm.amazonaws.com"]}}
               - {Effect: Allow, Action: "bcm-data-exports:ListExports", Resource: "*"}
-              - {Effect: Allow, Action: "bcm-data-exports:CreateExport", Resource: [!Sub "arn:${AWS::Partition}:bcm-data-exports:${AWS::Region}:${AWS::AccountId}:table/COST_OPTIMIZATION_RECOMMENDATIONS", !Sub "arn:${AWS::Partition}:bcm-data-exports:${AWS::Region}:${AWS::AccountId}:export/${Prefix}-coh-*"]}
+              - {Effect: Allow, Action: "bcm-data-exports:CreateExport", Resource: [!Sub "arn:${AWS::Partition}:bcm-data-exports:${AWS::Region}:${AWS::AccountId}:table/COST_OPTIMIZATION_RECOMMENDATIONS", !Sub "arn:${AWS::Partition}:bcm-data-exports:${AWS::Region}:${AWS::AccountId}:export/*"]}  # AWS checks this before the new export has a name
               - {Effect: Allow, Action: "bcm-data-exports:DeleteExport", Resource: !Sub "arn:${AWS::Partition}:bcm-data-exports:${AWS::Region}:${AWS::AccountId}:export/${Prefix}-coh-*"}  # only the export made here
               - {Effect: Allow, Action: ["cost-optimization-hub:ListRecommendations", "cost-optimization-hub:GetRecommendation"], Resource: "*"}
   SetupLogs:
@@ -137,7 +137,7 @@ Resources:
               said = []
               for name, step in (("Data Exports role", exports_role), ("Compute Optimizer", optimizer), ("Cost Optimization Hub", hub), ("Hub export", hub_export)):
                   try: said.append(f"{name}: {step()}")
-                  except Exception as e: said.append(f"{name}: NOT DONE, tried again every hour ({type(e).__name__}: {str(e)[:170]})")
+                  except Exception as e: said.append(f"{name}: NOT DONE, tried again every hour ({str(e).split("not authorized to perform: ")[-1].split("operation: ")[-1][:190]})")
               print(json.dumps(said))
               answer(event, "; ".join(said))
   TurnOn:
