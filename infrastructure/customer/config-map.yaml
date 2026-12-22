@@ -1,42 +1,25 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
-  CostLens one-off architecture map with AWS Config. Records every supported resource and its relationships once, stops recording by
-  itself at StopAt, and lets the CostLens read-only role query what was recorded. A stopped recorder costs nothing. Deploy once per
-  Region; record global resources (IAM) in one Region only. Fails without changing anything if this Region already has a recorder.
-
+  CostLens architecture map with AWS Config, optional and in two steps. COUNT (free) lists how many paid resources each Region has and
+  what recording them once would cost. RECORD then records only those resource types, only in the Regions you name, and stops by itself
+  after two hours. A Region that already has a Config recorder is left exactly as it is. Run after customer-account.yaml, once per account.
 Metadata:
   com.aws.cloudformation.Context:
-    why: "AWS Config knows relationships between resources that CloudFormation and the bill do not. Recording once costs about $0.003 per resource."
-    must: "Never replace or change a recorder the account already has: Config allows one per Region, so creating ours fails if one exists."
+    why: "AWS Config knows how resources are related. It costs about $0.003 per recorded resource, so the customer sees the count and cost first."
+    must: "Never change a recorder this stack did not make. Never record a Region that was not named. Always stop after two hours."
   AWSToolsMetrics: {AWSAgentToolkit: aws-cloudformation@3}
-
 Parameters:
-  StopAt:
-    Type: String
-    AllowedPattern: "^20[0-9]{2}-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:00$"
-    Description: "UTC time to stop recording, about two hours after you deploy, for example 2026-12-21T18:00:00"
-  RecordGlobalResources:
-    Type: String
-    Default: "true"
-    AllowedValues: ["true", "false"]
-    Description: "true in exactly one Region (IAM is global); false in every other Region, so nothing is paid for twice"
-  ReadRoleName:
-    Type: String
-    Default: CostLensReadOnly
-    AllowedPattern: "^[A-Za-z0-9+=,.@_-]{1,64}$"
-    Description: The CostLens read-only role in this account. It is allowed to query what Config recorded, nothing else is added.
-
-Conditions:
-  Global: !Equals [!Ref RecordGlobalResources, "true"]
-
+  Prefix: {Type: String, AllowedPattern: "^[a-z][a-z0-9-]{2,24}$", Description: "The same Prefix you gave customer-account.yaml"}
+  Action: {Type: String, Default: COUNT, AllowedValues: [COUNT, RECORD], Description: "COUNT is free and records nothing. Look at the outputs, then update the stack with RECORD"}
+  Regions: {Type: String, Default: "", AllowedPattern: "^$|^[a-z]{2}(-[a-z]+)+-[0-9]( *, *[a-z]{2}(-[a-z]+)+-[0-9])*$", Description: "Regions separated by commas, for example us-east-1,us-east-2. Empty counts every Region. RECORD needs at least one"}
+  FreeConnectors: {Type: String, Default: "false", AllowedValues: ["true", "false"], Description: "true also records Auto Scaling groups, target groups and network interfaces: free themselves, but they join paid resources"}
+  MaxCost: {Type: Number, Default: 100, MinValue: 1, MaxValue: 5000, Description: "In US dollars. RECORD does not start if the estimate for the named Regions is higher"}
 Resources:
-  SnapshotBucket:  # Config writes its snapshot here; it stays yours after the map
+  SnapshotBucket:  # the customer's own copy. No fixed name, so a second attempt never clashes with the first
     Type: AWS::S3::Bucket
-    DeletionPolicy: Retain
+    DeletionPolicy: RetainExceptOnCreate
     UpdateReplacePolicy: Retain
-    Metadata: {com.aws.cloudformation.Context: {why: "The customer's own copy of every recorded resource and relationship", must: "Keep it private and encrypted"}}
     Properties:
-      BucketName: !Sub "costlens-config-map-${AWS::AccountId}-${AWS::Region}"
       BucketEncryption: {ServerSideEncryptionConfiguration: [{ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}}]}
       PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
       OwnershipControls: {Rules: [{ObjectOwnership: BucketOwnerEnforced}]}
@@ -50,73 +33,215 @@ Resources:
         Version: "2012-10-17"
         Statement:
           - {Sid: HttpsOnly, Effect: Deny, Principal: "*", Action: "s3:*", Resource: [!GetAtt SnapshotBucket.Arn, !Sub "${SnapshotBucket.Arn}/*"], Condition: {Bool: {"aws:SecureTransport": "false"}}}
-          - {Sid: ConfigCheck, Effect: Allow, Principal: {Service: config.amazonaws.com}, Action: ["s3:GetBucketAcl", "s3:ListBucket"], Resource: !GetAtt SnapshotBucket.Arn,
-             Condition: {StringEquals: {"AWS:SourceAccount": !Ref AWS::AccountId}}}
-          - {Sid: ConfigWrite, Effect: Allow, Principal: {Service: config.amazonaws.com}, Action: "s3:PutObject", Resource: !Sub "${SnapshotBucket.Arn}/AWSLogs/${AWS::AccountId}/Config/*",
-             Condition: {StringEquals: {"AWS:SourceAccount": !Ref AWS::AccountId, "s3:x-amz-acl": "bucket-owner-full-control"}}}
+          - {Sid: ConfigCheck, Effect: Allow, Principal: {Service: config.amazonaws.com}, Action: ["s3:GetBucketAcl", "s3:ListBucket"], Resource: !GetAtt SnapshotBucket.Arn, Condition: {StringEquals: {"AWS:SourceAccount": !Ref "AWS::AccountId"}}}
+          - {Sid: ConfigWrite, Effect: Allow, Principal: {Service: config.amazonaws.com}, Action: "s3:PutObject", Resource: !Sub "${SnapshotBucket.Arn}/AWSLogs/${AWS::AccountId}/Config/*", Condition: {StringEquals: {"AWS:SourceAccount": !Ref "AWS::AccountId", "s3:x-amz-acl": bucket-owner-full-control}}}
   RecorderRole:
     Type: AWS::IAM::Role
     Properties:
-      Description: Lets AWS Config read resource settings and write its snapshot, for the CostLens one-off map.
-      AssumeRolePolicyDocument:
-        Version: "2012-10-17"
-        Statement: [{Effect: Allow, Principal: {Service: config.amazonaws.com}, Action: sts:AssumeRole, Condition: {StringEquals: {"aws:SourceAccount": !Ref AWS::AccountId}}}]
+      Description: Lets AWS Config read resource settings and write its snapshot, for the CostLens map.
+      AssumeRolePolicyDocument: {Version: "2012-10-17", Statement: [{Effect: Allow, Principal: {Service: config.amazonaws.com}, Action: "sts:AssumeRole", Condition: {StringEquals: {"aws:SourceAccount": !Ref "AWS::AccountId"}}}]}
       ManagedPolicyArns: [!Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWS_ConfigRole"]
       Policies:
         - PolicyName: snapshot
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
-              - {Effect: Allow, Action: "s3:PutObject", Resource: !Sub "${SnapshotBucket.Arn}/AWSLogs/${AWS::AccountId}/Config/*", Condition: {StringEquals: {"s3:x-amz-acl": "bucket-owner-full-control"}}}
+              - {Effect: Allow, Action: "s3:PutObject", Resource: !Sub "${SnapshotBucket.Arn}/AWSLogs/${AWS::AccountId}/Config/*", Condition: {StringEquals: {"s3:x-amz-acl": bucket-owner-full-control}}}
               - {Effect: Allow, Action: "s3:GetBucketAcl", Resource: !GetAtt SnapshotBucket.Arn}
-  Recorder:  # creating it fails when the Region already has a recorder: theirs is never touched
-    Type: AWS::Config::ConfigurationRecorder
+  MapRole:
+    Type: AWS::IAM::Role
     Properties:
-      Name: costlens-map
-      RoleARN: !GetAtt RecorderRole.Arn
-      RecordingGroup: {AllSupported: true, IncludeGlobalResourceTypes: !If [Global, true, false]}
-      RecordingMode: {RecordingFrequency: CONTINUOUS}
-  DeliveryChannel:
-    Type: AWS::Config::DeliveryChannel
-    DependsOn: SnapshotBucketPolicy
+      Description: Counts paid resources, and starts and stops the one recorder of this stack in each named Region.
+      AssumeRolePolicyDocument: {Version: "2012-10-17", Statement: [{Effect: Allow, Principal: {Service: lambda.amazonaws.com}, Action: "sts:AssumeRole", Condition: {StringEquals: {"aws:SourceAccount": !Ref "AWS::AccountId"}}}]}
+      ManagedPolicyArns: [!Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWS_ConfigRole"]  # reads settings only, the same as Config itself
+      Policies:
+        - PolicyName: count-and-record
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - {Effect: Allow, Action: ["logs:CreateLogStream", "logs:PutLogEvents"], Resource: !GetAtt MapLogs.Arn}
+              - {Effect: Allow, Action: ["cloudformation:ListResources", "ec2:DescribeRegions", "s3:ListAllMyBuckets", "ecs:ListClusters", "ecs:ListServices", "config:DescribeConfigurationRecorders", "config:DescribeConfigurationRecorderStatus", "config:DescribeDeliveryChannels"], Resource: "*"}
+              - {Effect: Allow, Action: ["config:PutConfigurationRecorder", "config:StartConfigurationRecorder", "config:StopConfigurationRecorder", "config:DeleteConfigurationRecorder"], Resource: !Sub "arn:${AWS::Partition}:config:*:${AWS::AccountId}:configuration-recorder/${Prefix}-map/*"}
+              - {Effect: Allow, Action: ["config:PutDeliveryChannel", "config:DeleteDeliveryChannel"], Resource: "*"}  # AWS offers no narrower scope; the code touches only the channel named after Prefix
+              - {Effect: Allow, Action: "iam:PassRole", Resource: !GetAtt RecorderRole.Arn, Condition: {StringEquals: {"iam:PassedToService": config.amazonaws.com}}}
+  MapLogs:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties: {LogGroupName: !Sub "/aws/lambda/${Prefix}-config-map", RetentionInDays: 30}
+  Map:  # always tells CloudFormation it succeeded, with what happened in each Region
+    Type: AWS::Lambda::Function
     Properties:
-      Name: costlens-map
-      S3BucketName: !Ref SnapshotBucket
-      ConfigSnapshotDeliveryProperties: {DeliveryFrequency: One_Hour}
+      FunctionName: !Sub "${Prefix}-config-map"
+      Description: Counts paid resources and records them once with AWS Config (CostLens)
+      Runtime: python3.13
+      Handler: index.handler
+      Role: !GetAtt MapRole.Arn
+      Timeout: 840
+      MemorySize: 512
+      LoggingConfig: {LogGroup: !Ref MapLogs}
+      Environment: {Variables: {NAME: !Sub "${Prefix}-map", ROLE: !GetAtt RecorderRole.Arn, BUCKET: !Ref SnapshotBucket}}
+      Code:
+        ZipFile: |
+          import json, os, time, urllib.request
+          from collections import Counter
+          from concurrent.futures import ThreadPoolExecutor
+          from datetime import datetime, timezone
+          import boto3
+          from botocore.config import Config
+          NAME, PRICE, HOURS, HOME = os.environ["NAME"], 0.003, 2, "us-east-1"
+          # Types that cost money and that Config supports. Left out on purpose: IAM (free), KMS keys (shared by everything), snapshots,
+          # backups and alarms (very many, and they say little about how an application is built).
+          PAID = """EC2::Instance EC2::Volume EC2::EIP EC2::NatGateway EC2::VPCEndpoint EC2::TransitGateway EC2::VPNConnection
+          ElasticLoadBalancing::LoadBalancer ElasticLoadBalancingV2::LoadBalancer Lambda::Function ECS::Service EKS::Cluster
+          RDS::DBInstance RDS::DBCluster DynamoDB::Table Redshift::Cluster OpenSearch::Domain S3::Bucket EFS::FileSystem ECR::Repository
+          SQS::Queue SNS::Topic Kinesis::Stream KinesisFirehose::DeliveryStream MSK::Cluster AmazonMQ::Broker StepFunctions::StateMachine
+          ApiGateway::RestApi ApiGatewayV2::Api CloudFront::Distribution NetworkFirewall::Firewall SecretsManager::Secret
+          Glue::Job EMRServerless::Application SageMaker::Endpoint SageMaker::NotebookInstance WorkSpaces::Workspace""".split()
+          FREE = "AutoScaling::AutoScalingGroup ElasticLoadBalancingV2::TargetGroup EC2::NetworkInterface".split()
+          KEEP = Config(retries={"max_attempts": 8, "mode": "adaptive"}, max_pool_connections=20)
+
+          def client(name, region): return boto3.client(name, region_name=region, config=KEEP)
+
+          def why(e): return str(e).split("operation: ")[-1][:160]
+
+          def answer(event, data):
+              data = {k: (v[:900] or "-") for k, v in data.items()}
+              print(json.dumps(data))
+              if not event.get("ResponseURL"): return
+              body = json.dumps({"Status": "SUCCESS", "Reason": "ok", "PhysicalResourceId": "costlens-config-map", "StackId": event["StackId"],
+                                 "RequestId": event["RequestId"], "LogicalResourceId": event["LogicalResourceId"], "Data": data}).encode()
+              req = urllib.request.Request(event["ResponseURL"], data=body, method="PUT", headers={"Content-Type": "", "Content-Length": str(len(body))})
+              urllib.request.urlopen(req, timeout=20).read()
+
+          def all_regions():
+              return sorted(r["RegionName"] for r in client("ec2", HOME).describe_regions()["Regions"])
+
+          def count(region, kind):
+              """How many of one type there are in one Region, or None when it cannot be counted."""
+              try:
+                  if kind == "CloudFront::Distribution" and region != HOME: return 0  # global: recorded in one Region
+                  if kind == "S3::Bucket":
+                      return sum(len(p.get("Buckets", [])) for p in client("s3", region).get_paginator("list_buckets").paginate(BucketRegion=region))
+                  if kind == "ECS::Service":
+                      ecs = client("ecs", region)
+                      clusters = [c for p in ecs.get_paginator("list_clusters").paginate() for c in p["clusterArns"]]
+                      return sum(len(p["serviceArns"]) for c in clusters for p in ecs.get_paginator("list_services").paginate(cluster=c))
+                  pages = client("cloudcontrol", region).get_paginator("list_resources").paginate(TypeName="AWS::" + kind)
+                  return sum(len(p["ResourceDescriptions"]) for p in pages)
+              except Exception as e:
+                  if type(e).__name__ in ("TypeNotFoundException", "UnsupportedActionException") or "not available in" in str(e) or "Could not connect" in str(e): return 0
+                  print(region, kind, why(e))
+                  return None
+
+          def count_all(regions, kinds):
+              jobs = [(r, k) for r in regions for k in kinds]
+              with ThreadPoolExecutor(16) as pool: got = list(pool.map(lambda j: count(*j), jobs))
+              by_region, by_type, missed = Counter(), Counter(), set()
+              for (r, k), n in zip(jobs, got):
+                  if n is None: missed.add(k)
+                  elif n: by_region[r] += n; by_type[k] += n
+              return by_region, by_type, missed
+
+          def say(by_region, by_type, missed):
+              total = sum(by_region.values())
+              return {"Count": f"{total:,} paid resources, about ${total * PRICE:,.2f} to record once. " + "; ".join(f"{r}: {n:,} (${n * PRICE:,.2f})" for r, n in by_region.most_common()),
+                      "RegionsFound": ",".join(r for r, _ in by_region.most_common()),
+                      "ByType": ", ".join(f"{k} {n:,}" for k, n in by_type.most_common()) + (". Could not count: " + ", ".join(sorted(missed)) if missed else "")}
+
+          def record(region, kinds):
+              c = client("config", region)
+              have = [x for x in c.describe_configuration_recorders()["ConfigurationRecorders"]  # recorders AWS services keep for themselves do not count
+                      if not x.get("servicePrincipal") and not x["name"].startswith("AWSConfigurationRecorderFor")]
+              if have and have[0]["name"] != NAME: return "Config was already set up here, left as it is; CostLens reads it"
+              if have: return "already recorded by this stack"
+              if c.describe_delivery_channels()["DeliveryChannels"]: return "NOT recorded: a Config delivery channel of yours is already here"
+              try:
+                  c.put_configuration_recorder(ConfigurationRecorder={"name": NAME, "roleARN": os.environ["ROLE"],
+                      "recordingGroup": {"allSupported": False, "includeGlobalResourceTypes": False, "resourceTypes": ["AWS::" + k for k in kinds],
+                                         "recordingStrategy": {"useOnly": "INCLUSION_BY_RESOURCE_TYPES"}},
+                      "recordingMode": {"recordingFrequency": "CONTINUOUS"}})
+                  c.put_delivery_channel(DeliveryChannel={"name": NAME, "s3BucketName": os.environ["BUCKET"], "configSnapshotDeliveryProperties": {"deliveryFrequency": "One_Hour"}})
+                  c.start_configuration_recorder(ConfigurationRecorderName=NAME)
+                  return f"recording, stops by itself after {HOURS} hours"
+              except Exception as e:
+                  remove(region)
+                  return f"NOT recorded: {why(e)}"
+
+          def mine(region):
+              return [s for s in client("config", region).describe_configuration_recorder_status().get("ConfigurationRecordersStatus", []) if s["name"] == NAME]
+
+          def stop_old(region):
+              for s in mine(region):
+                  if s.get("recording") and (datetime.now(timezone.utc) - s["lastStartTime"]).total_seconds() >= HOURS * 3600:
+                      client("config", region).stop_configuration_recorder(ConfigurationRecorderName=NAME)
+                      return "stopped"
+
+          def remove(region):
+              c = client("config", region)
+              if not mine(region): return
+              for step in (lambda: c.stop_configuration_recorder(ConfigurationRecorderName=NAME), lambda: c.delete_delivery_channel(DeliveryChannelName=NAME),
+                           lambda: c.delete_configuration_recorder(ConfigurationRecorderName=NAME)):
+                  try: step()
+                  except Exception as e: print(region, why(e))
+
+          def each(regions, step):
+              def safe(r):
+                  try: return r, step(r)
+                  except Exception as e: return r, f"NOT done: {why(e)}"
+              with ThreadPoolExecutor(8) as pool: return [(r, x) for r, x in pool.map(safe, regions) if x]
+
+          def handler(event, context):
+              kind, p = event.get("RequestType"), event.get("ResourceProperties", {})
+              data = {"Count": "-", "RegionsFound": "-", "ByType": "-", "Recording": "-"}
+              try:
+                  if kind == "Check":  # every 15 minutes: the two-hour stop, tried again until it works
+                      return print(json.dumps(each(all_regions(), stop_old)))
+                  if kind == "Delete":
+                      each(all_regions(), remove)
+                      return answer(event, data)
+                  named = [r.strip() for r in p.get("Regions", "").split(",") if r.strip()]
+                  known = all_regions()
+                  wrong = [r for r in named if r not in known]
+                  kinds = PAID + (FREE if p.get("FreeConnectors") == "true" else [])
+                  by_region, by_type, missed = count_all([r for r in named if r in known] or known, kinds)
+                  data.update(say(by_region, by_type, missed))
+                  cost = sum(by_region.values()) * PRICE
+                  if p.get("Action") != "RECORD": data["Recording"] = "Nothing recorded, nothing charged. To record: update the stack with Action RECORD and the Regions you want"
+                  elif not named: data["Recording"] = "NOT started: name the Regions to record"
+                  elif cost > float(p.get("MaxCost", 100)): data["Recording"] = f"NOT started: about ${cost:,.2f} is more than MaxCost"
+                  else: data["Recording"] = "; ".join(f"{r}: {x}" for r, x in each([r for r in named if r in known], lambda r: record(r, kinds)))
+                  if wrong: data["Recording"] += ". Not enabled in this account: " + ", ".join(wrong)
+              except Exception as e:
+                  data["Recording"] = f"NOT done: {type(e).__name__}: {why(e)}"
+              answer(event, data)
+  RunMap:
+    Type: Custom::CostLensConfigMap
+    DependsOn: [SnapshotBucketPolicy, StopCheck]  # the stop is in place before anything can record
+    Properties: {ServiceToken: !GetAtt Map.Arn, ServiceTimeout: 900, Action: !Ref Action, Regions: !Ref Regions, FreeConnectors: !Ref FreeConnectors, MaxCost: !Ref MaxCost}
   StopRole:
     Type: AWS::IAM::Role
     Properties:
-      Description: Lets the schedule stop the CostLens map recorder, and nothing else.
-      AssumeRolePolicyDocument:
-        Version: "2012-10-17"
-        Statement: [{Effect: Allow, Principal: {Service: scheduler.amazonaws.com}, Action: sts:AssumeRole, Condition: {StringEquals: {"aws:SourceAccount": !Ref AWS::AccountId}}}]
+      Description: Lets the schedule start the check that stops the CostLens recorder.
+      AssumeRolePolicyDocument: {Version: "2012-10-17", Statement: [{Effect: Allow, Principal: {Service: scheduler.amazonaws.com}, Action: "sts:AssumeRole", Condition: {StringEquals: {"aws:SourceAccount": !Ref "AWS::AccountId"}}}]}
       Policies:
-        - PolicyName: stop
-          PolicyDocument:
-            Version: "2012-10-17"
-            Statement: [{Effect: Allow, Action: "config:StopConfigurationRecorder", Resource: !Sub "arn:${AWS::Partition}:config:${AWS::Region}:${AWS::AccountId}:configuration-recorder/costlens-map/*"}]
-  StopRecording:  # calls Config directly: no function runs in this account
+        - {PolicyName: check, PolicyDocument: {Version: "2012-10-17", Statement: [{Effect: Allow, Action: "lambda:InvokeFunction", Resource: !GetAtt Map.Arn}]}}
+  StopCheck:
     Type: AWS::Scheduler::Schedule
-    DependsOn: [Recorder, DeliveryChannel]
     Properties:
-      Description: Stops the CostLens one-off Config recording, so it is paid for once.
-      ScheduleExpression: !Sub "at(${StopAt})"
-      ScheduleExpressionTimezone: UTC
+      Description: Every 15 minutes, stops the CostLens Config recording once it has run for two hours
+      ScheduleExpression: rate(15 minutes)
       FlexibleTimeWindow: {Mode: "OFF"}
-      Target:
-        Arn: !Sub "arn:${AWS::Partition}:scheduler:::aws-sdk:config:stopConfigurationRecorder"
-        RoleArn: !GetAtt StopRole.Arn
-        Input: '{"ConfigurationRecorderName": "costlens-map"}'
-        RetryPolicy: {MaximumRetryAttempts: 10, MaximumEventAgeInSeconds: 3600}
-  ReadRecorded:  # the only right added to the CostLens role: querying what Config recorded (free); no stored data, no changes
+      Target: {Arn: !GetAtt Map.Arn, RoleArn: !GetAtt StopRole.Arn, Input: '{"RequestType": "Check"}', RetryPolicy: {MaximumRetryAttempts: 1, MaximumEventAgeInSeconds: 600}}
+  ReadRecorded:  # the only right CostLens gains: asking Config what it holds. No stored files, no changes
     Type: AWS::IAM::RolePolicy
     Properties:
-      RoleName: !Ref ReadRoleName
-      PolicyName: costlens-config-map-query
-      PolicyDocument:
-        Version: "2012-10-17"
-        Statement: [{Effect: Allow, Action: "config:SelectResourceConfig", Resource: "*"}]
-
+      RoleName: !Sub "${Prefix}-reader"
+      PolicyName: config-map-query
+      PolicyDocument: {Version: "2012-10-17", Statement: [{Effect: Allow, Action: "config:SelectResourceConfig", Resource: "*"}]}
 Outputs:
-  Bucket: {Value: !Ref SnapshotBucket, Description: Your copy of the recorded snapshot}
-  StopsAt: {Value: !Ref StopAt, Description: Recording stops by itself at this UTC time}
+  Count: {Description: Paid resources and the cost of recording them once, Value: !GetAtt RunMap.Count}
+  RegionsFound: {Description: "Regions with paid resources, most first. Copy the ones you want into Regions", Value: !GetAtt RunMap.RegionsFound}
+  ByType: {Description: What was counted, Value: !GetAtt RunMap.ByType}
+  Recording: {Description: What happened in each Region, Value: !GetAtt RunMap.Recording}
+  Bucket: {Description: Your own copy of what was recorded, Value: !Ref SnapshotBucket}
