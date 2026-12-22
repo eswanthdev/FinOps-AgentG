@@ -1,10 +1,11 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
-  Run once in the customer's account, in any Region (the buckets are made there; the bill exports are made through us-east-1). Creates four private buckets and the AWS exports that fill them (CUR 2.0,
-  Cost Optimization Hub, Compute Optimizer, S3 Storage Lens), turns on Cost Optimization Hub and Compute Optimizer if they are off
-  and leaves them alone if they are already on, and creates one read-only role. The setup of these optional services never fails
-  this stack: what could not be done is named in the SetupResult output and tried again every hour. Only the CostLens roles for this customer, in the CostLens account, may read the buckets and use
-  the role. Nothing here can change or delete the customer's resources.
+  Run once in the customer's account, in the Region where the data should stay, for example ap-south-1 (Mumbai). Everything it
+  creates is in that Region: four private buckets, the read-only role, one setup function and the daily schedules. AWS sets up the
+  bill export and Cost Optimization Hub only through us-east-1, so only those set-up calls go there; their data is delivered to the
+  buckets in this Region and nothing is stored in us-east-1. Compute Optimizer and Cost Optimization Hub are turned on if off and left
+  alone if on; what could not be done is named in the SetupResult output and tried again every hour. Only the CostLens roles for this
+  customer may read the buckets and use the role. Nothing here changes or deletes the customer's own resources.
 Metadata:
   AWSToolsMetrics: {AWSAgentToolkit: aws-cloudformation@3}
 Parameters:
