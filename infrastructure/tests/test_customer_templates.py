@@ -31,16 +31,69 @@ def test_each_customer_bucket_lets_only_the_costlens_roles_read():
     assert CUSTOMER.count("BlockPublicPolicy: true") == 4 and CUSTOMER.count("DeletionPolicy: Retain") == 4
 
 
-def test_the_setup_always_answers_and_the_schedules_call_aws_directly():
-    assert "cfnresponse" not in CUSTOMER and "never leave CloudFormation waiting" in CUSTOMER, "the setup must answer CloudFormation itself"
-    assert "bcm-data-exports.amazonaws.com" in CUSTOMER.split("  Setup:")[1], "Data Exports needs its service-linked role for the hub export"
-    assert "DependsOn: [CohPolicy, TurnOn]" in CUSTOMER and "DependsOn: [CurPolicy, TurnOn]" in CUSTOMER
-    for api in ("computeoptimizer:updateEnrollmentStatus", "costoptimizationhub:updateEnrollmentStatus", "computeoptimizer:exportEC2InstanceRecommendations",
-                "computeoptimizer:exportEBSVolumeRecommendations", "computeoptimizer:exportIdleRecommendations"):
-        assert f"aws-sdk:{api}" in CUSTOMER, api
-    role = CUSTOMER.split("  AutomationRole:")[1].split("  TurnOnComputeOptimizer:")[0]
-    assert not re.search(r"(Delete|Terminate|Stop|Purchase|Create(?!ServiceLinkedRole))", role), "the schedules only turn on, read and export"
+def test_the_setup_skips_what_is_on_and_never_fails_the_stack():
+    setup = CUSTOMER.split("  Setup:")[1].split("  AutomationRole:")[0]
+    assert "FAILED" not in setup and '"Status": "SUCCESS"' in setup and "cfnresponse" not in setup
+    for words in ("already on", "already there", "NOT DONE, tried again every hour", "bcm-data-exports.amazonaws.com", "delete_export"):
+        assert words in setup, words
+    assert "HubExport" not in CUSTOMER and "CohExport:" not in CUSTOMER, "the hub export is optional, so CloudFormation must not own it"
+    assert "SetupResult" in CUSTOMER and "rate(1 hour)" in CUSTOMER
+    role = CUSTOMER.split("  AutomationRole:")[1].split("  SetupCheck:")[0]
+    assert not re.search(r"(Delete|Terminate|Stop|Purchase|Create|Update)", role), "the schedules only read, export and start the setup check"
     assert CUSTOMER.count("aws-sdk:computeoptimizer:export") == 8
+
+
+def _setup(monkeypatch, broken=(), on=False):
+    """Run the setup code from the template against stand-ins for AWS."""
+    import json
+    import sys
+    import textwrap
+    import types
+    calls, sent = [], []
+
+    class Client:
+        def __init__(self, name): self.name = name
+        def __getattr__(self, op):
+            def run(**kw):
+                calls.append(op)
+                if op in broken: raise RuntimeError("AccessDenied " + op)
+                if op == "create_service_linked_role" and on: raise RuntimeError("Service role name has been taken in this account")
+                if op == "get_enrollment_status": return {"status": "Active" if on else "Inactive"}
+                if op == "get_preferences" and not on and "update_hub" not in calls: raise RuntimeError("not enrolled")
+                if op == "update_enrollment_status" and self.name == "cost-optimization-hub": calls.append("update_hub")
+                return {}
+            return run
+        def get_paginator(self, _):
+            return types.SimpleNamespace(paginate=lambda: [{"Exports": [{"ExportName": "p-coh", "ExportArn": "arn"}] if on else []}])
+    code = CUSTOMER.split("        ZipFile: |\n")[1].split("  TurnOn:")[0]
+    monkeypatch.setitem(sys.modules, "boto3", types.SimpleNamespace(client=lambda name, **kw: Client(name)))
+    monkeypatch.setenv("EXPORT", "p-coh"); monkeypatch.setenv("BUCKET", "b")
+    space = {}
+    exec(compile(textwrap.dedent(code), "setup", "exec"), space)
+    monkeypatch.setattr(space["time"], "sleep", lambda _: None)
+    monkeypatch.setattr(space["urllib"].request, "urlopen", lambda req, timeout: sent.append(json.loads(req.data)) or types.SimpleNamespace(read=lambda: b""))
+    event = {"RequestType": "Create", "ResponseURL": "https://example.com", "StackId": "s", "RequestId": "r", "LogicalResourceId": "TurnOn"}
+    return space["handler"], event, calls, sent
+
+
+def test_setup_turns_on_what_is_off(monkeypatch):
+    handler, event, calls, sent = _setup(monkeypatch)
+    handler(event, None)
+    assert sent[0]["Status"] == "SUCCESS" and sent[0]["Data"]["Summary"] == "Data Exports role: created; Compute Optimizer: turned on; Cost Optimization Hub: turned on; Hub export: created"
+
+
+def test_setup_changes_nothing_when_everything_is_on(monkeypatch):
+    handler, event, calls, sent = _setup(monkeypatch, on=True)
+    handler(event, None)
+    assert sent[0]["Data"]["Summary"].count("already") == 4 and "update_enrollment_status" not in calls and "create_export" not in calls
+
+
+def test_setup_reports_what_it_could_not_do_and_still_succeeds(monkeypatch):
+    handler, event, calls, sent = _setup(monkeypatch, broken=("update_enrollment_status", "create_export", "create_service_linked_role"))
+    handler(event, None)
+    assert sent[0]["Status"] == "SUCCESS" and sent[0]["Data"]["Summary"].count("NOT DONE") == 4
+    handler({"RequestType": "Check"}, None)  # the hourly check has nobody to answer
+    assert len(sent) == 1
 
 
 def test_our_side_never_writes_to_the_customer():
