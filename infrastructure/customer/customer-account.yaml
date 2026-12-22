@@ -35,7 +35,7 @@ Resources:
               # with child accounts: lets CloudFormation StackSets place the read-only role in them (trusted access)
               - {Effect: Allow, Action: ["cloudformation:ActivateOrganizationsAccess", "cloudformation:DescribeOrganizationsAccess"], Resource: "*"}
               - Effect: Allow  # the roles AWS itself uses for these services, nothing else
-                Action: ["iam:CreateServiceLinkedRole", "iam:PutRolePolicy", "iam:AttachRolePolicy"]
+                Action: ["iam:CreateServiceLinkedRole", "iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:GetRole"]
                 Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/*"
                 Condition: {StringLikeIfExists: {"iam:AWSServiceName": ["bcm-data-exports.amazonaws.com", "compute-optimizer.amazonaws.com", "cost-optimization-hub.bcm.amazonaws.com", "stacksets.cloudformation.amazonaws.com", "member.org.stacksets.cloudformation.amazonaws.com"]}}
               - {Effect: Allow, Action: "bcm-data-exports:ListExports", Resource: "*"}
