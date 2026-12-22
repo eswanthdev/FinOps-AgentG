@@ -276,7 +276,8 @@ def _belonging(backend):
 
 def _read_clients():
     """Read-only AWS clients through the role the operator named, or None."""
-    role = os.environ.get("COSTLENS_READ_ROLE", "").strip()
+    from .. import customer
+    role = customer.read_role()
     if role and role not in _READERS:
         from ..query.dependencies import role_clients
         _READERS[role] = role_clients(role)

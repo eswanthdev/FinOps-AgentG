@@ -57,7 +57,11 @@ Resources:
               - {Effect: Allow, Action: ["logs:CreateLogStream", "logs:PutLogEvents"], Resource: !GetAtt RefreshLogs.Arn}
               - {Effect: Allow, Action: "s3:ListBucket", Resource: !Sub "arn:${AWS::Partition}:s3:::${CustomerPrefix}-*-${CustomerAccountId}"}
               - {Effect: Allow, Action: "s3:GetObject", Resource: !Sub "arn:${AWS::Partition}:s3:::${CustomerPrefix}-compute-optimizer-${CustomerAccountId}/*"}
-              - {Effect: Allow, Action: ["glue:GetDatabase", "glue:GetTable", "glue:CreateTable", "glue:UpdateTable", "glue:GetPartitions", "glue:BatchCreatePartition"], Resource: [!Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:catalog", !Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:database/${Database}", !Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:table/${Database}/*"]}
+              # an account chosen on Connect AWS (written by the CostLens app next to the query results)
+              - {Effect: Allow, Action: "s3:GetObject", Resource: !Sub "${AthenaBucket.Arn}/costlens/connection.json"}
+              - {Effect: Allow, Action: "s3:ListBucket", Resource: !Sub "arn:${AWS::Partition}:s3:::cl-*"}
+              - {Effect: Allow, Action: "s3:GetObject", Resource: !Sub "arn:${AWS::Partition}:s3:::cl-*-compute-optimizer-*/*"}
+              - {Effect: Allow, Action: ["glue:GetDatabase", "glue:GetTable", "glue:CreateTable", "glue:UpdateTable", "glue:GetPartitions", "glue:BatchCreatePartition", "glue:BatchDeletePartition"], Resource: [!Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:catalog", !Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:database/${Database}", !Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:table/${Database}/*"]}
               - {Effect: Allow, Action: "bcm-data-exports:GetTable", Resource: "*"}
   RefreshLogs:
     Type: AWS::Logs::LogGroup
@@ -75,12 +79,12 @@ Resources:
       Timeout: 180
       MemorySize: 256
       Environment:
-        Variables: {DATABASE: !Ref GlueDatabase, CUR: !Sub "${CustomerPrefix}-cur-${CustomerAccountId}", COH: !Sub "${CustomerPrefix}-coh-${CustomerAccountId}", CO: !Sub "${CustomerPrefix}-compute-optimizer-${CustomerAccountId}", LENS: !Sub "${CustomerPrefix}-storage-lens-${CustomerAccountId}", LENS_ID: !Ref CustomerPrefix, ACCOUNT: !Ref CustomerAccountId, CUR_EXPORT: !Sub "${CustomerPrefix}-cur", COH_EXPORT: !Sub "${CustomerPrefix}-coh"}
+        Variables: {CHOSEN: !Sub "${AthenaBucket}", DATABASE: !Ref GlueDatabase, CUR: !Sub "${CustomerPrefix}-cur-${CustomerAccountId}", COH: !Sub "${CustomerPrefix}-coh-${CustomerAccountId}", CO: !Sub "${CustomerPrefix}-compute-optimizer-${CustomerAccountId}", LENS: !Sub "${CustomerPrefix}-storage-lens-${CustomerAccountId}", LENS_ID: !Ref CustomerPrefix, ACCOUNT: !Ref CustomerAccountId, CUR_EXPORT: !Sub "${CustomerPrefix}-cur", COH_EXPORT: !Sub "${CustomerPrefix}-coh"}
       Code:
         ZipFile: |
-          import csv, io, os
+          import csv, io, json, os, re
           import boto3
-          E, DB = os.environ, os.environ["DATABASE"]
+          E, DB = dict(os.environ), os.environ["DATABASE"]
           s3, glue = boto3.client("s3"), boto3.client("glue")
           bcm = boto3.client("bcm-data-exports", region_name="us-east-1")
           HIVE = "org.apache.hadoop.hive.ql.io."
@@ -122,6 +126,11 @@ Resources:
                   old = glue.get_table(DatabaseName=DB, Name=name)["Table"]["StorageDescriptor"]
                   if (old["Columns"], old["Location"]) != (sd["Columns"], location):
                       glue.update_table(DatabaseName=DB, TableInput=new)
+                  if old["Location"] != location and part:  # another account's data now: the old one's months must not mix in
+                      pages = glue.get_paginator("get_partitions").paginate(DatabaseName=DB, TableName=name)
+                      gone = [{"Values": p["Values"]} for page in pages for p in page["Partitions"]]
+                      for n in range(0, len(gone), 25):
+                          glue.batch_delete_partition(DatabaseName=DB, TableName=name, PartitionsToDelete=gone[n:n + 25])
               except glue.exceptions.EntityNotFoundException:
                   glue.create_table(DatabaseName=DB, TableInput=new)
               return sd
@@ -155,7 +164,21 @@ Resources:
                   table("co_" + k, f"s3://{E['CO']}/{prefix}", [(n, "string") for n in names], None, "csv", "compute-optimizer-" + k)
               return {"files": len(files)}  # the exports are started in the customer's account
 
+          def chosen():
+              """The account an administrator chose on Connect AWS replaces the one this stack was made for."""
+              try:
+                  c = json.loads(s3.get_object(Bucket=E["CHOSEN"], Key="costlens/connection.json")["Body"].read())
+              except Exception:
+                  return "the account this stack was made for"
+              a, p = str(c.get("account_id")), str(c.get("prefix"))
+              if not (re.fullmatch(r"\d{12}", a) and re.fullmatch(r"cl-[a-f0-9]{6}", p)):
+                  return "the account this stack was made for (the chosen one was not valid)"
+              E.update(CUR=f"{p}-cur-{a}", COH=f"{p}-coh-{a}", CO=f"{p}-compute-optimizer-{a}", LENS=f"{p}-storage-lens-{a}", LENS_ID=p,
+                       ACCOUNT=a, CUR_EXPORT=f"{p}-cur", COH_EXPORT=f"{p}-coh")
+              return f"{a} ({p}), chosen on Connect AWS"
+
           def handler(event, context):
+              print({"reading": chosen()})
               cur = lambda: partitions("cur", table("cur", f"s3://{E['CUR']}/cur/{E['CUR_EXPORT']}/data/", cur_schema(),
                                                     "billing_period", "parquet", None), "billing_period")
               coh = lambda: partitions("coh", table("coh", f"s3://{E['COH']}/coh/{E['COH_EXPORT']}/data/",

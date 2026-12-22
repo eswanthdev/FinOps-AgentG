@@ -13,7 +13,7 @@ log = logging.getLogger("costlens.jobs")
 
 
 def run(db: str) -> dict:
-    from . import lake
+    from . import customer, lake
     from .agent import session
     from .store import connect, purge_audit
     from .workflow.cli import run as workflow
@@ -32,7 +32,7 @@ def run(db: str) -> dict:
             conn.close()
     def ledger():
         """Once an hour the written policies are evaluated and the ledger is brought up to date, also when nobody opens Govern."""
-        if not os.environ.get("COSTLENS_READ_ROLE", "").strip():
+        if not customer.read_role():
             return "skipped: this function has no read-only role"
         from . import cloud_app
         from .agent import authored_rules, governance_inventory, policy_ledger
@@ -49,7 +49,7 @@ def run(db: str) -> dict:
             conn.close()
     def decisions():
         """Once an hour decisions are checked against the account and the bill; on Mondays each owner hears what needs them. Reads only."""
-        if not os.environ.get("COSTLENS_READ_ROLE", "").strip():
+        if not customer.read_role():
             return "skipped: this function has no read-only role"
         from datetime import datetime, timezone
         from . import alerts_sns, cloud_app
@@ -84,7 +84,7 @@ def run(db: str) -> dict:
             conn.close()
     def automations():
         """Once an hour every Actions rule is checked in watch mode: what it would do is recorded, and nothing in AWS is changed."""
-        if not os.environ.get("COSTLENS_READ_ROLE", "").strip():
+        if not customer.read_role():
             return "skipped: this function has no read-only role"
         from . import cloud_app
         from .agent import governance_inventory
@@ -111,7 +111,7 @@ def run(db: str) -> dict:
             conn.close()
     def architecture():
         """Each account's architecture is mapped as soon as it is in scope, and again once a day; at most a few accounts an hour."""
-        if not os.environ.get("COSTLENS_READ_ROLE", "").strip():
+        if not customer.read_role():
             return "skipped: this function has no read-only role"
         from datetime import datetime, timezone
         from . import cloud_app

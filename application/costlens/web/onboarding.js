@@ -71,7 +71,7 @@
   function card(c) {
     const r = c.result;
     const panel = h("div", {class: "ob-panel"},
-      h("div", {class: "connect-head"}, h("h3", {text: c.account_id}), status(c.status)),
+      h("div", {class: "connect-head"}, h("h3", {text: c.account_id}), h("span", {class: "connect-badges"}, c.in_use ? h("span", {class: "ob-status ready", text: "In use"}) : null, status(c.status))),
       h("p", {class: "muted", text: (c.organization ? "Payer account with child accounts" : "Single account") + " · " + c.region + (c.checked_at ? " · checked " + fmtTs(c.checked_at) : "")}));
     if (r) panel.append(h("p", {class: "connect-message", text: r.message || ""}), r.accounts ? accounts(r) : null);
     if (c.status !== "connected") {
@@ -82,7 +82,9 @@
         h("li", {text: "Name the stack " + c.stack_name + ", keep the values as they are, tick that CloudFormation may create IAM roles, and submit. It takes about five minutes."}),
         h("li", {text: "Come back here and check the connection. CostLens also checks by itself every hour."})));
     }
+    if (c.in_use) panel.append(h("p", {class: "connect-message", text: "CostLens reads this account: its bill, recommendations and resources. New data arrives within a day of the stack."}));
     panel.append(h("div", {class: "ob-buttons"}, button("Check connection", () => send("check", {id: c.id}), c.status !== "connected"),
+      state.can_use && !c.in_use && ["connected", "partial"].includes(c.status) ? button("Use this account in CostLens", () => send("use", {id: c.id}), true) : null,
       c.status !== "connected" ? button("Forget", () => send("forget", {id: c.id})) : null));
     panel.append(how("What the stack does",
       "It runs only in your account. It makes four private buckets for the bill and the recommendations, turns on Compute Optimizer and Cost Optimization Hub if they are off, and makes one read-only role that only this CostLens can open, with the ExternalId below.",

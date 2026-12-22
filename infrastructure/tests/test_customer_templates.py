@@ -64,7 +64,7 @@ def _setup(monkeypatch, broken=(), on=False, children=False, payer="111111111111
                 if op == "get_preferences" and not on and "update_hub" not in calls: raise RuntimeError("not enrolled")
                 if op == "update_enrollment_status" and self.name == "cost-optimization-hub": calls.append("update_hub")
                 if op == "update_enrollment_status": calls.append(("members", kw.get("includeMemberAccounts")))
-                if op == "describe_organization": return {"Organization": {"MasterAccountId": payer, "FeatureSet": "ALL"}}
+                if op == "describe_organization": return {"Organization": {"MasterAccountId": payer, "FeatureSet": "ALL", "Arn": "arn:aws:organizations::1:organization/o-x"}}
                 if op == "describe_organizations_access": return {"Status": "DISABLED"}
                 if op == "list_roots": return {"Roots": [{"Id": "r-ab12"}]}
                 return {}
@@ -116,6 +116,7 @@ def test_child_accounts_need_the_management_account(monkeypatch):
     handler, event, calls, sent = _setup(monkeypatch, children=True)
     handler({**event, "LogicalResourceId": "Organization", "ResourceProperties": {"Kind": "organization"}}, None)
     assert sent[-1]["Status"] == "SUCCESS" and sent[-1]["Data"]["RootId"] == "r-ab12" and "activate_organizations_access" in calls
+    assert sent[-1]["Data"]["OrgArn"].endswith("o-x") and "AwsOrg: !If [Children, {Arn: !GetAtt Organization.OrgArn}" in CUSTOMER, "Storage Lens covers every account"
     handler({**event, "RequestType": "Delete", "ResourceProperties": {"Kind": "organization"}}, None)
     assert sent[-1]["Status"] == "SUCCESS" and "delete_export" not in calls, "removing the check never removes the exports"
     handler, event, calls, sent = _setup(monkeypatch, children=True, payer="222222222222")

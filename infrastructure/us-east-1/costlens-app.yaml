@@ -84,6 +84,9 @@ Resources:
           # a customer's data stays in the customer's buckets; their bucket policies let these roles read
           - !If [HasCustomer, {Effect: Allow, Action: ["s3:ListBucket", "s3:GetBucketLocation"], Resource: !Sub "arn:aws:s3:::${CustomerLakePrefix}-*-${CustomerAccountId}"}, !Ref "AWS::NoValue"]
           - !If [HasCustomer, {Effect: Allow, Action: "s3:GetObject", Resource: !Sub "arn:aws:s3:::${CustomerLakePrefix}-*-${CustomerAccountId}/*"}, !Ref "AWS::NoValue"]
+          # an account chosen on Connect AWS: its buckets are named cl-<six characters>-<kind>-<account>, and their policies let only this copy's roles read
+          - {Effect: Allow, Action: ["s3:ListBucket", "s3:GetBucketLocation"], Resource: "arn:aws:s3:::cl-*"}
+          - {Effect: Allow, Action: "s3:GetObject", Resource: "arn:aws:s3:::cl-*/*"}
           - Effect: Allow
             Action: ["ce:GetAnomalies", "ce:GetAnomalyMonitors", "ce:GetAnomalySubscriptions", "ce:GetCostForecast", "ce:GetUsageForecast", "ce:GetSavingsPlansUtilization", "ce:GetSavingsPlansUtilizationDetails", "ce:GetSavingsPlansCoverage", "ce:GetSavingsPlansPurchaseRecommendation", "ce:StartCommitmentPurchaseAnalysis", "ce:GetCommitmentPurchaseAnalysis", "ce:ListCommitmentPurchaseAnalyses", "ce:GetReservationUtilization", "ce:GetReservationCoverage", "ce:GetReservationPurchaseRecommendation", "savingsplans:DescribeSavingsPlans", "savingsplans:DescribeSavingsPlansOfferings", "savingsplans:CreateSavingsPlan", "pricing:GetProducts", "budgets:ViewBudget", "cost-optimization-hub:ListRecommendations", "ec2:DescribeReservedInstances", "ec2:DescribeVolumes", "rds:DescribeReservedDBInstances", "elasticloadbalancing:DescribeLoadBalancers", "elasticloadbalancing:DescribeTargetGroups"]
             Resource: "*"
@@ -178,6 +181,7 @@ Resources:
           COSTLENS_ACCOUNT: !Ref AWS::AccountId
           COSTLENS_ROLE_PREFIX: !Ref AWS::StackName  # every role of this stack starts with it; a customer's role lets in only these
           COSTLENS_CUSTOMER_TEMPLATE_URL: !Sub "https://${CustomerTemplate}.s3.amazonaws.com/customer/customer-account.yaml"
+          COSTLENS_CONNECTION_URI: !Sub "s3://${LakePrefix}-athena-${AWS::AccountId}/costlens/connection.json"  # the account chosen on Connect AWS; the lake refresh reads it too
           COSTLENS_ALERT_TOPIC: !Ref BudgetTopic
           COSTLENS_MAIL_FROM: !Ref MailFrom
           COSTLENS_CUSTOMER_ACCOUNT: !Ref CustomerAccountId
@@ -226,6 +230,7 @@ Resources:
           COSTLENS_ACCOUNT: !Ref AWS::AccountId
           COSTLENS_ROLE_PREFIX: !Ref AWS::StackName  # every role of this stack starts with it; a customer's role lets in only these
           COSTLENS_CUSTOMER_TEMPLATE_URL: !Sub "https://${CustomerTemplate}.s3.amazonaws.com/customer/customer-account.yaml"
+          COSTLENS_CONNECTION_URI: !Sub "s3://${LakePrefix}-athena-${AWS::AccountId}/costlens/connection.json"  # the account chosen on Connect AWS; the lake refresh reads it too
           COSTLENS_ALERT_TOPIC: !Ref BudgetTopic
           COSTLENS_MAIL_FROM: !Ref MailFrom
           COSTLENS_ALLOWED_HOSTS: !If [HasDomain, !Ref DomainName, !GetAtt Site.DomainName]  # links in emails point here

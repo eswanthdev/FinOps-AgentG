@@ -122,3 +122,28 @@ def test_the_downloaded_file_carries_every_value_as_its_default(db, monkeypatch)
     assert file["body"].count("\n") == text.count("\n"), "only the parameter lines change"
     with pytest.raises(ValueError, match="no parameter"):
         connect.filled("AWSTemplateFormatVersion: x\nParameters:\n", {"ExternalId": "x"})
+
+
+def test_using_a_connection_points_every_reader_at_it(db, monkeypatch):
+    from costlens import customer
+    monkeypatch.setenv("COSTLENS_CONNECTION_URI", "s3://lake-athena-111111111111/costlens/connection.json")
+    monkeypatch.setenv("COSTLENS_READ_ROLE", "old-reader")
+    monkeypatch.setenv("COSTLENS_COLLECTOR_CONFIG", '{"accounts": ["999999999999"], "regions": ["us-east-1"]}')
+    made = connect.start(db, ADMIN, {"account_id": "222222222222", "region": "ap-south-1", "organization": True})
+    row = db.execute("SELECT * FROM aws_connections WHERE id = ?", (made["id"],)).fetchone()
+    with pytest.raises(ValueError, match="Check the connection first"):
+        connect.use(db, ADMIN, {"id": made["id"]}, put=lambda **kw: None)
+    connect.check(db, row, sts=Sts({"222222222222", "333333333333"}), organizations=Org())
+    stored = {}
+    connect.use(db, ADMIN, {"id": made["id"]}, put=lambda **kw: stored.update(kw))
+    chosen = json.loads(stored["Body"])
+    assert stored["Bucket"] == "lake-athena-111111111111" and stored["Key"] == "costlens/connection.json"
+    assert chosen["accounts"] == ["222222222222", "333333333333"], "only the accounts whose role opened"
+    monkeypatch.setattr(customer, "active", lambda: chosen)
+    assert customer.read_role() == f"{made['prefix']}-reader" and customer.account() == "222222222222"
+    assert customer.external_id() == {"ExternalId": row["external_id"]}
+    config = customer.collector_config()
+    assert config["accounts"] == chosen["accounts"] and config["regions"] == ["ap-south-1", "us-east-1"]
+    assert config["roles"]["333333333333"] == f"arn:aws:iam::333333333333:role/{made['prefix']}-reader"
+    monkeypatch.setattr(customer, "active", lambda: None)
+    assert customer.read_role() == "old-reader" and customer.collector_config()["accounts"] == ["999999999999"], "without a choice the operator's settings stand"

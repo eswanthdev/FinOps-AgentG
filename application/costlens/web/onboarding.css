@@ -45,3 +45,4 @@
 .connect-row { display: grid; grid-template-columns: 140px 1fr auto; align-items: center; gap: 12px; width: 100%; padding: 12px 14px; margin: 6px 0; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
 .connect-row:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 650px) { .connect-account { grid-template-columns: 12px 1fr auto; } .connect-account .muted { display: none; } .connect-row { grid-template-columns: 1fr auto; } .connect-row .muted { display: none; } }
+.connect-badges { display: flex; gap: 8px; flex-wrap: wrap; }

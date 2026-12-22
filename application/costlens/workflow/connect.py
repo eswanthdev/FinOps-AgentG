@@ -100,9 +100,41 @@ def download(conn, context, data: dict) -> dict:
     return {"filename": f"{stack_name(row)}.yaml", "stack_name": stack_name(row), "body": filled(template_text(found["template_url"]), parameters(row, found))}
 
 
-def view(row, found=None) -> dict:
+def use(conn, context, data: dict, put=None) -> dict:
+    """Makes a connected account the one this CostLens copy reads: its bill, recommendations and resources, in every account it opened."""
+    admin(context)
+    from .. import customer
+    row = conn.execute("SELECT * FROM aws_connections WHERE id = ?", (str(data.get("id") or ""),)).fetchone()
+    if row is None:
+        raise ValueError("That connection is not known here.")
+    if row["status"] not in ("connected", "partial"):
+        raise ValueError("Check the connection first: CostLens has to open the payer account's role before it can use it.")
+    uri = os.environ.get("COSTLENS_CONNECTION_URI", "").strip()
+    if not uri.startswith("s3://"):
+        raise ValueError("This CostLens copy has no place to keep the chosen account. Its operator has to set it.")
+    result = json.loads(row["result"] or "{}")
+    chosen = {"account_id": row["account_id"], "prefix": row["prefix"], "external_id": row["external_id"], "region": row["region"],
+              "organization": bool(row["organization"]), "accounts": [a["id"] for a in result.get("accounts", []) if a.get("open")] or [row["account_id"]],
+              "chosen_at": now(), "chosen_by": context.user_id}
+    if put is None:
+        import boto3
+        put = boto3.client("s3").put_object
+    bucket, _, key = uri[5:].partition("/")
+    put(Bucket=bucket, Key=key, Body=json.dumps(chosen).encode(), ContentType="application/json", ServerSideEncryption="AES256")
+    customer.forget_active()
+    return {**view(row), "in_use": True}
+
+
+def in_use_prefix() -> str:
+    from .. import customer
+    chosen = customer.active()
+    return chosen["prefix"] if chosen else ""
+
+
+def view(row, found=None, using=None) -> dict:
     found = found or settings()
     item = {k: row[k] for k in ("id", "account_id", "region", "prefix", "status", "created_at", "created_by", "checked_at")}
+    item["in_use"] = (using if using is not None else in_use_prefix()) == row["prefix"]
     item.update(organization=bool(row["organization"]), result=json.loads(row["result"]) if row["result"] else None,
                 stack_name=stack_name(row), parameters=parameters(row, found), template_url=found["template_url"],
                 launch_url=launch_url(row, found) if found["ready"] else None)
@@ -211,9 +243,13 @@ def dispatch(conn, context, method: str, parts: list, data: dict) -> dict:
     if method == "GET" and not parts:
         found = settings()
         rows = conn.execute("SELECT * FROM aws_connections ORDER BY created_at DESC LIMIT 50").fetchall()
-        return {"ready": found["ready"], "costlens_account": found["costlens_account"], "connections": [view(r, found) for r in rows]}
+        using = in_use_prefix()
+        return {"ready": found["ready"], "costlens_account": found["costlens_account"], "can_use": os.environ.get("COSTLENS_CONNECTION_URI", "").startswith("s3://"),
+                "connections": [view(r, found, using) for r in rows]}
     if method == "POST" and parts == ["start"]:
         return start(conn, context, data)
+    if method == "POST" and parts == ["use"]:
+        return use(conn, context, data)
     if method == "POST" and parts == ["download"]:
         return download(conn, context, data)
     if method == "POST" and parts == ["check"]:

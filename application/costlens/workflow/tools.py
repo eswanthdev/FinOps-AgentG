@@ -61,9 +61,10 @@ def dispatch(backend, name, arguments, context=None):
         if arguments["account"] not in (*backend.scope.accounts, backend.scope.account_id):
             raise PermissionError("Account is outside the registered data scope.")
         from .collectors import configured
+        from .. import customer
         collector = configured()
         if name == "storage_lens_metrics":
-            registered = json.loads(os.environ.get("COSTLENS_COLLECTOR_CONFIG", "{}")).get("storage_lens", {})
+            registered = customer.collector_config().get("storage_lens", {})
             definitions = registered.get(arguments["resource"], [])
             return dict(status="ok", evidence=collector.storage_lens(arguments["account"], arguments["region"], arguments["resource"], definitions))
         method = {"resource_configuration": collector.configuration, "resource_metrics": collector.metrics, "native_commitments": collector.commitments}[name]

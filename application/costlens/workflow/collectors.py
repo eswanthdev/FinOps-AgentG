@@ -9,7 +9,7 @@ def configured(session=None):
     import json, os
     import boto3
     from botocore.config import Config
-    configuration = json.loads(os.environ.get("COSTLENS_COLLECTOR_CONFIG", "{}"))
+    configuration = customer.collector_config()
     if not configuration.get("accounts") or not configuration.get("regions"):
         raise ValueError("Read-only collector accounts and regions have not been registered.")
     session = session or boto3.Session()

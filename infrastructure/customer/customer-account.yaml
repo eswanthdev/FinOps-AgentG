@@ -31,13 +31,13 @@ Resources:
               - {Effect: Allow, Action: ["compute-optimizer:UpdateEnrollmentStatus", "compute-optimizer:GetEnrollmentStatus", "cost-optimization-hub:UpdateEnrollmentStatus", "cost-optimization-hub:ListEnrollmentStatuses", "cost-optimization-hub:GetPreferences"], Resource: "*"}
               # in an account that belongs to an organisation, turning the hub on registers it with AWS Organizations
               - {Effect: Allow, Action: ["organizations:DescribeOrganization", "organizations:ListAWSServiceAccessForOrganization", "organizations:ListRoots"], Resource: "*"}
-              - {Effect: Allow, Action: "organizations:EnableAWSServiceAccess", Resource: "*", Condition: {StringEquals: {"organizations:ServicePrincipal": ["cost-optimization-hub.bcm.amazonaws.com", "compute-optimizer.amazonaws.com", "member.org.stacksets.cloudformation.amazonaws.com"]}}}
+              - {Effect: Allow, Action: "organizations:EnableAWSServiceAccess", Resource: "*", Condition: {StringEquals: {"organizations:ServicePrincipal": ["cost-optimization-hub.bcm.amazonaws.com", "compute-optimizer.amazonaws.com", "member.org.stacksets.cloudformation.amazonaws.com", "storage-lens.s3.amazonaws.com"]}}}
               # with child accounts: lets CloudFormation StackSets place the read-only role in them (trusted access)
               - {Effect: Allow, Action: ["cloudformation:ActivateOrganizationsAccess", "cloudformation:DescribeOrganizationsAccess"], Resource: "*"}
               - Effect: Allow  # the roles AWS itself uses for these services, nothing else
                 Action: ["iam:CreateServiceLinkedRole", "iam:PutRolePolicy", "iam:AttachRolePolicy"]
                 Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/*"
-                Condition: {StringLikeIfExists: {"iam:AWSServiceName": ["bcm-data-exports.amazonaws.com", "compute-optimizer.amazonaws.com", "cost-optimization-hub.bcm.amazonaws.com", "stacksets.cloudformation.amazonaws.com", "member.org.stacksets.cloudformation.amazonaws.com"]}}
+                Condition: {StringLikeIfExists: {"iam:AWSServiceName": ["bcm-data-exports.amazonaws.com", "compute-optimizer.amazonaws.com", "cost-optimization-hub.bcm.amazonaws.com", "stacksets.cloudformation.amazonaws.com", "member.org.stacksets.cloudformation.amazonaws.com", "storage-lens.s3.amazonaws.com"]}}
               - {Effect: Allow, Action: "iam:GetRole", Resource: [!Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/*", !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/AWSServiceRoleForCloudFormationStackSets*"]}  # StackSets checks its own role exists
               - {Effect: Allow, Action: "bcm-data-exports:ListExports", Resource: "*"}
               - {Effect: Allow, Action: "bcm-data-exports:CreateExport", Resource: [!Sub "arn:${AWS::Partition}:bcm-data-exports:us-east-1:${AWS::AccountId}:table/COST_OPTIMIZATION_RECOMMENDATIONS", !Sub "arn:${AWS::Partition}:bcm-data-exports:us-east-1:${AWS::AccountId}:table/COST_AND_USAGE_REPORT", !Sub "arn:${AWS::Partition}:bcm-data-exports:us-east-1:${AWS::AccountId}:export/*"]}
@@ -219,18 +219,23 @@ Resources:
               if cf.describe_organizations_access().get("Status") != "ENABLED":
                   trusted("member.org.stacksets.cloudformation.amazonaws.com")
                   cf.activate_organizations_access()
-              return o.list_roots()["Roots"][0]["Id"]
+              trusted("storage-lens.s3.amazonaws.com")  # one Storage Lens view over every account's buckets
+              try:
+                  boto3.client("iam").create_service_linked_role(AWSServiceName="storage-lens.s3.amazonaws.com")
+              except Exception as e:
+                  if "has been taken" not in str(e): raise
+              return o.list_roots()["Roots"][0]["Id"], org["Arn"]
 
           def handler(event, context):
               if event.get("ResourceProperties", {}).get("Kind") == "organization":  # runs before the StackSet; nothing to undo on delete
                   if event.get("RequestType") == "Delete":
                       return answer(event, "Left as it is", pid="costlens-organization")
                   try:
-                      root = organization()
+                      root, arn = organization()
                   except Exception as e:
                       print(e)
                       return answer(event, str(e), status="FAILED", pid="costlens-organization")
-                  return answer(event, "Management account; StackSets can reach the child accounts", data={"RootId": root}, pid="costlens-organization")
+                  return answer(event, "Management account; StackSets can reach the child accounts", data={"RootId": root, "OrgArn": arn}, pid="costlens-organization")
               if event.get("RequestType") == "Delete":  # the services stay on; only the exports made here are removed
                   try:
                       x = boto3.client("bcm-data-exports", region_name=R)
@@ -410,6 +415,7 @@ Resources:
       StorageLensConfiguration:
         Id: !Ref Prefix
         IsEnabled: true
+        AwsOrg: !If [Children, {Arn: !GetAtt Organization.OrgArn}, !Ref "AWS::NoValue"]  # in a payer account: every child account's buckets too
         AccountLevel: {BucketLevel: {}}
         DataExport:
           S3BucketDestination: {AccountId: !Ref "AWS::AccountId", Arn: !GetAtt StorageLensBucket.Arn, Format: CSV, OutputSchemaVersion: V_1, Prefix: lens}

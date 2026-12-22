@@ -11,6 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 
+from .. import customer
 from . import policy_facts, policy_language, policy_usage, volume_checks
 
 SUPPORTED = {"ebs", "elb"} | set(policy_facts.KINDS)
@@ -71,7 +72,7 @@ def _pages(client, operation, result_key, **arguments):
 
 def _read_role():
     """Read-only clients through the role every account has for CostLens, or None when no role is set."""
-    role = os.environ.get("COSTLENS_READ_ROLE", "").strip()
+    role = customer.read_role()
     if not role:
         return None
     if role not in _READERS:
@@ -350,7 +351,7 @@ def augment(conn, report, context=None, collector_factory=None, reader=None):
     try:
         configuration = None
         if accounts is None or collector_factory is None:
-            configuration = json.loads(os.environ.get("COSTLENS_COLLECTOR_CONFIG", "{}"))
+            configuration = customer.collector_config()
             if not isinstance(configuration, dict):
                 raise ValueError("Collector configuration must be an object.")
         if accounts is None:
