@@ -33,7 +33,8 @@ def test_each_customer_bucket_lets_only_the_costlens_roles_read():
 
 def test_the_setup_skips_what_is_on_and_never_fails_the_stack():
     setup = CUSTOMER.split("  Setup:")[1].split("  AutomationRole:")[0]
-    assert setup.count('status="FAILED"') == 1 and "bill_failed" in setup and "cfnresponse" not in setup, "only the bill export may fail the stack"
+    steps = setup.split("def handler")[1].split('Kind") == "organization"')[1].split("return answer(event, \"Management")[1]
+    assert steps.count('status="FAILED"') == 1 and "bill_failed" in steps and "cfnresponse" not in setup, "of the set-up steps only the bill export may fail the stack"
     for words in ("already on", "already there", "NOT DONE, tried again every hour", "bcm-data-exports.amazonaws.com", "delete_export"):
         assert words in setup, words
     assert "HubExport" not in CUSTOMER and "CohExport:" not in CUSTOMER and "AWS::BCMDataExports::Export" not in CUSTOMER, "CloudFormation offers that type in only a few Regions"
@@ -44,7 +45,7 @@ def test_the_setup_skips_what_is_on_and_never_fails_the_stack():
     assert CUSTOMER.count("aws-sdk:computeoptimizer:export") == 8
 
 
-def _setup(monkeypatch, broken=(), on=False):
+def _setup(monkeypatch, broken=(), on=False, children=False, payer="111111111111"):
     """Run the setup code from the template against stand-ins for AWS."""
     import json
     import sys
@@ -62,13 +63,20 @@ def _setup(monkeypatch, broken=(), on=False):
                 if op == "get_enrollment_status": return {"status": "Active" if on else "Inactive"}
                 if op == "get_preferences" and not on and "update_hub" not in calls: raise RuntimeError("not enrolled")
                 if op == "update_enrollment_status" and self.name == "cost-optimization-hub": calls.append("update_hub")
+                if op == "update_enrollment_status": calls.append(("members", kw.get("includeMemberAccounts")))
+                if op == "describe_organization": return {"Organization": {"MasterAccountId": payer, "FeatureSet": "ALL"}}
+                if op == "describe_organizations_access": return {"Status": "DISABLED"}
+                if op == "list_roots": return {"Roots": [{"Id": "r-ab12"}]}
                 return {}
             return run
-        def get_paginator(self, _):
+        def get_paginator(self, name):
+            if name == "list_aws_service_access_for_organization":
+                return types.SimpleNamespace(paginate=lambda: [{"EnabledServicePrincipals": []}])
             return types.SimpleNamespace(paginate=lambda: [{"Exports": [{"ExportName": n, "ExportArn": "arn"} for n in ("p-coh", "p-cur")] if on else []}])
     code = CUSTOMER.split("        ZipFile: |\n")[1].split("  TurnOn:")[0]
     monkeypatch.setitem(sys.modules, "boto3", types.SimpleNamespace(client=lambda name, **kw: Client(name)))
-    for k, v in {"EXPORT": "p-coh", "BUCKET": "b", "CUR_EXPORT": "p-cur", "CUR_BUCKET": "c", "REGION": "ap-south-1"}.items(): monkeypatch.setenv(k, v)
+    for k, v in {"EXPORT": "p-coh", "BUCKET": "b", "CUR_EXPORT": "p-cur", "CUR_BUCKET": "c", "REGION": "ap-south-1",
+                 "CHILDREN": "Yes" if children else "No", "ACCOUNT": "111111111111"}.items(): monkeypatch.setenv(k, v)
     space = {}
     exec(compile(textwrap.dedent(code), "setup", "exec"), space)
     monkeypatch.setattr(space["time"], "sleep", lambda _: None)
@@ -95,6 +103,36 @@ def test_setup_reports_what_it_could_not_do_and_still_succeeds(monkeypatch):
     assert sent[0]["Status"] == "SUCCESS" and sent[0]["Data"]["Summary"].count("NOT DONE") == 3
     handler({"RequestType": "Check"}, None)  # the hourly check has nobody to answer
     assert len(sent) == 1
+
+
+def test_in_a_payer_account_the_services_cover_every_child_account(monkeypatch):
+    handler, event, calls, sent = _setup(monkeypatch, children=True)
+    handler(event, None)
+    assert sent[0]["Status"] == "SUCCESS" and sent[0]["Data"]["Summary"].count("turned on for all accounts") == 2
+    assert calls.count(("members", True)) == 2 and "enable_aws_service_access" in calls
+
+
+def test_child_accounts_need_the_management_account(monkeypatch):
+    handler, event, calls, sent = _setup(monkeypatch, children=True)
+    handler({**event, "LogicalResourceId": "Organization", "ResourceProperties": {"Kind": "organization"}}, None)
+    assert sent[-1]["Status"] == "SUCCESS" and sent[-1]["Data"]["RootId"] == "r-ab12" and "activate_organizations_access" in calls
+    handler({**event, "RequestType": "Delete", "ResourceProperties": {"Kind": "organization"}}, None)
+    assert sent[-1]["Status"] == "SUCCESS" and "delete_export" not in calls, "removing the check never removes the exports"
+    handler, event, calls, sent = _setup(monkeypatch, children=True, payer="222222222222")
+    handler({**event, "ResourceProperties": {"Kind": "organization"}}, None)
+    assert sent[-1]["Status"] == "FAILED" and "management (payer) account" in sent[-1]["Reason"]
+
+
+def test_the_child_account_role_is_read_only_like_the_payer_one():
+    child = CUSTOMER.split("  ChildRoles:")[1].split("Outputs:")[0]
+    assert "PermissionModel: SERVICE_MANAGED" in child and "AutoDeployment: {Enabled: true" in child and "Condition: Children" in child
+    assert '"sts:ExternalId": !Ref ExternalId' in child and "role/${CostLensRolePrefix}-*" in child and "ExternalId: {Type: String, NoEcho: true}" in child
+    allowed = child.split("read-figures")[1].split("never-read-contents")[0]
+    assert not re.search(r":(Create|Delete|Put|Update|Modify|Purchase|Terminate|Stop|Run)[A-Za-z*]*\"", allowed)
+    denied = child.split("never-read-contents")[1]
+    payer_denied = CUSTOMER.split("  ReadRole:")[1].split("never-read-contents")[1].split("Outputs:")[0].split("  Organization:")[0]
+    assert re.findall(r'Action: \[.*\]', denied) == re.findall(r'Action: \[.*\]', payer_denied), "both roles refuse the same contents"
+    assert CUSTOMER.count('"IncludeMemberAccounts": ${Members}') == 8
 
 
 def test_our_side_never_writes_to_the_customer():
