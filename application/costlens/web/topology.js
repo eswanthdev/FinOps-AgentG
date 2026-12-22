@@ -90,7 +90,8 @@
     const shown = state.all ? d.topologies : d.topologies.slice(0, 5);
     page().replaceChildren(...[
       el("div", { class: "vt-owned" }, el("strong", { text: String(d.topologies.length) }), el("span", { text: azure() ? `application${d.topologies.length === 1 ? "" : "s"} found in ${name}: one for each resource group, read from Azure within the last hour`
-        : `application${d.topologies.length === 1 ? "" : "s"} found in ${name}, read from AWS just now or within the last hour` })),
+        : `application${d.topologies.length === 1 ? "" : "s"} in ${name}` })),
+      memory(d),  // the remembered map is AWS's; Azure sends none
       pick,
       d.topologies.length ? null : el("div", { class: "notice neutral", text: azure() ? "No resources were found in this subscription yet." : "No CloudFormation stack and no attached resources were found in this account." }),
       ...shown.map((t, n) => card(t, "aws:" + n)),
@@ -99,10 +100,32 @@
       azure() ? U().how("How this is read", "CostLens reads, without changing anything, every resource of the subscription from Azure Resource Graph, once an hour: its resource group, and which other resources its settings name (a machine its disks and network card, a network card its network and public address, a web app its App Service plan). Only those names are kept, never the settings.",
         "Each resource group is drawn as one application. Network cards, identities, private endpoints and other glue are not drawn; what they connect is drawn as connected. More than three of one kind are drawn as one box. The cost is the last 30 days of the Azure cost export for the resources in the picture.",
         d.unknown.length ? "Could not be read: " + d.unknown.join(" ") : null)
-      : U().how("How this is read", "CostLens reads, without changing anything: the resources of every CloudFormation stack and which of them refer to each other in the stack's template, and what is attached to what in AWS now (a disk to its server, a network card to what uses it).",
+      : U().how("How this is read", "CostLens reads, without changing anything: the resources of every CloudFormation stack and which of them refer to each other in the stack's template, and what is attached to what in AWS now (a disk to its server, a network card to what uses it). Where the account already records with AWS Config, the links Config knows are read too; CostLens never switches Config on, because it is paid per recorded change.",
+        "Usage is read once a day from the metrics CloudWatch keeps by default (calls, requests, messages, bytes, processor use) for servers, functions, tables, queues, topics, load balancers, NAT gateways, databases and APIs. Nothing is exported or switched on; reading costs about one cent per thousand metrics.",
+        "To add what AWS Config knows about relationships, an administrator can run the optional Config map (config-map.yaml in the onboarding kit). It first counts the paid resources in each Region, free of charge. It then records only those types, in the Regions you name, at about $0.003 per resource, and stops by itself after two hours.",
+        "The map is remembered: when an account is connected it is mapped at once, then again every day, and each map is compared with the one before, so new resources and ones no longer seen are listed. The agent uses this memory to place a resource in its application when you ask about it.",
         "Permissions, policies and roles are not drawn; what they connect is drawn as connected. More than three of one kind are drawn as one box. The cost is the last 30 days of the bill for the resources in the picture.",
         "From a connected GitHub repository it reads only the Terraform files: which resources and modules each folder declares and which of them mention each other. Nothing is run, no state file is read, and the code is not kept.",
         d.unknown.length ? "Could not be read: " + d.unknown.join(" ") : null)].filter(Boolean));
+  }
+
+  // What CostLens remembers: when it was mapped, how much, and what is new or no longer seen since the map before.
+  function memory(d) {
+    const m = d.memory;
+    if (!m) return null;
+    const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+    const change = (rows, more, title) => rows.length ? el("details", { class: "tp-change" }, el("summary", { text: `${title}: ${more}` }),
+      el("ul", {}, rows.map(r => el("li", {}, el("b", { text: r.label }), el("span", { class: "muted", text: ` ${r.kind}, in ${r.app}` }))))) : null;
+    const config = Object.entries(d.config || {}).filter(([, v]) => v !== "off" && v !== "unknown");
+    return el("div", { class: "tp-memory" },
+      el("p", {}, el("span", { text: `Remembered: ${plural(m.resources, "resource")} and ${plural(m.links, "link")}, mapped ${U().fmtTs(m.scanned_at)}. ` }),
+        el("span", { class: "muted", text: m.scans > 1 ? `Mapped ${m.scans} times since ${U().fmtTs(m.first_scanned_at)}; again every day.` : "First map of this account; it is mapped again every day." })),
+      m.scans > 1 && !m.new_count && !m.gone_count ? el("p", { class: "muted", text: "Nothing new and nothing gone since the map before." }) : null,
+      change(m.new, m.new_count, "New since the map before"), change(m.gone, m.gone_count, "No longer seen"),
+      m.usage && m.usage.read ? el("p", { class: "muted", text: `Usage from CloudWatch, last 7 days: ${plural(m.usage.read, "resource")} read, ${m.usage.idle_count} with no use.` }) : null,
+      m.usage ? change(m.usage.idle, m.usage.idle_count, "No use in 7 days") : null,
+      config.length ? el("p", { class: "muted", text: "AWS Config: " + config.map(([k, v]) => `${k} ${v}`).join("; ") + "." }) : null,
+      button("Map again now", () => load(d.account, true), "btn-ghost"));
   }
 
   // Terraform code from GitHub: connect a repository, and each of its Terraform folders is drawn like a stack.
@@ -141,12 +164,13 @@
     if (state.data) render();
   }
 
-  async function load(account) {
+  async function load(account, again) {
     if (state.loading) return;
     state.loading = true;
-    page().replaceChildren(el("p", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), azure() ? "Reading the resource groups and what each resource uses in Azure…" : "Reading the stacks and what is attached to what in AWS…"));
+    page().replaceChildren(el("p", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), azure() ? "Reading the resource groups and what each resource uses in Azure…" : again ? "Mapping the account again from AWS…" : "Opening the remembered map…"));
     try {
-      state.data = await U().api("/api/topology" + (account ? "?account=" + encodeURIComponent(account) : ""));
+      const q = [account ? "account=" + encodeURIComponent(account) : "", again ? "refresh=1" : ""].filter(Boolean).join("&");
+      state.data = await U().api("/api/topology" + (q ? "?" + q : ""));
       state.account = state.data.account; state.open = "aws:0"; state.all = false;
       render();
       if (!state.code && !azure()) loadCode();

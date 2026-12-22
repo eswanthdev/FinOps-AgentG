@@ -1,0 +1,591 @@
+"""Decisions on Optimize recommendations: a choice that fits the resource, its approval, whether it was done, and what it saved.
+
+A decision is kept in CostLens only. Nothing here changes anything in AWS (owner's decisions of 21 December 2026: one-off
+changes live in Optimize; CostLens may later make reversible ones itself, but not without the owner's word and a permission
+change). What this module does on its own is read: the account, to confirm a change was made and to notice one that came back,
+and the bill, to measure what a change saved.
+
+The life of a decision:  decided -> (awaiting approval) -> approved -> done -> confirmed in the account -> saving measured.
+Keep, snooze, hand off and "the finding is wrong" end there, with a reason and, for keep and snooze, a date to look again.
+
+Money is integer nano-USD. A saving is estimated only where there is a ground for it: the recommendation's own figure for the
+change it recommends, or a known share of what the resource costs now. Otherwise it is "not estimated", never a guess.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import secrets
+from datetime import date, datetime, timedelta, timezone
+from decimal import ROUND_HALF_EVEN, Decimal
+
+NANOS = 1_000_000_000
+SERVICE = re.compile(r"[a-z0-9_]{1,40}")
+REC_ID = re.compile(r"[\w:/.@+=,#%\-]{1,200}")
+EMAIL = re.compile(r"[^@\s]{1,64}@[^@\s]{1,190}\.[A-Za-z]{2,24}")
+MAX_NOTE, MAX_TEXT = 1000, 120
+OVERDUE_DAYS = 14          # approved but not done for this long is flagged, and its owner hears about it weekly
+MEASURE_DAYS = 30          # a saving is measured once the change has been in place for a whole 30-day window
+NIGHTS = Decimal(108) / Decimal(168)  # off 20:00 to 08:00 on working days and all weekend, as the Actions rule does
+
+FAMILIES = {"ec2": "EC2 instances", "ebs": "EBS volumes", "snapshot": "EBS snapshots", "public_ip": "Elastic IP addresses",
+            "rds": "RDS databases", "s3": "S3 buckets", "other": "Other resources"}
+ONE = {"ec2": "EC2 instance", "ebs": "EBS volume", "snapshot": "EBS snapshot", "public_ip": "Elastic IP address", "rds": "RDS database",
+       "s3": "S3 bucket", "other": "resource"}
+_MARKS = [("ec2", re.compile(r"(^|[/:])i-[0-9a-f]{8,17}$")), ("ebs", re.compile(r"(^|[/:])vol-[0-9a-f]{8,17}$")),
+          ("snapshot", re.compile(r"(^|[/:])snap-[0-9a-f]{8,17}$")), ("public_ip", re.compile(r"(^|[/:])eipalloc-[0-9a-f]{8,17}$")),
+          ("rds", re.compile(r":rds:[^:]+:\d{12}:db:"))]
+
+
+def _c(key, label, does, undo, risky=False, saving=None, words=(), check=None, note=""):
+    """One choice. saving: "recommended" (the recommendation's figure, when this is the change it recommends), a Decimal share
+    of what the resource costs now, or None. words: what in a recommendation makes this choice the recommended one."""
+    return dict(key=key, label=label, does=does, undo=undo, risky=risky, saving=saving, words=words, check=check, note=note)
+
+
+COMMON = [
+    _c("keep", "Keep as it is", "Nothing changes. Needs a reason and a date to look at it again.", "", check=None),
+    _c("snooze", "Snooze", "Hide it until a date, then it comes back.", ""),
+    _c("hand_off", "Not ours, hand it on", "Name the owner who should decide.", ""),
+    _c("wrong", "The finding is wrong", "Say why. CostLens counts these per check, so poor checks are seen and fixed.", ""),
+]
+CHOICES = {
+    "ec2": [
+        _c("rightsize", "Rightsize", "Change to the suggested instance type.", "Change the type back.", saving="recommended",
+           words=("rightsiz", "modify", "downsize", "→", "upgrade"), check="type_changed"),
+        _c("graviton", "Move to Graviton", "Change to the Arm-based (Graviton) type of the same size, after testing the software on Arm.", "Change the type back.",
+           saving="recommended", words=("graviton", "arm"), check="type_changed"),
+        _c("nightly_shutdown", "Enable nightly shutdown", "Tag the server nightly-shutdown: true, so the Actions rule stops it at night and at weekends.",
+           "Remove the tag.", saving=NIGHTS, words=("nightly", "off-hours", "schedule"), check="tagged",
+           note="The figure is the share of the week the server would be off. Its disks are still billed."),
+        _c("stop", "Stop", "Stop the server. Its disks stay and are still billed.", "Start it again.", saving=Decimal(1),
+           words=("idle", "stop"), check="stopped", note="The figure is what the server itself costs."),
+        _c("terminate", "Terminate", "Create an image or snapshot first, then terminate the server and delete its unused disks.",
+           "Cannot be undone; launch a new server from the image.", risky=True, saving=Decimal(1), words=("terminate",), check="gone"),
+        _c("savings_plan", "Cover with a Savings Plan", "Keep it running and cover it with a commitment. Decided in Commitments.", "",
+           words=("savings plan", "commitment", "reserved")),
+    ],
+    "ebs": [
+        _c("snapshot_delete", "Snapshot, then delete", "Take a snapshot, then delete the volume.", "Restore a volume from the snapshot.",
+           saving=Decimal(1), words=("unattached", "delete", "idle"), check="gone", note="The snapshot that is kept costs a little; the measured figure shows the net."),
+        _c("gp3", "Change gp2 to gp3", "Change the volume type to gp3, without downtime.", "Change the type back.", saving=Decimal("0.20"),
+           words=("gp3", "gp2", "upgrade", "generation"), check="gp3", note="gp3 storage is priced up to a fifth below gp2."),
+        _c("lower_iops", "Lower IOPS or throughput", "Lower the provisioned IOPS or throughput to what is used.", "Raise it again.",
+           saving="recommended", words=("iops", "throughput", "provisioned")),
+        _c("delete", "Delete without a snapshot", "Delete the volume and its data.", "Cannot be undone.", risky=True, saving=Decimal(1), check="gone"),
+    ],
+    "snapshot": [
+        _c("archive", "Move to the archive tier", "Move the snapshot to EBS Snapshots Archive. Restoring takes hours.", "Restore it to the standard tier.",
+           saving=Decimal("0.75"), words=("archive",), check="archived", note="Archive storage is priced about a quarter of standard; restores are charged."),
+        _c("delete", "Delete", "Delete the snapshot.", "Cannot be undone.", risky=True, saving=Decimal(1), words=("old", "delete", "orphan"), check="gone"),
+    ],
+    "public_ip": [
+        _c("release", "Release", "Release the address.", "Cannot be had back; a new address is a different one.", risky=True, saving=Decimal(1),
+           words=("unused", "release", "unattached", "idle"), check="gone"),
+    ],
+    "rds": [
+        _c("rightsize", "Rightsize", "Change to the suggested instance class.", "Change the class back.", saving="recommended",
+           words=("rightsiz", "modify", "downsize", "→", "idle"), check="class_changed"),
+        _c("graviton", "Move to Graviton", "Change to the Graviton class of the same size.", "Change the class back.", saving="recommended",
+           words=("graviton",), check="class_changed"),
+        _c("stop_nightly", "Stop at night", "Stop the database outside working hours. AWS starts a stopped database again after 7 days, so a nightly stop keeps working.",
+           "Stop stopping it.", saving=NIGHTS, words=("nightly", "dev", "non-prod"), note="Counts the instance; storage is still billed."),
+        _c("storage_gp3", "Change storage to gp3", "Change the storage type to gp3.", "Change it back.", saving="recommended", words=("gp3", "storage"), check="storage_gp3"),
+        _c("delete_final_snapshot", "Delete, with a final snapshot", "Take a final snapshot, then delete the database.", "Restore a new database from the snapshot.",
+           risky=True, saving=Decimal(1), words=("delete", "unused"), check="gone"),
+        _c("reserved", "Cover with a reservation", "Keep it and buy a reserved instance. Decided in Commitments.", "", words=("reserved", "reservation")),
+    ],
+    "s3": [
+        _c("intelligent_tiering", "Intelligent-Tiering", "Move objects to S3 Intelligent-Tiering, which moves them between tiers by use.", "Change the class back.",
+           saving="recommended", words=("intelligent",)),
+        _c("lifecycle", "Lifecycle to a colder class", "Add a lifecycle rule that moves older objects to a colder class.", "Remove the rule.",
+           saving="recommended", words=("lifecycle", "glacier", "infrequent", "archive", "transition"), check="lifecycle"),
+        _c("expire_versions", "Expire old versions", "Add a lifecycle rule that deletes noncurrent versions after a number of days.", "Cannot get deleted versions back.",
+           risky=True, saving="recommended", words=("noncurrent", "version"), check="lifecycle"),
+        _c("abort_uploads", "Delete unfinished uploads", "Add a lifecycle rule that removes incomplete multipart uploads.", "Nothing to undo; they were unfinished.",
+           saving="recommended", words=("multipart", "incomplete"), check="lifecycle"),
+    ],
+    "other": [
+        _c("recommended", "Make the recommended change", "Do what the recommendation says.", "Depends on the change.", saving="recommended", words=("",)),
+    ],
+}
+ENDS = {"keep": "kept", "snooze": "snoozed", "hand_off": "handed_off", "wrong": "wrong"}
+STATES = ("waiting_owner", "awaiting_approval", "approved", "done", "confirmed", "measured") + tuple(ENDS.values())
+OWNER_LINK_DAYS = 14      # an owner's link works once, for this long
+OWNER_REMINDERS = (3, 7)  # days after asking when the owner is asked again, with a new link
+
+
+def family(rec: dict) -> str:
+    """Which kind of resource a recommendation is about, from its ARN or id, else its service."""
+    for text in (rec.get("resource_arn") or "", rec.get("resource_id") or ""):
+        for name, mark in _MARKS:
+            if text and mark.search(text):
+                return name
+    service = rec.get("service") or ""
+    return "rds" if service == "rds" else "s3" if service == "s3" else "other"
+
+
+def resource_id(rec: dict) -> str:
+    """The id AWS lists the resource by: the end of an ARN or a "account:region:id" key."""
+    raw = str(rec.get("resource_id") or rec.get("resource_arn") or "")
+    return re.split(r"[/:]", raw)[-1] if family(rec) != "s3" else raw.split(":::")[-1]
+
+
+def _primary(rec: dict, fam: str) -> str | None:
+    text = " ".join(str(rec.get(k) or "") for k in ("rule_id", "action", "title")).lower()
+    for choice in CHOICES[fam]:
+        if any(w and w in text for w in choice["words"]):
+            return choice["key"]
+    return CHOICES[fam][0]["key"] if fam == "other" else None
+
+
+def _nanos(usd) -> int | None:
+    if usd is None:
+        return None
+    return int((Decimal(str(usd)) * NANOS).quantize(Decimal(1), rounding=ROUND_HALF_EVEN))
+
+
+def options(rec: dict) -> dict:
+    """The choices for one recommendation, the recommended one first, each with its saving a month or None."""
+    fam, primary = family(rec), None
+    primary = _primary(rec, fam)
+    recommended, cost = _nanos(rec.get("monthly_savings_usd")), _nanos(rec.get("current_monthly_cost_usd"))
+    out = []
+    for choice in CHOICES[fam] + COMMON:
+        saving, basis = None, "Not estimated"
+        if choice["saving"] == "recommended":
+            if choice["key"] == primary and recommended is not None:
+                saving, basis = recommended, "The recommendation's own estimate"
+        elif isinstance(choice["saving"], Decimal):
+            if cost is not None:
+                saving = int((Decimal(cost) * choice["saving"]).quantize(Decimal(1), rounding=ROUND_HALF_EVEN))
+                basis = "What the resource costs now" if choice["saving"] == 1 else f"{(choice['saving'] * 100).quantize(Decimal(1))}% of what the resource costs now"
+            elif choice["key"] == primary and recommended is not None:
+                saving, basis = recommended, "The recommendation's own estimate"
+        out.append({k: choice[k] for k in ("key", "label", "does", "undo", "risky", "note")} | {"saving_nanos": saving, "basis": basis, "primary": choice["key"] == primary})
+    out.sort(key=lambda c: (not c["primary"], c["key"] in ENDS))
+    return {"family": fam, "family_label": FAMILIES[fam], "family_one": ONE[fam], "choices": out, "recommended_choice": primary}
+
+
+def _text(value, limit, what):
+    if value is None:
+        return ""
+    if not isinstance(value, str) or len(value) > limit or any(ord(c) < 32 and c not in "\n\t" for c in value):
+        raise ValueError(f"{what} is text of at most {limit} characters.")
+    return value.strip()
+
+
+def _day(value, what, after: date | None = None, before: date | None = None):
+    if value in (None, ""):
+        return None
+    try:
+        day = date.fromisoformat(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{what} is a date written like 2027-01-31.") from None
+    if after and day <= after:
+        raise ValueError(f"{what} must be after {after.isoformat()}.")
+    if before and day > before:
+        raise ValueError(f"{what} cannot be after {before.isoformat()}.")
+    return day.isoformat()
+
+
+def _row(conn, rec_id):
+    row = conn.execute("SELECT data FROM decisions WHERE recommendation_id = ?", (rec_id,)).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def _put(conn, d: dict) -> dict:
+    conn.execute("INSERT INTO decisions (recommendation_id, service, family, account, choice, status, data, updated_at) VALUES (?,?,?,?,?,?,?,?) "
+                 "ON CONFLICT(recommendation_id) DO UPDATE SET service = excluded.service, family = excluded.family, account = excluded.account, "
+                 "choice = excluded.choice, status = excluded.status, data = excluded.data, updated_at = excluded.updated_at",
+                 (d["recommendation_id"], d["service"], d["family"], d["account"], d["choice"], d["status"], json.dumps(d, sort_keys=True), d["updated_at"]))
+    return d
+
+
+def _event(d: dict, what: str, user: str, now: str) -> None:
+    d.setdefault("history", []).append({"what": what, "by": user, "at": now})
+    d["history"] = d["history"][-40:]
+
+
+def decide(conn, rec: dict, data: dict, user: str, may_approve: bool, today: date, now: str) -> dict:
+    """Record or replace a decision. rec is the recommendation as the current report has it, never as the page sent it."""
+    if not isinstance(data, dict) or set(data) - {"recommendation_id", "service", "choice", "note", "owner", "team", "planned_on", "review_on", "snooze_until", "recommendation", "ask_owner"}:
+        raise ValueError("A decision has a choice, a note, an owner, a team and dates.")
+    rec_id = rec.get("id") or ""
+    if not REC_ID.fullmatch(rec_id) or not SERVICE.fullmatch(rec.get("service") or ""):
+        raise ValueError("This recommendation is not in the current report.")
+    offered = options(rec)
+    choice = next((c for c in offered["choices"] if c["key"] == data.get("choice")), None)
+    if choice is None:
+        raise ValueError("Choose one of the choices offered for this " + offered["family_one"] + ".")
+    note, owner, team = _text(data.get("note"), MAX_NOTE, "The note"), _text(data.get("owner"), 254, "The owner"), _text(data.get("team"), MAX_TEXT, "The team")
+    if owner and not EMAIL.fullmatch(owner):
+        raise ValueError("The owner is an email address, so they can be told about it.")
+    key = choice["key"]
+    if key in ("keep", "wrong") and not note:
+        raise ValueError("Say why. A " + ("kept resource" if key == "keep" else "wrong finding") + " needs a reason.")
+    if key == "hand_off" and not owner:
+        raise ValueError("Name the owner who should decide, by email address.")
+    if choice["risky"] and not note:
+        raise ValueError("This change cannot be undone. Say why it is safe.")
+    review_on = _day(data.get("review_on"), "The review date", after=today) if key == "keep" else None
+    if key == "keep" and not review_on:
+        review_on = (today + timedelta(days=90)).isoformat()
+    snooze_until = _day(data.get("snooze_until"), "The snooze date", after=today) if key == "snooze" else None
+    if key == "snooze" and not snooze_until:
+        raise ValueError("Snooze until which date?")
+    planned_on = _day(data.get("planned_on"), "The planned date") if key not in ENDS else None
+    ask_owner = data.get("ask_owner", False)
+    if not isinstance(ask_owner, bool):
+        raise ValueError("Asking the owner is yes or no.")
+    ask_owner = ask_owner and key not in ENDS
+    if ask_owner and not owner:
+        raise ValueError("Name the owner to ask, by email address.")
+    old = _row(conn, rec_id)
+    status = ENDS.get(key) or ("waiting_owner" if ask_owner else "approved" if not choice["risky"] or may_approve else "awaiting_approval")
+    d = {"recommendation_id": rec_id, "service": rec["service"], "family": offered["family"], "family_label": offered["family_label"],
+         "resource_id": resource_id(rec), "resource_arn": str(rec.get("resource_arn") or "")[:400], "account": str(rec.get("account_id") or "")[:12],
+         "region": str(rec.get("region") or "")[:30], "title": str(rec.get("title") or "")[:200], "rule_id": str(rec.get("rule_id") or "")[:120],
+         "recommended_action": str(rec.get("action") or "")[:200], "choice": key, "choice_label": choice["label"], "risky": choice["risky"],
+         "saving_nanos": choice["saving_nanos"] if key not in ENDS else None, "saving_basis": choice["basis"] if key not in ENDS else "",
+         "cost_before_nanos": _nanos(rec.get("current_monthly_cost_usd")), "note": note, "owner": owner.lower(), "team": team,
+         "planned_on": planned_on, "review_on": review_on, "snooze_until": snooze_until, "status": status,
+         "decided_by": user, "decided_at": now, "approved_by": user if status == "approved" else None, "approved_at": now if status == "approved" else None,
+         "approval_note": ("Needs no approval" if not choice["risky"] else "Approved when decided by an approver") if status == "approved" else "",
+         "done_by": None, "done_on": None, "confirmed_at": None, "confirm_note": "", "came_back_at": None, "measured_nanos": None, "measured_at": None,
+         "from_state": (old or {}).get("from_state") if old and old.get("resource_id") == resource_id(rec) else None,
+         "ask_owner": ask_owner, "owner_state": "to_ask" if ask_owner else None, "owner_asked_at": None, "owner_asked_by": None, "owner_reminders": 0,
+         "owner_answer_at": None, "owner_note": "", "owner_token_hash": None, "owner_token_expires": None, "approver_needed": bool(choice["risky"] and not may_approve),
+         "history": (old or {}).get("history", []), "updated_at": now}
+    _event(d, f"decided: {choice['label']}" + (" (asks the owner first)" if ask_owner else " (needs approval)" if status == "awaiting_approval" else ""), user, now)
+    return _put(conn, d)
+
+
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def ask(conn, rec_id: str, user: str, now: str, reminder: bool = False) -> tuple[dict, str]:
+    """Make a new one-time link for the owner and note that they were asked. An earlier link stops working.
+    The caller sends the email; only the link's hash is kept."""
+    d = _row(conn, rec_id)
+    if not d or d["status"] not in ("waiting_owner", "awaiting_approval", "approved") or not d.get("owner"):
+        raise ValueError("Only a decision with an owner, not yet done, can be sent to the owner.")
+    token = secrets.token_urlsafe(32)
+    at = datetime.fromisoformat(now)
+    d.update(status="waiting_owner", ask_owner=True, owner_state="asked", owner_token_hash=_hash(token),
+             owner_token_expires=(at + timedelta(days=OWNER_LINK_DAYS)).isoformat(timespec="seconds"), updated_at=now)
+    if reminder:
+        d["owner_reminders"] = d.get("owner_reminders", 0) + 1
+    else:
+        d.update(owner_asked_at=now, owner_asked_by=user, owner_reminders=0)
+    if d.get("approved_by") and not d.get("approver_needed"):  # the owner's word now comes before the change goes ahead
+        d.update(approved_by=None, approved_at=None, approval_note="")
+    _event(d, ("reminded" if reminder else "asked") + f" the owner, {d['owner']}", user, now)
+    return _put(conn, d), token
+
+
+def by_token(conn, token) -> tuple[dict | None, str]:
+    """The decision a link belongs to, and "ok", or None and why the link no longer works."""
+    if not isinstance(token, str) or not 20 <= len(token) <= 100:
+        return None, "unknown"
+    digest = _hash(token)
+    for row in conn.execute("SELECT data FROM decisions WHERE status = 'waiting_owner'"):
+        d = json.loads(row[0])
+        if d.get("owner_token_hash") and secrets.compare_digest(d["owner_token_hash"], digest):
+            if datetime.fromisoformat(d["owner_token_expires"]) < datetime.now(timezone.utc):
+                return None, "expired"
+            return d, "ok"
+    return None, "unknown"
+
+
+def answer(conn, token, yes, note, now: str) -> dict:
+    """The owner's answer from their link: go ahead, or keep it. The link works once."""
+    d, why = by_token(conn, token)
+    if d is None:
+        raise ValueError("This link has expired or was already used." if why == "expired" else "This link does not work any more. It may have been used, or a newer email replaced it.")
+    if not isinstance(yes, bool):
+        raise ValueError("Choose go ahead or keep it.")
+    note = _text(note, MAX_NOTE, "The reason")
+    if not yes and not note:
+        raise ValueError("Say why it should stay, so the team knows.")
+    d.update(owner_state="confirmed" if yes else "declined", owner_answer_at=now, owner_note=note, owner_token_hash=None, owner_token_expires=None, updated_at=now)
+    if yes:
+        if d.get("approver_needed"):
+            d["status"] = "awaiting_approval"
+        else:
+            d.update(status="approved", approved_by=d["decided_by"], approved_at=now, approval_note="Owner confirmed; needs no other approval")
+        _event(d, "the owner confirmed: go ahead", d["owner"], now)
+    else:
+        today = datetime.fromisoformat(now).date()
+        d.update(status="kept", choice="keep", choice_label="Keep as it is", saving_nanos=None, saving_basis="", risky=False,
+                 note=f"The owner, {d['owner']}, said keep it: {note}", review_on=(today + timedelta(days=90)).isoformat())
+        _event(d, "the owner said keep it", d["owner"], now)
+    return _put(conn, d)
+
+
+def reminders_due(conn, now: datetime) -> list[str]:
+    """Decisions whose owner has not answered 3 and 7 days after the first email."""
+    due = []
+    for row in conn.execute("SELECT data FROM decisions WHERE status = 'waiting_owner'"):
+        d = json.loads(row[0])
+        if d.get("owner_state") != "asked" or not d.get("owner_asked_at"):
+            continue
+        sent = d.get("owner_reminders", 0)
+        if sent < len(OWNER_REMINDERS) and now - datetime.fromisoformat(d["owner_asked_at"]) >= timedelta(days=OWNER_REMINDERS[sent]):
+            due.append(d["recommendation_id"])
+    return due
+
+
+def owner_email(d: dict, link: str, asked_by: str, reminder: bool) -> tuple[str, str]:
+    """The email to the owner. Plain text: what changes, where, what it saves, and the one link to answer."""
+    what = ONE.get(d["family"], "resource")
+    saving = f"About ${Decimal(d['saving_nanos']) / NANOS:,.2f} a month" if d.get("saving_nanos") else "Not estimated"
+    lines = [("A reminder: " if reminder else "") + f"{asked_by} would like to make a change to a resource you own, and asks you first.", "",
+             f"Resource: {what} {d['resource_id']}", f"Account and Region: {d['account'] or '–'}, {d['region'] or '–'}",
+             f"Change: {d['choice_label']}", f"Expected saving: {saving}"]
+    if d.get("note"):
+        lines.append(f"Their note: {d['note']}")
+    lines += ["", "Answer here, with one click and an optional reason:", link, "",
+              f"The link works once and for {OWNER_LINK_DAYS} days. Nothing changes until you answer.", "Sent by CostLens."]
+    return (("Reminder: " if reminder else "") + f"Can {what} {d['resource_id']} change? ({d['choice_label']})")[:100], "\n".join(lines)
+
+
+def approve(conn, rec_id: str, user: str, now: str) -> dict:
+    d = _row(conn, rec_id)
+    if not d or d["status"] != "awaiting_approval":
+        raise ValueError("This decision is not waiting for approval.")
+    d.update(status="approved", approved_by=user, approved_at=now, approval_note="Approved by an approver", updated_at=now)
+    _event(d, "approved", user, now)
+    return _put(conn, d)
+
+
+def done(conn, rec_id: str, user: str, done_on, today: date, now: str) -> dict:
+    d = _row(conn, rec_id)
+    if d and d["status"] == "waiting_owner":
+        raise ValueError("The owner has not answered yet.")
+    if not d or d["status"] != "approved":
+        raise ValueError("Only an approved decision can be marked done.")
+    d.update(status="done", done_by=user, done_on=_day(done_on or today.isoformat(), "The day it was done", before=today), updated_at=now)
+    _event(d, "marked done", user, now)
+    return _put(conn, d)
+
+
+def clear(conn, rec_id: str, user: str, now: str) -> None:
+    if not REC_ID.fullmatch(rec_id or "") or not _row(conn, rec_id):
+        raise ValueError("There is no decision to clear.")
+    conn.execute("DELETE FROM decisions WHERE recommendation_id = ?", (rec_id,))
+
+
+def get(conn, rec_id: str) -> dict | None:
+    return _row(conn, rec_id) if REC_ID.fullmatch(rec_id or "") else None
+
+
+def attention(d: dict, today: date) -> list[str]:
+    """What a person should look at: a review that is due, a snooze that ended, a change not done in time, one that came back."""
+    flags = []
+    if d["status"] == "kept" and d.get("review_on") and d["review_on"] <= today.isoformat():
+        flags.append("review_due")
+    if d["status"] == "snoozed" and d.get("snooze_until") and d["snooze_until"] <= today.isoformat():
+        flags.append("snooze_ended")
+    if d["status"] in ("approved", "awaiting_approval"):
+        since = (d.get("planned_on") or (d.get("approved_at") or d["decided_at"])[:10])
+        if d.get("planned_on"):
+            late = d["planned_on"] < today.isoformat()
+        else:
+            late = date.fromisoformat(since) + timedelta(days=OVERDUE_DAYS) < today
+        if late:
+            flags.append("not_done")
+    if d.get("came_back_at"):
+        flags.append("came_back")
+    if d["status"] == "waiting_owner":
+        flags.append("waiting_owner")
+    return flags
+
+
+def listing(conn, today: date) -> list[dict]:
+    rows = [json.loads(r[0]) for r in conn.execute("SELECT data FROM decisions ORDER BY updated_at DESC")]
+    return [{**d, "attention": attention(d, today)} for d in rows]
+
+
+def as_outcome(d: dict | None) -> dict | None:
+    """What the safety verdict needs from a decision: a person kept it, or said the finding is wrong, and why."""
+    if d and d["status"] in ("kept", "wrong"):
+        return {"outcome": "keep_justified", "note": d["note"]}
+    if d and d["status"] in ("approved", "done", "confirmed", "measured") and d["choice"] not in ("savings_plan", "reserved"):
+        return {"outcome": "confirmed_waste", "note": d["note"]}  # a person approved the change; what AWS shows now still counts more
+    return None
+
+
+def wrong_by_rule(rows: list[dict]) -> list[dict]:
+    """How often each check was marked wrong, with the reasons, so poor checks are seen."""
+    found = {}
+    for d in rows:
+        if d["status"] == "wrong":
+            key = d.get("rule_id") or d.get("recommended_action") or "Unnamed check"
+            found.setdefault(key, []).append(d["note"])
+    return sorted(({"check": k, "times": len(v), "reasons": v[:5]} for k, v in found.items()), key=lambda x: (-x["times"], x["check"]))
+
+
+def planned(conn) -> dict:
+    """Decided savings that are not yet on the bill: approved or done, not yet measured. For the forecast."""
+    rows = [json.loads(r[0]) for r in conn.execute("SELECT data FROM decisions WHERE status IN ('approved', 'done', 'confirmed')")]
+    priced = [d for d in rows if d.get("saving_nanos")]
+    return {"monthly_nanos": sum(d["saving_nanos"] for d in priced), "count": len(priced), "unpriced": len(rows) - len(priced),
+            "items": [{"on": d.get("done_on") or d.get("planned_on"), "monthly_nanos": d["saving_nanos"]} for d in priced]}
+
+
+# ---------------------------------------------------------------- confirming in the account, and measuring on the bill
+
+INVENTORY = {"ec2": "ec2", "ebs": "ebs", "snapshot": "snapshot", "public_ip": "public_ip", "rds": "rds", "s3": "s3"}
+
+
+def _state(fam: str, row: dict | None) -> dict | None:
+    if row is None:
+        return None
+    keep = {"ec2": ("state", "instance_type", "tag_nightly_shutdown"), "ebs": ("state", "volume_type"), "snapshot": ("state", "storage_tier"),
+            "public_ip": ("associated",), "rds": ("db_instance_class", "storage_type", "db_instance_status"), "s3": ("lifecycle_rule_count",)}[fam]
+    return {k: row.get(k) for k in keep}
+
+
+def _confirmed(check: str, before: dict | None, now: dict | None) -> tuple[bool, bool]:
+    """(the change is seen in the account, the old state is back). Unknown checks are neither."""
+    if check == "gone":
+        return now is None or now.get("state") in ("terminated", "shutting-down", "deleting", "deleted"), False
+    if now is None:
+        return False, False
+    if check == "stopped":
+        return now.get("state") in ("stopped", "stopping"), False
+    if check == "tagged":
+        return str(now.get("tag_nightly_shutdown") or "").lower() == "true", False
+    if check in ("type_changed", "class_changed"):
+        field = "instance_type" if check == "type_changed" else "db_instance_class"
+        if not before or not before.get(field):
+            return False, False
+        return now.get(field) != before[field], False
+    if check == "gp3":
+        return now.get("volume_type") == "gp3", False
+    if check == "storage_gp3":
+        return now.get("storage_type") == "gp3", False
+    if check == "archived":
+        return str(now.get("storage_tier") or "").lower() == "archive", False
+    if check == "lifecycle":
+        return (now.get("lifecycle_rule_count") or 0) > 0, False
+    return False, False
+
+
+def _came_back(check: str, before: dict | None, now: dict | None) -> bool:
+    if now is None or check in (None, "gone"):
+        return False
+    if check == "stopped":
+        return now.get("state") == "running"
+    if check == "tagged":
+        return str(now.get("tag_nightly_shutdown") or "").lower() != "true"
+    if check in ("type_changed", "class_changed"):
+        field = "instance_type" if check == "type_changed" else "db_instance_class"
+        return bool(before and before.get(field)) and now.get(field) == before[field]
+    if check == "gp3":
+        return now.get("volume_type") == "gp2"
+    if check == "storage_gp3":
+        return now.get("storage_type") == "gp2"
+    return False
+
+
+def _check_of(d: dict) -> str | None:
+    return next((c["check"] for c in CHOICES.get(d["family"], []) if c["key"] == d["choice"]), None)
+
+
+def check_all(conn, survey, resource_costs, today: date, now: str) -> dict:
+    """The hourly look: note each resource's state before a change, confirm changes that were made, notice ones that came back,
+    and measure a saving once a change has had 30 whole days on the bill. Reads only."""
+    rows = [json.loads(r[0]) for r in conn.execute("SELECT data FROM decisions WHERE status IN ('approved', 'done', 'confirmed', 'measured', 'awaiting_approval', 'waiting_owner')")]
+    kinds = {INVENTORY[d["family"]] for d in rows if d["family"] in INVENTORY}
+    done_count = {"confirmed": 0, "came_back": 0, "measured": 0}
+    inventory = survey(kinds) if kinds else {}
+    for d in rows:
+        kind, check = INVENTORY.get(d["family"]), _check_of(d)
+        info = inventory.get(kind) if kind else None
+        if info is None:
+            continue
+        found = next((r for r in info["records"] if r.get("resource_id") == d["resource_id"] and (not d["account"] or r.get("account") == d["account"])), None)
+        state = _state(d["family"], found)
+        changed = False
+        if d["status"] in ("waiting_owner", "awaiting_approval", "approved") and state is not None:  # the state before the change, for comparing later
+            if d.get("from_state") != state:
+                d["from_state"], changed = state, True
+        if d["status"] == "done" and check and (found is not None or info.get("complete")):
+            seen, _ = _confirmed(check, d.get("from_state"), state)
+            if seen:
+                d.update(status="confirmed", confirmed_at=now, confirm_note="Seen in the account")
+                _event(d, "confirmed in the account", "CostLens", now)
+                done_count["confirmed"] += 1
+                changed = True
+        elif d["status"] in ("confirmed", "measured") and not d.get("came_back_at") and _came_back(check, d.get("from_state"), state):
+            d["came_back_at"] = now
+            _event(d, "the change came back", "CostLens", now)
+            done_count["came_back"] += 1
+            changed = True
+        if changed:
+            d["updated_at"] = now
+            _put(conn, d)
+    due = [d for d in rows if d["status"] in ("done", "confirmed") and d.get("done_on") and d.get("cost_before_nanos") is not None
+           and date.fromisoformat(d["done_on"]) + timedelta(days=MEASURE_DAYS) <= today]
+    if due and resource_costs is not None:
+        try:
+            costs = resource_costs([{"kind": INVENTORY.get(d["family"], "ec2"), "account": d["account"], "id": d["resource_arn"] or d["resource_id"]} for d in due])["costs"]
+        except Exception:  # noqa: BLE001 - measured at a later check
+            costs = []
+        for d, cost in zip(due, costs):
+            after = 0 if cost is None else int(cost["nanos"])  # a resource the bill no longer names costs nothing
+            d.update(status="measured", measured_nanos=d["cost_before_nanos"] - after, measured_at=now, updated_at=now)
+            _event(d, "saving measured on the bill", "CostLens", now)
+            _put(conn, d)
+            done_count["measured"] += 1
+    return done_count
+
+
+def digest(rows: list[dict], today: date, site: str) -> dict[str, tuple[str, str]]:
+    """One weekly email per owner: their decisions that are late, and kept resources due for review."""
+    mine = {}
+    for d in rows:
+        flags = [f for f in d["attention"] if f in ("not_done", "review_due", "came_back")]
+        if flags and d.get("owner"):
+            mine.setdefault(d["owner"], []).append((d, flags))
+    words = {"not_done": "decided but not done", "review_due": "kept, review due", "came_back": "changed, but it came back"}
+    out = {}
+    for owner, items in sorted(mine.items()):
+        lines = [f"CostLens savings logbook: what needs you, {today.isoformat()}", ""]
+        for d, flags in items[:50]:
+            lines.append(f"- {ONE.get(d['family'], 'resource')} {d['resource_id']} ({d['account']}, {d['region']}): {d['choice_label']}, {', '.join(words[f] for f in flags)}")
+        lines += ["", f"Open Optimize, then Savings logbook: {site}", "You get this once a week while something needs you."]
+        out[owner] = (f"Savings logbook: {len(items)} item{'s' if len(items) != 1 else ''} need{'' if len(items) != 1 else 's'} you", "\n".join(lines))
+    return out
+
+
+def migrate(conn, now: str) -> int:
+    """Carry the three earlier outcomes over once: confirmed waste, keep (justified) and needs owner."""
+    moved = 0
+    for r in conn.execute("SELECT recommendation_id, service, outcome, note, user_id, updated_at FROM rec_outcomes").fetchall():
+        if _row(conn, r[0]):
+            continue
+        key = {"confirmed_waste": "recommended", "keep_justified": "keep", "needs_owner": "hand_off"}.get(r[2])
+        if not key:
+            continue
+        status = ENDS.get(key, "approved")
+        d = {"recommendation_id": r[0], "service": r[1] or "other", "family": "other", "family_label": FAMILIES["other"], "resource_id": r[0].split("-")[-1][:120],
+             "resource_arn": "", "account": "", "region": "", "title": "", "rule_id": "", "recommended_action": "", "choice": key,
+             "choice_label": {"recommended": "Make the recommended change", "keep": "Keep as it is", "hand_off": "Not ours, hand it on"}[key], "risky": False,
+             "saving_nanos": None, "saving_basis": "Not estimated", "cost_before_nanos": None, "note": r[3] or "Carried over from an earlier decision.", "owner": "",
+             "team": "", "planned_on": None, "review_on": (date.fromisoformat(r[5][:10]) + timedelta(days=90)).isoformat() if key == "keep" else None,
+             "snooze_until": None, "status": status, "decided_by": r[4], "decided_at": r[5], "approved_by": r[4] if status == "approved" else None,
+             "approved_at": r[5] if status == "approved" else None, "approval_note": "Carried over" if status == "approved" else "", "done_by": None, "done_on": None,
+             "confirmed_at": None, "confirm_note": "", "came_back_at": None, "measured_nanos": None, "measured_at": None, "from_state": None,
+             "history": [{"what": "carried over from the earlier outcome", "by": r[4], "at": now}], "updated_at": r[5]}
+        _put(conn, d)
+        moved += 1
+    return moved
+
+
+def today_utc() -> date:
+    return datetime.now(timezone.utc).date()

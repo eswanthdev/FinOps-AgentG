@@ -213,7 +213,7 @@ def _links(backend, clients, bill, accounts):
     """How resources are attached now, in the Regions where these accounts have cost. Without a read role that is said, not guessed."""
     from concurrent.futures import ThreadPoolExecutor
     from ..query import belonging
-    aws = {"links": [], "stacks": {}, "names": {}, "roles": {}, "unknown": [], "laid": {}}
+    aws = {"links": [], "stacks": {}, "names": {}, "roles": {}, "unknown": [], "laid": {}, "config": {}}
     if not clients:
         aws["unknown"].append("No read-only role is set, so how resources are attached in AWS could not be read.")
         return aws
@@ -229,6 +229,7 @@ def _links(backend, clients, bill, accounts):
             aws["names"].update(found["names"])
             aws["roles"].update(found["roles"])
             aws["laid"].update(found["laid"])
+            aws["config"].update(found.get("config", {}))
             for stack, members in found["stacks"].items():
                 aws["stacks"].setdefault(stack, []).extend(members)
     return aws
@@ -244,7 +245,8 @@ def _topology(backend, account):
     bill = belonging.athena_resources(backend, today - timedelta(days=30), today)
     aws = _links(backend, clients, bill, (account,))
     refs, unread = topology.read(clients, account, aws["laid"]) if clients else ({}, [])
-    return {**out, "topologies": topology.build(account, aws, refs, bill), "unknown": list(dict.fromkeys(aws["unknown"] + unread))}
+    return {**out, "topologies": topology.build(account, aws, refs, bill), "unknown": list(dict.fromkeys(aws["unknown"] + unread)),
+            "config": aws["config"], "regions": sorted({info["region"] for info in aws["laid"].values()})}
 
 
 def _azure_topology(backend, subscription):

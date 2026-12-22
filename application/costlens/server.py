@@ -44,7 +44,7 @@ AZURE_KPI_LIST = ("The KPI list with goals is the AWS Cloud Intelligence KPI Das
 STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "explorer.js": "text/javascript", "topology.js": "text/javascript", "kpis.js": "text/javascript", "virtual.js": "text/javascript", "whatif.js": "text/javascript", "activity.js": "text/javascript", "aicost.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
           "optimize.js": "text/javascript", "commitments.js": "text/javascript", "govern.js": "text/javascript", "aws-anomalies.js": "text/javascript", "aws-budgets.js": "text/javascript", "budget-settings.js": "text/javascript",
           "investigate.js": "text/javascript", "azure.js": "text/javascript", "agent.js": "text/javascript", "workflow.js": "text/javascript",
-          "onboarding.js": "text/javascript", "onboarding.css": "text/css", "users.js": "text/javascript", "actions.js": "text/javascript",
+          "onboarding.js": "text/javascript", "onboarding.css": "text/css", "users.js": "text/javascript", "actions.js": "text/javascript", "decisions.js": "text/javascript", "owner.css": "text/css",
           "shell.js": "text/javascript", "design.css": "text/css", "module-design.css": "text/css", "visualize.css": "text/css", "onest.woff2": "font/woff2",
           "gradientm.png": "image/png", "gradientm-dark.png": "image/png"}
 MAX_BODY = 64 * 1024
@@ -79,6 +79,12 @@ def reference_day(conn) -> date:
 def dashboard_admin() -> bool:
     context = workflow_access.CURRENT.get()
     return context is not None and "admin" in workflow_access.ROLES[context.role]
+
+
+def may_approve() -> bool:
+    """Approving a change that cannot be undone: approvers and administrators (and the local single-user site)."""
+    context = workflow_access.CURRENT.get()
+    return context is None or "approve" in workflow_access.ROLES[context.role]
 
 
 def may_buy() -> bool:
@@ -235,6 +241,71 @@ def make_handler(db_path: str, source_label: str):
                 except cloud_app.CloudUnavailable:
                     notes.append("The AWS price list could not be read, so nothing is priced.")
             return None
+
+        def _owner(self, method: str) -> None:
+            """The page a resource owner opens from their email: what would change, and two buttons. The answer is a POST, so a mail
+            system that opens links to check them cannot answer for the owner. Only this page and the decision it names are reachable."""
+            from html import escape
+            from .workflow import decisions
+            conn = None
+
+            def page(status: int, title: str, *parts: str) -> None:
+                body = ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+                        '<meta name="robots" content="noindex"><title>CostLens</title><link rel="stylesheet" href="/static/owner.css"></head><body><main>'
+                        f'<p class="brand">CostLens</p><h1>{escape(title)}</h1>{"".join(parts)}</main></body></html>').encode()
+                self._send(status, "text/html; charset=utf-8", body)
+
+            try:
+                self._check_host()
+                conn = self.conn = connect(db_path)
+                if method == "GET":
+                    token = (parse_qs(urlparse(self.path).query).get("t") or [""])[0]
+                    d, why = decisions.by_token(conn, token)
+                else:
+                    length = int(self.headers.get("Content-Length") or 0)
+                    if not self.headers.get("Content-Type", "").startswith("application/x-www-form-urlencoded") or not 0 < length <= 8192:
+                        return page(400, "This answer could not be read.", "<p>Open the link in your email again.</p>")
+                    form = parse_qs(self.rfile.read(length).decode("utf-8", "replace"))
+                    token, said, note = (form.get("t") or [""])[0], (form.get("answer") or [""])[0], (form.get("note") or [""])[0]
+                    try:
+                        d = decisions.answer(conn, token, {"yes": True, "no": False}.get(said, said), note, utc_now())
+                    except ValueError as exc:
+                        if "Say why" in str(exc):
+                            d, _ = decisions.by_token(conn, token)
+                            if d:
+                                return self._owner_form(page, d, token, escape, str(exc))
+                        return page(400, "Your answer was not recorded.", f"<p>{escape(str(exc))}</p>")
+                    self._save()
+                    Orchestrator(conn).audit.record("decision.owner_answer", {"recommendation_id": d["recommendation_id"], "owner": d["owner"], "answer": d["owner_state"]})
+                    if d["owner_state"] == "confirmed":
+                        return page(200, "Thank you. The change can go ahead.", f"<p>{escape(d['choice_label'])} for {escape(d['resource_id'])} is recorded as confirmed by you. The team is told in CostLens.</p>")
+                    return page(200, "Thank you. It stays as it is.", f"<p>{escape(d['resource_id'])} is kept, with your reason. It will be looked at again in three months.</p>")
+                if d is None:
+                    return page(410 if why == "expired" else 404, "This link does not work any more.",
+                                "<p>It may have been used already, it may have expired, or a newer email replaced it. Ask the person who wrote to you to send it again.</p>")
+                return self._owner_form(page, d, token, escape, "")
+            except ApiError as exc:
+                return self._json(exc.status, {"error": exc.message})
+            except Exception:  # noqa: BLE001
+                log.error("owner page error: %s", traceback.format_exc(limit=3))
+                return page(500, "Something went wrong.", "<p>Nothing was recorded. Try the link again later.</p>")
+            finally:
+                if conn is not None:
+                    conn.close()
+
+        def _owner_form(self, page, d, token, escape, problem: str) -> None:
+            from .workflow import decisions
+            what = decisions.ONE.get(d["family"], "resource")
+            saving = f"about ${d['saving_nanos'] / 1e9:,.2f} a month" if d.get("saving_nanos") else "not estimated"
+            rows = [("Resource", f"{what} {d['resource_id']}"), ("Account and Region", f"{d['account'] or '–'}, {d['region'] or '–'}"),
+                    ("Change", d["choice_label"]), ("Expected saving", saving), ("Asked by", d.get("owner_asked_by") or d["decided_by"])] + ([("Their note", d["note"])] if d.get("note") else [])
+            facts = "".join(f"<dt>{escape(k)}</dt><dd>{escape(str(v))}</dd>" for k, v in rows)
+            return page(200, "Can this change go ahead?", f"<p>You are named as the owner of this resource. Nothing changes until you answer.</p><dl>{facts}</dl>",
+                        f'<p class="problem" role="alert">{escape(problem)}</p>' if problem else "",
+                        f'<form method="post" action="/owner/answer"><input type="hidden" name="t" value="{escape(token)}">'
+                        '<label for="note">Reason <span>(needed if it should stay)</span></label><textarea id="note" name="note" rows="3" maxlength="1000"></textarea>'
+                        '<div class="buttons"><button name="answer" value="yes" class="yes">Yes, go ahead</button><button name="answer" value="no">No, keep it</button></div></form>'
+                        f'<p class="small">This link works once. It was sent to {escape(d["owner"])}.</p>')
 
         def _pipeline(self) -> None:
             """The one route a pipeline key opens: would the code of this pull request pass, and what would it cost. No session is used or made."""
@@ -421,6 +492,8 @@ def make_handler(db_path: str, source_label: str):
         # ---------------------------------------------------------- routes
         def do_GET(self):
             path = urlparse(self.path).path
+            if path == "/owner/answer":  # a resource owner's one-time link: no sign-in, the link itself is the key
+                return self._owner("GET")
             if path == "/healthz":
                 # Load balancers call this by IP, so it skips the host check. It reveals no data.
                 try:
@@ -538,6 +611,17 @@ def make_handler(db_path: str, source_label: str):
                     from .agent import code_credit
                     from .query import policy_costs
                     return self._json(200, code_credit.view(conn, policy_costs.money))
+                if path == "/api/decisions":  # every decision on an Optimize recommendation, with what needs attention
+                    self._user()
+                    from . import alerts_sns, mail_ses
+                    from .workflow import decisions
+                    decisions.migrate(conn, utc_now())
+                    rows = decisions.listing(conn, reference_day(conn))
+                    context = workflow_access.CURRENT.get()
+                    return self._json(200, {"decisions": rows, "families": decisions.FAMILIES, "can_edit": context is None or "write" in workflow_access.ROLES[context.role],
+                                            "can_approve": may_approve(), "wrong_by_rule": decisions.wrong_by_rule(rows), "today": reference_day(conn).isoformat(),
+                                            "overdue_days": decisions.OVERDUE_DAYS, "measure_days": decisions.MEASURE_DAYS, "emails_ready": bool(alerts_sns.topic()),
+                                            "owner_mail": bool(mail_ses.sender())})
                 if path == "/api/automations":  # Actions: the standing rules and what the last check of each found
                     self._user()
                     from .workflow import automations
@@ -616,7 +700,14 @@ def make_handler(db_path: str, source_label: str):
                     services = parse_qs(urlparse(self.path).query).get("service", [])
                     if len(services) != 1:
                         raise ApiError(400, "Select one service.")
-                    return self._json(200, {**recommendation_reviews.reviews(conn, services[0]), "investigation_available": cloud_app.enabled()})
+                    found = recommendation_reviews.reviews(conn, services[0])
+                    from .workflow import decisions  # each recommendation's decision, for the badge in the list
+                    decisions.migrate(conn, utc_now())
+                    for row in conn.execute("SELECT data FROM decisions WHERE service = ?", (services[0],)):
+                        d = json.loads(row[0])
+                        found["reviews"].setdefault(d["recommendation_id"], {"investigation": None, "outcome": None})["decision"] = {
+                            "choice": d["choice"], "label": d["choice_label"], "status": d["status"], "attention": decisions.attention(d, reference_day(conn))}
+                    return self._json(200, {**found, "investigation_available": cloud_app.enabled()})
                 if cloud_app.enabled() and path in ("/api/optimize","/api/govern"):
                     raise ApiError(501,"This module is not connected to the cloud backend yet.")
                 if path == "/api/commitments/purchases":  # what was ordered through CostLens, and whether this person may buy
@@ -713,10 +804,32 @@ def make_handler(db_path: str, source_label: str):
                         raise ApiError(400, "Choose an account from the list.")
                     if not cloud_app.enabled():
                         raise ApiError(400, "The topology is read from AWS, which is not connected here.")
-                    found = cloud_app.topology(account or None)
                     size = 36 if clouds.is_azure() else 12  # a subscription ID is longer than an AWS account ID
+                    if clouds.is_azure():  # read hourly from Azure Resource Graph by the jobs function; the remembered map is AWS's only
+                        found = {**cloud_app.topology(account or None), "memory": None, "config": {}}
+                    else:
+                        from .workflow import architecture  # the remembered map; read again from AWS when a day old or when asked
+                        now = utc_now()
+                        found = None if parse_qs(urlparse(self.path).query).get("refresh", [""])[0] == "1" else architecture.latest(conn, account or None)
+                        if not architecture.fresh(found, now) or (account and found["account"] != account):
+                            live = cloud_app.topology(account or None)
+                            architecture.remember(conn, live, now)
+                            try:  # usage from CloudWatch; a map without it is still a map
+                                from .agent.cloud_tools import _read_clients
+                                architecture.read_usage(conn, live["account"], _read_clients(), now)
+                            except Exception as exc:  # noqa: BLE001
+                                log.warning("usage read: %s", type(exc).__name__)
+                            found = architecture.latest(conn, live["account"])
+                    memory = found["memory"]
                     text = lambda value, size: str(value)[:size]
-                    return self._json(200, {"account": text(found["account"], size), "accounts": [{"id": text(a["id"], size), "name": text(a.get("name") or "", 80)} for a in found["accounts"]][:200],
+                    change = lambda rows: [{"resource": text(r["resource"], 200), "label": text(r["label"], 80), "kind": text(r["kind"], 40), "app": text(r["app"], 80)} for r in rows][:20]
+                    return self._json(200, {"memory": None if memory is None else {"scanned_at": text(memory["scanned_at"], 30), "first_scanned_at": text(memory["first_scanned_at"], 30), "scans": int(memory["scans"]),
+                                                       "applications": int(memory["applications"]), "resources": int(memory["resources"]), "links": int(memory["links"]),
+                                                       "new_count": int(memory["new_count"]), "gone_count": int(memory["gone_count"]), "new": change(memory["new"]), "gone": change(memory["gone"]),
+                                                       "usage": {"read_at": text(memory["usage"]["read_at"], 30) if memory["usage"]["read_at"] else None, "read": int(memory["usage"]["read"]),
+                                                                 "idle_count": int(memory["usage"]["idle_count"]), "idle": change(memory["usage"]["idle"])}},
+                                            "config": {text(k, 30): text(v, 120) for k, v in list((found.get("config") or {}).items())[:12]},
+                                            "account": text(found["account"], size), "accounts": [{"id": text(a["id"], size), "name": text(a.get("name") or "", 80)} for a in found["accounts"]][:200],
                                             "others": int(found.get("others") or 0), "unknown": [text(u, 240) for u in found.get("unknown") or []][:20],
                                             "topologies": [{"name": text(t["name"], 80), "description": text(t["description"], 400), "resources": int(t["resources"]), "display": display(t["nanos"]) if t["nanos"] >= 5_000_000 else "less than 1 cent" if t["nanos"] else None,
                                                             "boxes": [{"id": text(b["id"], 200), "label": text(b["label"], 40), "kind": text(b["kind"], 40), "column": int(b["column"]), "count": int(b["count"])} for b in t["boxes"]],
@@ -781,6 +894,8 @@ def make_handler(db_path: str, source_label: str):
             path = urlparse(self.path).path
             if path == "/pipeline/code-check":
                 return self._pipeline()
+            if path == "/owner/answer":
+                return self._owner("POST")
 
             def route(conn):
                 data = self._body()
@@ -795,6 +910,68 @@ def make_handler(db_path: str, source_label: str):
                     authored_rules.save(conn, data["instruction"], key)
                     governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
                     return self._json(200, {"authored_rules": self._rules(conn, report)})
+                if path.startswith("/api/decisions"):  # decisions on Optimize recommendations, kept in CostLens only: nothing here changes AWS
+                    from .workflow import decisions
+                    rec_id, service = data.get("recommendation_id"), data.get("service")
+                    if not isinstance(rec_id, str) or not decisions.REC_ID.fullmatch(rec_id):
+                        raise ApiError(400, "Choose a recommendation.")
+                    now, today = utc_now(), reference_day(conn)
+                    if path == "/api/decisions/ask-owner":  # email the owner a one-time link to confirm or keep
+                        from . import mail_ses
+                        if not mail_ses.sender():
+                            raise ApiError(400, "Email is not switched on for this site.")
+                        saved, token = decisions.ask(conn, rec_id, user, now)
+                        link = f"https://{self.headers.get('Host')}/owner/answer?t={token}"
+                        problem = mail_ses.send(saved["owner"], *decisions.owner_email(saved, link, user, False))
+                        if problem:
+                            raise ApiError(502, problem)
+                        orch.audit.record("decision.ask_owner", {"user": user, "recommendation_id": rec_id, "owner": saved["owner"]})
+                        return self._json(200, saved)
+                    if path == "/api/decisions/approve":
+                        if not may_approve():
+                            raise ApiError(403, "Only an approver or an administrator can approve this change.")
+                        saved = decisions.approve(conn, rec_id, user, now)
+                    elif path == "/api/decisions/done":
+                        saved = decisions.done(conn, rec_id, user, data.get("done_on"), today, now)
+                    elif path == "/api/decisions/clear":
+                        decisions.clear(conn, rec_id, user, now)
+                        orch.audit.record("decision.clear", {"user": user, "recommendation_id": rec_id})
+                        return self._json(200, {"cleared": True})
+                    elif path in ("/api/decisions/options", "/api/decisions"):
+                        if not isinstance(service, str) or not decisions.SERVICE.fullmatch(service):
+                            raise ApiError(400, "Choose a service.")
+                        if cloud_app.enabled():  # the recommendation as the current report has it, never as the page sent it
+                            found = cloud_app.optimization("service:" + service)
+                            rec = next((r for r in found.get("recommendations", []) if r.get("id") == rec_id), None)
+                        else:
+                            given = data.get("recommendation")
+                            rec = {k: given.get(k) for k in ("id", "service", "account_id", "region", "resource_id", "resource_arn", "rule_id", "action", "title",
+                                                              "monthly_savings_usd", "current_monthly_cost_usd")} if isinstance(given, dict) else None
+                        if not rec or rec.get("id") != rec_id:
+                            raise ApiError(404, "This recommendation is not in the current Optimize report. Reload the page.")
+                        if path == "/api/decisions/options":
+                            from . import mail_ses
+                            return self._json(200, {**decisions.options(rec), "decision": decisions.get(conn, rec_id), "can_approve": may_approve(), "owner_mail": bool(mail_ses.sender())})
+                        saved = decisions.decide(conn, rec, data, user, may_approve(), today, now)
+                        if saved["status"] == "waiting_owner":  # asked for: the owner's email goes now
+                            from . import mail_ses
+                            saved, token = decisions.ask(conn, rec_id, user, now)
+                            problem = mail_ses.send(saved["owner"], *decisions.owner_email(saved, f"https://{self.headers.get('Host')}/owner/answer?t={token}", user, False))
+                            if problem:
+                                saved = {**saved, "mail_problem": problem + " The decision is kept; send it again from the logbook."}
+                        if saved.get("owner"):  # the owner gets the weekly email; AWS sends them one confirmation first
+                            from . import alerts_sns
+                            if alerts_sns.topic():
+                                try:
+                                    sns = alerts_sns.client()
+                                    alerts_sns.subscribe(sns, alerts_sns.topic(), [saved["owner"]], alerts_sns.states(sns, alerts_sns.topic()))
+                                except Exception:  # noqa: BLE001 - the decision is kept; the email can be confirmed later
+                                    pass
+                    else:
+                        raise ApiError(404, "Not found")
+                    orch.audit.record("decision." + path.rsplit("/", 1)[-1].replace("decisions", "record"),
+                                      {"user": user, "recommendation_id": rec_id, "choice": saved["choice"], "status": saved["status"]})
+                    return self._json(200, saved)
                 if path.startswith("/api/automations"):  # Actions rules: saved, removed, previewed and checked. Watch mode only: nothing here changes AWS
                     from .workflow import automations
                     if path == "/api/automations/delete":
@@ -988,7 +1165,9 @@ def make_handler(db_path: str, source_label: str):
                     ids = data.get("ids")
                     if not isinstance(ids, list) or not 1 <= len(ids) <= safety.MAX_IDS or any(not isinstance(i, str) or not 0 < len(i) <= 200 for i in ids):
                         raise ApiError(400, f"Give 1 to {safety.MAX_IDS} recommendation IDs.")
-                    said = {i: recommendation_reviews.outcome_of(conn, i) for i in ids if recommendation_reviews.REC_ID.fullmatch(i)}
+                    from .workflow import decisions  # a person's decision wins over the earlier outcome
+                    said = {i: decisions.as_outcome(decisions.get(conn, i)) or (None if decisions.get(conn, i) else recommendation_reviews.outcome_of(conn, i))
+                            for i in ids if recommendation_reviews.REC_ID.fullmatch(i)}
                     return self._json(200, {"verdicts": cloud_app.safety(ids, {i: o for i, o in said.items() if o})})
                 if path == "/api/recommendations/ask":
                     if not cloud_app.enabled():
@@ -1059,7 +1238,11 @@ def make_handler(db_path: str, source_label: str):
                     asked = {"start": (today - timedelta(days=91)).isoformat(), "end": (today + timedelta(days=1)).isoformat(), "kind": "explore", "granularity": "daily",
                              "metric": data.get("metric", "amortized"), "credits": data.get("credits", "exclude"), "group_by": data.get("group_by") or None,
                              "filters": data.get("filters") if isinstance(data.get("filters"), dict) else {}, "top_n": 12, "chart": "auto"}
-                    return self._json(200, forecast.report(orch.run_query(asked)["result"], months, today, until))
+                    found = forecast.report(orch.run_query(asked)["result"], months, today, until)
+                    if not asked["group_by"] and not asked["filters"]:  # decided savings that are not yet on the bill, for the whole bill
+                        from .workflow import decisions
+                        found["decided"] = decisions.planned(conn)
+                    return self._json(200, found)
                 if path == "/api/query":
                     if not isinstance(data.get("query"), dict):
                         raise ApiError(400, "query must be an object")

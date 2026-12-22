@@ -662,8 +662,10 @@ def ask(conn,question,previous,user_id,conversation,past,on_event=None):
     if session.tokens_this_month(conn)>=session.monthly_token_cap():
         raise CloudUnavailable("The monthly model limit has been reached. No model request was made.")
     notes = [m["text"] for m in session.list_memories(conn,user_id)]
+    from . import clouds
+    from .workflow import architecture
+    known = "" if clouds.is_azure() else architecture.brief(conn)  # the remembered map is of the AWS accounts; never given to the Azure agent
     if on_event:
-        from . import clouds
         from .agent.coordinator import plan
         if clouds.is_azure():
             on_event({"type":"step","text":"Investigating the Azure cost export…"})
@@ -672,7 +674,7 @@ def ask(conn,question,previous,user_id,conversation,past,on_event=None):
             on_event({"type":"step","text":f"Coordinator routed this to {names}. Investigating cloud evidence through AgentCore…"})
     started = time.monotonic()
     try:
-        response = Client().invoke("ask",question=question,previous=previous,history=past,notes=notes)
+        response = Client().invoke("ask",question=question,previous=previous,history=past,notes=notes,**({"architecture":known} if known else {}))
     except CloudUnavailable:
         session.record_run(conn,user_id,conversation,"AgentCore scoped investigator",question,
             {"status":"failed", "usage_complete":False, "note":"Remote execution failed; usage could not be recovered."}, int((time.monotonic()-started)*1000))

@@ -75,7 +75,7 @@ Resources:
       Timeout: 180
       MemorySize: 256
       Environment:
-        Variables: {DATABASE: !Ref GlueDatabase, CUR: !Sub "${CustomerPrefix}-cur-${CustomerAccountId}", COH: !Sub "${CustomerPrefix}-coh-${CustomerAccountId}", CO: !Sub "${CustomerPrefix}-compute-optimizer-${CustomerAccountId}", LENS: !Sub "${CustomerPrefix}-storage-lens-${CustomerAccountId}", LENS_ID: !Ref CustomerPrefix, ACCOUNT: !Ref CustomerAccountId}
+        Variables: {DATABASE: !Ref GlueDatabase, CUR: !Sub "${CustomerPrefix}-cur-${CustomerAccountId}", COH: !Sub "${CustomerPrefix}-coh-${CustomerAccountId}", CO: !Sub "${CustomerPrefix}-compute-optimizer-${CustomerAccountId}", LENS: !Sub "${CustomerPrefix}-storage-lens-${CustomerAccountId}", LENS_ID: !Ref CustomerPrefix, ACCOUNT: !Ref CustomerAccountId, CUR_EXPORT: !Sub "${CustomerPrefix}-cur", COH_EXPORT: !Sub "${CustomerPrefix}-coh"}
       Code:
         ZipFile: |
           import csv, io, os
@@ -156,9 +156,9 @@ Resources:
               return {"files": len(files)}  # the exports are started in the customer's account
 
           def handler(event, context):
-              cur = lambda: partitions("cur", table("cur", f"s3://{E['CUR']}/cur/costlens-cur/data/", cur_schema(),
+              cur = lambda: partitions("cur", table("cur", f"s3://{E['CUR']}/cur/{E['CUR_EXPORT']}/data/", cur_schema(),
                                                     "billing_period", "parquet", None), "billing_period")
-              coh = lambda: partitions("coh", table("coh", f"s3://{E['COH']}/coh/costlens-coh/data/",
+              coh = lambda: partitions("coh", table("coh", f"s3://{E['COH']}/coh/{E['COH_EXPORT']}/data/",
                                                     schema("COST_OPTIMIZATION_RECOMMENDATIONS", {}), "date", "parquet",
                                                     "cost-optimization-hub"), "date")
               lens = lambda: partitions("storage_lens", table("storage_lens",

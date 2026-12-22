@@ -7,6 +7,37 @@
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + "s"}`;
   const SCHEDULES = [["daily", "Every day"], ["weekly", "Every week"], ["monthly", "Every month"]];
   const hour = n => `${String(n).padStart(2, "0")}:00`;
+  // AWS commercial Regions, joined with every Region on the bill, so a rule can name a Region before it has cost.
+  const REGIONS = ["us-east-1", "us-east-2", "us-west-1", "us-west-2", "ca-central-1", "ca-west-1", "mx-central-1", "sa-east-1", "eu-west-1", "eu-west-2", "eu-west-3", "eu-central-1", "eu-central-2",
+    "eu-north-1", "eu-south-1", "eu-south-2", "il-central-1", "me-south-1", "me-central-1", "af-south-1", "ap-south-1", "ap-south-2", "ap-east-1", "ap-east-2", "ap-southeast-1", "ap-southeast-2",
+    "ap-southeast-3", "ap-southeast-4", "ap-southeast-5", "ap-southeast-7", "ap-northeast-1", "ap-northeast-2", "ap-northeast-3"];
+  const dims = name => ((U().state.dims || {})[name] || []);
+  const accountChoices = chosen => {
+    const known = dims("account").filter(a => /^\d{12}$/.test(a.value)).map(a => [a.value, a.label && a.label !== a.value ? `${a.label} (${a.value})` : a.value]);
+    return known.concat(chosen.filter(v => !known.some(([k]) => k === v)).map(v => [v, v]));
+  };
+  const regionChoices = chosen => {
+    const billed = dims("region").map(r => r.value).filter(v => /^[a-z]{2}(-[a-z]+)+-\d$/.test(v));
+    return [...new Set(billed.concat(REGIONS, chosen))].sort().map(v => [v, billed.includes(v) ? `${v} · on the bill` : v]);
+  };
+  // A list to choose from: nothing ticked means every one. Text is set with textContent only.
+  function picker(label, everyText, unit, choices, chosen) {
+    const picked = new Set(chosen), box = h("details", { class: "act-pick" }), summary = h("summary", { "aria-label": label });
+    const short = new Map(choices.map(([value, text]) => [value, text.replace(/ \(\d{12}\)$/, "").replace(/ · on the bill$/, "")]));
+    const sayPicked = () => { summary.textContent = picked.size ? (picked.size <= 2 ? [...picked].map(v => short.get(v) || v).join(", ") : `${picked.size} ${unit}`) : everyText; };
+    const list = h("div", { class: "act-pick-list", role: "group", "aria-label": label });
+    const search = choices.length > 8 ? h("input", { type: "search", class: "act-pick-search", placeholder: "Search", "aria-label": "Search " + unit,
+      oninput: () => { const q = search.value.toLowerCase(); list.querySelectorAll("label").forEach(l => { l.hidden = !l.textContent.toLowerCase().includes(q); }); } }) : null;
+    choices.forEach(([value, text]) => {
+      const tick = h("input", { type: "checkbox", value, onchange: e => { e.target.checked ? picked.add(value) : picked.delete(value); sayPicked(); } });
+      tick.checked = picked.has(value);
+      list.appendChild(h("label", {}, tick, text));
+    });
+    const clear = h("button", { type: "button", class: "btn small", text: everyText, onclick: () => { picked.clear(); list.querySelectorAll("input").forEach(i => { i.checked = false; }); sayPicked(); } });
+    sayPicked();
+    box.append(summary, h("div", { class: "act-pick-body" }, ...[search, choices.length ? list : h("p", { class: "muted", text: "None found on the bill yet." }), clear].filter(Boolean)));
+    return { box, value: () => [...picked].sort() };
+  }
   let state = null, view = { open: null, form: null, shown: {}, said: "" };
 
   const scopeText = r => {
@@ -76,24 +107,33 @@
     const field = (label, control, note) => h("label", {}, label, control, note ? h("small", { text: note }) : null);
     const name = input("Rule name", rule ? rule.name : c.title, { required: true, maxlength: 100 });
     const schedule = h("select", { "aria-label": "How often the rule runs" }, SCHEDULES.map(([value, text]) => h("option", { value, text }))); schedule.value = rule ? rule.schedule : "daily";
-    const accounts = input("Accounts, separated by commas", rule ? rule.accounts.join(", ") : "", { placeholder: "Every account" });
-    const regions = input("Regions, separated by commas", rule ? rule.regions.join(", ") : "", { placeholder: "Every Region" });
-    const tags = h("textarea", { "aria-label": "Tags, one per line, written key: value", rows: 2, placeholder: "environment: dev" });
-    tags.value = rule ? Object.entries(rule.tags).map(([k, v]) => `${k}: ${v.join(", ")}`).join("\n") : "";
+    const accounts = picker("Accounts", "Every account", "accounts", accountChoices(rule ? rule.accounts : []), rule ? rule.accounts : []);
+    const regions = picker("Regions", "Every Region", "Regions", regionChoices(rule ? rule.regions : []), rule ? rule.regions : []);
+    const tags = h("textarea", { "aria-label": c.needs_tags ? "Tags, required, one per line, written key: value" : "Tags, one per line, written key: value", rows: 2,
+      placeholder: c.needs_tags ? "nightly-shutdown: true" : "environment: dev", required: !!c.needs_tags, "aria-required": String(!!c.needs_tags) });
+    tags.value = Object.entries(rule ? rule.tags : c.default_tags || {}).map(([k, v]) => `${k}: ${v.join(", ")}`).join("\n");
     const number = (label, value, min, max) => input(label, value, { type: "number", min, max, step: 1 });
     const wait = c.waits ? number("Days to wait", rule ? rule.wait_days : 7, 1, 365) : null, cap = number("Most resources in one run", rule ? rule.cap : 20, 1, 100);
     const snap = c.deletes ? number("Days the snapshot is kept", rule ? rule.snapshot_days : 30, 7, 3650) : null;
     const stop = kind === "office_hours" ? number("Hour to stop, 0 to 23", rule ? rule.stop_hour : 20, 0, 23) : null, start = kind === "office_hours" ? number("Hour to start, 0 to 23", rule ? rule.start_hour : 8, 0, 23) : null;
     const weekend = kind === "office_hours" ? h("input", { type: "checkbox", "aria-label": "Also off at weekends" }) : null; if (weekend) weekend.checked = rule ? rule.weekend_off : true;
     const said = h("p", { role: "status", class: "bg-said" }), out = h("div", { "aria-live": "polite" });
-    const list = text => text.split(/[\s,;]+/).map(x => x.trim()).filter(Boolean);
     const body = () => {
       const t = {}; tags.value.split("\n").map(l => l.trim()).filter(Boolean).forEach(l => { const at = l.indexOf(":"); if (at > 0) t[l.slice(0, at).trim()] = l.slice(at + 1).split(",").map(x => x.trim()).filter(Boolean); else t[l] = []; });
-      return Object.assign({ kind, name: name.value, schedule: schedule.value, accounts: list(accounts.value), regions: list(regions.value), tags: t, cap: +cap.value },
+      return Object.assign({ kind, name: name.value, schedule: schedule.value, accounts: accounts.value(), regions: regions.value(), tags: t, cap: +cap.value },
         wait ? { wait_days: +wait.value } : {}, snap ? { snapshot_days: +snap.value } : {}, stop ? { stop_hour: +stop.value, start_hour: +start.value, weekend_off: weekend.checked } : {}, rule ? { id: rule.id } : {});
     };
     const save = h("button", { type: "submit", class: "btn primary", text: rule ? "Save rule" : "Add rule" });
+    const tagProblem = () => {
+      const lines = tags.value.split("\n").map(l => l.trim()).filter(Boolean);
+      if (c.needs_tags && !lines.length) return "This rule needs at least one tag, such as nightly-shutdown: true. Only servers with that tag are stopped.";
+      const bad = lines.find(l => l.indexOf(":") < 1 || !l.slice(l.indexOf(":") + 1).trim());
+      return bad ? `Write each tag as key: value. "${bad.slice(0, 40)}" has no value.` : "";
+    };
+    const checkTags = () => { const p = tagProblem(); tags.setCustomValidity(p); tags.setAttribute("aria-invalid", String(!!p)); save.disabled = !!p; return p; };
+    tags.addEventListener("input", () => { checkTags(); said.textContent = ""; });
     const preview = h("button", { type: "button", class: "btn", text: "See what it would do", onclick: async () => {
+      const problem = checkTags(); if (problem) { said.textContent = problem; return; }
       preview.disabled = true; said.textContent = "Reading the account…"; out.replaceChildren();
       try {
         const b = body(); delete b.id;
@@ -104,8 +144,10 @@
       } catch (e) { said.textContent = e.message; }
       preview.disabled = false;
     } });
+    queueMicrotask(checkTags);
     return h("form", { class: "card bg-form", onsubmit: async e => {
-      e.preventDefault(); save.disabled = true; said.textContent = "Saving and reading the account…";
+      e.preventDefault(); const problem = checkTags(); if (problem) { said.textContent = problem; tags.focus(); return; }
+      save.disabled = true; said.textContent = "Saving and reading the account…";
       try { const r = await U().api("/api/automations", { method: "POST", body: body() }); await load(r.note || (rule ? "Rule saved." : "Rule added. It is watching.")); }
       catch (error) { said.textContent = error.message; save.disabled = false; }
     } },
@@ -115,15 +157,18 @@
         field("Most in one run", cap, "The rest wait for the next run"), snap ? field("Keep the snapshot", snap, "Days, before it is removed") : null,
         stop ? field("Stop at", stop, "Hour of the day, UTC") : null, start ? field("Start at", start, "Hour of the day, UTC") : null),
       weekend ? h("label", { class: "act-check" }, weekend, "Also off at weekends") : null,
-      h("div", { class: "bg-block" }, h("b", { text: "Where it applies" }), h("div", { class: "aws-form-grid" }, field("Accounts", accounts), field("Regions", regions)),
-        field(kind === "office_hours" ? "Tags (needed for this rule)" : "Tags", tags, `One per line, written key: value. Several values with commas. A resource tagged ${state.keep_tag} is always left alone.`)),
+      h("div", { class: "bg-block" }, h("b", { text: "Where it applies" }), h("div", { class: "aws-form-grid" }, h("div", { class: "act-field" }, h("span", { text: "Accounts" }), accounts.box),
+        h("div", { class: "act-field" }, h("span", { text: "Regions" }), regions.box)),
+        field(c.needs_tags ? "Tags (required)" : "Tags (optional)", tags, c.needs_tags
+          ? `Only resources with every tag here are part of this rule. One per line, written key: value. A resource tagged ${state.keep_tag} is always left alone.`
+          : `Leave empty for every resource in the accounts and Regions above. One per line, written key: value; several values with commas. A resource tagged ${state.keep_tag} is always left alone.`)),
       said, out, h("div", { class: "bg-acts" }, save, preview, h("button", { type: "button", class: "btn", text: "Cancel", onclick: () => { view.form = null; draw(); } })));
   }
 
   function pick() {
     return h("div", { class: "card bg-form" }, h("h3", { text: "Add a rule" }),
       h("div", { class: "act-cards" }, state.catalog.map(c => h("button", { type: "button", class: "act-card", onclick: () => { view.form = { kind: c.kind }; draw(); } },
-        h("b", { text: c.title }), h("span", { text: c.looks_for + "." }), h("span", { class: "muted", text: c.does + "." })))),
+        h("b", { text: c.title }), h("span", { text: c.looks_for + "." }), h("span", { class: "muted", text: c.does + "." }), c.needs_tags ? h("span", { class: "muted", text: "Needs a tag on each server." }) : null))),
       h("div", { class: "bg-acts" }, h("button", { type: "button", class: "btn", text: "Cancel", onclick: () => { view.form = null; draw(); } })));
   }
 

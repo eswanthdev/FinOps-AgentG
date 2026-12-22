@@ -132,7 +132,7 @@ def test_the_topology_tab_lists_applications_and_draws_the_open_one(page):  # no
             "topologies": [{**t, "display": "$9.00"}, {**lake, "display": None}]}))
     page.route("**/api/topology**", answer)
     page.get_by_role("button", name="Topology", exact=True).click()
-    page.get_by_text("applications found in shop-prod").wait_for()
+    page.get_by_text("applications in shop-prod").wait_for()
     assert page.locator("#topbarTitle").inner_text() == "Topology" and asked == [""]
     assert "null" not in page.locator("#topologyPage").inner_text()
     shop = page.locator('[data-topology="shop"]')
@@ -155,5 +155,5 @@ def test_the_topology_tab_lists_applications_and_draws_the_open_one(page):  # no
     assert page.locator('[data-topology="shop-lake"] svg .tp-box').count() == 2 and shop.locator("svg").count() == 0
     assert "No connections between these could be read" in page.locator('[data-topology="shop-lake"]').inner_text()
     page.get_by_role("button", name="shop-staging (222222222222)").click()
-    page.get_by_text("applications found in shop-prod").wait_for()
+    page.get_by_text("applications in shop-prod").wait_for()
     assert asked[-1] == "?account=222222222222" and not page.errors

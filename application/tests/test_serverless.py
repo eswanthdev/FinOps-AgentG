@@ -313,5 +313,5 @@ def test_one_failed_job_does_not_stop_the_others(monkeypatch, tmp_path):
     monkeypatch.setattr(lake, "refresh", lambda: 1 / 0)
     monkeypatch.setenv("COSTLENS_WORKER_CONFIG", '{"sources": []}')
     result = jobs.run(str(tmp_path / "jobs.sqlite"))
-    assert result["failed"] == {"scope": "ZeroDivisionError"} and set(result["done"]) == {"workflow", "ledger", "budgets", "automations", "purge"}
-    assert result["done"]["ledger"].startswith("skipped") and result["done"]["automations"].startswith("skipped")  # the ledger step waits until this function is given the read-only role
+    assert result["failed"] == {"scope": "ZeroDivisionError"} and set(result["done"]) == {"workflow", "ledger", "budgets", "decisions", "automations", "architecture", "purge"}
+    assert result["done"]["ledger"].startswith("skipped") and result["done"]["automations"].startswith("skipped") and result["done"]["decisions"].startswith("skipped") and result["done"]["architecture"].startswith("skipped")  # the ledger step waits until this function is given the read-only role

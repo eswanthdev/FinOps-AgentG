@@ -224,7 +224,8 @@ def test_applications_on_the_page(page):  # noqa: F811
     # a recommendation can be investigated and decided wherever it is shown, and the decision changes the answer at once
     assert "Open this service's tab" not in root.inner_text() and "Investigations need a connected AWS account." in root.locator(".opt-detail").inner_text()
     root.get_by_text("Record your decision").click()
-    root.locator('select[aria-label="Outcome"]').select_option("keep_justified")
+    root.locator('.dec-choice input[value="keep"]').check()  # the choices fit the resource; Keep needs a reason
+    root.locator('.dec-fields textarea').fill("Needed at month-end.")
     root.get_by_role("button", name="Save decision").click()
     root.locator('tr[data-rec="b"] .opt-safe-keep').wait_for()
     assert checked[-1] == ["b"] and "A person marked this as needed." in root.locator('tr[data-rec="b"] .opt-safe-cell').inner_text()

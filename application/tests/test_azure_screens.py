@@ -243,3 +243,32 @@ def page_answer(path):
         shown = azure_topology.build(SUB, ar.collect(Arm(), [{"id": SUB, "name": "Sponsorship"}]), {"resources": [{"resource": VM2.lower(), "account": SUB, "nanos": 3000 * 10**9}]})
         return {"account": SUB, "accounts": [{"id": SUB, "name": "Sponsorship"}], "others": 0, "unknown": [],
                 "topologies": [{**{k: t[k] for k in ("name", "description", "resources", "boxes", "edges")}, "display": "₹3,000.00"} for t in shown]}
+
+
+def test_the_remembered_aws_map_is_never_given_to_the_azure_agent(monkeypatch):
+    """The architecture memory holds the AWS accounts; an Azure question must not carry it."""
+    from costlens import cloud_app
+    from costlens.agent import session
+    from costlens.workflow import architecture
+    sent = []
+
+    class Asked(Exception):
+        pass
+
+    class Client:
+        def invoke(self, op, **payload):
+            sent.append(payload)
+            raise Asked
+    monkeypatch.setattr(session, "tokens_this_month", lambda conn: 0)
+    monkeypatch.setattr(session, "monthly_token_cap", lambda: 1)
+    monkeypatch.setattr(session, "list_memories", lambda conn, user: [])
+    monkeypatch.setattr(architecture, "brief", lambda conn: "Remembered AWS map: shop-api in 123456789012")
+    monkeypatch.setattr(cloud_app, "Client", Client)
+    for cloud in ("azure", "aws"):
+        token = clouds.CLOUD.set(cloud)
+        try:
+            with pytest.raises(Asked):
+                cloud_app.ask(None, "What is in my resource group costlens?", None, 1, None, [])
+        finally:
+            clouds.CLOUD.reset(token)
+    assert "architecture" not in sent[0] and sent[1]["architecture"].startswith("Remembered AWS map")
