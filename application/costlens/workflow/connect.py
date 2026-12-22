@@ -55,6 +55,51 @@ def launch_url(row, found) -> str:
     return f"https://{row['region']}.console.aws.amazon.com/cloudformation/home?region={row['region']}#/stacks/quickcreate?" + urlencode(query)
 
 
+_TEMPLATE: dict = {}
+
+
+def template_text(url: str) -> str:
+    """The customer template as this copy publishes it. Kept for ten minutes; a release replaces the file."""
+    held = _TEMPLATE.get(url)
+    if held and held[1] > datetime.now(timezone.utc):
+        return held[0]
+    import urllib.request
+    with urllib.request.urlopen(url, timeout=10) as answer:  # noqa: S310 - the address is this copy's own setting, https only
+        text = answer.read(400_000).decode("utf-8")
+    if not text.startswith("AWSTemplateFormatVersion"):
+        raise ValueError("The customer template could not be read from this copy's template address.")
+    _TEMPLATE[url] = text, datetime.now(timezone.utc) + timedelta(minutes=10)
+    return text
+
+
+def filled(text: str, values: dict) -> str:
+    """The template with this connection's values as the defaults, so the customer only uploads it and clicks through."""
+    lines = text.split("\n")
+    for key, value in values.items():
+        found = [i for i, line in enumerate(lines) if line.startswith(f"  {key}: {{Type: String,")]
+        if len(found) != 1:
+            raise ValueError(f"The customer template has no parameter {key}.")
+        line = lines[found[0]]
+        if re.search(r"Default: (\"[^\"]*\"|[^,]+),", line):
+            line = re.sub(r"Default: (\"[^\"]*\"|[^,]+),", f'Default: "{value}",', line, count=1)
+        else:
+            line = line.replace("{Type: String,", f'{{Type: String, Default: "{value}",', 1)
+        lines[found[0]] = line
+    return "\n".join(lines)
+
+
+def download(conn, context, data: dict) -> dict:
+    """The stack file for one connection, every value filled in, for the customer to upload in their own console."""
+    admin(context)
+    found = settings()
+    if not found["ready"]:
+        raise ValueError("This CostLens copy cannot hand out the stack yet: its account, role names or template address are not set.")
+    row = conn.execute("SELECT * FROM aws_connections WHERE id = ?", (str(data.get("id") or ""),)).fetchone()
+    if row is None:
+        raise ValueError("That connection is not known here.")
+    return {"filename": f"{stack_name(row)}.yaml", "stack_name": stack_name(row), "body": filled(template_text(found["template_url"]), parameters(row, found))}
+
+
 def view(row, found=None) -> dict:
     found = found or settings()
     item = {k: row[k] for k in ("id", "account_id", "region", "prefix", "status", "created_at", "created_by", "checked_at")}
@@ -169,6 +214,8 @@ def dispatch(conn, context, method: str, parts: list, data: dict) -> dict:
         return {"ready": found["ready"], "costlens_account": found["costlens_account"], "connections": [view(r, found) for r in rows]}
     if method == "POST" and parts == ["start"]:
         return start(conn, context, data)
+    if method == "POST" and parts == ["download"]:
+        return download(conn, context, data)
     if method == "POST" and parts == ["check"]:
         row = conn.execute("SELECT * FROM aws_connections WHERE id = ?", (str(data.get("id") or ""),)).fetchone()
         if row is None:

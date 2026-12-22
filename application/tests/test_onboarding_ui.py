@@ -20,6 +20,8 @@ def test_one_account_id_gives_a_launch_link_and_the_check_shows_every_account(pa
     def route(request):
         if request.request.method == "POST":
             posts.append((request.request.url.rsplit("/", 1)[1], request.request.post_data_json))
+            if request.request.url.endswith("/download"):
+                return request.fulfill(status=200, content_type="application/json", body=json.dumps({"filename": "costlens-cl-abc123.yaml", "stack_name": "costlens-cl-abc123", "body": "AWSTemplateFormatVersion: x\n"}))
             if request.request.url.endswith("/start"):
                 state["connections"] = [_connection()]
             elif request.request.url.endswith("/check"):
@@ -34,10 +36,12 @@ def test_one_account_id_gives_a_launch_link_and_the_check_shows_every_account(pa
     assert page.locator("#topbarTitle").inner_text() == "Connect AWS"
     page.get_by_label("Payer account ID").fill("222222222222")
     page.get_by_role("button", name="Make the stack", exact=True).click()
-    link = page.get_by_role("link", name="Launch stack in AWS")
-    link.wait_for()
-    assert "quickcreate" in link.get_attribute("href") and link.get_attribute("rel") == "noopener noreferrer"
+    page.get_by_role("button", name="Download stack file", exact=True).wait_for()
     assert posts[0] == ("start", {"account_id": "222222222222", "region": "us-east-1", "organization": True})
+    assert page.get_by_role("link", name="Launch stack in AWS").count() == 0, "single sign-on: the customer uploads the file in their own console"
+    with page.expect_download() as got:
+        page.get_by_role("button", name="Download stack file", exact=True).click()
+    assert got.value.suggested_filename == "costlens-cl-abc123.yaml" and posts[-1] == ("download", {"id": "c1"})
     page.get_by_role("button", name="Check connection", exact=True).click()
     page.get_by_text("CostLens can read 8 of 9 accounts.", exact=True).wait_for()
     assert page.locator(".connect-account").count() == 5, "a long list starts with five lines"

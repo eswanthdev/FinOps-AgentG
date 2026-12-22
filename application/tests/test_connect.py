@@ -103,3 +103,22 @@ def test_a_single_account_needs_only_its_own_role(db):
     done = connect.check(db, row, sts=Sts({"222222222222"}), organizations=None)
     assert done["status"] == "connected" and done["result"]["total"] == 1
     assert json.loads(db.execute("SELECT result FROM aws_connections WHERE id = ?", (made["id"],)).fetchone()[0])["payer"] is True
+
+
+def test_the_downloaded_file_carries_every_value_as_its_default(db, monkeypatch):
+    from pathlib import Path
+    import yaml
+    text = (Path(__file__).resolve().parents[2] / "infrastructure" / "customer" / "customer-account.yaml").read_text(encoding="utf-8")
+    monkeypatch.setattr(connect, "template_text", lambda url: text)
+    made = connect.start(db, ADMIN, {"account_id": "222222222222", "region": "ap-south-1", "organization": True})
+    file = connect.dispatch(db, ADMIN, "POST", ["download"], {"id": made["id"]})
+    assert file["filename"] == f"costlens-{made['prefix']}.yaml"
+
+    class Loader(yaml.SafeLoader):
+        pass
+    Loader.add_multi_constructor("!", lambda loader, tag, node: None)
+    parameters = yaml.load(file["body"], Loader=Loader)["Parameters"]
+    assert {k: parameters[k]["Default"] for k in made["parameters"]} == made["parameters"]
+    assert file["body"].count("\n") == text.count("\n"), "only the parameter lines change"
+    with pytest.raises(ValueError, match="no parameter"):
+        connect.filled("AWSTemplateFormatVersion: x\nParameters:\n", {"ExternalId": "x"})

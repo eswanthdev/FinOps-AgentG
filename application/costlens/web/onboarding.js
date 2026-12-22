@@ -1,7 +1,7 @@
 /* Connect AWS: the payer account ID in, a pre-filled Launch stack link out, then a check of the roles it made. Administrators only. */
 (() => {
   "use strict";
-  const {h, api, showView, how, fmtTs} = window.CostLensUI;
+  const {h, api, showView, how, fmtTs, toast} = window.CostLensUI;
   const endpoint = "/api/workflow/connect";
   const REGIONS = ["us-east-1", "us-east-2", "us-west-2", "eu-west-1", "eu-central-1", "ap-south-1", "ap-southeast-1", "ap-southeast-2", "ap-northeast-1"];
   const LABELS = {waiting: "Waiting for the stack", partial: "Partly connected", connected: "Connected"};
@@ -25,6 +25,18 @@
       busy = false;
       if (action === "forget") { openId = null; } else { openId = done.id; }
       await load();
+    } catch (e) { busy = false; draw(); error(e.message); }
+  }
+
+  async function save(c) {  // the stack file with this connection's values filled in, to upload in the customer's own AWS console
+    if (busy) return;
+    busy = true; draw();
+    try {
+      const file = await api(endpoint + "/download", {method: "POST", body: {id: c.id}});
+      const a = h("a", {href: URL.createObjectURL(new Blob([file.body], {type: "text/yaml"})), download: file.filename});
+      document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+      busy = false; draw();
+      if (toast) toast("Saved " + file.filename);
     } catch (e) { busy = false; draw(); error(e.message); }
   }
 
@@ -64,9 +76,10 @@
     if (r) panel.append(h("p", {class: "connect-message", text: r.message || ""}), r.accounts ? accounts(r) : null);
     if (c.status !== "connected") {
       panel.append(h("ol", {class: "connect-steps"},
-        h("li", {text: "Sign in to AWS in the payer account " + c.account_id + "."}),
-        h("li", {}, "Open the stack: ", c.launch_url ? h("a", {href: c.launch_url, target: "_blank", rel: "noopener noreferrer", class: "ob-button primary connect-launch", text: "Launch stack in AWS"}) : h("span", {text: "not available in this copy"})),
-        h("li", {text: "At the bottom of the page, tick that CloudFormation may create IAM roles, then click Create stack. It takes about five minutes."}),
+        h("li", {}, "Download the stack file. Every value is already filled in. ", button("Download stack file", () => save(c), true)),
+        h("li", {text: "Sign in to the AWS console of the payer account " + c.account_id + " the way you always do, single sign-on included, and switch to " + c.region + "."}),
+        h("li", {text: "Open CloudFormation, choose Create stack, With new resources, then Upload a template file, and pick the downloaded file."}),
+        h("li", {text: "Name the stack " + c.stack_name + ", keep the values as they are, tick that CloudFormation may create IAM roles, and submit. It takes about five minutes."}),
         h("li", {text: "Come back here and check the connection. CostLens also checks by itself every hour."})));
     }
     panel.append(h("div", {class: "ob-buttons"}, button("Check connection", () => send("check", {id: c.id}), c.status !== "connected"),
@@ -77,7 +90,7 @@
       "The role can read billing figures, metrics and resource settings. It cannot read files, databases or secrets, change anything or buy anything.",
       h("dl", {class: "connect-values"}, ...Object.entries(c.parameters).flatMap(([k, v]) => [h("dt", {text: k}), h("dd", {text: v})]),
         h("dt", {text: "Stack name"}), h("dd", {text: c.stack_name})),
-      h("p", {}, h("a", {href: c.template_url, target: "_blank", rel: "noopener noreferrer", text: "Download the template"}))));
+      h("p", {class: "muted", text: "The downloaded file is the published template with these values set as its defaults."})));
     return panel;
   }
 
