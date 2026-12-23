@@ -438,8 +438,11 @@ def test_azure_commitments_has_the_aws_pages_from_azures_records(page, app_url):
     assert "Estimated between the amounts Azure simulated" in cm.inner_text() and "₹2,250" in cm.inner_text()
     if os.environ.get("SHOTS"):
         page.screenshot(path=f"{os.environ['SHOTS']}/azure-commitments-analyzer.png", full_page=True)
-    cm.get_by_role("button", name="How to buy it").click()
-    link = cm.get_by_role("link", name="Buy a savings plan in the Azure portal")
+    page.route("**/api/commitments/purchases", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps(
+        {"enabled": True, "configured": False, "setup": "Buying is not set up for Azure.", "can_buy": True, "currency": "INR", "limit": "10", "purchases": []})))
+    cm.get_by_role("button", name="Buy this commitment").click()
+    cm.get_by_text("Buying is not set up for Azure.").wait_for()
+    link = cm.get_by_role("link", name="Buy in the Azure portal instead")
     assert link.get_attribute("href").startswith("https://portal.azure.com/") and link.get_attribute("rel") == "noopener noreferrer"
     cm.locator(".cm-subnav").get_by_role("button", name="Coverage report", exact=True).click()
     cm.get_by_text("Coverage cannot be worked out from your cost export.").wait_for()
@@ -452,3 +455,69 @@ def test_azure_commitments_has_the_aws_pages_from_azures_records(page, app_url):
     cm.get_by_text("Standard_B2s").wait_for()
     if os.environ.get("SHOTS"):
         page.screenshot(path=f"{os.environ['SHOTS']}/azure-commitments-ri.png", full_page=True)
+
+
+def test_buying_an_azure_savings_plan_takes_azures_check_a_review_and_a_typed_amount(page, app_url, tmp_path):  # noqa: F811
+    from datetime import date
+    from urllib.parse import parse_qs, urlsplit
+    from costlens import store
+    from costlens.ingest import azure_commitments as ingest
+    from costlens.query import azure_commitments as ac
+    from costlens.workflow import azure_purchases as ap
+    from tests.test_azure_commitments import NOW, SUBS, FakeArm
+    from tests.test_azure_purchases import CREDS, FakeAzure
+    seen, azure, conn = [], FakeAzure(), store.connect(tmp_path / "buy.sqlite")
+    serve_azure(page, seen)
+    doc = {"commitments": ingest.collect(FakeArm(), SUBS, NOW)}
+
+    class Export:
+        currency = "INR"
+        def _describe(self, source):
+            return ({"cost": "string"}, [])
+
+    def answer(route):
+        request = route.request
+        if request.headers.get("x-costlens-cloud") != "azure":
+            return route.continue_()
+        path = urlsplit(request.url).path
+        status, body = 200, None
+        try:
+            if path == "/api/commitments":
+                query = {k: v[0] for k, v in parse_qs(urlsplit(request.url).query).items()}
+                name = query.pop("page")
+                body = ac.page(Export(), doc, name, ac.validate(name, query), date(2026, 12, 22))
+            elif path == "/api/commitments/purchases":
+                body = {"enabled": True, "configured": True, "setup": ap.SETUP, "can_buy": True, "currency": "INR", "limit": "10", "purchases": ap.listing(conn)}
+            elif path == "/api/commitments/quote":
+                body = ap.quote(ap.Buyer(CREDS, azure), json.loads(request.post_data)["order"], [SUBSCRIPTION], "INR")
+            elif path == "/api/commitments/buy":
+                sent = json.loads(request.post_data)
+                body = ap.buy(conn, ap.Buyer(CREDS, azure), "eswanth", sent["order"], sent["token"], sent["confirm"], [SUBSCRIPTION], "INR", "2026-12-23T13:00:00+00:00")
+        except ValueError as exc:
+            status, body = 400, {"error": str(exc)}
+        route.fulfill(status=status, content_type="application/json", body=json.dumps(body))
+    page.route("**/api/commitments*", answer)
+    page.route("**/api/commitments/*", answer)
+    page.goto(app_url)
+    page.wait_for_load_state("networkidle")
+    page.locator("#cloudSwitch").get_by_role("button", name="Azure").click()
+    page.wait_for_load_state("networkidle")
+    page.locator(".nav-item[data-view='commitments']").click()
+    cm = page.locator("#commitmentsPage")
+    cm.locator(".cm-subnav").get_by_role("button", name="Purchase savings plans").click()
+    cm.get_by_text("Largest purchase here: ₹10.000/hr").wait_for()
+    cm.get_by_label("Hourly commitment (INR)").fill("2.5")
+    cm.get_by_role("button", name="Review the order").click()
+    cm.get_by_text("Azure checked it and accepts it").wait_for()
+    review = cm.inner_text()
+    assert "₹21,900 for 8,760 hours" in review and "Every subscription of the billing account" in review and "cannot be cancelled" in review
+    buy = cm.get_by_role("button", name="Buy savings plan")
+    assert buy.is_disabled() and not [c for c in azure.calls if c[0] == "PUT"]
+    cm.get_by_label("Type the hourly commitment to confirm").fill("2.50")
+    assert buy.is_disabled()  # it must match exactly
+    cm.get_by_label("Type the hourly commitment to confirm").fill("2.500")
+    buy.click()
+    cm.get_by_text("The savings plan is bought").wait_for()
+    assert len([c for c in azure.calls if c[0] == "PUT"]) == 1 and "Bought" in cm.inner_text()
+    if os.environ.get("SHOTS"):
+        page.screenshot(path=f"{os.environ['SHOTS']}/azure-buy.png", full_page=True)

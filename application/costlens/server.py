@@ -715,6 +715,12 @@ def make_handler(db_path: str, source_label: str):
                     return self._json(200, {**found, "investigation_available": cloud_app.enabled()})
                 if cloud_app.enabled() and path in ("/api/optimize","/api/govern"):
                     raise ApiError(501,"This module is not connected to the cloud backend yet.")
+                if path == "/api/commitments/purchases" and clouds.is_azure():  # Azure savings plans ordered through CostLens
+                    self._user()
+                    from .workflow import azure_purchases
+                    return self._json(200, {"enabled": azure_purchases.enabled() and cloud_app.enabled(), "configured": azure_purchases.configured(),
+                                            "setup": azure_purchases.SETUP, "can_buy": may_buy(), "currency": cloud_app.azure_currency(),
+                                            "limit": str(azure_purchases.limit(cloud_app.azure_currency() or "") or ""), "purchases": azure_purchases.listing(conn)})
                 if path == "/api/commitments/purchases":  # what was ordered through CostLens, and whether this person may buy
                     self._user()
                     return self._json(200, {"enabled": purchases.enabled() and cloud_app.enabled(), "can_buy": may_buy(), "limit_usd": str(purchases.limit()), "purchases": purchases.listing(conn)})
@@ -1143,6 +1149,29 @@ def make_handler(db_path: str, source_label: str):
                     result = cloud_app.investigate_recommendation(conn, data.get("recommendation_id"), user)
                     orch.audit.record("recommendation.investigate", {"recommendation_id": result["recommendation_id"], "user": user, "status": result["status"]})
                     return self._json(200, result)
+                if path in ("/api/commitments/quote", "/api/commitments/buy") and clouds.is_azure():  # an Azure savings plan: the same rails as on AWS
+                    from .workflow import azure_purchases
+                    if not cloud_app.enabled() or not azure_purchases.enabled():
+                        raise ApiError(403, "Buying is switched off in CostLens.")
+                    if not may_buy():
+                        raise ApiError(403, "Only an administrator can buy a savings plan.")
+                    backend = cloud_app.azure_backend()
+                    subs, currency = list(backend.scope.accounts), backend.currency
+                    try:
+                        buyer = azure_purchases.buyer()
+                        if path == "/api/commitments/quote":
+                            return self._json(200, azure_purchases.quote(buyer, data.get("order"), subs, currency))
+                        orch.audit.record("commitments.azure_purchase.asked", {"user": user, "order": data.get("order") if isinstance(data.get("order"), dict) else None, "token": str(data.get("token"))[:36]})
+                        bought = azure_purchases.buy(conn, buyer, user, data.get("order"), data.get("token"), data.get("confirm"), subs, currency, datetime.now(timezone.utc).isoformat(timespec="seconds"))
+                    except azure_purchases.NotAllowed as exc:
+                        raise ApiError(403, str(exc)) from exc
+                    except ValueError as exc:
+                        if path == "/api/commitments/buy":
+                            orch.audit.record("commitments.azure_purchase.not_bought", {"user": user, "token": str(data.get("token"))[:36], "reason": str(exc)[:300]})
+                        raise
+                    orch.audit.record("commitments.azure_purchase.bought", {"user": user, "token": data.get("token"), "order_id": bought["order_id"], "status": bought["status"],
+                                                                           "order": bought["order"], "total": bought["totals"]["total"], "currency": bought["totals"]["currency"]})
+                    return self._json(200, bought)
                 if path in ("/api/commitments/quote", "/api/commitments/buy"):  # buying a Savings Plan: an administrator, a typed confirmation, a limit
                     if not cloud_app.enabled() or not purchases.enabled():
                         raise ApiError(403, "Buying is switched off in CostLens.")

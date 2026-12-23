@@ -72,8 +72,27 @@ Azure workspace has the same menu as AWS, with only the pages that already work 
 | Data & coverage | The Azure export, its subscriptions and the months copied |
 | Conversations, Reports, Memory | As on AWS |
 
-Not built for Azure yet: What-if, AI costs, KPI dashboard, Optimize, Commitments, Govern, Anomalies, Budgets, Actions and
-Agent runs. They stay hidden in the Azure workspace, and the server refuses their tools for Azure.
+Built for Azure since: What-if, AI costs, KPI dashboard, Optimize and Commitments. Not built for Azure yet: Govern, Anomalies,
+Budgets, Actions and Agent runs. They stay hidden in the Azure workspace, and the server refuses their tools for Azure.
+
+## Buying savings plans from CostLens (optional)
+
+Commitments can buy an Azure compute savings plan, with the rails of the AWS purchase: only an administrator, Azure checks the
+order first, the hourly amount is typed again to confirm, a limit per purchase (`COSTLENS_BUY_AZURE_MAX_HOURLY`, default 10 an
+hour in rupees or 0.10 in dollars), and each order is written down before and after Azure is asked. No agent can buy.
+
+The read-only identity `costlens-reader` cannot buy. Buying needs a second identity, made only if you want it:
+
+1. Create an app registration, for example `costlens-buyer`, and a client secret for it.
+2. Give it the right to buy savings plans on the billing scope: the **Savings plan Purchaser** role on the billing account or
+   billing profile (Enterprise Agreement, Microsoft Customer Agreement), or **Owner** on the subscription for a
+   pay-as-you-go subscription. Azure Sponsorship and other offers that cannot buy savings plans will refuse the order.
+3. Store `{"tenant_id": "...", "client_id": "...", "client_secret": "..."}` in AWS Secrets Manager, for example as
+   `costlens/azure-buyer`. Never paste it into a chat.
+4. Set `AzureBuyerSecretName` on the `costlens` stack to that name. Only then may the web function read that one secret.
+
+Leaving `AzureBuyerSecretName` empty keeps buying off: the page says it is not set up and links to the Azure portal.
+`COSTLENS_BUY_AZURE_SAVINGS_PLANS=off` switches it off at any time.
 
 Queries keep the AWS field names: `account` is the subscription, `region` the location, `usage_type` the meter,
 `line_item_type` the charge type and `operation` the meter subcategory; `resource_group` exists only on Azure. Labels show

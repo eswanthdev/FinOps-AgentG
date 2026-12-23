@@ -8,7 +8,7 @@
   const CACHE_MS = 5 * 60 * 1000;
   const st = { tab: "sp", page: { sp: "overview", ri: "overview" }, params: {}, cache: new Map(), seq: 0, analyzer: { term: "P1Y", lookback: "Last30Days", hourly: "", subscription: "" } };
   const PAGES = {
-    sp: [["overview", "Overview"], ["inventory", "Inventory"], ["recs", "Recommendations"], ["analyzer", "Purchase Analyzer"], ["buy", "Purchase savings plans"], ["util", "Utilization report"], ["cov", "Coverage report"]],
+    sp: [["overview", "Overview"], ["inventory", "Inventory"], ["recs", "Recommendations"], ["analyzer", "Purchase Analyzer"], ["buy", "Purchase savings plans"], ["util", "Utilization report"], ["cov", "Coverage report"]],  // as on AWS
     ri: [["overview", "Overview"], ["inventory", "Inventory"], ["recs", "Recommendations"], ["buy", "Purchase reservations"], ["util", "Utilization report"], ["cov", "Coverage report"]],
   };
   const OPTIONS = {
@@ -35,6 +35,7 @@
   }
   const hourly = (n, code) => n === null || n === undefined ? "—" : money(n, code, 3) + "/hr";
   const pct = n => K().pct(n);
+  // the analyzer's amount is what the purchase form starts from
   const day = s => s ? U().fmtDate(String(s).slice(0, 10)) : "—";
   const label = (list, v) => { const hit = (OPTIONS[list] || []).find(([k]) => k === v); return hit ? hit[1] : v; };
   const termText = t => label("term", t) || "—";
@@ -56,7 +57,7 @@
     const seq = ++st.seq;
     page.textContent = "";
     page.appendChild(el("div", { class: "page-head" }, el("h2", { text: "Commitments" }),
-      el("p", { class: "muted", text: "Azure savings plans and reservations: what you hold, how well it is used, how much of your usage it covers, and what Azure recommends buying. CostLens changes nothing in Azure; buying is done in the Azure portal." })));
+      el("p", { class: "muted", text: "Azure savings plans and reservations: what you hold, how well it is used, how much of your usage it covers, and what Azure recommends buying. CostLens changes nothing in Azure, except when an administrator buys a savings plan here." })));
     page.appendChild(el("div", { class: "summary-row" },
       el("div", { class: "tabs", role: "tablist", "aria-label": "Commitment type" }, [["sp", "Savings plans"], ["ri", "Reservations"]].map(([k, l]) =>
         el("button", { type: "button", role: "tab", class: st.tab === k ? "on" : "", "aria-selected": String(st.tab === k), text: l, onclick: () => go(k) })))));
@@ -77,7 +78,7 @@
     if (controls) body.appendChild(controls);
     ({ sp_overview: spOverview, sp_inventory: inventory, sp_recs: spRecs, sp_analyzer: analyzer, sp_buy: buy, sp_util: util, sp_cov: cov,
        ri_overview: riOverview, ri_inventory: inventory, ri_recs: riRecs, ri_buy: buy, ri_util: util, ri_cov: cov })[k](body, d);
-    body.appendChild(footer(d));
+    if (k !== "sp_buy") body.appendChild(footer(d));
   }
 
   function selectors(k, d) {
@@ -181,14 +182,88 @@
         { label: "Saving a month", num: true, get: p => money(p.savings_month, cur), raw: p => p.savings_month }, { label: "Saving", num: true, get: p => pct(p.savings_pct), raw: p => p.savings_pct },
         { label: "Coverage", num: true, get: p => pct(p.coverage_pct), raw: p => p.coverage_pct }, { label: "Utilization", num: true, get: p => pct(p.utilization_pct), raw: p => p.utilization_pct },
         { label: "Unused a month", num: true, get: p => money(p.wastage_month, cur), raw: p => p.wastage_month }], curve, { file: "azure-purchase-analyzer" }),
-      el("div", { class: "card-foot" }, el("button", { type: "button", class: "btn", text: "How to buy it", onclick: () => go("sp", "buy") }))));
+      el("div", { class: "card-foot" }, el("button", { type: "button", class: "btn", text: "Buy this commitment", onclick: () => { st.buy.form = null; st.buy.quote = null; go("sp", "buy"); } }))));
     U().how && body.appendChild(U().how("How the Purchase Analyzer works", `Azure looked at every hour from ${day(d.first_day)} to ${day(d.last_day)} in subscription ${d.subscription} and worked out, for each commitment, what you would have paid with the savings plan, how much of it would have gone unused, and what would still have been paid at pay-as-you-go prices.`,
       "The monthly figures scale Azure's totals for the period to 730 hours. An amount between two that Azure simulated is a straight-line estimate between them.",
       "A savings plan is billed every hour whether it is used or not, so the best commitment is usually a little below your lowest steady usage."));
   }
 
+  // ------------------------------------------------------------ buying a savings plan: an administrator, Azure's check, a typed confirmation
+  const STATUS = { bought: "Bought", pending: "Accepted, being set up by Azure", refused: "Not bought: Azure refused", failed: "Not bought: Azure says it failed",
+                   asked: "Sent, no answer recorded", unknown: "Not known: check Inventory" };
+  st.buy = { form: null, quote: null, done: null, error: "", token: "" };
+  const subName = id => { const a = ((U().state.status || {}).accounts || []).find(x => x.id === id); return a ? `${a.name} (${id})` : id; };
+  function orderLines(o, t) {
+    return el("dl", { class: "cm-order" }, [["Savings plan", "Compute savings plan, billed monthly"], ["Billed to", subName(o.subscription)],
+      ["Applies to", o.scope === "Shared" ? "Every subscription of the billing account" : "This subscription only"], ["Term", termText(o.term)],
+      ["Hourly commitment", `${hourly(Number(o.hourly_commitment), o.currency)}`], ["Commitment over the whole term", `${money(Number(t.total), t.currency)} for ${t.hours.toLocaleString("en-US")} hours`],
+      ["Each month", `about ${money(Number(t.monthly), t.currency)}`], ["Starts", "as soon as Azure accepts it"]].map(([k, v]) => [el("dt", { text: k }), el("dd", { text: v })]));
+  }
+  async function spBuy(body, d) {
+    const b = st.buy, seq = st.seq;
+    let info;
+    try { info = await U().api("/api/commitments/purchases"); } catch (e) { body.appendChild(el("div", { class: "notice error", text: e.message })); return; }
+    if (seq !== st.seq) return;
+    const subs = ((U().state.status || {}).accounts || []).map(a => a.id), top = (d.recommendations || [])[0];
+    if (!b.form) b.form = { subscription: (top && top.subscription) || subs[0] || "", scope: "Shared", term: st.analyzer.term || "P1Y", hourly_commitment: st.analyzer.hourly || (top ? String(top.recommended.hourly) : ""), currency: info.currency || d.currency };
+    const f = b.form, set = (k, v) => { f[k] = v; b.quote = null; b.error = ""; render(); };
+    const pick = (text, k, opts) => { const sel = el("select", { "aria-label": text }, opts.map(([v, l]) => el("option", { value: v, text: l }))); sel.value = f[k]; sel.addEventListener("change", () => set(k, sel.value)); return el("label", { class: "ctl" }, text, sel); };
+    const portal = el("div", { class: "card-foot" }, portalLink(d.portal.savings_plan, "Buy in the Azure portal instead"));
+    if (!info.enabled) body.appendChild(el("div", { class: "notice neutral", text: "Buying is switched off in CostLens. You can still see what was ordered here." }));
+    else if (!info.configured) body.appendChild(K().card("Purchase savings plans", "Not set up yet", el("p", { text: info.setup }),
+      el("p", { class: "muted", text: "Until then, buy in the Azure portal: open the savings plan purchase and enter the commitment you settled on in the Purchase Analyzer." }), portal));
+    else if (!info.can_buy) body.appendChild(el("div", { class: "notice neutral", text: "Only an administrator can buy a savings plan. You can see what was ordered here." }));
+    else if (b.done) {
+      body.appendChild(K().card(b.done.status === "bought" ? "The savings plan is bought" : "Azure accepted the order", `Order ${b.done.order_id ? b.done.order_id.split("/").pop() : "number not returned by Azure"}`, orderLines(b.done.order, b.done.totals),
+        el("div", { class: "notice neutral", text: "Azure shows a new savings plan in Inventory within an hour or so, and in the utilization report from the next day." }),
+        el("div", { class: "card-foot" }, el("button", { class: "btn", type: "button", text: "Order another", onclick: () => { b.done = null; b.form = null; render(); } }))));
+    } else {
+      const amount = el("input", { type: "text", "aria-label": `Hourly commitment (${f.currency})`, value: f.hourly_commitment, inputmode: "decimal", placeholder: "for example 0.250" });
+      amount.addEventListener("input", () => { f.hourly_commitment = amount.value; });
+      amount.addEventListener("change", () => { if (b.quote) set("hourly_commitment", amount.value); });
+      const review = el("button", { class: "btn primary", type: "button", text: "Review the order" });
+      review.addEventListener("click", async () => {
+        review.disabled = true; b.error = "";
+        try { b.quote = await U().api("/api/commitments/quote", { method: "POST", body: { order: { subscription: f.subscription, scope: f.scope, term: f.term, hourly_commitment: f.hourly_commitment.trim(), currency: f.currency } } }); b.token = crypto.randomUUID(); }
+        catch (e) { b.quote = null; b.error = e.message; }
+        render();
+      });
+      body.appendChild(K().card("Purchase savings plans", `A compute savings plan, billed monthly. Largest purchase here: ${hourly(Number(info.limit), f.currency)}.`,
+        el("div", { class: "cm-form" }, pick("Billed to", "subscription", subs.map(x => [x, subName(x)])),
+          pick("Applies to", "scope", [["Shared", "Every subscription of the billing account"], ["Single", "This subscription only"]]),
+          pick("Term", "term", OPTIONS.term), el("label", { class: "ctl" }, `Hourly commitment (${f.currency})`, amount)),
+        top ? el("p", { class: "muted", text: `Azure recommends ${hourly(top.recommended.hourly, top.currency)} for 1 year in ${subName(top.subscription)}. Try amounts in the Purchase Analyzer first.` }) : null,
+        b.error ? el("div", { class: "notice error", text: b.error }) : null,
+        b.quote ? null : el("div", { class: "card-foot" }, review, el("span", { class: "muted", text: "Nothing is bought yet. Azure checks the order first, and the next step shows the whole cost." }))));
+      if (b.quote) {
+        const q = b.quote, typed = el("input", { type: "text", "aria-label": "Type the hourly commitment to confirm", placeholder: q.order.hourly_commitment, inputmode: "decimal", autocomplete: "off" });
+        const go_ = el("button", { class: "btn primary", type: "button", text: "Buy savings plan", disabled: true });
+        typed.addEventListener("input", () => { go_.disabled = typed.value.trim() !== q.order.hourly_commitment; });
+        go_.addEventListener("click", async () => {
+          go_.disabled = true; typed.disabled = true;
+          try { b.done = await U().api("/api/commitments/buy", { method: "POST", body: { order: q.order, token: b.token, confirm: typed.value.trim() } }); b.quote = null; b.error = ""; }
+          catch (e) { b.quote = null; b.error = e.message; }
+          render();
+        });
+        body.appendChild(K().card("Review the order", "Azure checked it and accepts it. This is what you commit to", orderLines(q.order, q.totals),
+          el("div", { class: "notice cm-warn", text: "A savings plan cannot be cancelled. You pay this commitment every hour of the term, also in hours when you use less." }),
+          el("div", { class: "cm-form" }, el("label", { class: "ctl" }, `Type the hourly commitment (${q.order.hourly_commitment}) to confirm`, typed)),
+          el("div", { class: "card-foot" }, go_, el("button", { class: "btn", type: "button", text: "Change the order", onclick: () => { b.quote = null; render(); } }))));
+      }
+    }
+    const rows = info.purchases || [];
+    body.appendChild(K().card("Ordered through CostLens", rows.length ? `${rows.length} order${rows.length === 1 ? "" : "s"}` : "", rows.length ? K().table([
+      { label: "When", get: r => U().fmtTs(r.created_at), raw: r => r.created_at }, { label: "By", get: r => r.user }, { label: "Billed to", get: r => subName(r.order.subscription) },
+      { label: "Applies to", get: r => r.order.scope }, { label: "Term", get: r => termText(r.order.term) },
+      { label: "Hourly commitment", num: true, get: r => hourly(Number(r.order.hourly_commitment), r.order.currency), raw: r => r.order.hourly_commitment },
+      { label: "Whole term", num: true, get: r => money(Number(r.totals.total), r.totals.currency), raw: r => r.totals.total },
+      { label: "Result", get: r => STATUS[r.status] || r.status }, { label: "Order", get: r => r.order_id ? r.order_id.split("/").pop() : (r.error ? r.error : "—") }], rows, { file: "azure-savings-plans-ordered" })
+      : K().empty("Nothing was ordered through CostLens yet.")));
+  }
+
   function buy(body, d) {
-    const sp = st.tab === "sp", recs = d.recommendations || [], top = recs[0];
+    if (st.tab === "sp") return spBuy(body, d);
+    const sp = false, recs = d.recommendations || [], top = recs[0];
     body.appendChild(K().card(sp ? "Purchase savings plans" : "Purchase reservations", "Buying is done in the Azure portal; CostLens does not buy in Azure",
       el("p", { text: sp ? "Open the savings plan purchase in the Azure portal and enter the commitment you settled on in the Purchase Analyzer. Choose the billing subscription, the scope (one subscription, a resource group, or shared), the term and monthly or upfront billing."
         : "Open the reservation purchase in the Azure portal, choose the product, then the SKU, location, quantity, term and scope from the recommendation." }),
