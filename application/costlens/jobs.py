@@ -140,11 +140,27 @@ def run(db: str) -> dict:
             return {row["prefix"]: aws_connect.check(conn, row)["status"] for row in aws_connect.due(conn)}
         finally:
             conn.close()
+    def azure_decisions():
+        """Azure decisions confirmed from the resource list just read, and measured on the Azure cost export. Reads only."""
+        from datetime import date, datetime, timezone
+        from . import cloud_app, clouds
+        from .query import azure_topology
+        from .workflow import azure_decisions as az
+        doc, _ = azure_topology.load()
+        token = clouds.CLOUD.set("azure")
+        conn = connect(db)
+        try:
+            backend = cloud_app.azure_backend()
+            return az.check_all(conn, doc, lambda ids, start, end: az.athena_costs(backend, ids, start, end),
+                                date.fromisoformat(backend.scope.reference_date), datetime.now(timezone.utc))
+        finally:
+            conn.close()
+            clouds.CLOUD.reset(token)
     from .ingest import azure_export
     steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("budgets", budgets), ("decisions", decisions), ("automations", automations), ("architecture", architecture), ("connections", connections), ("purge", purge)]
     if azure_export.enabled():  # copies the Azure cost export into the lake when it changed; nothing is written to Azure
         from .ingest import azure_advisor, azure_resources
-        steps[:0] = [("azure", azure_export.run), ("azure_advisor", azure_advisor.run), ("azure_resources", azure_resources.run)]  # one failing never stops the others
+        steps[:0] = [("azure", azure_export.run), ("azure_advisor", azure_advisor.run), ("azure_resources", azure_resources.run), ("azure_decisions", azure_decisions)]  # one failing never stops the others
     for name, step in steps:
         try:
             done[name] = step()

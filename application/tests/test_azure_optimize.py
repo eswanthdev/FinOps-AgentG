@@ -436,6 +436,7 @@ def test_the_resource_list_keeps_environment_tags_sql_databases_and_lifecycle_po
     doc = ar.collect(arm, [{"id": SUB, "name": "Sponsorship"}], datetime(2026, 12, 21, tzinfo=timezone.utc))
     by = {r["name"]: r for r in doc["resources"]}
     assert set(by) == {"db1", "a1", "a2"} and by["db1"]["id"].endswith("/servers/s1/databases/db1")  # master is free and left out
+    assert doc["complete"] is True  # one page, read in full: a resource missing from it is gone
     assert by["a1"]["facts"]["lifecycle"] is True and by["a2"]["facts"]["lifecycle"] is False
     policies = [u for u in arm.urls if "managementPolicies/default" in u]
     assert len(policies) == 2 and all(u.startswith("https://management.azure.com/subscriptions/") for u in arm.urls)
@@ -560,3 +561,14 @@ def test_the_safety_tool_answers_for_azure_from_the_resource_list(monkeypatch):
 
 def report_title(report, rec_id):
     return next(r["title"] for r in report["recommendations"] if r["id"] == rec_id)
+
+
+def test_a_resource_list_that_failed_is_not_complete():
+    from costlens.ingest import azure_advisor as aa
+    from costlens.ingest import azure_resources as ar
+
+    class Broken:
+        def post(self, url, body, what):
+            raise aa.AdvisorError("The Azure resource list could not be read (HTTP 429).")
+    doc = ar.collect(Broken(), [{"id": SUB, "name": "Sponsorship"}], datetime(2026, 12, 21, tzinfo=timezone.utc))
+    assert doc["complete"] is False and doc["resources"] == []

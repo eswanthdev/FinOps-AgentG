@@ -85,3 +85,10 @@ def test_the_optimize_tool_gives_azure_the_views_by_application(monkeypatch):
     assert out["summary"] == {"view": "applications"} and seen[0][0] == "applications"
     with pytest.raises(PermissionError):  # Commitments and Govern are still to come for Azure
         cloud_tools.dispatch(backend, "dashboard_optimization", {"view": "commitments"})
+
+
+def test_an_azure_decision_is_measured_on_the_cost_export(lake):
+    from costlens.workflow import azure_decisions
+    found = azure_decisions.athena_costs(lake, [PLAN.lower(), ACR.lower(), "/subscriptions/x/gone", "not-an-id"], date(2026, 12, 1), date(2026, 12, 11))
+    assert found == {PLAN.lower(): 1000 * 10**9, ACR.lower(): 100 * 10**9}  # ten days; a resource the bill does not name is left out
+    assert azure_decisions.athena_costs(lake, [], START, END) == {}

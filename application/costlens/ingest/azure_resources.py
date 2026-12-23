@@ -259,7 +259,7 @@ def lifecycle(arm: Arm, resources: list[dict], errors: list[str]) -> None:
 
 def collect(arm: Arm, subs: list[dict], now: datetime | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
-    resources, errors, skip = [], [], None
+    resources, errors, skip, read_all = [], [], None, True
     ids = [s["id"] for s in subs]
     for _ in range(MAX_PAGES):
         options = {"resultFormat": "objectArray", "$top": PAGE, **({"$skipToken": skip} if skip else {})}
@@ -267,6 +267,7 @@ def collect(arm: Arm, subs: list[dict], now: datetime | None = None) -> dict:
             page = arm.post(GRAPH, {"subscriptions": ids, "query": QUERY, "options": options}, "The Azure resource list")
         except AdvisorError as exc:
             errors.append(str(exc))
+            read_all = False
             break
         for item in page.get("data") or []:
             kind = (_text(item.get("type"), 120) or "").lower()
@@ -280,15 +281,19 @@ def collect(arm: Arm, subs: list[dict], now: datetime | None = None) -> dict:
         skip = page.get("$skipToken")
         if not skip or len(resources) >= MAX_RESOURCES:
             break
+    else:
+        read_all = False  # more pages than are read
     if len(resources) >= MAX_RESOURCES:
         errors.append(f"Only the first {MAX_RESOURCES} resources were read.")
+        read_all = False
     events = []
     if hasattr(arm, "get"):
         lifecycle(arm, resources, errors)
         metrics(arm, resources, errors, now)
         events = activity(arm, subs, errors, now) if hasattr(arm, "pages") else []
     resources.sort(key=lambda r: r["id"])
-    return {"version": 1, "read_at": now.replace(microsecond=0).isoformat(), "subscriptions": subs, "resources": resources, "errors": errors,
+    # complete: every resource of the subscriptions is listed, so one that is missing is gone
+    return {"version": 1, "read_at": now.replace(microsecond=0).isoformat(), "subscriptions": subs, "resources": resources, "errors": errors, "complete": read_all,
             "activity": events}
 
 

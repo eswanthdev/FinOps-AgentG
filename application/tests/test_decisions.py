@@ -354,3 +354,76 @@ def test_azure_decisions_are_never_measured_with_the_aws_bill():
     asked = []
     done = made.check_all(conn, lambda kinds: {}, lambda resources: asked.extend(resources) or {"costs": []}, TODAY, NOW)
     assert asked == [] and done == {"confirmed": 0, "came_back": 0, "measured": 0} and made.get(conn, AZ_VM["id"])["status"] == "done"
+
+
+# ------------------------------------------------------------------ Azure: confirmed in the resource list, measured on the Azure bill
+from datetime import datetime, timezone  # noqa: E402
+
+from costlens.workflow import azure_decisions as azd  # noqa: E402
+
+AZ_NOW = datetime(2026, 12, 21, 9, 0, tzinfo=timezone.utc)
+
+
+def azure_list(*resources, complete=True, read=AZ_NOW):
+    return {"read_at": read.isoformat(), "complete": complete,
+            "resources": [{"id": rid, "type": "x", "facts": facts} for rid, facts in resources]}
+
+
+def test_an_azure_change_is_confirmed_in_the_resource_list_noticed_when_it_comes_back_and_measured_on_the_azure_bill():
+    conn, vm = db(), AZ_VM["resource_arn"]
+    made.decide(conn, AZ_VM, {"choice": "deallocate"}, "amy", False, TODAY, NOW)
+    azd.check_all(conn, azure_list((vm, {"power": "stopped", "size": "Standard_D2s_v5"})), None, TODAY, AZ_NOW)
+    assert made.get(conn, AZ_VM["id"])["from_state"] == {"power": "stopped", "size": "Standard_D2s_v5"}  # before the change
+    made.done(conn, AZ_VM["id"], "amy", "2026-11-15", TODAY, NOW)
+    azd.check_all(conn, azure_list((vm, {"power": "stopped"})), None, TODAY, AZ_NOW)
+    assert made.get(conn, AZ_VM["id"])["status"] == "done"  # still only stopped: not confirmed on someone's word
+    asked = []
+    bill = lambda ids, start, end: asked.append((ids, start, end)) or {vm: 1_000_000_000_000}  # noqa: E731
+    done = azd.check_all(conn, azure_list((vm, {"power": "deallocated"})), bill, TODAY, AZ_NOW)
+    d = made.get(conn, AZ_VM["id"])
+    assert done == {"confirmed": 1, "came_back": 0, "measured": 1} and d["status"] == "measured" and d["confirm_note"] == "Seen in Azure's resource list"
+    assert d["measured_nanos"] == 5_000_000_000_000 - 1_000_000_000_000  # in the bill's currency, like the decision
+    assert asked == [([vm], date(2026, 11, 22), date(2026, 12, 22))]  # 30 whole days, all after the change
+    azd.check_all(conn, azure_list((vm, {"power": "running"})), bill, TODAY, AZ_NOW)
+    assert made.get(conn, AZ_VM["id"])["came_back_at"] and "came_back" in made.attention(made.get(conn, AZ_VM["id"]), TODAY)
+
+
+def test_an_azure_resource_is_deleted_only_when_the_whole_fresh_list_was_read():
+    conn, disk = db(), AZ_DISK["resource_arn"]
+    made.decide(conn, AZ_DISK, {"choice": "snapshot_delete"}, "amy", False, TODAY, NOW)
+    made.done(conn, AZ_DISK["id"], "amy", "2026-12-20", TODAY, NOW)
+    azd.check_all(conn, azure_list(complete=False), None, TODAY, AZ_NOW)  # a page of the list failed
+    azd.check_all(conn, azure_list(read=AZ_NOW - timedelta(hours=5)), None, TODAY, AZ_NOW)  # an old list
+    assert made.get(conn, AZ_DISK["id"])["status"] == "done"
+    assert azd.check_all(conn, azure_list(), None, TODAY, AZ_NOW)["confirmed"] == 1 and made.get(conn, AZ_DISK["id"])["status"] == "confirmed"
+    assert made.get(conn, AZ_DISK["id"])["status"] != "measured"  # 30 days have not passed
+
+
+@pytest.mark.parametrize("family, choice, before, after, seen", [
+    ("az_vm", "rightsize", {"size": "Standard_D4s_v5"}, {"size": "Standard_D2s_v5"}, True),
+    ("az_vm", "hybrid_benefit", {}, {"license": "Windows_Server"}, True),
+    ("az_sql", "hybrid_benefit", {}, {"license": "LicenseIncluded"}, False),
+    ("az_sql", "serverless", {}, {"serverless": True}, True),
+    ("az_sql", "backup_local", {"backup": "Geo"}, {"backup": "Local"}, True),
+    ("az_plan", "scale_down", {"sku": "P1v3", "workers": 3}, {"sku": "P1v3", "workers": 2}, True),
+    ("az_plan", "scale_down", {"sku": "P1v3", "workers": 1}, {"sku": "P1v3", "workers": 1}, False),
+    ("az_storage", "lifecycle", {"lifecycle": False}, {"lifecycle": True}, True),
+    ("az_storage", "redundancy", {"sku": "Standard_RAGRS"}, {"sku": "Standard_ZRS"}, True),
+    ("az_vm", "auto_shutdown", {}, {"power": "deallocated"}, False),  # a schedule is not in the resource list
+])
+def test_each_azure_choice_is_confirmed_by_what_the_resource_list_shows(family, choice, before, after, seen):
+    check = azd.CHECKS.get((family, choice))
+    assert bool(check and azd.confirmed(check, before, after, True)) is seen
+
+
+
+def test_every_azure_check_names_a_choice_that_exists():
+    for (family, choice), check in azd.CHECKS.items():
+        assert choice in {c["key"] for c in made.CHOICES[family]}, (family, choice)
+        assert azd.confirmed(check, {}, {}, True) in (True, False)
+
+
+def test_an_azure_change_that_is_undone_is_noticed():
+    assert azd.came_back("size", {"size": "D4"}, {"size": "D4"}) and not azd.came_back("size", {"size": "D4"}, {"size": "D2"})
+    assert azd.came_back("serverless", {}, {"serverless": False}) and azd.came_back("redundancy", {}, {"sku": "Standard_GRS"})
+    assert azd.came_back("license", {}, {"license": None}) and not azd.came_back("gone", {}, None)
