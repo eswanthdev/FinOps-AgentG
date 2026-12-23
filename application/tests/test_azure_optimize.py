@@ -253,3 +253,83 @@ def test_the_jobs_role_may_write_only_advisors_one_file():
     text = (pathlib.Path(__file__).resolve().parents[2] / "infrastructure/us-east-1/costlens-app.yaml").read_text()
     policy = text.split("  AzureCopy:")[1].split("  ScheduleRole:")[0]
     assert "/azure/advisor/recommendations.json" in policy and "/azure/advisor/*" not in policy and policy.count("s3:PutObject") == 1
+
+
+# ------------------------------------------------------------------ CostLens's own checks on the Azure resource list
+from costlens.ingest import azure_resources as ar  # noqa: E402
+
+RG = f"/subscriptions/{SUB}/resourcegroups/app/providers"
+IDS = {k: f"{RG}/{v}" for k, v in {
+    "disk": "microsoft.compute/disks/spare", "ip": "microsoft.network/publicipaddresses/old-ip", "stopped": "microsoft.compute/virtualmachines/halted",
+    "dealloc": "microsoft.compute/virtualmachines/parked", "parked_disk": "microsoft.compute/disks/parked-os", "snap": "microsoft.compute/snapshots/2025-backup",
+    "new_snap": "microsoft.compute/snapshots/fresh", "plan": "microsoft.web/serverfarms/empty", "plan2": "microsoft.web/serverfarms/sleepy",
+    "site": "microsoft.web/sites/sleepy-app", "lb": "microsoft.network/loadbalancers/lonely", "free_ip": "microsoft.network/publicipaddresses/free",
+    "busy": "microsoft.compute/virtualmachines/busy"}.items()}
+
+
+def res(key, facts, refs=()):
+    rid = IDS[key]
+    return {"id": rid, "name": rid.rsplit("/", 1)[-1], "type": "/".join(rid.split("/")[6:8]), "group": "app", "location": "centralindia",
+            "subscription": SUB, "refs": list(refs), "facts": facts}
+
+
+INVENTORY = {"read_at": "2026-12-21T09:00:00+00:00", "resources": [
+    res("disk", {"state": "Unattached", "size_gb": 128, "sku": "Premium_LRS"}), res("ip", {"attached": False}), res("free_ip", {"attached": False}),
+    res("stopped", {"power": "stopped"}), res("dealloc", {"power": "deallocated"}, [IDS["parked_disk"]]), res("parked_disk", {"state": "Reserved"}),
+    res("snap", {"created": "2025-06-01"}), res("new_snap", {"created": "2026-12-01"}), res("plan", {"sites": 0, "sku": "P1v3"}),
+    res("plan2", {"sites": 1}), res("site", {"state": "Stopped"}, [IDS["plan2"]]), res("lb", {"backends": 0, "sku": "Standard"}),
+    res("busy", {"power": "running"})]}
+
+
+def checks_report(inventory=INVENTORY):
+    costs = [(IDS[k], s, n) for k, s, n in [("disk", "Storage", "900000000000"), ("ip", "Virtual Network", "300000000000"), ("stopped", "Virtual Machines", "5000000000000"),
+                                            ("parked_disk", "Storage", "700000000000"), ("snap", "Storage", "200000000000"), ("new_snap", "Storage", "50000000000"),
+                                            ("plan", "Azure App Service", "8000000000000"), ("plan2", "Azure App Service", "4000000000000"),
+                                            ("lb", "Load Balancer", "1500000000000"), ("busy", "Virtual Machines", "9000000000000")]]
+    backend = FakeBackend(resources=costs + [(DISK.lower(), "Storage", "400000000000")])
+    doc = advisor_doc(advisor_item("00000000-0000-0000-0000-000000000003", IDS["disk"], "Delete unattached disk", "500", impacted="Microsoft.Compute/disks"))
+    return ao.Report(backend, doc, inventory=inventory).build()
+
+
+def test_costlens_checks_find_idle_azure_resources_and_save_their_own_cost():
+    report = checks_report()
+    ours = {r["rule_id"]: r for r in report["recommendations"] if r["source_type"] == "costlens_rule"}
+    assert set(ours) == {"az-disk-unattached", "az-ip-unattached", "az-vm-stopped", "az-vm-deallocated-disks", "az-snapshot-old", "az-plan-empty", "az-plan-stopped", "az-lb-empty"}
+    assert ours["az-vm-stopped"]["monthly_savings_usd"] == 5000.0 and ours["az-vm-stopped"]["service"] == "virtual_machines"
+    assert ours["az-vm-deallocated-disks"]["monthly_savings_usd"] == 700.0 and ours["az-vm-deallocated-disks"]["service"] == "storage"  # the disks, not the machine
+    assert ours["az-plan-stopped"]["logic"].startswith("1 app on the plan, all stopped: sleepy-app.") and ours["az-plan-empty"]["confidence"] == "high"
+    assert ours["az-snapshot-old"]["resource_id"] == "2025-backup" and ours["az-lb-empty"]["section"] == "network"
+    assert all(r["account"] == "Sponsorship" and r["evidence_source"] == ["Azure Resource Graph", "Azure cost export"] for r in ours.values())
+    # the free address costs nothing, the fresh snapshot is young, the running machine is busy: no recommendation
+    assert not {r["resource_arn"] for r in ours.values()} & {IDS["free_ip"], IDS["new_snap"], IDS["busy"]}
+    # Advisor and CostLens both name the disk: it counts once, with the larger saving (CostLens's 900 over Advisor's 500)
+    disk = [r for r in report["recommendations"] if r["resource_key"] == IDS["disk"]]
+    assert sorted((r["source_type"], r["counted"]) for r in disk) == [("azure_native", False), ("costlens_rule", True)]
+    assert report["totals"]["costlens_rules"] == 8 and report["totals"]["azure_advisor"] == 1
+    assert report["totals"]["potential_monthly_savings_usd"] == 900 + 300 + 5000 + 700 + 200 + 8000 + 4000 + 1500
+    rows = {r["key"]: r for r in report["services"]}
+    assert rows["virtual_machines"]["checked_by"] == ["Azure Advisor", "CostLens"] and rows["log_analytics"]["checked_by"] == ["Azure Advisor"]
+    assert report["sources"]["azure_resources"] == "2026-12-21" and len(report["checks"]) == len(ao.RULES)
+    service = optimize_lake.view(report, "service:virtual_machines")
+    assert {r["rule_id"] for r in service["recommendations"] if r.get("rule_id")} == {"az-vm-stopped"}
+
+
+def test_a_deallocated_machine_that_ran_this_month_is_left_alone_and_a_missing_list_is_noted():
+    ran = {**INVENTORY, "resources": [res("dealloc", {"power": "deallocated"}, [IDS["parked_disk"]]), res("parked_disk", {"state": "Reserved"})]}
+    backend = FakeBackend(resources=[(IDS["dealloc"], "Virtual Machines", "100000000000"), (IDS["parked_disk"], "Storage", "700000000000")])
+    assert ao.Report(backend, None, inventory=ran).build()["recommendations"] == []
+    report = ao.Report(FakeBackend(), None, "Advisor missing.", inventory=None, inventory_why="Azure resources have not been read yet.").build()
+    assert "Azure resources have not been read yet. CostLens's own Azure checks wait for it." in report["notes"]
+
+
+def test_only_fixed_small_facts_are_kept_from_resource_graph():
+    vm = {"properties": {"extended": {"instanceView": {"powerState": {"code": "PowerState/deallocated"}}}, "osProfile": {"adminPassword": "x"}}}
+    assert ar.facts(vm, "microsoft.compute/virtualmachines") == {"power": "deallocated"}
+    disk = {"sku": {"name": "Premium_LRS"}, "properties": {"diskState": "Unattached", "diskSizeGB": 128, "timeCreated": "2025-01-02T03:04:05Z", "encryption": {"type": "x"}}}
+    assert ar.facts(disk, "microsoft.compute/disks") == {"state": "Unattached", "size_gb": 128, "created": "2025-01-02", "sku": "Premium_LRS"}
+    assert ar.facts({"properties": {"ipConfiguration": None}}, "microsoft.network/publicipaddresses") == {"attached": False}
+    assert ar.facts({"properties": {"numberOfSites": 0}, "sku": {"name": "P1v3", "tier": "PremiumV3"}}, "microsoft.web/serverfarms") == {"sites": 0, "sku": "P1v3", "tier": "PremiumV3"}
+    lb = {"properties": {"backendAddressPools": [{"properties": {"backendIPConfigurations": []}}, {"properties": {"loadBalancerBackendAddresses": [{"name": "a"}]}}]}}
+    assert ar.facts(lb, "microsoft.network/loadbalancers") == {"backends": 1}
+    assert ar.facts({"properties": {"state": "Stopped<script>"}}, "microsoft.web/sites") == {"state": "Stoppedscript"}
+    assert ar.facts({"properties": {"secret": "x"}}, "microsoft.keyvault/vaults") == {} and "sku" in ar.QUERY

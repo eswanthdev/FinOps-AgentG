@@ -17,7 +17,7 @@ from .azure_export import config
 
 KEY = "azure/resources/inventory.json"
 GRAPH = f"{ARM}/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01"
-QUERY = "Resources | project id, name, type, resourceGroup, location, subscriptionId, managedBy, properties"
+QUERY = "Resources | project id, name, type, resourceGroup, location, subscriptionId, managedBy, sku, properties"
 MAX_RESOURCES, MAX_REFS, PAGE, MAX_PAGES = 5000, 50, 1000, 10
 # A top-level resource ID; anything after its name (a subnet of a network, an IP configuration of a card) belongs to it.
 TOP = re.compile(r"/subscriptions/[0-9a-f-]{36}/resourcegroups/[^/\"\\\\\s]{1,90}/providers/[a-z0-9.]{2,80}/[a-z0-9]{1,80}/[^/\"\\\\\s]{1,260}", re.I)
@@ -36,6 +36,52 @@ def refs(item: dict, own: str) -> list[str]:
     return list(found)[:MAX_REFS]
 
 
+_WORD = re.compile(r"[^A-Za-z0-9/._ -]")
+
+
+def _word(value, size=40) -> str | None:
+    """A short state or SKU name, never free text."""
+    return _WORD.sub("", str(value))[:size] or None if isinstance(value, str) else None
+
+
+def _count(value) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 10**7 else None
+
+
+def _day(value) -> str | None:
+    m = re.match(r"(\d{4}-\d{2}-\d{2})", value) if isinstance(value, str) else None
+    return m[1] if m else None
+
+
+def facts(item: dict, kind: str) -> dict:
+    """The few settings the Optimize checks read, as fixed small values: a disk's state, a machine's power state, how many apps a
+    plan hosts, whether a public address is attached, how many backends a load balancer has. Nothing else is kept."""
+    p = item.get("properties") if isinstance(item.get("properties"), dict) else {}
+    sku = item.get("sku") if isinstance(item.get("sku"), dict) else {}
+    size = lambda d: _count(d.get("diskSizeGB"))
+    pools = lambda: [x.get("properties") or {} for x in (p.get("backendAddressPools") or []) if isinstance(x, dict)]
+    found = {}
+    if kind == "microsoft.compute/disks":
+        found = {"state": _word(p.get("diskState")), "size_gb": size(p), "created": _day(p.get("timeCreated")), "sku": _word(sku.get("name"))}
+    elif kind == "microsoft.compute/snapshots":
+        found = {"size_gb": size(p), "created": _day(p.get("timeCreated")), "sku": _word(sku.get("name"))}
+    elif kind == "microsoft.compute/virtualmachines":
+        code = ((((p.get("extended") or {}).get("instanceView") or {}).get("powerState") or {}).get("code"))
+        found = {"power": _word(code.rsplit("/", 1)[-1].lower()) if isinstance(code, str) else None}
+    elif kind == "microsoft.network/publicipaddresses":
+        found = {"attached": bool(p.get("ipConfiguration") or p.get("natGateway")), "sku": _word(sku.get("name"))}
+    elif kind == "microsoft.web/serverfarms":
+        found = {"sites": _count(p.get("numberOfSites")), "sku": _word(sku.get("name")), "tier": _word(sku.get("tier"))}
+    elif kind == "microsoft.web/sites":
+        found = {"state": _word(p.get("state"))}
+    elif kind in ("microsoft.network/loadbalancers", "microsoft.network/applicationgateways"):
+        found = {"backends": sum(len(x.get("backendIPConfigurations") or []) + len(x.get("loadBalancerBackendAddresses") or [])
+                                 + len(x.get("backendAddresses") or []) for x in pools()), "sku": _word(sku.get("name"))}
+    elif kind == "microsoft.network/natgateways":
+        found = {"subnets": len(p.get("subnets") or [])}
+    return {k: v for k, v in found.items() if v is not None}
+
+
 def collect(arm: Arm, subs: list[dict], now: datetime | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
     resources, errors, skip = [], [], None
@@ -51,9 +97,10 @@ def collect(arm: Arm, subs: list[dict], now: datetime | None = None) -> dict:
             own = top(str(item.get("id") or ""))
             if not own or len(resources) >= MAX_RESOURCES:
                 continue
-            resources.append({"id": own, "name": _text(item.get("name"), 200) or own.rsplit("/", 1)[-1], "type": (_text(item.get("type"), 120) or "").lower(),
+            kind = (_text(item.get("type"), 120) or "").lower()
+            resources.append({"id": own, "name": _text(item.get("name"), 200) or own.rsplit("/", 1)[-1], "type": kind,
                               "group": _text(item.get("resourceGroup"), 90) or own.split("/")[4], "location": (_text(item.get("location"), 60) or "").lower(),
-                              "subscription": str(item.get("subscriptionId") or own.split("/")[2]).lower(), "refs": refs(item, own)})
+                              "subscription": str(item.get("subscriptionId") or own.split("/")[2]).lower(), "refs": refs(item, own), "facts": facts(item, kind)})
         skip = page.get("$skipToken")
         if not skip or len(resources) >= MAX_RESOURCES:
             break

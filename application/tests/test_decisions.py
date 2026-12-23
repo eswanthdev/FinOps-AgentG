@@ -318,3 +318,39 @@ def test_the_owner_page_opens_without_sign_in_and_records_one_answer(server, mon
         raise AssertionError("a link works once")
     except urllib.error.HTTPError as exc:
         assert exc.code == 400
+
+
+# ------------------------------------------------------------------ Azure: its own choices, kept apart from AWS
+AZ = "/subscriptions/a54bc50d-aed4-4161-811c-f62db29603ad/resourcegroups/app/providers"
+AZ_VM = {"id": "azrule-az-vm-stopped-0123456789abcdef", "service": "virtual_machines", "account_id": "a54bc50d-aed4-4161-811c-f62db29603ad",
+         "region": "centralindia", "resource_id": "halted", "resource_arn": f"{AZ}/microsoft.compute/virtualmachines/halted", "rule_id": "az-vm-stopped",
+         "action": "Deallocate it: Stop in the Azure portal, or az vm deallocate", "title": "Virtual machine stopped but not deallocated",
+         "monthly_savings_usd": 5000.0, "current_monthly_cost_usd": 5000.0}
+AZ_DISK = {**AZ_VM, "id": "advisor-00000000-0000-0000-0000-000000000003", "service": "storage", "resource_id": "spare",
+           "resource_arn": f"{AZ}/microsoft.compute/disks/spare", "rule_id": "", "action": "Delete unattached disk", "title": "Delete unattached disk",
+           "monthly_savings_usd": 500.0, "current_monthly_cost_usd": 900.0}
+
+
+def test_azure_recommendations_get_azure_choices_and_their_own_logbook():
+    vm, disk = made.options(AZ_VM), made.options(AZ_DISK)
+    assert (vm["family"], vm["cloud"], vm["recommended_choice"]) == ("az_vm", "azure", "deallocate")
+    assert vm["choices"][0]["key"] == "deallocate" and vm["choices"][0]["saving_nanos"] == 5_000_000_000_000
+    assert (disk["family"], disk["recommended_choice"]) == ("az_disk", "snapshot_delete") and disk["choices"][0]["saving_nanos"] == 900_000_000_000
+    assert made.options(EC2)["cloud"] == "aws" and made.family({**AZ_VM, "resource_arn": f"{AZ}/microsoft.keyvault/vaults/v"}) == "az_other"
+    conn = db()
+    made.decide(conn, AZ_VM, {"choice": "deallocate"}, "amy", False, TODAY, NOW)
+    made.decide(conn, EC2, {"choice": "rightsize"}, "amy", False, TODAY, NOW)
+    saved = made.get(conn, AZ_VM["id"])
+    assert saved["account"] == AZ_VM["account_id"] and saved["status"] == "approved" and saved["family_label"] == "Virtual machines"
+    assert [d["recommendation_id"] for d in made.listing(conn, TODAY, "azure")] == [AZ_VM["id"]]
+    assert [d["recommendation_id"] for d in made.listing(conn, TODAY)] == [EC2["id"]]
+    assert set(made.families("azure")) == {k for k in made.FAMILIES if k.startswith("az_")} and "ec2" in made.families()
+
+
+def test_azure_decisions_are_never_measured_with_the_aws_bill():
+    conn = db()
+    made.decide(conn, AZ_VM, {"choice": "deallocate"}, "amy", False, TODAY, NOW)
+    made.done(conn, AZ_VM["id"], "amy", "2026-11-01", TODAY, NOW)
+    asked = []
+    done = made.check_all(conn, lambda kinds: {}, lambda resources: asked.extend(resources) or {"costs": []}, TODAY, NOW)
+    assert asked == [] and done == {"confirmed": 0, "came_back": 0, "measured": 0} and made.get(conn, AZ_VM["id"])["status"] == "done"

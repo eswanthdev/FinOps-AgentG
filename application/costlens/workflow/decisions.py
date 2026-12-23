@@ -30,9 +30,17 @@ MEASURE_DAYS = 30          # a saving is measured once the change has been in pl
 NIGHTS = Decimal(108) / Decimal(168)  # off 20:00 to 08:00 on working days and all weekend, as the Actions rule does
 
 FAMILIES = {"ec2": "EC2 instances", "ebs": "EBS volumes", "snapshot": "EBS snapshots", "public_ip": "Elastic IP addresses",
-            "rds": "RDS databases", "s3": "S3 buckets", "other": "Other resources"}
+            "rds": "RDS databases", "s3": "S3 buckets", "other": "Other resources",
+            # Azure: an Azure recommendation's resource is a full resource ID (azure_optimize). Kept apart from AWS by the az_ prefix.
+            "az_vm": "Virtual machines", "az_disk": "Managed disks", "az_snapshot": "Disk snapshots", "az_ip": "Public IP addresses",
+            "az_plan": "App Service plans", "az_sql": "SQL databases", "az_storage": "Storage accounts", "az_other": "Other Azure resources"}
 ONE = {"ec2": "EC2 instance", "ebs": "EBS volume", "snapshot": "EBS snapshot", "public_ip": "Elastic IP address", "rds": "RDS database",
-       "s3": "S3 bucket", "other": "resource"}
+       "s3": "S3 bucket", "other": "resource", "az_vm": "virtual machine", "az_disk": "managed disk", "az_snapshot": "disk snapshot",
+       "az_ip": "public IP address", "az_plan": "App Service plan", "az_sql": "SQL database", "az_storage": "storage account", "az_other": "Azure resource"}
+AZURE_MARKS = [("az_vm", "/providers/microsoft.compute/virtualmachines/"), ("az_disk", "/providers/microsoft.compute/disks/"),
+               ("az_snapshot", "/providers/microsoft.compute/snapshots/"), ("az_ip", "/providers/microsoft.network/publicipaddresses/"),
+               ("az_plan", "/providers/microsoft.web/serverfarms/"), ("az_sql", "/providers/microsoft.sql/"), ("az_storage", "/providers/microsoft.storage/")]
+AZURE_IDS = ("advisor-", "azrule-")  # the ids azure_optimize gives Azure recommendations
 _MARKS = [("ec2", re.compile(r"(^|[/:])i-[0-9a-f]{8,17}$")), ("ebs", re.compile(r"(^|[/:])vol-[0-9a-f]{8,17}$")),
           ("snapshot", re.compile(r"(^|[/:])snap-[0-9a-f]{8,17}$")), ("public_ip", re.compile(r"(^|[/:])eipalloc-[0-9a-f]{8,17}$")),
           ("rds", re.compile(r":rds:[^:]+:\d{12}:db:"))]
@@ -109,6 +117,52 @@ CHOICES = {
     "other": [
         _c("recommended", "Make the recommended change", "Do what the recommendation says.", "Depends on the change.", saving="recommended", words=("",)),
     ],
+    "az_vm": [
+        _c("rightsize", "Resize", "Change to the suggested size.", "Change the size back.", saving="recommended", words=("right-size", "rightsiz", "resize", "sku")),
+        _c("deallocate", "Deallocate", "Stop it from the Azure portal or with az vm deallocate, so compute is no longer billed. Its disks stay and are still billed.",
+           "Start it again.", saving=Decimal(1), words=("deallocat", "stopped", "shut down", "shutdown"), check="deallocated",
+           note="The figure is what the machine itself costs."),
+        _c("auto_shutdown", "Shut down at night", "Turn on auto-shutdown for the machine, or a schedule in Azure Automation, outside working hours.", "Turn it off.",
+           saving=NIGHTS, words=("nightly", "auto-shutdown", "schedule"), note="The figure is the share of the week the machine would be off. Its disks are still billed."),
+        _c("delete", "Delete with its disks", "Keep a snapshot of the disks if the data may be needed, then delete the machine and its disks.",
+           "Cannot be undone; create a new machine from the snapshot.", risky=True, saving=Decimal(1), words=("delete", "paying for its disks"), check="gone"),
+        _c("reservation", "Cover with a reservation or savings plan", "Keep it and cover it with a commitment. Decided in Commitments.", "",
+           words=("reserved", "reservation", "savings plan")),
+    ],
+    "az_disk": [
+        _c("snapshot_delete", "Snapshot, then delete", "Take a snapshot, then delete the disk.", "Create a disk from the snapshot.", saving=Decimal(1),
+           words=("unattached", "attached to nothing", "delete"), check="gone", note="The snapshot that is kept costs a little."),
+        _c("change_tier", "Change the disk type", "Change to the suggested type, for example Premium SSD to Standard SSD.", "Change the type back.",
+           saving="recommended", words=("standard", "tier", "sku", "premium")),
+        _c("delete", "Delete without a snapshot", "Delete the disk and its data.", "Cannot be undone.", risky=True, saving=Decimal(1), check="gone"),
+    ],
+    "az_snapshot": [
+        _c("delete", "Delete", "Delete the snapshot.", "Cannot be undone.", risky=True, saving=Decimal(1), words=("snapshot", "delete", "old"), check="gone"),
+    ],
+    "az_ip": [
+        _c("delete", "Delete", "Delete the public IP address.", "Cannot be had back; a new address is a different one.", risky=True, saving=Decimal(1),
+           words=("attached to nothing", "unattached", "unused", "delete"), check="gone"),
+    ],
+    "az_plan": [
+        _c("delete", "Delete the plan", "Move or delete the apps on it, then delete the App Service plan.", "Create a new plan.", risky=True, saving=Decimal(1),
+           words=("no apps", "all stopped", "delete"), check="gone"),
+        _c("scale_down", "Scale down", "Change the plan to the suggested, smaller tier.", "Scale it up again.", saving="recommended", words=("scale", "tier", "right-size", "sku")),
+        _c("move_free", "Move the apps to a Free plan", "Move the apps to a Free plan, then delete this one.", "Move them back.", saving=Decimal(1), words=("free",)),
+    ],
+    "az_sql": [
+        _c("rightsize", "Scale down", "Change to the suggested tier or number of vCores.", "Scale it up again.", saving="recommended", words=("right-size", "scale", "tier", "vcore", "sku")),
+        _c("serverless", "Move to serverless", "Change the database to the serverless tier, which pauses when idle.", "Change it back.", saving="recommended", words=("serverless",)),
+        _c("reservation", "Cover with a reservation", "Keep it and buy reserved capacity. Decided in Commitments.", "", words=("reserved", "reservation")),
+    ],
+    "az_storage": [
+        _c("lifecycle", "Lifecycle to a cooler tier", "Add a lifecycle rule that moves older blobs to Cool, Cold or Archive.", "Remove the rule.",
+           saving="recommended", words=("lifecycle", "cool", "cold", "archive", "tier")),
+        _c("redundancy", "Lower the redundancy", "Change GRS to LRS or ZRS where a second region is not needed.", "Change it back.", saving="recommended",
+           words=("redundan", "grs", "lrs")),
+    ],
+    "az_other": [
+        _c("recommended", "Make the recommended change", "Do what the recommendation says.", "Depends on the change.", saving="recommended", words=("",)),
+    ],
 }
 ENDS = {"keep": "kept", "snooze": "snoozed", "hand_off": "handed_off", "wrong": "wrong"}
 STATES = ("waiting_owner", "awaiting_approval", "approved", "done", "confirmed", "measured") + tuple(ENDS.values())
@@ -116,8 +170,15 @@ OWNER_LINK_DAYS = 14      # an owner's link works once, for this long
 OWNER_REMINDERS = (3, 7)  # days after asking when the owner is asked again, with a new link
 
 
+def is_azure(rec: dict) -> bool:
+    return str(rec.get("id") or rec.get("recommendation_id") or "").startswith(AZURE_IDS)
+
+
 def family(rec: dict) -> str:
     """Which kind of resource a recommendation is about, from its ARN or id, else its service."""
+    if is_azure(rec):
+        path = str(rec.get("resource_arn") or "").lower()
+        return next((name for name, mark in AZURE_MARKS if mark in path), "az_other")
     for text in (rec.get("resource_arn") or "", rec.get("resource_id") or ""):
         for name, mark in _MARKS:
             if text and mark.search(text):
@@ -137,7 +198,7 @@ def _primary(rec: dict, fam: str) -> str | None:
     for choice in CHOICES[fam]:
         if any(w and w in text for w in choice["words"]):
             return choice["key"]
-    return CHOICES[fam][0]["key"] if fam == "other" else None
+    return CHOICES[fam][0]["key"] if fam in ("other", "az_other") else None
 
 
 def _nanos(usd) -> int | None:
@@ -165,7 +226,8 @@ def options(rec: dict) -> dict:
                 saving, basis = recommended, "The recommendation's own estimate"
         out.append({k: choice[k] for k in ("key", "label", "does", "undo", "risky", "note")} | {"saving_nanos": saving, "basis": basis, "primary": choice["key"] == primary})
     out.sort(key=lambda c: (not c["primary"], c["key"] in ENDS))
-    return {"family": fam, "family_label": FAMILIES[fam], "family_one": ONE[fam], "choices": out, "recommended_choice": primary}
+    return {"family": fam, "family_label": FAMILIES[fam], "family_one": ONE[fam], "choices": out, "recommended_choice": primary,
+            "cloud": "azure" if fam.startswith("az_") else "aws"}
 
 
 def _text(value, limit, what):
@@ -245,7 +307,7 @@ def decide(conn, rec: dict, data: dict, user: str, may_approve: bool, today: dat
     old = _row(conn, rec_id)
     status = ENDS.get(key) or ("waiting_owner" if ask_owner else "approved" if not choice["risky"] or may_approve else "awaiting_approval")
     d = {"recommendation_id": rec_id, "service": rec["service"], "family": offered["family"], "family_label": offered["family_label"],
-         "resource_id": resource_id(rec), "resource_arn": str(rec.get("resource_arn") or "")[:400], "account": str(rec.get("account_id") or "")[:12],
+         "resource_id": resource_id(rec), "resource_arn": str(rec.get("resource_arn") or "")[:400], "account": str(rec.get("account_id") or "")[:40],
          "region": str(rec.get("region") or "")[:30], "title": str(rec.get("title") or "")[:200], "rule_id": str(rec.get("rule_id") or "")[:120],
          "recommended_action": str(rec.get("action") or "")[:200], "choice": key, "choice_label": choice["label"], "risky": choice["risky"],
          "saving_nanos": choice["saving_nanos"] if key not in ENDS else None, "saving_basis": choice["basis"] if key not in ENDS else "",
@@ -404,9 +466,18 @@ def attention(d: dict, today: date) -> list[str]:
     return flags
 
 
-def listing(conn, today: date) -> list[dict]:
+def cloud_of(d: dict) -> str:
+    return "azure" if str(d.get("family") or "").startswith("az_") else "aws"
+
+
+def listing(conn, today: date, cloud: str = "aws") -> list[dict]:
+    """The decisions of one workspace: AWS and Azure are kept apart, as everything else is."""
     rows = [json.loads(r[0]) for r in conn.execute("SELECT data FROM decisions ORDER BY updated_at DESC")]
-    return [{**d, "attention": attention(d, today)} for d in rows]
+    return [{**d, "attention": attention(d, today)} for d in rows if cloud_of(d) == cloud]
+
+
+def families(cloud: str = "aws") -> dict:
+    return {k: v for k, v in FAMILIES.items() if k.startswith("az_") == (cloud == "azure")}
 
 
 def as_outcome(d: dict | None) -> dict | None:
@@ -529,7 +600,7 @@ def check_all(conn, survey, resource_costs, today: date, now: str) -> dict:
         if changed:
             d["updated_at"] = now
             _put(conn, d)
-    due = [d for d in rows if d["status"] in ("done", "confirmed") and d.get("done_on") and d.get("cost_before_nanos") is not None
+    due = [d for d in rows if cloud_of(d) == "aws" and d["status"] in ("done", "confirmed") and d.get("done_on") and d.get("cost_before_nanos") is not None
            and date.fromisoformat(d["done_on"]) + timedelta(days=MEASURE_DAYS) <= today]
     if due and resource_costs is not None:
         try:

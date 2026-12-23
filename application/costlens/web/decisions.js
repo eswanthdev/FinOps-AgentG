@@ -69,7 +69,8 @@
             title: "Emails a one-time link; until the owner answers, the change waits", onclick: e => call("/api/decisions/ask-owner", {}, e.target) }) : null,
           h("button", { class: "btn-ghost", type: "button", text: "Change decision", onclick: () => { changing = true; draw(); } }),
           h("button", { class: "btn-ghost", type: "button", text: "Clear", onclick: e => { if (window.confirm("Clear this decision and its history?")) call("/api/decisions/clear", {}, e.target); } })].filter(Boolean)),
-        h("p", { class: "muted", text: "Kept in CostLens only. Nothing changes in AWS. Once marked done, CostLens checks the account and, after 30 days, the bill." }));
+        h("p", { class: "muted", text: found.cloud === "azure" ? "Kept in CostLens only. Nothing changes in Azure. CostLens does not yet confirm Azure changes or measure them on the bill; mark them done when they are made."
+          : "Kept in CostLens only. Nothing changes in AWS. Once marked done, CostLens checks the account and, after 30 days, the bill." }));
     }
 
     function chooser() {
@@ -123,7 +124,7 @@
         h("p", { class: "muted", text: `Choices for this ${found.family_one}, the recommended one first. Each shows its own saving.` }),
         h("fieldset", { class: "dec-choices" }, h("legend", { class: "sr-only", text: "Decision" }), ...rows), extra, said,
         h("div", { class: "inv-actions" }, save, found.decision ? h("button", { class: "btn-ghost", type: "button", text: "Cancel", onclick: () => { changing = false; draw(); } }) : null,
-          h("span", { class: "muted", text: "Kept in CostLens only. Nothing changes in AWS." })));
+          h("span", { class: "muted", text: `Kept in CostLens only. Nothing changes in ${found.cloud === "azure" ? "Azure" : "AWS"}.` })));
     }
     function draw() { box.replaceChildren(found.decision && !changing ? current(found.decision) : chooser()); }
     draw();
@@ -227,12 +228,14 @@
       }),
       state.wrong_by_rule.length ? h("details", { class: "card dec-wrong" }, h("summary", { text: `Findings marked wrong · ${state.wrong_by_rule.reduce((a, w) => a + w.times, 0)}` }),
         h("ul", {}, state.wrong_by_rule.map(w => h("li", {}, h("b", { text: `${w.check} · ${plural(w.times, "time")}` }), h("small", { text: w.reasons.join(" · ") }))))) : null,
-      U().how("How the savings logbook works", "Each recommendation in Optimize offers choices that fit the resource: a server can be rightsized, shut down at night, stopped or terminated; a disk can be snapshotted and deleted or moved to gp3. Each choice shows its own saving.",
+      U().how("How the savings logbook works", state.cloud === "azure" ? "Each recommendation in Optimize offers choices that fit the resource: a virtual machine can be resized, deallocated, shut down at night or deleted; a disk can be snapshotted and deleted or changed to a cheaper type. Each choice shows its own saving."
+        : "Each recommendation in Optimize offers choices that fit the resource: a server can be rightsized, shut down at night, stopped or terminated; a disk can be snapshotted and deleted or moved to gp3. Each choice shows its own saving.",
         "A change that cannot be undone, such as terminate or delete without a snapshot, waits for an approver or an administrator. Other changes are approved when decided.",
         "You can ask the owner first. CostLens emails them a one-time link with the change; until they answer yes, the change waits. If they say keep, it is kept with their reason. Unanswered owners are reminded after 3 and 7 days.",
-        "Mark a change done once it is made. CostLens then checks the account every hour and marks it confirmed when it sees the change, and flags it if it comes back. After " + state.measure_days + " days on the bill, the saving is measured from what the resource costs then.",
+        state.cloud === "azure" ? "Mark a change done once it is made. CostLens does not yet check Azure for the change or measure the saving on the bill; that comes later."
+        : "Mark a change done once it is made. CostLens then checks the account every hour and marks it confirmed when it sees the change, and flags it if it comes back. After " + state.measure_days + " days on the bill, the saving is measured from what the resource costs then.",
         `A change approved but not done within ${state.overdue_days} days, or past its planned date, is flagged. Kept resources come back on their review date. ` + (state.emails_ready ? "Owners get one email a week when something needs them." : "Weekly owner emails are not switched on for this site."),
-        "Nothing here changes AWS. Recurring clean-up rules are in Actions.")].filter(Boolean));
+        state.cloud === "azure" ? "Nothing here changes Azure." : "Nothing here changes AWS. Recurring clean-up rules are in Actions.")].filter(Boolean));
   }
 
   async function load() { state = await U().api("/api/decisions"); draw(); }

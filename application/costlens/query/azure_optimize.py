@@ -2,7 +2,7 @@
 
 The report has the same shape as the AWS Optimize report (optimize_lake.Report.build), so the Optimize page, its sections and
 its service views render it unchanged; only the words differ. Field names ending in _usd hold the bill's currency here (the
-report says which in "currency"). Amounts are what Advisor reports: CostLens adds no estimate of its own for Azure yet.
+report says which in "currency"). Amounts are what Advisor reports, and for CostLens's own checks (RULES) the resource's own cost in the export.
 
 Counting follows the AWS page: each resource counts once, with its largest estimate; reservations and savings plans are shown
 but never added to the total; an estimate in a currency other than the bill's is shown in its note and not counted.
@@ -10,6 +10,7 @@ Read only: nothing here writes to Azure.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -55,12 +56,39 @@ TYPE_SERVICE = {
     "microsoft.cognitiveservices/accounts": "Cognitive Services", "microsoft.netapp/netappaccounts": "Azure NetApp Files",
 }
 CHECKED = {name.lower() for name in TYPE_SERVICE.values()}
+# services whose resources CostLens's own checks look at (RULES below), by the cost export's names
+CHECKS = {"virtual machines", "storage", "virtual network", "azure app service", "load balancer", "application gateway", "nat gateway"}
 # Advisor's reservation types -> the service the reservation covers.
 RESERVED = {"virtualmachines": "Virtual Machines", "sqldatabases": "SQL Database", "cosmosdb": "Azure Cosmos DB", "rediscache": "Redis Cache",
             "postgresql": "Azure Database for PostgreSQL", "mysql": "Azure Database for MySQL", "appservice": "Azure App Service",
             "blockblob": "Storage", "manageddisk": "Storage", "azurefiles": "Storage", "dataexplorer": "Azure Data Explorer",
             "databricks": "Azure Databricks", "sqldatawarehouse": "Azure Synapse Analytics"}
 SAVINGS_PLAN = "Savings plan (compute)"
+PAISA = 10_000_000  # nano-units: one paisa or cent, the smallest cost a check reports
+OLD_SNAPSHOT_DAYS = 90
+# CostLens's own checks for Azure: resources that cost money and do nothing, found in the resource list Azure Resource Graph gives
+# every hour (azure_resources.facts) and priced with the resource's own cost in the last 30 days of the cost export. The saving is
+# that cost: what stops when the resource goes. A check fires only where the export shows a cost for the resource.
+# id: (title, action, confidence, why the confidence, risk, effort, kind of resource)
+RULES = {
+    "az-disk-unattached": ("Managed disk attached to nothing", "Delete the disk, after a snapshot if its data may be needed", "high",
+                           "Azure reports the disk as unattached", "medium", "Low", "Managed disk"),
+    "az-ip-unattached": ("Public IP address attached to nothing", "Delete the public IP address", "high",
+                         "Azure reports no network card, load balancer or NAT gateway using it", "low", "Low", "Public IP address"),
+    "az-vm-stopped": ("Virtual machine stopped but not deallocated", "Deallocate it: Stop in the Azure portal, or az vm deallocate", "high",
+                      "A machine stopped from inside the operating system keeps its compute billed until it is deallocated", "low", "Low", "Virtual machine"),
+    "az-vm-deallocated-disks": ("Deallocated virtual machine still paying for its disks", "Delete the machine and its disks, or keep a snapshot and delete the disks",
+                                "medium", "The machine had no compute cost in 30 days; it may be kept on purpose", "medium", "Medium", "Virtual machine"),
+    "az-snapshot-old": (f"Disk snapshot older than {OLD_SNAPSHOT_DAYS} days", "Delete the snapshot if it is no longer needed", "medium",
+                        "Old snapshots are often forgotten backups, but some are kept on purpose", "medium", "Low", "Disk snapshot"),
+    "az-plan-empty": ("App Service plan with no apps", "Delete the App Service plan", "high", "Azure reports no app on the plan", "low", "Low", "App Service plan"),
+    "az-plan-stopped": ("App Service plan whose apps are all stopped", "Delete the plan, or move its apps to a Free plan", "medium",
+                        "A plan is billed while its apps are stopped; they may be stopped for a while on purpose", "medium", "Low", "App Service plan"),
+    "az-lb-empty": ("Load balancer with no backends", "Delete the load balancer", "high", "Azure reports no backend in any of its pools", "low", "Low", "Load balancer"),
+    "az-appgw-empty": ("Application gateway with no backends", "Delete the application gateway", "high", "Azure reports no backend in any of its pools",
+                       "low", "Low", "Application gateway"),
+    "az-nat-unused": ("NAT gateway with no subnets", "Delete the NAT gateway", "high", "Azure reports no subnet using it", "low", "Low", "NAT gateway"),
+}
 
 
 def section_of(service: str) -> str:
@@ -119,8 +147,10 @@ def load(s3=None) -> tuple[dict | None, str | None]:
 
 # ------------------------------------------------------------------ the report
 class Report:
-    def __init__(self, backend, advisor: dict | None, why_missing: str | None = None, today: date | None = None):
+    def __init__(self, backend, advisor: dict | None, why_missing: str | None = None, today: date | None = None,
+                 inventory: dict | None = None, inventory_why: str | None = None):
         self.backend, self.advisor, self.why_missing = backend, advisor, why_missing
+        self.inventory, self.inventory_why = inventory, inventory_why
         self.today = today or date.fromisoformat(backend.scope.reference_date)
         self.currency = backend.currency
         self.notes = []
@@ -227,7 +257,77 @@ class Report:
                 "impact": a.get("impact"), "confidence": None, "risk": None, "effort": None, "component": None,
                 "learn_more": a.get("link"), "type_id": a.get("type_id"), "last_evaluated": a.get("updated"),
                 "counted": False, "overlaps": []})
-        # Each resource counts once: its largest saving in the bill's currency.
+        return recs
+
+    def checks(self, window, names):
+        """CostLens's own checks (RULES) on the resource list, each with the resource's cost in the window."""
+        doc = self.inventory
+        if doc is None:
+            if self.inventory_why:
+                self.notes.append(self.inventory_why + " CostLens's own Azure checks wait for it.")
+            return []
+        mine = {a.lower() for a in self.backend.scope.accounts}
+        items = [r for r in doc.get("resources") or [] if r.get("subscription") in mine]
+        by_id = {r["id"]: r for r in items}
+        sites = {}
+        for r in items:
+            if r["type"] == "microsoft.web/sites":
+                for ref in r.get("refs") or []:
+                    sites.setdefault(ref, []).append(r)
+        oldest = (self.today - timedelta(days=OLD_SNAPSHOT_DAYS)).isoformat()
+        found = []  # (rule, resource, ids whose cost is the saving, what Azure reports)
+        for r in items:
+            f, kind = r.get("facts") or {}, r["type"]
+            if kind == "microsoft.compute/disks" and f.get("state") == "Unattached":
+                found.append(("az-disk-unattached", r, [r["id"]], f"Disk state {f['state']}" + (f", {f['size_gb']} GB" if f.get("size_gb") else "") + (f", {f['sku']}" if f.get("sku") else "") + "."))
+            elif kind == "microsoft.network/publicipaddresses" and f.get("attached") is False:
+                found.append(("az-ip-unattached", r, [r["id"]], "No network card, load balancer or NAT gateway uses this address."))
+            elif kind == "microsoft.compute/virtualmachines" and f.get("power") == "stopped":
+                found.append(("az-vm-stopped", r, [r["id"]], "Power state stopped (not deallocated)."))
+            elif kind == "microsoft.compute/virtualmachines" and f.get("power") == "deallocated":
+                disks = [x for x in r.get("refs") or [] if (by_id.get(x) or {}).get("type") == "microsoft.compute/disks"]
+                if disks:
+                    found.append(("az-vm-deallocated-disks", r, disks, f"Power state deallocated; {len(disks)} disk{'s' if len(disks) != 1 else ''} still billed."))
+            elif kind == "microsoft.compute/snapshots" and f.get("created") and f["created"] < oldest:
+                found.append(("az-snapshot-old", r, [r["id"]], f"Created on {f['created']}."))
+            elif kind == "microsoft.web/serverfarms" and f.get("sites") == 0 and not sites.get(r["id"]):
+                found.append(("az-plan-empty", r, [r["id"]], "Azure reports 0 apps on this plan" + (f" ({f['sku']})" if f.get("sku") else "") + "."))
+            elif kind == "microsoft.web/serverfarms" and sites.get(r["id"]) and all((x.get("facts") or {}).get("state") == "Stopped" for x in sites[r["id"]]):
+                apps = sites[r["id"]]
+                found.append(("az-plan-stopped", r, [r["id"]], f"{len(apps)} app{'s' if len(apps) != 1 else ''} on the plan, all stopped: " + ", ".join(x["name"] for x in apps[:5]) + "."))
+            elif kind == "microsoft.network/loadbalancers" and f.get("backends") == 0:
+                found.append(("az-lb-empty", r, [r["id"]], "No backend in any pool."))
+            elif kind == "microsoft.network/applicationgateways" and f.get("backends") == 0:
+                found.append(("az-appgw-empty", r, [r["id"]], "No backend in any pool."))
+            elif kind == "microsoft.network/natgateways" and f.get("subnets") == 0:
+                found.append(("az-nat-unused", r, [r["id"]], "No subnet uses it."))
+        costs = self.resource_costs(window, sorted({i for _, r, ids, _ in found for i in [*ids, r["id"]]})) if found else {}
+        through, read = window["through"].isoformat(), (doc.get("read_at") or "")[:10]
+        recs = []
+        for rule, r, ids, seen in found:
+            if rule == "az-vm-deallocated-disks" and (costs.get(r["id"]) or {}).get("nanos", 0) >= PAISA:
+                continue  # it ran in the window, so it may be stopped only for now
+            nanos = sum((costs.get(i) or {}).get("nanos", 0) for i in ids)
+            if nanos < PAISA:
+                continue  # nothing billed for it in 30 days: no saving to claim
+            title, action, confidence, why, risk, effort, kind = RULES[rule]
+            service = max(((costs[i]["service"], costs[i]["nanos"]) for i in ids if i in costs), key=lambda x: (x[1], x[0]))[0]
+            recs.append({
+                "id": f"azrule-{rule}-{hashlib.sha256(r['id'].encode()).hexdigest()[:16]}", "service": service_key(service), "section": section_of(service),
+                "kind": "resource", "source_type": "costlens_rule", "rule_id": rule, "recommendation_source": f"CostLens rule {rule}",
+                "evidence_source": ["Azure Resource Graph", "Azure cost export"], "title": title, "action": action,
+                "logic": f"{seen} Azure Resource Graph, read on {read}. Its cost in the 30 days to {through} is the saving.",
+                "resource_id": r["name"], "resource_arn": r["id"], "resource_key": r["id"], "resource_type": kind,
+                "account_id": r["subscription"], "account": names.get(r["subscription"], r["subscription"]), "region": r.get("location") or "",
+                "current": None, "recommended": None, "current_monthly_cost_usd": _units(nanos), "monthly_savings_usd": _units(nanos),
+                "savings_note": "The resource's cost in the last 30 days of the Azure cost export" + (", disks included" if len(ids) > 1 or ids != [r["id"]] else "") + ".",
+                "impact": None, "confidence": confidence, "confidence_reason": why, "risk": risk, "effort": effort, "component": None,
+                "learn_more": None, "type_id": None, "last_evaluated": read or through, "counted": False, "overlaps": []})
+        return recs
+
+    @staticmethod
+    def count(recs):
+        """Each resource counts once: its largest saving in the bill's currency."""
         by_resource = {}
         for r in recs:
             if r["kind"] == "resource":
@@ -255,19 +355,21 @@ class Report:
             read = (self.advisor.get("read_at") or "")[:10]
             if read and read < (self.today - timedelta(days=2)).isoformat():
                 self.notes.append(f"Azure Advisor was last read on {read}.")
-        recs = self.recommendations(window, names)
+        recs = self.count(self.recommendations(window, names) + self.checks(window, names))
+        ruled = {r["service"] for r in recs if r["source_type"] == "costlens_rule"}
         rows = {}
         for name, s in services.items():
             if s["nanos"] < 10_000_000 and not any(r["service"] == service_key(name) for r in recs):
                 continue  # less than one paisa or cent, as on the AWS page
             rows[service_key(name)] = {"key": service_key(name), "label": name, "section": section_of(name), "monthly_cost_usd": _units(s["nanos"]),
-                                       "resources_total": s["resources"], "accounts": s["subs"], "has_logic": name.lower() in CHECKED}
+                                       "resources_total": s["resources"], "accounts": s["subs"], "has_logic": name.lower() in CHECKED or name.lower() in CHECKS,
+                                       "checked_by": [w for w, on in (("Azure Advisor", name.lower() in CHECKED), ("CostLens", name.lower() in CHECKS)) if on]}
         for r in recs:
             if r["service"] not in rows:
                 label = SAVINGS_PLAN if r["service"] == service_key(SAVINGS_PLAN) else next((n for n in services if service_key(n) == r["service"]), None) \
                     or next((n for n in [*TYPE_SERVICE.values(), *RESERVED.values()] if service_key(n) == r["service"]), r["service"])
                 rows[r["service"]] = {"key": r["service"], "label": label, "section": r["section"], "monthly_cost_usd": None,
-                                      "resources_total": 0, "accounts": 0, "has_logic": True}
+                                      "resources_total": 0, "accounts": 0, "has_logic": True, "checked_by": ["Azure Advisor"]}
         out = []
         for key, row in rows.items():
             items = [r for r in recs if r["service"] == key]
@@ -289,16 +391,21 @@ class Report:
             "window": {"start": window["start"].isoformat(), "end": window["through"].isoformat()},
             "services": out, "tabs": tabs, "recommendations": recs,
             "totals": {"potential_monthly_savings_usd": round(sum(r["potential_monthly_savings_usd"] for r in out), 2),
-                       "recommendation_count": len(recs), "azure_advisor": len(recs), "aws_native": 0, "costlens_rules": 0,
+                       "recommendation_count": len(recs), "azure_advisor": sum(1 for r in recs if r["source_type"] == "azure_native"), "aws_native": 0,
+                       "costlens_rules": sum(1 for r in recs if r["source_type"] == "costlens_rule"),
                        "monthly_cost_usd": round(sum(r["monthly_cost_usd"] or 0 for r in out), 2), "commitments": commitment_total},
             "commitments": {"azure_advisor": commitments},
             "hub_commitment_options": {"count": 0, "snapshot_date": None, "note": "Azure Advisor's reservation and savings plan recommendations are listed with the services they cover."},
-            "sources": {"cost_export_through": window["through"].isoformat(), "azure_advisor": read_at[:10] if read_at else None},
-            "catalogue": {"rules": 0, "implemented": [], "source": {"type": "none"}, "digest": "", "by_service": {}},
+            "sources": {"cost_export_through": window["through"].isoformat(), "azure_advisor": read_at[:10] if read_at else None,
+                        "azure_resources": ((self.inventory or {}).get("read_at") or "")[:10] or None},
+            "catalogue": {"rules": len(RULES), "implemented": sorted(RULES), "source": {"type": "code"}, "digest": "", "by_service": {}},
+            "checks": [{"id": k, "title": v[0], "action": v[1], "resource": v[6]} for k, v in RULES.items()],
             "notes": list(dict.fromkeys(self.notes)),
             "method": {"Source": "Azure Advisor's cost recommendations, as Azure reports them, read every hour by the CostLens jobs function.",
+                       "CostLens checks": "Resources that cost money and do nothing (unattached disks and addresses, stopped machines, empty plans and "
+                                          "load balancers, old snapshots), found in the resource list Azure Resource Graph gives every hour.",
                        "Cost": f"The Azure cost export (actual cost) for the 30 days to {window['through'].isoformat()}, in {self.currency}.",
-                       "Savings": "Advisor's monthly estimate. Each resource counts once (largest estimate). Reservations and savings plans are shown "
+                       "Savings": "Advisor's monthly estimate, or for a CostLens check the resource's own cost in the 30 days. Each resource counts once (largest estimate). Reservations and savings plans are shown "
                                   "but never added to the total. An estimate in a currency other than the bill's is shown but not counted.",
                        "Changes": "Read-only. CostLens changes nothing in Azure."}}
 
@@ -308,12 +415,15 @@ _REPORT, _LOCK = {}, threading.Lock()
 
 def report(backend) -> dict:
     """The Azure Optimize report, rebuilt when Advisor's file or the day changes (at most every five minutes)."""
+    from .azure_topology import load as load_resources
     advisor, why = load()
-    key = (backend.scope.accounts, backend.scope.reference_date, backend.currency, (advisor or {}).get("read_at"), why)
+    inventory, inventory_why = load_resources()
+    key = (backend.scope.accounts, backend.scope.reference_date, backend.currency, (advisor or {}).get("read_at"), why,
+           (inventory or {}).get("read_at"), inventory_why)
     with _LOCK:
         if _REPORT.get("key") == key:
             return _REPORT["value"]
-    made = Report(backend, advisor, why).build()
+    made = Report(backend, advisor, why, inventory=inventory, inventory_why=inventory_why).build()
     if made.get("state") == "ok":
         with _LOCK:
             _REPORT.update(key=key, value=made)

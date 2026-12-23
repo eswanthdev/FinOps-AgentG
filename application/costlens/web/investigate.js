@@ -163,6 +163,10 @@
     }
     function draw() {
       const inv = ctx.review().investigation, button = ctx.info.investigation_available ? el("button", { class: inv ? "btn-ghost" : "btn", type: "button", text: inv ? "Check again" : "Investigate", onclick: e => run(e.currentTarget) }) : null;
+      if (ctx.cloud === "azure") {  // the investigating agent reads AWS; an Azure recommendation gets the decision only, for now
+        box.replaceChildren(el("h4", { text: "What will you do with it?" }), el("p", { class: "muted", text: "Agent investigation of Azure recommendations comes later. Record your decision here; it goes into the Savings logbook." }), outcome(null));
+        return;
+      }
       if (!inv) {
         box.replaceChildren(el("h4", { text: "Is this safe, and is it worth it?" }), el("p", { class: "muted", text: "The agent checks whether it still exists, how busy it was in the last 30 days, who made it and what it costs, and then says what to do. It only reads." }),
           el("div", { class: "inv-actions" }, button || el("span", { class: "muted", text: ctx.info.error ? "Investigations are not available: " + ctx.info.error : "Investigations need a connected AWS account." })), outcome(null));

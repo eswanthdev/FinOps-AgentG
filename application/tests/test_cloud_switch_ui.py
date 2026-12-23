@@ -57,6 +57,11 @@ def serve_azure(page, seen):
             body = test_azure_whatif.answer(path, json.loads(request.post_data) if request.post_data else {})
         if path == "api/azure":
             body = az.report(facts(), request.url.split("period=")[1], TODAY)
+        if path == "api/recommendations/reviews":
+            body = {"reviews": {}, "outcomes": {}, "investigation_available": False}
+        if path == "api/decisions/options":  # the real Azure choices for the recommendation the page sends
+            from costlens.workflow import decisions
+            body = {**decisions.options(json.loads(request.post_data)["recommendation"]), "decision": None, "can_approve": True, "owner_mail": False}
         if path == "api/optimize":
             from urllib.parse import parse_qs, urlsplit
             from costlens.query import optimize_lake
@@ -125,13 +130,18 @@ def test_the_azure_workspace_has_the_aws_menu_and_says_which_modules_are_coming(
     assert opt.locator(".opt-hero strong").first.inner_text() == "₹2,800" and "With a savings plan" in opt.inner_text()
     assert "changes nothing in Azure" in opt.inner_text() and "$" not in opt.locator(".opt-hero").inner_text()
     assert opt.locator(".opt-src").first.inner_text() == "Azure Advisor" and opt.locator(".opt-chat").count() == 0
-    assert opt.locator("thead th").all_inner_texts() == ["Recommendation", "Source", "Monthly savings", "Advisor impact", "Updated"]
+    assert opt.locator("thead th").all_inner_texts() == ["Recommendation", "Source", "Monthly savings", "Rating", "Updated"]
+    assert opt.get_by_role("button", name="Savings logbook").is_visible()
     opt.locator(".opt-section-card[data-section='storage'] .opt-service", has_text="Storage").click()
     opt.get_by_text("Checked by").wait_for()
     opt.locator(".opt-row", has_text="Use Standard SSD").click()
     detail = opt.locator(".opt-detail").inner_text()
     assert "12.00 USD a month. The bill is in INR, so it is not counted" in detail and "Agent investigation of Azure recommendations comes later" in detail
     assert opt.get_by_role("link", name="Azure Advisor documentation").get_attribute("href") == "https://aka.ms/aa_lowusagerec"
+    opt.locator(".inv-fold summary", has_text="Record your decision").click()  # Azure choices, in rupees, kept in CostLens only
+    opt.get_by_text("Choices for this managed disk").wait_for()
+    form = opt.locator(".inv-outcome").inner_text()
+    assert "Change the disk type" in form and "Snapshot, then delete" in form and "Nothing changes in Azure" in form and "EC2" not in form
     assert page.locator("#optimizeCount").inner_text() == "6"
     if os.environ.get("SHOTS"):
         page.screenshot(path=f"{os.environ['SHOTS']}/azure-optimize-storage.png")
@@ -163,7 +173,8 @@ def test_the_azure_workspace_has_the_aws_menu_and_says_which_modules_are_coming(
     assert ("/api/ask/stream", "azure") in seen or ("/api/dashboard/plan", "azure") in seen
     azure_calls = [p for p, cloud in seen if cloud == "azure"]
     assert {"/api/status", "/api/dimensions", "/api/optimize"} <= set(azure_calls) and "/api/azure" not in azure_calls
-    assert not any(p.startswith(("/api/govern", "/api/anomalies", "/api/budgets", "/api/recommendations")) for p in azure_calls)  # no AWS-only module is asked
+    assert not any(p.startswith(("/api/govern", "/api/anomalies", "/api/budgets", "/api/recommendations/investigate", "/api/recommendations/safety"))
+                   for p in azure_calls)  # no AWS-only module is asked; the decisions on Azure recommendations are read
 
     seen.clear()
     page.locator("#cloudSwitch").get_by_role("button", name="AWS").click()

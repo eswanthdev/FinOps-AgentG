@@ -619,9 +619,9 @@ def make_handler(db_path: str, source_label: str):
                     from . import alerts_sns, mail_ses
                     from .workflow import decisions
                     decisions.migrate(conn, utc_now())
-                    rows = decisions.listing(conn, reference_day(conn))
+                    rows = decisions.listing(conn, reference_day(conn), clouds.current())
                     context = workflow_access.CURRENT.get()
-                    return self._json(200, {"decisions": rows, "families": decisions.FAMILIES, "can_edit": context is None or "write" in workflow_access.ROLES[context.role],
+                    return self._json(200, {"decisions": rows, "families": decisions.families(clouds.current()), "cloud": clouds.current(), "can_edit": context is None or "write" in workflow_access.ROLES[context.role],
                                             "can_approve": may_approve(), "wrong_by_rule": decisions.wrong_by_rule(rows), "today": reference_day(conn).isoformat(),
                                             "overdue_days": decisions.OVERDUE_DAYS, "measure_days": decisions.MEASURE_DAYS, "emails_ready": bool(alerts_sns.topic()),
                                             "owner_mail": bool(mail_ses.sender())})
@@ -708,9 +708,11 @@ def make_handler(db_path: str, source_label: str):
                     decisions.migrate(conn, utc_now())
                     for row in conn.execute("SELECT data FROM decisions WHERE service = ?", (services[0],)):
                         d = json.loads(row[0])
+                        if decisions.cloud_of(d) != clouds.current():
+                            continue  # the other workspace's decision
                         found["reviews"].setdefault(d["recommendation_id"], {"investigation": None, "outcome": None})["decision"] = {
                             "choice": d["choice"], "label": d["choice_label"], "status": d["status"], "attention": decisions.attention(d, reference_day(conn))}
-                    return self._json(200, {**found, "investigation_available": cloud_app.enabled()})
+                    return self._json(200, {**found, "investigation_available": cloud_app.enabled() and not clouds.is_azure()})
                 if cloud_app.enabled() and path in ("/api/optimize","/api/govern"):
                     raise ApiError(501,"This module is not connected to the cloud backend yet.")
                 if path == "/api/commitments/purchases":  # what was ordered through CostLens, and whether this person may buy

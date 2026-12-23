@@ -11,8 +11,8 @@
   function el(...a) { return U().h(...a); }
   // Every decision taken on a recommendation, service by service: owner, approval, done, confirmed and measured. Recurring clean-up rules are in Actions.
   function queueLink() {
-    return !azure() ? el("button", { type: "button", class: "btn small opt-queue", text: "Savings logbook", title: "What was decided on each recommendation, and what it saved",
-      onclick: () => U().showView("decisions") }) : null;
+    return el("button", { type: "button", class: "btn small opt-queue", text: "Savings logbook", title: "What was decided on each recommendation, and what it saved",
+      onclick: () => U().showView("decisions") });
   }
   function pill(cls, text) { return el("span", { class: "status-pill st-" + cls, text }); }
   function list(items) { return el("ul", {}, items.map(t => el("li", { text: t }))); }
@@ -307,9 +307,8 @@
     return out;
   }
   function investigationBlock(r) {
-    if (azure()) return el("p", { class: "muted", text: "Agent investigation of Azure recommendations comes later. Azure Advisor in the Azure portal has the full details." });
     if (!v2.reviews) v2.reviews = { reviews: {}, outcomes: {}, investigation_available: false };
-    return window.CostLensInvestigation.block(r, { info: v2.reviews, review: () => reviewOf(r), set: part => setReview(r, part), changed: () => { refreshBadges(r); recheck(r); }, slug });
+    return window.CostLensInvestigation.block(r, { cloud: v2.cloud, info: v2.reviews, review: () => reviewOf(r), set: part => setReview(r, part), changed: () => { refreshBadges(r); recheck(r); }, slug });
   }
   function refreshBadges(r) {
     document.querySelectorAll(`#view-optimize .opt-row[data-rec="${CSS.escape(r.id)}"] .opt-review`).forEach(span => {
@@ -418,8 +417,8 @@
       ["Current monthly cost", r.current_monthly_cost_usd !== undefined && r.current_monthly_cost_usd !== null ? usd(r.current_monthly_cost_usd) : null],
       ["Potential monthly savings", r.monthly_savings_usd === null || r.monthly_savings_usd === undefined ? "not calculable" : usd(r.monthly_savings_usd)],
       ["Savings basis", r.savings_note],
-      ["Confidence", azure() ? null : `${r.confidence || "—"}${r.confidence_reason ? " · " + r.confidence_reason : ""}`],
-      ["Risk / effort", azure() ? null : `${r.risk || "—"} / ${r.effort || "—"}`],
+      ["Confidence", azure() && !r.confidence ? null : `${r.confidence || "—"}${r.confidence_reason ? " · " + r.confidence_reason : ""}`],
+      ["Risk / effort", azure() && !r.risk ? null : `${r.risk || "—"} / ${r.effort || "—"}`],
       ["Restart needed / rollback", r.restart_needed !== undefined && r.restart_needed !== null ? `${r.restart_needed} / ${r.rollback_possible}` : null],
       ["Counting", countedText(r)],
       ["Policy", (r.policy || []).length ? r.policy.map(x => `${x.label} (${x.rule_id}): ${x.text}`) : null],
@@ -438,7 +437,7 @@
           el("div", { class: "muted", text: `${showService && !r.component ? (r.service || "").toUpperCase() + " · " : ""}${r.component ? r.component + " · " : ""}${r.resource_id || ""} · ${r.account || ""}${r.region ? " · " + r.region : ""}` })),
         el("td", { "data-label": "Source" }, srcBadge(r.source_type)),
         el("td", { class: "num", "data-label": "Monthly savings" }, savingsCell(r)),
-        azure() ? el("td", { "data-label": "Advisor impact" }, level("conf", r.impact)) : el("td", { "data-label": "Confidence" }, level("conf", r.confidence)),
+        azure() ? el("td", { "data-label": "Rating" }, level("conf", r.impact || r.confidence)) : el("td", { "data-label": "Confidence" }, level("conf", r.confidence)),
         azure() ? el("td", { "data-label": "Updated", text: r.last_evaluated ? U().fmtDate(r.last_evaluated) : "—" }) : safeCell(r));
       const open = el("tr", { class: "opt-open", hidden: !isOpen }, el("td", { colspan: "5" }, isOpen ? recDetail(r) : null));
       const toggle = () => {
@@ -450,7 +449,7 @@
       body.append(row, open);
     });
     return el("div", { class: "tbl-wrap opt-rec-list" }, el("table", { class: "tbl opt-table opt-v2-recs" },
-      el("thead", {}, el("tr", {}, (azure() ? ["Recommendation", "Source", "Monthly savings", "Advisor impact", "Updated"] : ["Recommendation", "Source", "Monthly savings", "Confidence", "Safe to do?"])
+      el("thead", {}, el("tr", {}, (azure() ? ["Recommendation", "Source", "Monthly savings", "Rating", "Updated"] : ["Recommendation", "Source", "Monthly savings", "Confidence", "Safe to do?"])
         .map((t, i) => el("th", { class: i === 2 ? "num" : "", text: t })))),
       body));
   }
@@ -484,7 +483,7 @@
         el("button", { type: "button", class: "opt-section-head", onclick: () => go("section:" + x.id) }, swatch(x.id), el("h3", { text: x.name }), el("span", { text: money(x.monthly_cost_usd) })),
         serviceRows(x)))),
         azure() ? U().how("What is counted here", `Cost is from the Azure cost export for the 30 days to ${U().fmtDate(s.window.end)}, in ${s.currency}. Services that cost less than one paisa are left out, unless there is a recommendation for them.`,
-          "Recommendations are Azure Advisor's, with Advisor's estimate of the monthly saving. Each resource counts once, with its largest saving.",
+          "Recommendations are Azure Advisor's, with Advisor's estimate of the monthly saving, and CostLens's own checks for resources that cost money and do nothing, saving their cost in the 30 days. Each resource counts once, with its largest saving.",
           "Reservations and savings plans cover the same usage, so they are shown with the services they cover and never added to the total.")
         : U().how("What is counted here", `Cost is for the 30 days to ${U().fmtDate(s.window.end)}. Services that cost less than 1 cent are left out, unless there is a recommendation for them.`,
           "Each resource counts once, with its largest saving. Savings Plans and reservations cover the same servers, so they are never added to the total.",
@@ -492,7 +491,7 @@
       (s.top_recommendations || []).length ? el("div", { class: "card" },
         el("div", { class: "card-head" }, el("div", {}, el("div", { class: "card-title", text: "Largest savings" }))),
         recTable(s.top_recommendations, true))
-        : azure() && !t.recommendation_count ? el("div", { class: "empty-pins" }, el("p", { text: "Azure Advisor has no cost recommendation for these subscriptions right now." }),
+        : azure() && !t.recommendation_count ? el("div", { class: "empty-pins" }, el("p", { text: "Neither Azure Advisor nor CostLens's own checks found anything to save in these subscriptions right now." }),
             el("p", { class: "muted", text: s.sources && s.sources.azure_advisor ? `Advisor was read on ${U().fmtDate(s.sources.azure_advisor)}.` : "Azure Advisor has not been read yet; see the data notes above." })) : null,
       chatBox()];
   }
@@ -510,7 +509,7 @@
       chatBox()];
   }
 
-  // One Azure service: its cost, whether Advisor checks it, and Advisor's recommendations. There are no CostLens rules for Azure yet.
+  // One Azure service: its cost, who checks it (Azure Advisor, CostLens's own checks), and what they found.
   function azureServiceView(s) {
     const r = s.service, items = s.recommendations || [];
     return [
@@ -518,11 +517,11 @@
           el("div", { class: "card-range", text: `Cost export ${U().fmtDate(s.window.start)} – ${U().fmtDate(s.window.end)}${r.last_evaluated ? " · Advisor updated " + U().fmtDate(r.last_evaluated) : ""}` }))),
         el("div", { class: "kpis" },
           U().kpi("Monthly cost", usd(r.monthly_cost_usd), `${r.accounts || 0} subscription${r.accounts === 1 ? "" : "s"} · ${(r.resources_total || 0).toLocaleString("en-IN")} resources`),
-          U().kpi("Checked by", r.has_logic ? "Advisor" : "None", r.has_logic ? "Azure Advisor has cost checks for this kind of resource" : "Azure Advisor has no cost check for this service"),
-          U().kpi("Recommendations", String(r.recommendation_count), "from Azure Advisor"),
+          U().kpi("Checked by", (r.checked_by || []).join(" and ") || "None", r.has_logic ? "cost checks for this kind of resource" : "no cost check for this service yet"),
+          U().kpi("Recommendations", String(r.recommendation_count), "from Azure Advisor and CostLens"),
           U().kpi("Potential monthly savings", usd(r.potential_monthly_savings_usd), "each resource counted once", "down"))),
       items.length ? recTable(items) : el("div", { class: "empty-pins" }, el("p", { text: s.message || "No optimization opportunities currently identified." }),
-        el("p", { class: "muted", text: r.has_logic ? "Azure Advisor checks this kind of resource and has nothing to suggest right now." : "Azure Advisor does not check this service for cost, and CostLens has no Azure rules yet." })),
+        el("p", { class: "muted", text: r.has_logic ? `${(r.checked_by || []).join(" and ")} check${(r.checked_by || []).length > 1 ? "" : "s"} this kind of resource and found nothing to save right now.` : "Neither Azure Advisor nor CostLens checks this service for cost yet." })),
       s.truncated ? el("div", { class: "notice neutral", text: `Showing the first ${items.length} of ${s.total_recommendations || items.length} recommendations, sorted by counted savings.` }) : null];
   }
 
@@ -696,8 +695,9 @@
     const content = apps ? (!s.tags.length ? noGroups() : s.view === "applications" ? appsView(s, s.tags) : appView(s)) : s.view === "service" ? serviceView(s) : s.view === "section" ? sectionView(s) : overview(s);
     page.appendChild(el("div", { class: "stack" }, content,
       el("details", { class: "calc panel" }, el("summary", { text: "Sources and method" }),
-        azure() ? el("div", { class: "calc-body" }, el("p", { class: "muted", text: "Recommendations come from Azure Advisor (cost category), next to cost from the Azure cost export." }), dl([...Object.entries(s.method || {}),
-          ["Cost export through", U().fmtDate((s.sources || {}).cost_export_through)], ["Azure Advisor read", (s.sources || {}).azure_advisor ? U().fmtDate(s.sources.azure_advisor) : "not yet"]]))
+        azure() ? el("div", { class: "calc-body" }, el("p", { class: "muted", text: "Recommendations come from Azure Advisor (cost category) and CostLens's own checks on the Azure resource list, next to cost from the Azure cost export." }), dl([...Object.entries(s.method || {}),
+          ["Cost export through", U().fmtDate((s.sources || {}).cost_export_through)], ["Azure Advisor read", (s.sources || {}).azure_advisor ? U().fmtDate(s.sources.azure_advisor) : "not yet"],
+          ["Azure resources read", (s.sources || {}).azure_resources ? U().fmtDate(s.sources.azure_resources) : "not yet"]]))
         : el("div", { class: "calc-body" }, el("p", { class: "muted", text: "Recommendations come from AWS (Cost Optimization Hub, Compute Optimizer, Cost Explorer) and from CostLens rules, checked only against connected AWS evidence." }), dl([...Object.entries(s.method || {}),
           ["CUR through", U().fmtDate((s.sources || {}).cur_through)], ["Cost Optimization Hub export", U().fmtDate((s.sources || {}).cost_optimization_hub)],
           ["Compute Optimizer export", U().fmtDate((s.sources || {}).compute_optimizer)], ["S3 Storage Lens export", U().fmtDate((s.sources || {}).storage_lens)]])))));
@@ -727,8 +727,7 @@
       v2.cloud = s.cloud || "aws";
       unit = CURRENCIES[s.currency || "USD"] || [(s.currency || "USD") + " ", "en-US"];
       v2.refill = null;
-      if (azure()) v2.reviews = null;  // reviews and live checks read AWS
-      else await loadReviews(s.view === "service" && s.service ? [s.service.key] : (s.recommendations || s.top_recommendations || []).map(r => r.service));
+      await loadReviews(s.view === "service" && s.service ? [s.service.key] : (s.recommendations || s.top_recommendations || []).map(r => r.service));
       page.textContent = ""; renderV2(page, s); return;
     }
     if (v2.enabled === undefined) { v2.enabled = false; if (local.service !== "all") return render(); }
