@@ -247,9 +247,8 @@
   const VISUALIZE = ["chat", "explorer", "whatif", "aicost", "kpis", "virtual", "topology"];  // the tabs of the Visualize section
   // The pages that work on Azure data. The Azure workspace shows the same menu as AWS; the others say what is coming.
   // The Azure overview page ("azure") has no tab: Ask shows the month at a glance. It opens only to say Azure is not connected yet.
-  const AZURE_VIEWS = ["chat", "explorer", "whatif", "aicost", "kpis", "virtual", "topology", "dashboards", "data", "conversations", "reports", "memory", "optimize", "decisions"];
+  const AZURE_VIEWS = ["chat", "explorer", "whatif", "aicost", "kpis", "virtual", "topology", "dashboards", "data", "conversations", "reports", "memory", "optimize", "decisions", "commitments"];
   const AZURE_SOON = {
-    commitments: "Reservation and savings plan recommendations from Azure Advisor, and how well the reservations you hold are used.",
     govern: "Tagging rules over the Azure cost export, and Azure Policy compliance for your subscriptions.",
     actions: "Rules that clean up Azure resources on a schedule, such as disks attached to nothing.",
     anomalies: "Unusual daily changes in Azure cost, found in the Azure cost export.",

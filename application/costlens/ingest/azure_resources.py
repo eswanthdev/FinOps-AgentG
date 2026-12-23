@@ -309,6 +309,13 @@ def run() -> dict:
     if not subs:
         raise AdvisorError("the CostLens reader identity sees no subscription; give it the Reader role on the subscription")
     doc = collect(arm, subs)
+    from . import azure_commitments  # reservations, savings plans and Azure's recommendations to buy, for Commitments
+    try:
+        doc["commitments"] = azure_commitments.collect(arm, subs)
+    except Exception as exc:  # noqa: BLE001 - the resource list is written either way
+        doc["commitments"] = {"errors": [f"Azure commitments could not be read: {type(exc).__name__}"]}
     boto3.client("s3").put_object(Bucket=settings["bucket"], Key=KEY, Body=json.dumps(doc, sort_keys=True).encode(),
                                   ExpectedBucketOwner=os.environ["COSTLENS_ACCOUNT"], ContentType="application/json")
-    return {"resources": len(doc["resources"]), "errors": doc["errors"]}
+    held = doc["commitments"]
+    return {"resources": len(doc["resources"]), "errors": doc["errors"], "commitments": {k: len(held[k]) for k in ("savings_plans", "reservations",
+            "savings_plan_recommendations", "reservation_recommendations") if isinstance(held.get(k), list)} | {"errors": held.get("errors", [])}}

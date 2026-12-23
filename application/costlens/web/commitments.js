@@ -119,7 +119,7 @@
       const v = max * i / 4;
       svg("line", { x1: m.l, x2: W - m.r, y1: y(v), y2: y(v), class: "cm-grid" }, root);
       const t = svg("text", { x: m.l - 6, y: y(v) + 4, "text-anchor": "end", class: "cm-axis" }, root);
-      t.textContent = o.fmt === "pct" ? `${Math.round(v)}%` : usdShort(v, o.fmt);
+      t.textContent = o.fmt === "pct" ? `${Math.round(v)}%` : o.axis ? o.axis(v) : usdShort(v, o.fmt);
     }
     const bw = (W - m.l - m.r) / points.length;
     const every = Math.max(1, Math.ceil(points.length / 12));
@@ -131,7 +131,7 @@
         if (v > 0) {
           const r = svg("rect", { x, width: Math.max(1, bw * 0.7), y: y(base + v), height: Math.max(0, y(base) - y(base + v)), class: "cm-s" + (s.color === undefined ? si : s.color), rx: 2 }, root);
           const tip = svg("title", {}, r);
-          tip.textContent = `${o.labelOf(p)} · ${s.label}: ${o.fmt === "pct" ? pct(v) : o.fmt === "hours" ? num(v) + " h" : usd(v)}`;
+          tip.textContent = `${o.labelOf(p)} · ${s.label}: ${o.fmt === "pct" ? pct(v) : o.fmt === "hours" ? num(v) + " h" : o.value ? o.value(v) : usd(v)}`;
         }
         base += v;
       });
@@ -643,5 +643,7 @@
       d.recommendations, { file: `reservation-recommendations-${p.service}`, truncated: d.truncated })));
   }
 
-  window.CostLensCommitments = { render };
+  // the Azure Commitments screen (azure-commitments.js) draws with the same parts
+  window.CostLensCommitments = { render: () => (window.CostLensCloud && window.CostLensCloud.get() === "azure" && window.CostLensAzureCommitments ? window.CostLensAzureCommitments.render() : render()),
+    kit: { table, bars, card, kpis, empty, statusPill, pct, num, day } };
 })();

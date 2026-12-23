@@ -118,7 +118,7 @@ NAMES = frozenset(spec["name"] for spec in SPECS)
 # The tools that read the Azure cost export. Everything else reads an AWS source and is refused for Azure.
 AZURE_TOOLS = frozenset({"query_costs", "data_coverage", "dashboard_query", "dashboard_dimensions", "dashboard_status", "dashboard_virtual", "dashboard_azure",
                          "dashboard_optimization", "dashboard_sections", "dashboard_whatif", "dashboard_aicost", "dashboard_kpis",
-                         "dashboard_group_clues", "dashboard_topology", "recommendation_detail", "azure_resource_facts", "azure_resource_usage", "dashboard_safety"})
+                         "dashboard_group_clues", "dashboard_topology", "recommendation_detail", "azure_resource_facts", "azure_resource_usage", "dashboard_safety", "dashboard_commitments"})
 
 
 def azure_specs() -> list[dict]:
@@ -727,6 +727,9 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
         if name == "dashboard_resource_costs":
             return _resource_costs(backend, arguments.get("resources"), arguments.get("virtual"), arguments.get("daily"))
         if name == "dashboard_commitments":
+            if getattr(backend, "source", "cur") == "azure":  # Azure's reservations, savings plans and recommendations; nothing is bought
+                from ..query import azure_commitments
+                return azure_commitments.dashboard(backend, arguments.get("page"), arguments.get("params") or {})
             from ..query import commitments_console
             return commitments_console.dashboard(backend, arguments.get("page"), arguments.get("params") or {})
         if name == "dashboard_query":

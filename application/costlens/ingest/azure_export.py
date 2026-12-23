@@ -53,8 +53,8 @@ ALIASES = {
     "payg_price": ("paygprice",),
 }
 # Azure's words for how a line was priced, as three: pay-as-you-go, Spot, or a commitment (reservation or savings plan).
-PRICING = {"ondemand": "OnDemand", "standard": "OnDemand", "spot": "Spot", "dynamic": "Spot", "reservation": "Commitment",
-           "savingsplan": "Commitment", "committed": "Commitment"}
+PRICING = {"ondemand": "OnDemand", "standard": "OnDemand", "spot": "Spot", "dynamic": "Spot", "reservation": "Reservation",
+           "savingsplan": "SavingsPlan", "committed": "Commitment"}  # reservations and savings plans kept apart for Commitments coverage
 REQUIRED = ("day", "cost")
 _ACCOUNT = re.compile(r"[a-z0-9]{3,24}")
 _CONTAINER = re.compile(r"[a-z0-9](?!.*--)[a-z0-9-]{1,61}[a-z0-9]")

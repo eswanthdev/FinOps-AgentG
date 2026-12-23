@@ -153,7 +153,7 @@ def test_the_export_keeps_the_pricing_model_and_pay_as_you_go_cost():
            {"Date": "2026-12-01", "Cost": "2", "PricingModel": "Spot", "PayGPrice": "0.5", "Quantity": "4", "BillingCurrencyCode": "INR"},
            {"Date": "2026-12-01", "Cost": "3", "BillingCurrencyCode": "INR"}]
     first = ax.normalise(raw[:1], list(raw[0]), "t")[0]
-    assert (first["pricing_model"], first["payg_cost"]) == ("Commitment", "50.5000000000")
+    assert (first["pricing_model"], first["payg_cost"]) == ("Reservation", "50.5000000000")
     second = ax.normalise(raw[1:2], list(raw[1]), "t")[0]
     assert (second["pricing_model"], second["payg_cost"]) == ("Spot", "2.0000000000")
     third = ax.normalise(raw[2:], list(raw[2]), "t")[0]

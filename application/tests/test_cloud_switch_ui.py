@@ -130,7 +130,7 @@ def test_the_azure_workspace_has_the_aws_menu_and_says_which_modules_are_coming(
     assert {"Subscription", "Location", "Resource group", "Meter"} <= set(page.evaluate("window.CostLensUI.groupOptions(false).map(o => o[1])"))
     card = page.locator("#dataCard").inner_text()
     assert "Subscriptions" in card and "Cost export" in card and "Loaded" in card
-    for module, words in (("commitments", "reservation"), ("govern", "Azure Policy"), ("anomalies", "Unusual daily")):
+    for module, words in (("govern", "Azure Policy"), ("anomalies", "Unusual daily")):
         page.locator(f".nav-item[data-view='{module}']").click()
         soon = page.locator("#soonPage")
         soon.get_by_text("Coming for Azure").wait_for()
@@ -177,7 +177,7 @@ def test_the_azure_workspace_has_the_aws_menu_and_says_which_modules_are_coming(
         opt.get_by_text("Largest savings").wait_for()
         page.screenshot(path=f"{os.environ['SHOTS']}/azure-optimize.png", full_page=True)
     page.locator(".nav-item[data-view='chat']").click()
-    for view, words in (("commitments", "Reservation and savings plan recommendations from Azure Advisor"), ("anomalies", "Unusual daily changes in Azure cost")):
+    for view, words in (("anomalies", "Unusual daily changes in Azure cost"),):
         page.locator(f".nav-item[data-view='{view}']").click()
         page.locator("#soonPage").get_by_text(words).wait_for()
         assert page.locator(f"#view-{view}").is_hidden()  # never the AWS page
@@ -390,3 +390,65 @@ def test_azure_optimize_by_application_reads_the_azure_business_group(page, app_
     assert "What it is made of" in opt.inner_text() and ("/api/optimize:application", "azure") in seen
     if os.environ.get("SHOTS"):
         page.screenshot(path=f"{os.environ['SHOTS']}/azure-optimize-apps.png", full_page=True)
+
+
+def test_azure_commitments_has_the_aws_pages_from_azures_records(page, app_url):  # noqa: F811
+    """Savings plans and reservations in the Azure workspace: the real pages over made-up Azure records; buying is left to the Azure portal."""
+    from datetime import date
+    from urllib.parse import parse_qs, urlsplit
+    from costlens.ingest import azure_commitments as ingest
+    from costlens.query import azure_commitments as ac
+    from tests.test_azure_commitments import NOW, SUBS, FakeArm
+    seen = []
+    serve_azure(page, seen)
+    doc = {"commitments": ingest.collect(FakeArm(), SUBS, NOW)}
+
+    class Export:  # the Sponsorship export: no pricing model, so coverage says why
+        currency = "INR"
+        def _describe(self, source):
+            return ({"cost": "string"}, [])
+
+    def commitments(route):
+        if route.request.headers.get("x-costlens-cloud") != "azure":
+            return route.continue_()
+        query = {k: v[0] for k, v in parse_qs(urlsplit(route.request.url).query).items()}
+        name = query.pop("page")
+        seen.append(("/api/commitments:" + name, "azure"))
+        try:
+            body, status = ac.page(Export(), doc, name, ac.validate(name, query), date(2026, 12, 22)), 200
+        except ValueError as exc:
+            body, status = {"error": str(exc)}, 400
+        route.fulfill(status=status, content_type="application/json", body=json.dumps(body))
+    page.route("**/api/commitments?*", commitments)
+    page.goto(app_url)
+    page.wait_for_load_state("networkidle")
+    page.locator("#cloudSwitch").get_by_role("button", name="Azure").click()
+    page.wait_for_load_state("networkidle")
+    page.locator(".nav-item[data-view='commitments']").click()
+    cm = page.locator("#commitmentsPage")
+    cm.get_by_text("Savings plans overview").wait_for()
+    text = cm.inner_text()
+    assert "₹20.000/hr" in text and "₹3,500 a month" in text and "80.0%" in text and "$" not in text and "AWS" not in text
+    assert page.locator("#view-commitments").is_visible() and page.locator("#soonPage").is_hidden()
+    cm.get_by_role("button", name="Open Purchase Analyzer").click()
+    cm.get_by_text("A commitment of ₹20.000/hr").wait_for()
+    cm.get_by_label("Hourly commitment").fill("30")
+    cm.get_by_role("button", name="Analyze", exact=True).click()
+    cm.get_by_text("A commitment of ₹30.000/hr").wait_for()
+    assert "Estimated between the amounts Azure simulated" in cm.inner_text() and "₹2,250" in cm.inner_text()
+    if os.environ.get("SHOTS"):
+        page.screenshot(path=f"{os.environ['SHOTS']}/azure-commitments-analyzer.png", full_page=True)
+    cm.get_by_role("button", name="How to buy it").click()
+    link = cm.get_by_role("link", name="Buy a savings plan in the Azure portal")
+    assert link.get_attribute("href").startswith("https://portal.azure.com/") and link.get_attribute("rel") == "noopener noreferrer"
+    cm.locator(".cm-subnav").get_by_role("button", name="Coverage report", exact=True).click()
+    cm.get_by_text("Coverage cannot be worked out from your cost export.").wait_for()
+    cm.get_by_role("tab", name="Reservations").click()
+    cm.get_by_text("Reservations overview").wait_for()
+    cm.locator(".cm-subnav").get_by_role("button", name="Inventory", exact=True).click()
+    cm.get_by_text("vm-d2s").wait_for()
+    assert "Standard_D2s_v5" in cm.inner_text() and "3 years" in cm.inner_text()
+    cm.locator(".cm-subnav").get_by_role("button", name="Recommendations", exact=True).click()
+    cm.get_by_text("Standard_B2s").wait_for()
+    if os.environ.get("SHOTS"):
+        page.screenshot(path=f"{os.environ['SHOTS']}/azure-commitments-ri.png", full_page=True)

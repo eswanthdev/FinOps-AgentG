@@ -101,7 +101,7 @@ def _sums() -> dict[str, tuple[str, str]]:
     disk = "used AND svc = 'storage' AND mtr NOT LIKE '%snapshot%'"
     stored = "used AND svc = 'storage' AND mtr LIKE '%data stored%'"
     blob = f"{stored} AND regexp_like(det, 'block blob|blob storage')"
-    priced = "used AND pm IN ('ondemand', 'commitment')"
+    priced = "used AND pm IN ('ondemand', 'reservation', 'savingsplan', 'commitment')"
     sets = {
         "compute": f"(regexp_like(svc, {_literal(COMPUTE)}) OR (svc LIKE '%app service%' AND regexp_like(mtr, 'v[3-9]|^i[0-9]'))) AND NOT {spot}",
         "sql": "svc IN ('sql database', 'sql managed instance') AND mtr LIKE '%vcore%'",
