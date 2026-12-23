@@ -94,6 +94,7 @@
       memory(d),  // the remembered map is AWS's; Azure sends none
       pick,
       d.topologies.length ? null : el("div", { class: "notice neutral", text: azure() ? "No resources were found in this subscription yet." : "No CloudFormation stack and no attached resources were found in this account." }),
+      (d.notes || []).length ? el("p", { class: "muted", text: d.notes.join(" ") }) : null,
       ...shown.map((t, n) => card(t, "aws:" + n)),
       d.topologies.length > 5 && !state.all ? button(`Show all ${d.topologies.length}`, () => { state.all = true; render(); }, "kc-edit") : null,
       azure() ? null : code(),  // the Terraform reader looks for AWS resources

@@ -163,7 +163,7 @@
       const box = (title, value, sub, cls) => el("div", { class: "explorer-sum" }, el("span", { class: "explorer-label", text: title }), el("b", { text: value }), sub ? el("span", { class: "explorer-sub " + (cls || ""), text: sub }) : null);
       fill(sums,
         box("Total cost", r.total_display, r.range_label),
-        box(v.granularity === "daily" ? "Average a day" : "Average a month", C().money(avg), `${totals.length} ${v.granularity === "daily" ? "days" : "months"}`),
+        box(v.granularity === "daily" ? "Average a day" : "Average a month", C().money(avg), `${totals.length} ${v.granularity === "daily" ? (totals.length === 1 ? "day" : "days") : (totals.length === 1 ? "month" : "months")}`),
         box("Previous period", cmp ? cmp.total_display : "Not available", pct === null ? (cmp ? cmp.label : "Not enough earlier data") : `${pct > 0 ? "▲" : pct < 0 ? "▼" : ""} ${Math.abs(pct)}% vs ${cmp.label}`, pct > 0 ? "up" : pct < 0 ? "down" : ""),
         v.group ? box(label(v.group), String(r.series.filter(x => x.key !== "Other").length + (r.series.some(x => x.key === "Other") ? "+" : "")), "shown, largest first") : null);
     }

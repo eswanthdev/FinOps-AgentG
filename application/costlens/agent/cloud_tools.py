@@ -259,7 +259,14 @@ def _azure_topology(backend, subscription):
         return {**out, "unknown": [why]}
     today = date.fromisoformat(backend.scope.reference_date)
     cost = _cached(backend, "azure_topology_cost", lambda: {"status": "ok", "bill": azure_topology.bill(backend, today)})["bill"]
-    return {**out, "topologies": azure_topology.build(subscription, inventory, cost), "unknown": list(inventory.get("errors") or [])}
+    found = {r["id"] for r in inventory.get("resources") or []}
+    gone = [r for r in cost.get("resources") or [] if r["account"].lower() == subscription.lower() and r["resource"] not in found and r["nanos"] > 0]
+    notes = []
+    if gone:  # billed, but no longer in Azure: no application can hold it
+        many = len(gone)
+        notes.append(f"{backend.show(sum(r['nanos'] for r in gone))} in the last 30 days was for {many} resource{'s' if many != 1 else ''} that no longer "
+                     f"exist{'s' if many == 1 else ''} in Azure, so {'it is' if many == 1 else 'they are'} in no application above.")
+    return {**out, "topologies": azure_topology.build(subscription, inventory, cost), "unknown": list(inventory.get("errors") or []), "notes": notes}
 
 
 def _belonging(backend):

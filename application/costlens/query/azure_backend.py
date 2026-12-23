@@ -53,7 +53,16 @@ class AzureBackend(AthenaBackend):
         names = {}
         for row in rows:
             if row["subscription_id"] not in names:
-                names[row["subscription_id"]] = (row["name"] or row["subscription_id"])[:128]
+                names[row["subscription_id"]] = (row["name"] or "")[:128]
+        if not all(names.values()):  # an export without subscription names: the names Azure listed for Advisor, else the ID
+            listed = {}
+            try:
+                from .azure_optimize import load
+                doc, _ = load()
+                listed = {str(s.get("id")): str(s.get("name") or "")[:128] for s in (doc or {}).get("subscriptions") or []}
+            except Exception:  # noqa: BLE001 - names are a courtesy
+                pass
+            names = {k: v or listed.get(k) or k for k, v in names.items()}
         keys, _ = probe._execute("azure", f"SELECT k, count(*) AS n FROM {table} CROSS JOIN UNNEST(map_keys(coalesce("
                                           f"try_cast(json_parse(tags) AS map(varchar, varchar)), MAP()))) AS t(k) "
                                           f"WHERE day >= {_literal(since)} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 40", [])

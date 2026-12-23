@@ -32,7 +32,6 @@ _UNAVAILABLE = [
     (r"\bsap\b", "SAP cost", "Tag the SAP accounts or resources, then ask for that tag."),
     (r"new feature", "Cost per product feature", "Tag resources with the feature they belong to."),
     (r"licen[cs]e|software ?usage|\bsaas\b", "Software licence usage", "Connect licence or contract records."),
-    (r"\bazure\b|\bgcp\b|google cloud", "Cost from other clouds", "CostLens covers AWS only."),
     (r"legal entit|\binc\b.*\bsarl\b|billing entit|market ?place", "The billing or legal entity on each charge",
      "Add the billing entity and legal entity columns to the CostLens data model."),
     (r"running hours|usage time|usage in hours|usage hours|hourly usage|normali[sz]ed hours|instances? per hour|units?-hrs|unit usage|"
@@ -118,6 +117,16 @@ _FAMILIES = [
     (r"\bsecurity\b", "Security", r"GuardDuty|SecurityHub|Inspector|Macie|kms|waf|Shield|SecretsManager|Detective"),
     (r"\bmonitoring\b|observability", "Monitoring", r"CloudWatch|CloudTrail|AWSConfig|XRay|Grafana|Prometheus"),
 ]
+# The same families on an Azure bill: Azure service names (ServiceName / MeterCategory).
+_AZURE_FAMILIES = {
+    "AI and machine learning": r"Cognitive|OpenAI|Foundry|Machine Learning|AI Search|Azure AI|Bot Service",
+    "Compute": r"Virtual Machines|App Service|Functions|Container Apps|Container Instances|Kubernetes|Batch|Spring Apps|Virtual Machine Scale",
+    "Databases": r"SQL|Cosmos|PostgreSQL|MySQL|MariaDB|Redis|Database|Synapse",
+    "Storage": r"^Storage$|Storage Accounts?|Backup|Managed Disks|Data Lake|NetApp|File Sync|Container Registry",
+    "Networking": r"Virtual Network|Bandwidth|Load Balancer|Application Gateway|VPN|ExpressRoute|Front Door|DNS|NAT Gateway|Network|Traffic Manager|Private Link|CDN",
+    "Security": r"Key Vault|Defender|Sentinel|Firewall|DDoS|Security Center",
+    "Monitoring": r"Log Analytics|Azure Monitor|Application Insights|Insight and Analytics|Monitor",
+}
 _RESOURCE = (r"resources?|resource ids?|buckets?|tables?|functions?|clusters?|volumes?(?! type)|volume details|snapshots?|instances?|db instances?|"
              r"load balancers?|streams?|domains?|work ?spaces?")
 _PLURAL_RESOURCE = r"\b(?:buckets|tables|functions|clusters|volumes|streams|domains|instances|snapshots)\b|resource view"
@@ -146,6 +155,11 @@ _PER = r"\b(?:by|per|across|each|and|based on|which|most popular|/)\s*(?:the |al
 _SPLIT_COST = r"|\b(?:{0}) (?:costs?|spend|trends?)\b"
 
 
+def _cloud() -> str:
+    from ..clouds import name
+    return name()
+
+
 def _clean(question: str) -> str:
     text = re.sub(r"\s+", " ", question.strip().lower())
     for pattern, fixed in _TYPOS:
@@ -167,9 +181,10 @@ def _topic(text: str, vocab: Vocabulary) -> tuple[str, dict, bool] | None:
         if _has(pattern, text):
             found = _values(vocab, dimension, values)
             return label, ({dimension: found} if found else {}), bool(found)
+    from ..clouds import is_azure
     for pattern, label, values in _FAMILIES:
         if _has(pattern, text):
-            found = _values(vocab, "service", values)
+            found = _values(vocab, "service", _AZURE_FAMILIES.get(label, "(?!)") if is_azure() else values)
             return label, ({"service": found} if found else {}), bool(found)
     return None
 
@@ -359,9 +374,28 @@ def _pointed(text: str, seen: Seen) -> tuple[bool, tuple[str, str] | None]:
 
 
 def _ideas(days: tuple[date, date] | None, today: date, *questions: str) -> list[str]:
-    """Suggested questions for a period that has data."""
+    """Suggested questions for a period that has data, in the words of the workspace's cloud."""
+    from ..clouds import is_azure
     ready = days is None or days[0] < _month_start(today)
-    return [q if ready else q.replace("last month", "this month") for q in questions]
+    found = [q if ready else q.replace("last month", "this month") for q in questions]
+    return [q.replace("by account", "by subscription").replace("EC2 cost", "App Service cost") for q in found] if is_azure() else found
+
+
+# What the AWS hints above say for an Azure bill.
+_AZURE_FIX = {"Carbon emissions": "Connect the Azure carbon optimization data.", "AWS Health events": "Connect Azure Service Health.",
+              "AWS Config compliance results": "Connect Azure Policy compliance.", "Kubernetes pod and namespace cost": "Turn on AKS cost analysis for the clusters."}
+_AZURE_WHAT = {"AWS Health events": "Azure Service Health events", "AWS Config compliance results": "Azure Policy compliance results"}
+
+
+def _other_cloud(text: str) -> str | None:
+    """A question about a cloud this workspace does not hold: AWS and Azure are separate workspaces."""
+    from ..clouds import is_azure, name
+    pattern = r"\baws\b|amazon web services|\bgcp\b|google cloud" if is_azure() else r"\bazure\b|\bgcp\b|google cloud"
+    if not _has(pattern, text):
+        return None
+    other = "Google Cloud" if _has(r"\bgcp\b|google cloud", text) else "AWS" if is_azure() else "Azure"
+    switch = " Switch to it with the AWS and Azure buttons at the top." if other != "Google Cloud" else " CostLens does not read Google Cloud yet."
+    return f"This workspace holds your {name()} bill only, so I did not answer from other numbers.{switch}"
 
 
 def _long(day: date) -> str:
@@ -385,7 +419,7 @@ def from_query(raw: dict, label: str = "", asked: str | None = None, subject: st
     used = {q.group_by, second, *(d for d, v in q.filters.items() if len(v) == 1)}
     more = [d for d in dict.fromkeys(more if isinstance(more, (list, tuple)) else ()) if isinstance(d, str) and is_dimension(d) and d not in used][:MAX_MORE]
     widgets = _widgets(q, [q.group_by, second] if second else [q.group_by], asked, today, more)
-    return {"status": "ok", "title": label[:120] or "AWS cost", "message": "", "query": q.to_dict(), "understood": [], "notes": [], "suggestions": [],
+    return {"status": "ok", "title": label[:120] or f"{_cloud()} cost", "message": "", "query": q.to_dict(), "understood": [], "notes": [], "suggestions": [],
             "asked": asked, "subject": subject[:80] if q.filters else "", "bill": _bill(q), "second": second, "more": more, "looks": _looks(looks, widgets), "widgets": widgets}
 
 
@@ -395,13 +429,18 @@ def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | No
     seen = seen or Seen()
     text = _clean(question or "")
     if not text or len(text) > MAX_QUESTION:
-        return _nothing("clarify", "Ask a question about your AWS cost, in up to 500 characters.")
+        return _nothing("clarify", f"Ask a question about your {_cloud()} cost, in up to 500 characters.")
 
     if _has(r"\bcost categor(?:y|ies)\b", text) and not _has(r"cost cent", text):
         return _nothing("unavailable", "CostLens does not read AWS Cost Categories, so I did not show another split in its place. A business group groups cost the same way: make one under Business groups, then ask for it by name.",
                         suggestions=_ideas(days, today, "Show cost by service for last month", "Show cost by account for last month"))
+    elsewhere = _other_cloud(text)
+    if elsewhere:
+        return _nothing("unavailable", elsewhere, suggestions=_ideas(days, today, "Show cost by service for last month", "Show cost by account for last month"))
     for pattern, what, fix in _UNAVAILABLE:
         if _has(pattern, text):
+            if _cloud() == "Azure":
+                what, fix = _AZURE_WHAT.get(what, what), _AZURE_FIX.get(what, fix)
             return _nothing("unavailable", f"{what}: this data is not available in CostLens yet, so I did not build a dashboard from other numbers. {fix}",
                             suggestions=_ideas(days, today, "Show cost by service for last month", "Show cost by account for last month"))
 
@@ -517,7 +556,7 @@ def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | No
         dims = dims or [previous.group_by or "service"]
         understood.insert(0, "follow-up to the previous dashboard")
     elif not (topic or charge or dims or untagged or cost_words or filters):
-        return _nothing("clarify", "I could not match that to an AWS cost question. Name a service, an account, a split or a period.",
+        return _nothing("clarify", f"I could not match that to an {_cloud()} cost question. Name a service, {'a subscription' if _cloud() == 'Azure' else 'an account'}, a split or a period.",
                         suggestions=_ideas(days, today, "Show cost by service for last month", "EC2 cost by account for the last 30 days"))
 
     if window is None:
@@ -532,7 +571,7 @@ def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | No
         period = start.strftime("%B %Y") if start.day == 1 and _add_months(start, 1) == end else f"{_long(start)} to {_long(end - timedelta(days=1))}"
         again = re.sub(r"\b(?:for |in )?(?:the )?(?:last|previous|past) (?:month|\d+ (?:days|months))\b", "this month", (question or "").strip(), flags=re.I)
         tries = [again] if "this month" in again and len(again) <= 120 else []
-        return _nothing("no_data", f"CostLens has your AWS bill from {_long(days[0])} to {_long(days[1])}. There is no data for {period} yet, "
+        return _nothing("no_data", f"CostLens has your {_cloud()} bill from {_long(days[0])} to {_long(days[1])}. There is no data for {period} yet, "
                         "so there is nothing to show for it. This does not mean the cost was zero.",
                         suggestions=list(dict.fromkeys(tries + ["Show cost by service this month", "Daily cost by service this month"]))[:3])
     if days and start < days[0]:
@@ -576,8 +615,8 @@ def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | No
         understood.append("after credits")
     if refine and subject:
         title = subject
-    name = (f"{title} cost" if topic or refine and subject and not title.lower().endswith(("cost", "credits", "discounts", "refunds", "tax")) else title or "AWS cost") + (f" by {dimension_label(dims[0]).lower()}" if not title.startswith("Cost by") else "")
+    name = (f"{title} cost" if topic or refine and subject and not title.lower().endswith(("cost", "credits", "discounts", "refunds", "tax")) else title or f"{_cloud()} cost") + (f" by {dimension_label(dims[0]).lower()}" if not title.startswith("Cost by") else "")
     if asked == "change" and not untagged:
-        name = f"What changed in {'your AWS' if not title else title} cost"
+        name = f"What changed in {'your ' + _cloud() if not title else title} cost"
     return {"status": "ok", "title": name, "message": "", "query": q.to_dict(), "understood": list(dict.fromkeys(understood)), "notes": notes,
             "suggestions": [], "asked": asked, "subject": subject, "second": dims[1] if len(dims) > 1 else None, "more": [], "looks": _looks({look[0]: look[1]} if look else {}, widgets), "bill": _bill(q), "widgets": widgets}

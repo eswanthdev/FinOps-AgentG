@@ -947,7 +947,7 @@
           h("thead", {}, h("tr", {}, ["Period", "Status", "Active delivery", "Exported", "Data through", "Revisions", "Note"].map(t => h("th", { text: t })))),
           h("tbody", {}, s.coverage.periods.map(p => h("tr", {}, h("td", { text: p.period }), h("td", {}, statusPill(p.status)),
             h("td", { text: p.execution_id || "—" }), h("td", { text: fmtTs(p.export_timestamp) }), h("td", { text: fmtDate(p.data_through) }),
-            h("td", { text: String(p.revisions_applied) }), h("td", { class: "audit-detail", text: p.newer_delivery_rejected || (p.status === "missing" ? "No delivery received" : p.status === "in_progress" ? "Not final; may be revised" : "") })))))),
+            h("td", { text: p.revisions_applied == null ? "—" : String(p.revisions_applied) }), h("td", { class: "audit-detail", text: p.newer_delivery_rejected || (p.status === "missing" ? "No delivery received" : p.status === "in_progress" ? "Not final; may be revised" : "") })))))),
           h("p", { text: "A revision replaces the whole billing period. Duplicate deliveries are skipped. Incomplete or invalid deliveries are rejected and the previous data is kept. Nothing is ever added twice." })),
         panel("Data sources", h("div", { class: "tbl-wrap" }, h("table", { class: "tbl" },
           h("thead", {}, h("tr", {}, ["Source", "Purpose", "State", "Detail"].map(t => h("th", { text: t })))),

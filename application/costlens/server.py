@@ -835,7 +835,7 @@ def make_handler(db_path: str, source_label: str):
                                                                  "idle_count": int(memory["usage"]["idle_count"]), "idle": change(memory["usage"]["idle"])}},
                                             "config": {text(k, 30): text(v, 120) for k, v in list((found.get("config") or {}).items())[:12]},
                                             "account": text(found["account"], size), "accounts": [{"id": text(a["id"], size), "name": text(a.get("name") or "", 80)} for a in found["accounts"]][:200],
-                                            "others": int(found.get("others") or 0), "unknown": [text(u, 240) for u in found.get("unknown") or []][:20],
+                                            "others": int(found.get("others") or 0), "unknown": [text(u, 240) for u in found.get("unknown") or []][:20], "notes": [text(u, 300) for u in found.get("notes") or []][:5],
                                             "topologies": [{"name": text(t["name"], 80), "description": text(t["description"], 400), "resources": int(t["resources"]), "display": display(t["nanos"]) if t["nanos"] >= 5_000_000 else "less than 1 cent" if t["nanos"] else None,
                                                             "boxes": [{"id": text(b["id"], 200), "label": text(b["label"], 40), "kind": text(b["kind"], 40), "column": int(b["column"]), "count": int(b["count"])} for b in t["boxes"]],
                                                             "edges": [[text(a, 200), text(b, 200)] for a, b in t["edges"]]} for t in found["topologies"]]})

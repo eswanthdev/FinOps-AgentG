@@ -282,3 +282,44 @@ def test_a_month_before_the_first_bill_is_explained():
     partly = talk("cost by service for the last 30 days")[0]
     assert partly["status"] == "ok" and any("starts on 1 December 2026" in n for n in partly["notes"])
     assert all("last month" not in s for s in talk("give me the UAT env cost")[0]["suggestions"])
+
+
+AZURE_VOCAB = Vocabulary(["App Service", "Foundry Models", "Container Registry", "Storage", "Bandwidth", "Virtual Network"],
+                         {"a54bc50d-aed4-4161-811c-f62db29603ad": "Sponsorship"}, ["incentral", "useast"],
+                         ["P0v3 App", "Standard Data Stored"], {})
+
+
+@pytest.fixture
+def in_azure():
+    from costlens import clouds
+    token = clouds.CLOUD.set("azure")
+    yield
+    clouds.CLOUD.reset(token)
+
+
+def test_an_azure_question_naming_azure_is_answered_in_the_azure_workspace(in_azure):
+    found = ask("How much did Azure App Service cost this month?", vocab=AZURE_VOCAB)
+    assert found.get("kind") != "unavailable", found
+    assert "AWS" not in str(found.get("title") or "")
+
+
+def test_another_cloud_is_pointed_to_its_own_workspace(in_azure):
+    found = ask("What did AWS cost last month?", vocab=AZURE_VOCAB)
+    assert "Azure bill only" in str(found)
+
+
+def test_the_aws_workspace_points_azure_questions_to_the_azure_workspace():
+    found = ask("What did Azure cost last month?")
+    assert found["status"] != "ok" and "AWS bill only" in str(found)
+
+
+def test_azure_families_use_azure_service_names(in_azure):
+    found = ask("Show me compute cost last month", vocab=AZURE_VOCAB)
+    assert "App Service" in str(found), found
+    storage = ask("Show me storage cost last month", vocab=AZURE_VOCAB)
+    assert "Container Registry" in str(storage) and "AmazonS3" not in str(storage)
+
+
+def test_titles_name_the_workspace_cloud(in_azure):
+    found = ask("Which resource group cost the most this month?", vocab=AZURE_VOCAB)
+    assert "AWS" not in str(found), found

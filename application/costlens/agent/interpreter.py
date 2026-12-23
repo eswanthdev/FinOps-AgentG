@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Protocol
 
+from .. import clouds
 from ..query.model import CostQuery, QueryError, dimension_label, tag_name
 
 MONTHS = {name.lower(): i for i, name in enumerate(calendar.month_name) if name}
@@ -261,15 +262,17 @@ class DeterministicInterpreter:
                   previous: CostQuery | None = None) -> Interpretation:
         text = re.sub(r"\s+", " ", (question or "").strip().lower())
         if not text:
-            return Interpretation("clarify", message="Ask a question about your AWS costs.", suggestions=SUGGESTIONS)
+            return Interpretation("clarify", message=f"Ask a question about your {clouds.name()} costs.", suggestions=SUGGESTIONS)
         if len(text) > 500:
             return Interpretation("clarify", message="Please keep the question under 500 characters.",
                                   suggestions=SUGGESTIONS)
 
-        if re.search(r"\b(azure|gcp|google cloud|oracle cloud|oci|kubernetes|k8s|snowflake|databricks)\b", text):
+        other = r"\b(aws|amazon web services|gcp|google cloud|oracle cloud|oci|snowflake|databricks)\b" if clouds.is_azure() else \
+            r"\b(azure|gcp|google cloud|oracle cloud|oci|kubernetes|k8s|snowflake|databricks)\b"
+        if re.search(other, text):
             return Interpretation(
-                "unsupported", message="This release only has AWS billing data (CUR 2.0). Other clouds and "
-                "platforms are not connected yet.", suggestions=SUGGESTIONS)
+                "unsupported", message=f"This workspace holds your {clouds.name()} bill only. Switch clouds with the AWS and Azure "
+                "buttons at the top; other platforms are not connected yet.", suggestions=SUGGESTIONS)
         if re.search(r"\b(forecast|predict|projection|project(ed)?|next month|end of month|eom|run[- ]?rate)\b", text):
             return Interpretation(
                 "unsupported", message="Forecasting is not in this release. I can show what has already been "
