@@ -291,6 +291,16 @@ def run(db: str) -> dict:
             log.error("job %s failed: %s %s", name, type(exc).__name__, safe)
             failed[name] = (type(exc).__name__ + ": " + safe) if safe else type(exc).__name__
     print(json.dumps({"event": "jobs", "done": done, "failed": failed}, default=str), flush=True)
+    try:  # each step's last outcome, for Workspace tools
+        from datetime import datetime, timezone
+        from .workflow import azure_sources
+        conn = connect(db)
+        try:
+            azure_sources.remember_run(conn, done, failed, datetime.now(timezone.utc).isoformat(timespec="seconds"))
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - the run itself is done; only its record is missing
+        log.error("job record not kept")
     return {"done": done, "failed": failed}
 
 

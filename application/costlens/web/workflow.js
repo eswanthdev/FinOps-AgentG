@@ -100,8 +100,22 @@
       } else {const events=await get("activity");page.append(table(["When","Who","Event","Details"],events.events.map(e=>[e.created_at,e.actor,label(e.kind),Object.entries(e.detail).map(([k,v])=>`${label(k)}: ${v}`).join(" · ")])));}
     } catch(e){page.append(h("div",{class:"notice error",text:e.message}));}
   }
+  // Azure: the sources CostLens keeps from Azure and the hourly steps that read them. The other tools here read AWS.
+  const azure=()=>(U().state.cloud||"aws")==="azure";
+  const when=t=>t?U().fmtTs(t):"Never";
+  async function openAzure(page){
+    page.replaceChildren(heading("Sources and jobs","What CostLens reads from Azure, when it last read it, and how each hourly step went. Nothing in Azure is changed."));
+    let d;try{d=await U().api("/api/azure/sources");}catch(e){page.append(h("div",{class:"notice error",text:e.message}));return;}
+    const failing=d.steps.filter(x=>x.state==="failing");
+    page.append(h("div",{class:"wf-kpis"},...[["Sources",String(d.sources.length)],["Hourly steps",String(d.steps.length)],["Failing now",String(failing.length)]].map(([k,v])=>h("div",{class:"panel wf-kpi"},h("span",{text:k}),h("strong",{text:v})))),
+      panel("Sources",table(["Source","Written","What it holds","Could not be read"],d.sources.map(x=>[x.source,x.written_at?when(x.written_at):x.problem||"Not written yet",x.holds||"",x.errors.join(" ")||"Nothing"]))),
+      panel("Hourly steps",table(["Step","Last finished","State","Last result"],d.steps.map(x=>[x.what,when(x.ok_at),x.state==="failing"?"Failing since "+when(x.failed_at):x.state==="ok"?"Working":"Not run yet",x.state==="failing"?x.error:(x.said||"")]))),
+      h("p",{class:"muted",text:`Checked ${when(d.checked_at)}. The jobs function runs every hour; a source older than two hours means a step is failing or stopped.`}));
+  }
   async function open(mode) {
     U().showView("workflow");const page=document.getElementById("workflowPage");
+    if(mode==="azure_sources"){await openAzure(page);return;}
+    if(azure()){page.replaceChildren(heading("Workspace tools","This tool reads AWS sources. In the Azure workspace, Sources and jobs shows what is read from Azure."),button("Sources and jobs",()=>open("azure_sources")));return;}
     const titles={sources:"Source deliveries and jobs",policies:"Continuous governance",previews:"Change previews",efficiency:"Agent efficiency"};
     page.replaceChildren(heading(titles[mode],"Scoped evidence and reviewable decisions inside CostLens."));
     try {
@@ -132,7 +146,7 @@
   }
   function exceptionForm(violation){const owner=input("Exception owner"),reason=input("Exception reason"),expiry=input("Exception expiry","date");return h("div",{class:"wf-form"},owner.el,reason.el,expiry.el,button("Save exception",async()=>{await post("exceptions/"+violation.id,{owner:owner.field.value,reason:reason.field.value,expires_on:expiry.field.value});await post("evaluate");await open("policies");}));}
   function available(mode){return (U().state.status?.workflow_stages||["actions","savings","governance","commitments","previews","efficiency"]).includes(mode==="policies"?"governance":mode);}
-  function links(entries){return h("div",{class:"wf-toolbar"},entries.filter(([,mode])=>available(mode)).map(([title,mode])=>button(title,()=>open(mode))));}
+  function links(entries){return h("div",{class:"wf-toolbar"},entries.filter(([,mode])=>available(mode)&&!azure()).map(([title,mode])=>button(title,()=>open(mode))));}
   function setup(){
     active=U().state.status?.workflow_enabled===true;
     if(!active)return;

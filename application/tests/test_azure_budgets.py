@@ -137,3 +137,48 @@ def test_memory_is_separate_per_workspace(tmp_path):
         clouds.CLOUD.reset(token)
     assert [m["id"] for m in session.list_memories(conn, "amy")] == [old["id"]]
     assert session.delete_memory(conn, "amy", mine["id"]) is False and session.delete_memory(conn, "amy", old["id"]) is True
+
+
+def test_each_hourly_step_keeps_its_last_outcome(tmp_path):
+    from costlens.workflow import azure_sources
+    conn = store.connect(tmp_path / "t.sqlite")
+    azure_sources.remember_run(conn, {"azure": {"months": 1}, "azure_govern": {"policies": 4}}, {}, "2026-12-23T18:00:00+00:00")
+    azure_sources.remember_run(conn, {"azure": {"months": 1}}, {"azure_govern": "KeyError"}, "2026-12-23T19:00:00+00:00")
+    found = {s["step"]: s for s in azure_sources.steps(conn)}
+    assert found["azure"]["state"] == "ok" and found["azure"]["ok_at"] == "2026-12-23T19:00:00+00:00"
+    assert found["azure_govern"]["state"] == "failing" and found["azure_govern"]["error"] == "KeyError" and found["azure_govern"]["ok_at"] == "2026-12-23T18:00:00+00:00"
+    assert found["azure_budgets"]["state"] == "not_run"
+    azure_sources.remember_run(conn, {"azure_govern": {"policies": 4}}, {}, "2026-12-23T20:00:00+00:00")
+    assert {s["step"]: s for s in azure_sources.steps(conn)}["azure_govern"]["state"] == "ok"
+
+
+def test_the_sources_say_what_was_read_and_what_is_missing(monkeypatch):
+    from datetime import datetime, timezone
+    from costlens.query import azure_optimize
+    from costlens.workflow import azure_sources
+    monkeypatch.setenv("COSTLENS_ACCOUNT", "123456789012")
+    monkeypatch.setattr(azure_optimize, "bucket", lambda: "lake")
+    files = {"azure/state.json": {"2026-12": {"files": 1, "modified": "Wed, 23 Dec 2026 09:47:55 GMT"}},
+             "azure/resources/inventory.json": {"resources": [{}, {}], "subscriptions": [{}], "complete": True, "activity": [{}], "errors": [],
+                                                "commitments": {"errors": ["Azure reservations could not be read: HTTP 403"]}}}
+
+    class S3:
+        def get_object(self, Bucket, Key, ExpectedBucketOwner):
+            if Key not in files:
+                raise type("E", (Exception,), {"response": {"Error": {"Code": "NoSuchKey"}}})()
+            return {"Body": __import__("io").BytesIO(__import__("json").dumps(files[Key]).encode()), "LastModified": datetime(2026, 12, 23, 10, tzinfo=timezone.utc)}
+    found = {s["source"]: s for s in azure_sources.sources(S3())}
+    assert found["Cost export copy"]["holds"] == "2026-12: 1 file, written by Azure Wed, 23 Dec 2026 09:47:55 GMT"
+    assert found["Resource list"]["holds"] == "2 resources in 1 subscription, read in full; 1 Activity Log changes"
+    assert found["Reservations and savings plans"]["errors"] == ["Azure reservations could not be read: HTTP 403"]
+    assert found["Azure Advisor"]["problem"].startswith("Not written yet") and found["Facts for written policies"]["written_at"] is None
+
+
+def test_the_sources_route_is_azure_only(server, monkeypatch):  # noqa: F811
+    from costlens import cloud_app
+    from costlens.workflow import azure_sources
+    monkeypatch.setattr(cloud_app, "enabled", lambda: True)
+    monkeypatch.setattr(azure_sources, "sources", lambda s3=None: [{"source": "Cost export copy"}])
+    got = call(server, "GET", "/api/azure/sources", None, H)[1]
+    assert got["cloud"] == "azure" and got["sources"] == [{"source": "Cost export copy"}] and len(got["steps"]) == len(azure_sources.AZURE_STEPS)
+    assert call(server, "GET", "/api/azure/sources")[0] == 404

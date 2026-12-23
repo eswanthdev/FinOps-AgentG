@@ -130,11 +130,9 @@ def test_the_azure_workspace_has_the_aws_menu_and_says_which_modules_are_coming(
     assert {"Subscription", "Location", "Resource group", "Meter"} <= set(page.evaluate("window.CostLensUI.groupOptions(false).map(o => o[1])"))
     card = page.locator("#dataCard").inner_text()
     assert "Subscriptions" in card and "Cost export" in card and "Loaded" in card
-    for module, words in (("workflow", "Workspace tools for Azure"),):  # the internal AWS workflow engine has no menu entry and no Azure page yet
-        page.evaluate(f"window.CostLens.showView('{module}')")
-        soon = page.locator("#soonPage")
-        soon.get_by_text("Coming for Azure").wait_for()
-        assert words in soon.inner_text() and page.locator(f"#view-{module}").is_hidden()  # never the AWS page with AWS figures
+    page.evaluate("window.CostLensWorkflow.open('policies')")  # an AWS workflow tool is never opened over Azure
+    page.locator("#workflowPage").get_by_text("This tool reads AWS sources").wait_for()
+    assert page.locator("#soonPage").is_hidden()
     # Optimize works on Azure: Advisor's recommendations next to the cost export, in rupees
     page.locator(".nav-item[data-view='optimize']").click()
     opt = page.locator("#optimizePage")
@@ -176,11 +174,7 @@ def test_the_azure_workspace_has_the_aws_menu_and_says_which_modules_are_coming(
         opt.get_by_text("Largest savings").wait_for()
         page.screenshot(path=f"{os.environ['SHOTS']}/azure-optimize.png", full_page=True)
     page.locator(".nav-item[data-view='chat']").click()
-    for view, words in (("workflow", "Workspace tools for Azure"),):
-        page.evaluate(f"window.CostLens.showView('{view}')")
-        page.locator("#soonPage").get_by_text(words).wait_for()
-        assert page.locator(f"#view-{view}").is_hidden()  # never the AWS page
-    page.locator("#soonPage").get_by_role("button", name="Ask about Azure costs").click()
+    page.evaluate("window.CostLens.showView('chat')")
     page.locator("#view-chat").wait_for()
 
     page.evaluate("window.CostLens.showView('azure')")  # the overview opens only while Azure is not connected
@@ -202,6 +196,31 @@ def test_the_azure_workspace_has_the_aws_menu_and_says_which_modules_are_coming(
     assert {"/api/status", "/api/dimensions", "/api/optimize"} <= set(azure_calls) and "/api/azure" not in azure_calls
     assert "/api/recommendations/safety" in azure_calls  # checked in Azure
     assert not any(p.startswith("/api/workflow") for p in azure_calls)  # the AWS workflow engine is not asked from Azure
+
+
+def test_azure_sources_and_jobs_from_data_and_coverage(page, app_url, tmp_path):  # noqa: F811
+    """Workspace tools in Azure: what is read from Azure and how each hourly step went, opened from Data & coverage."""
+    from costlens import store
+    from costlens.workflow import azure_sources
+    seen, conn = [], store.connect(tmp_path / "src.sqlite")
+    serve_azure(page, seen)
+    azure_sources.remember_run(conn, {"azure": {"copied": [], "months": 1}, "azure_anomalies": {"findings": 0}}, {}, "2026-12-23T18:00:00+00:00")
+    azure_sources.remember_run(conn, {"azure": {"copied": [], "months": 1}}, {"azure_anomalies": "KeyError"}, "2026-12-23T19:00:00+00:00")
+    body = {"cloud": "azure", "checked_at": "2026-12-23T19:05:00+00:00", "steps": azure_sources.steps(conn), "sources": [
+        {"source": "Cost export copy", "written_at": "2026-12-23T09:48:00+00:00", "problem": None, "holds": "2026-12: 1 file", "errors": []},
+        {"source": "Azure Advisor", "written_at": None, "problem": "Not written yet. The jobs function writes it every hour.", "holds": "", "errors": []}]}
+    page.route("**/api/azure/sources", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps(body)))
+    page.goto(app_url)
+    page.wait_for_load_state("networkidle")
+    page.locator("#cloudSwitch").get_by_role("button", name="Azure").click()
+    page.wait_for_load_state("networkidle")
+    page.locator(".nav-item[data-view='data']").click()
+    page.locator("#dataPage").get_by_role("button", name="Sources and jobs").click()
+    box = page.locator("#workflowPage")
+    box.get_by_text("Cost export copy").wait_for()
+    text = box.inner_text()
+    assert "Look for cost anomalies" in text and "Failing since" in text and "KeyError" in text and "Not written yet" in text and "Nothing in Azure is changed" in text
+    assert page.locator("#soonPage").is_hidden()
 
     seen.clear()
     page.locator("#cloudSwitch").get_by_role("button", name="AWS").click()

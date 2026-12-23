@@ -247,10 +247,8 @@
   const VISUALIZE = ["chat", "explorer", "whatif", "aicost", "kpis", "virtual", "topology"];  // the tabs of the Visualize section
   // The pages that work on Azure data. The Azure workspace shows the same menu as AWS; the others say what is coming.
   // The Azure overview page ("azure") has no tab: Ask shows the month at a glance. It opens only to say Azure is not connected yet.
-  const AZURE_VIEWS = ["chat", "explorer", "whatif", "aicost", "kpis", "virtual", "topology", "dashboards", "data", "conversations", "reports", "memory", "optimize", "decisions", "commitments", "govern", "anomalies", "actions", "budgets", "runs"];
-  const AZURE_SOON = {
-    workflow: "Workspace tools for Azure.",
-  };
+  const AZURE_VIEWS = ["chat", "explorer", "whatif", "aicost", "kpis", "virtual", "topology", "dashboards", "data", "conversations", "reports", "memory", "optimize", "decisions", "commitments", "govern", "anomalies", "actions", "budgets", "runs", "workflow"];
+  const AZURE_SOON = {};  // every page works in the Azure workspace (23 December 2026)
   const AZURE_LABELS = { account: "Subscription", region: "Location", usage_type: "Meter", line_item_type: "Charge type", operation: "Meter subcategory", resource_group: "Resource group" };
   const cloudName = () => state.cloud === "azure" ? "Azure" : "AWS";
   // AWS and Azure are separate workspaces: Azure has its own pages, and no AWS page opens while Azure is chosen.
@@ -955,6 +953,7 @@
         panel("Audit log (latest 100)", audit.length ? h("div", { class: "tbl-wrap" }, h("table", { class: "tbl" },
           h("thead", {}, h("tr", {}, ["Time", "Event", "Detail"].map(t => h("th", { text: t })))),
           h("tbody", {}, audit.map(a => h("tr", {}, h("td", { text: fmtTs(a.ts) }), h("td", { text: a.event_type }), h("td", { class: "audit-detail", text: a.detail })))))) : h("p", { text: "No audit events yet." }))));
+    if (state.cloud === "azure") page.querySelector(".page-head").append(h("button", { class: "btn", type: "button", text: "Sources and jobs", onclick: () => window.CostLensWorkflow.open("azure_sources") }));
   }
   function panel(title, ...kids) { return h("div", { class: "panel" }, h("h3", { text: title }), kids); }
 

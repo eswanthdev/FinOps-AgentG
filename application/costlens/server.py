@@ -749,6 +749,14 @@ def make_handler(db_path: str, source_label: str):
                     return self._azure_govern(conn, path)
                 if clouds.is_azure() and path.startswith("/api/anomalies"):
                     return self._azure_anomalies(conn, path)
+                if path == "/api/azure/sources":  # Workspace tools for Azure: what is read from Azure, and how each hourly step went
+                    self._user()
+                    if not clouds.is_azure():
+                        raise ApiError(404, "Not found")
+                    if not cloud_app.enabled():
+                        raise ApiError(400, "Azure is read through the cloud data lake, which is not connected here.")
+                    from .workflow import azure_sources
+                    return self._json(200, azure_sources.summary(conn))
                 if path == "/api/govern":
                     self._user()
                     report = cloud_app.governance() if cloud_app.enabled() else govern.summary(conn)
