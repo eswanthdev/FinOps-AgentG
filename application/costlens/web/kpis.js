@@ -125,7 +125,7 @@
     const t = r.tracker, out = [];
     const own = r.kpis.length ? [el("h3", { class: "kc-group", text: "This month" }), el("div", { class: "kc-grid" }, r.kpis.map(k => card(k, r)))] : [];
     if (t.status !== "ok" || !t.groups.length) return [el("div", { class: "notice neutral", text: t.reason || "There is nothing to score yet." }), ...own];
-    const at = t.summary ? t.months.findIndex(m => m.month === t.summary.month) : t.months.length - 1, month = monthName(t.months[at].month);
+    const at = t.summary ? t.months.findIndex(m => m.month === t.summary.month) : t.months.length - 1, month = monthName(t.months[at].month) + (t.months[at].partial ? " so far" : "");
     const all = t.specs.map(s => ({ s, cells: t.groups[0].kpis.find(k => k.id === s.id).cells })).map(x => ({ ...x, cell: x.cells[at] }));
     const used = all.filter(x => x.cell.value !== null && x.cell.met !== null).sort((a, b) => a.cell.met - b.cell.met), rest = all.filter(x => !used.includes(x)), met = used.filter(x => x.cell.met).length;
     out.push(el("section", { class: "kr-head" }, ring(met, used.length),
@@ -156,7 +156,7 @@
   }
 
   function goals(r) {
-    const t = r.tracker, full = t.summary ? t.months.length - 2 : -1;
+    const t = r.tracker, full = t.summary ? t.months.findIndex(m => m.month === t.summary.month) : -1;
     const row = s => {  // AWS KPIs and the goals people wrote: the same row, a written goal saves its own target
       const mine = Boolean(s.custom), dollars = s.unit === "$";
       const now = full >= 0 && t.groups[0] ? t.groups[0].kpis.find(k => k.id === s.id).cells[full] : null;

@@ -163,3 +163,14 @@ def test_the_export_keeps_the_pricing_model_and_pay_as_you_go_cost():
 def test_azure_goals_are_kept_apart_and_parsed_as_percent():
     from costlens.query import kpis
     assert kpis.parse_target("vm_old", "15%") == "15" and kpis.parse_target("compute_od", 40) == "40"
+
+
+def test_a_bill_that_starts_this_month_is_scored_on_this_month_so_far(azure):
+    december = [(*row[:6], row[6]) for row in EXPORT]
+    facts = akt.athena_facts(lake_of(december), "", TODAY)
+    facts["rows"] = [r for r in facts["rows"] if r["month"] == "2026-12"]  # as if the export started in December
+    with clouds.bill("INR"):
+        r = kpi_tracker.report(facts, {}, TODAY, {}, [], kit=akt)
+    assert r["summary"]["month"] == "2026-12" and r["summary"]["missed"] >= 1
+    whole, _ = table(EXPORT)
+    assert whole["rows"] and kpi_tracker.report(whole, {}, TODAY, {}, [], kit=akt)["summary"]["month"] == "2026-11"

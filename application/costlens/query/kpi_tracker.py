@@ -223,12 +223,14 @@ def report(facts: dict, targets: dict[str, str | None], today: date, labels: dic
         for g in written:
             kpis.append({"id": f"goal{g['id']}", "cells": [custom_goals.cell(g["spec"], row, g["id"], _percent) for _, row in columns]})
         groups.append({"name": labels.get(name, name), "spend": [money(row["spend"]) for _, row in columns], "kpis": kpis, "savings": [money(n) for n in (*(sum(best[m].values()) for m in months), sum(sum(best[m].values()) for m in months))]})
-    last = months[-2]
+    # the last full month, or this month so far when the bill starts this month
+    at = len(months) - 2 if any(r.get("spend") for rows in by_group.values() for m, r in rows.items() if m == months[-2]) else len(months) - 1
+    last = months[at]
     whole = groups[0] if groups else None
     counts = {"met": 0, "missed": 0, "unused": 0}
     if whole:
         for k in whole["kpis"]:
-            met = k["cells"][len(months) - 2]["met"]
+            met = k["cells"][at]["met"]
             counts["unused" if met is None else "met" if met else "missed"] += 1
     return {"status": "ok" if groups else "no_data", "reason": None if groups else "There are no billed days in the last four months.", "source": kit.SOURCE, "defaults": kit.DEFAULTS, "months": [{"month": m, "partial": m == months[-1]} for m in months],
             "specs": [{"id": s[0], "name": s[1], "group": s[2], "better": s[3], "default": GOALS[s[0]], "goal": goals[s[0]], "formula": s[8], "saving": s[9], "behind": {"group_by": s[10][0], "filters": s[10][1]},
