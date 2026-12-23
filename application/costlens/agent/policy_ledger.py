@@ -21,11 +21,17 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 
 ALL = "*"  # the row of a day that counts each non-compliant resource once, across all policies
+ALL_AZURE = "az1:*"  # the same row for the Azure workspace's policies (keys az1:...)
+
+
+def _cloud(cloud: str) -> tuple[str, str]:
+    """The SQL condition on rule_key that keeps one workspace's lines, and the key of its daily total."""
+    return ("rule_key LIKE 'az1:%'", ALL_AZURE) if cloud == "azure" else ("rule_key NOT LIKE 'az1:%'", ALL)
 MIN_DAYS_AFTER, WINDOW_DAYS, MEASURED_DAYS, MAX_MEASURED, MAX_LINES, MAX_DAYS = 3, 30, 60, 100, 500, 400
 DECIDED = ("non_compliant", "compliant", "excepted")
 
 
-def record(conn, rules: list[dict], priced: dict | None = None, now: datetime | None = None) -> int:
+def record(conn, rules: list[dict], priced: dict | None = None, now: datetime | None = None, cloud: str = "aws") -> int:
     """Compare this evaluation with the last one kept, and write what changed. Returns the number of new lines."""
     now = now or datetime.now(timezone.utc)
     at, day, lines = now.isoformat(timespec="seconds"), now.date().isoformat(), 0
@@ -73,7 +79,7 @@ def record(conn, rules: list[dict], priced: dict | None = None, now: datetime | 
         _day(conn, day, key, len(rule["resources"]), counts, cost)
     if any("resources" in r for r in rules):
         total = (priced or {}).get("total", {}).get("nanos") if priced else None
-        _day(conn, day, ALL, len({k for r in rules for k in ((i["kind"], i["account"], i["id"]) for i in r.get("resources", []))}), [len(outside), 0, 0, 0], total)
+        _day(conn, day, _cloud(cloud)[1], len({k for r in rules for k in ((i["kind"], i["account"], i["id"]) for i in r.get("resources", []))}), [len(outside), 0, 0, 0], total)
     return lines
 
 
@@ -88,10 +94,10 @@ def _day(conn, day, key, checked, counts, cost) -> None:
                      "excepted = excluded.excepted, unknown = excluded.unknown, cost_nanos = excluded.cost_nanos", (day, key, *values))
 
 
-def closed(conn, today: date | None = None) -> list[dict]:
+def closed(conn, today: date | None = None, cloud: str = "aws") -> list[dict]:
     """The lines whose worth can be measured on the bill: resources fixed or removed in the last 60 days, the newest first."""
     today = today or datetime.now(timezone.utc).date()
-    return [dict(r) for r in conn.execute("SELECT * FROM gov_ledger_events WHERE change IN ('fixed', 'removed') AND day >= ? ORDER BY at DESC, resource_id LIMIT ?",
+    return [dict(r) for r in conn.execute(f"SELECT * FROM gov_ledger_events WHERE change IN ('fixed', 'removed') AND day >= ? AND {_cloud(cloud)[0]} ORDER BY at DESC, resource_id LIMIT ?",
                                           ((today - timedelta(days=MEASURED_DAYS)).isoformat(), MAX_MEASURED))]
 
 
@@ -111,13 +117,14 @@ def measure(event: dict, days: dict | None, today: date) -> dict | None:
     return {"too_early": False, "days": span, "before_nanos": before, "after_nanos": after, "less_nanos": before - after}
 
 
-def view(conn, measured: dict | None = None, today: date | None = None, money=str) -> dict:
-    """What the page shows: the trend, the lines, and what the fixes were worth on the bill so far."""
+def view(conn, measured: dict | None = None, today: date | None = None, money=str, cloud: str = "aws") -> dict:
+    """What the page shows: the trend, the lines, and what the fixes were worth on the bill so far. One workspace's only."""
     today = today or datetime.now(timezone.utc).date()
+    only, total_key = _cloud(cloud)
     trend = [dict(day=r["day"], non_compliant=r["non_compliant"], checked=r["checked"], cost_display=money(r["cost_nanos"]) if r["cost_nanos"] is not None else None, cost_nanos=r["cost_nanos"])
-             for r in conn.execute("SELECT * FROM (SELECT * FROM gov_ledger_days WHERE rule_key = ? ORDER BY day DESC LIMIT ?) ORDER BY day", (ALL, MAX_DAYS))]
+             for r in conn.execute("SELECT * FROM (SELECT * FROM gov_ledger_days WHERE rule_key = ? ORDER BY day DESC LIMIT ?) ORDER BY day", (total_key, MAX_DAYS))]
     lines, once = [], {}
-    for r in conn.execute("SELECT * FROM gov_ledger_events ORDER BY at DESC, resource_id LIMIT ?", (MAX_LINES,)):
+    for r in conn.execute(f"SELECT * FROM gov_ledger_events WHERE {only} ORDER BY at DESC, resource_id LIMIT ?", (MAX_LINES,)):
         item = dict(day=r["day"], change=r["change"], instruction=r["instruction"], id=r["resource_id"], account=r["account"], region=r["region"],
                     open_days=(date.fromisoformat(r["day"]) - date.fromisoformat(r["open_since"][:10])).days if r["open_since"] else None,
                     cost_display=money(r["cost_nanos"]) if r["cost_nanos"] is not None else None)
@@ -128,7 +135,7 @@ def view(conn, measured: dict | None = None, today: date | None = None, money=st
             if not found["too_early"]:
                 once.setdefault((r["kind"], r["account"], r["resource_id"]), found["less_nanos"])  # the newest line of a resource; a resource counts once
         lines.append(item)
-    count = lambda change: conn.execute("SELECT COUNT(*) FROM (SELECT DISTINCT kind, account, resource_id FROM gov_ledger_events WHERE change = ?)", (change,)).fetchone()[0]
+    count = lambda change: conn.execute(f"SELECT COUNT(*) FROM (SELECT DISTINCT kind, account, resource_id FROM gov_ledger_events WHERE change = ? AND {only})", (change,)).fetchone()[0]
     less = sum(once.values())
     return {"state": "ok", "since": trend[0]["day"] if trend else None, "trend": trend, "lines": lines, "fixed": count("fixed"), "removed": count("removed"), "new": count("new"),
             "measured": {"resources": len(once), "less": money(abs(less)), "more": less < 0} if once else None,

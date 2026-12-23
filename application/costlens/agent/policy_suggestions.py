@@ -41,34 +41,37 @@ FACTS = {
 }
 
 
-def _count(n: int, kind: str) -> str:
-    return f"{n} {WHAT[kind][0 if n == 1 else 1]}"
+def _count(n: int, kind: str, what=None) -> str:
+    return f"{n} {(what or WHAT)[kind][0 if n == 1 else 1]}"
 
 
-def _offer(kind: str, rows: list[dict], atom: dict, known: int, rule: str, does: str) -> dict | None:
+def _offer(kind: str, rows: list[dict], atom: dict, known: int, rule: str, does: str, what=None, key_for=None) -> dict | None:
     """One habit as a policy, with the resources that break it; None when it is not a habit of at least eight in ten."""
+    what = what or WHAT
     spec = {"service": kind, "any_of": [[atom]]}
     outliers = [r for r in rows if policy_language.matches(r, spec) is True]
     if known < MIN_RESOURCES or not outliers or (known - len(outliers)) / known < SHARE:
         return None
-    return {"key": policy_language.key_for(spec), "instruction": f"Mark {WHAT[kind][1]} {rule} as non-compliant", "policy": spec, "kind": kind,
-            "evidence": f"{known - len(outliers)} of {_count(known, kind)} {does}. {'The other one is' if len(outliers) == 1 else f'The other {len(outliers)} are'} listed here.",
+    return {"key": (key_for or policy_language.key_for)(spec), "instruction": f"Mark {what[kind][1]} {rule} as non-compliant", "policy": spec, "kind": kind,
+            "evidence": f"{known - len(outliers)} of {_count(known, kind, what)} {does}. {'The other one is' if len(outliers) == 1 else f'The other {len(outliers)} are'} listed here.",
             "share": round(100 * (known - len(outliers)) / known), "outlier_count": len(outliers),
-            "outliers": [dict(id=str(r["resource_id"]), account=str(r["account"]), region=str(r["region"])) for r in outliers]}
+            "outliers": [dict(id=str(r["resource_id"]), account=str(r["account"]), region=str(r["region"]), **({"text": r["text"]} if r.get("text") else {})) for r in outliers]}
 
 
-def find(inventory: dict, taken=(), covered=()) -> list[dict]:
+def find(inventory: dict, taken=(), covered=(), facts=None, what=None, tagged=None, key_for=None) -> list[dict]:
     """The habits of each kind of resource, strongest first.
 
     taken: the keys of policies that are saved or were turned down. covered: (kind, fact) pairs a saved policy already compares, so a
-    habit about the same fact is not offered a second time in other words.
+    habit about the same fact is not offered a second time in other words. facts, what, tagged and key_for are AWS's unless another
+    cloud gives its own (azure_policy).
     """
+    facts, what, tagged = facts or FACTS, what or WHAT, policy_facts.TAGGED if tagged is None else tagged
     taken, covered, offers = set(taken), set(covered), []
     for kind in sorted(inventory):
         rows = (inventory[kind] or {}).get("records") or []
-        if kind not in WHAT or len(rows) < MIN_RESOURCES:
+        if kind not in what or len(rows) < MIN_RESOURCES:
             continue
-        for fact in FACTS.get(kind, ()):
+        for fact in facts.get(kind, ()):
             values = [r[fact["field"]] for r in rows if r.get(fact["field"]) is not None and r.get(fact["field"]) != ""]
             if len(values) < MIN_RESOURCES:
                 continue
@@ -81,11 +84,11 @@ def find(inventory: dict, taken=(), covered=()) -> list[dict]:
                 atom = {"field": fact["field"], "op": "ne", "value": habit}
             else:
                 continue
-            offers.append(_offer(kind, rows, atom, len(values), fact["rule"].format(value=habit), fact["does"].format(value=habit)))
-        if kind in policy_facts.TAGGED:
+            offers.append(_offer(kind, rows, atom, len(values), fact["rule"].format(value=habit), fact["does"].format(value=habit), what, key_for))
+        if kind in tagged:
             read = [r for r in rows if r.get("tags_read") is True]
-            for tag in sorted({k for r in read for k in r if k.startswith("tag_") and not k.startswith("tag_aws_") and policy_language.IDENT.fullmatch(k)}):
-                offers.append(_offer(kind, read, {"field": tag, "op": "missing", "value": "true"}, len(read), f"without the tag {tag[4:]}", f"have the tag {tag[4:]}"))
+            for tag in sorted({k for r in read for k in r if k.startswith("tag_") and not k.startswith("tag_aws_") and k != "tag_count" and policy_language.IDENT.fullmatch(k)}):
+                offers.append(_offer(kind, read, {"field": tag, "op": "missing", "value": "true"}, len(read), f"without the tag {tag[4:]}", f"have the tag {tag[4:]}", what, key_for))
     found = [offer for offer in offers if offer and offer["key"] not in taken and (offer["kind"], offer["policy"]["any_of"][0][0]["field"]) not in covered]
     found.sort(key=lambda o: (-o["share"], -o["outlier_count"], o["instruction"]))
     return found[:MAX_SUGGESTIONS]

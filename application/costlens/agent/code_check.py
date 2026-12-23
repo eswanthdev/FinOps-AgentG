@@ -20,7 +20,11 @@ from . import policy_facts, policy_language, policy_usage
 
 MAX_FILES, MAX_FILE_CHARS, MAX_ROWS, MAX_NODES, MAX_DEPTH = 400, 300_000, 600, 200_000, 40
 WHAT = {"ec2": "server", "ebs": "disk", "rds": "database", "lambda": "function", "dynamodb": "table", "s3": "bucket", "nat_gateway": "NAT gateway",
-        "public_ip": "public address", "elb": "load balancer"}
+        "public_ip": "public address", "elb": "load balancer", "virtual_machine": "Azure virtual machine", "disk": "Azure managed disk",
+        "storage_account": "Azure storage account", "app_service_plan": "Azure App Service plan", "web_app": "Azure web app", "function_app": "Azure function app",
+        "sql_database": "Azure SQL database", "container_registry": "Azure container registry", "key_vault": "Azure key vault", "aks_cluster": "AKS cluster",
+        "cosmos_db": "Azure Cosmos DB account", "log_analytics_workspace": "Log Analytics workspace", "load_balancer": "Azure load balancer",
+        "redis_cache": "Azure Cache for Redis", "snapshot": "Azure disk snapshot"}
 # Terraform type -> kind, attributes that live facts know under another name, and what AWS uses when the code says nothing.
 TERRAFORM = {
     "aws_instance": ("ec2", {}, {}),
@@ -35,6 +39,38 @@ TERRAFORM = {
     "aws_lb": ("elb", {"load_balancer_type": "type"}, {"type": "application"}),
     "aws_alb": ("elb", {"load_balancer_type": "type"}, {"type": "application"}),
 }
+# Terraform azurerm type -> Azure kind (azure_facts), attributes under the fact names Azure Resource Graph gives them, and Azure's
+# default when the code says nothing. The kind and the names match the live facts, so the same Azure policies check code and resources.
+AZURERM = {
+    "azurerm_linux_virtual_machine": ("virtual_machine", {"size": "vm_size", "license_type": "license_type", "priority": "priority"}, {"os_type": "Linux", "priority": "Regular"}),
+    "azurerm_windows_virtual_machine": ("virtual_machine", {"size": "vm_size", "license_type": "license_type", "priority": "priority"}, {"os_type": "Windows", "priority": "Regular"}),
+    "azurerm_virtual_machine": ("virtual_machine", {"vm_size": "vm_size", "license_type": "license_type"}, {}),
+    "azurerm_managed_disk": ("disk", {"storage_account_type": "sku_name", "disk_size_gb": "disk_size_gb", "create_option": "creation_data_create_option"}, {}),
+    "azurerm_snapshot": ("snapshot", {"disk_size_gb": "disk_size_gb"}, {}),
+    "azurerm_public_ip": ("public_ip", {"sku": "sku_name", "allocation_method": "public_ip_allocation_method"}, {"sku_name": "Standard"}),
+    "azurerm_service_plan": ("app_service_plan", {"worker_count": "sku_capacity"}, {}),
+    "azurerm_linux_web_app": ("web_app", {"client_certificate_enabled": "client_cert_enabled"}, {"https_only": False, "client_cert_enabled": False}),
+    "azurerm_windows_web_app": ("web_app", {"client_certificate_enabled": "client_cert_enabled"}, {"https_only": False, "client_cert_enabled": False}),
+    "azurerm_linux_function_app": ("function_app", {}, {"https_only": False}),
+    "azurerm_windows_function_app": ("function_app", {}, {"https_only": False}),
+    "azurerm_storage_account": ("storage_account", {"account_kind": "kind", "min_tls_version": "minimum_tls_version", "https_traffic_only_enabled": "supports_https_traffic_only",
+                                                    "enable_https_traffic_only": "supports_https_traffic_only", "allow_nested_items_to_be_public": "allow_blob_public_access",
+                                                    "access_tier": "access_tier"},
+                                {"kind": "StorageV2", "minimum_tls_version": "TLS1_2", "supports_https_traffic_only": True}),
+    "azurerm_mssql_database": ("sql_database", {"max_size_gb": "max_size_gb", "license_type": "license_type"}, {"zone_redundant": False}),
+    "azurerm_container_registry": ("container_registry", {"sku": "sku_name", "admin_enabled": "admin_user_enabled"}, {"admin_user_enabled": False}),
+    "azurerm_key_vault": ("key_vault", {"purge_protection_enabled": "enable_purge_protection", "enable_rbac_authorization": "enable_rbac_authorization",
+                                        "rbac_authorization_enabled": "enable_rbac_authorization"}, {"enable_purge_protection": False, "enable_soft_delete": True}),
+    "azurerm_log_analytics_workspace": ("log_analytics_workspace", {"sku": "sku_name", "retention_in_days": "retention_in_days"}, {}),
+    "azurerm_kubernetes_cluster": ("aks_cluster", {"sku_tier": "sku_tier"}, {}),
+    "azurerm_cosmosdb_account": ("cosmos_db", {"automatic_failover_enabled": "enable_automatic_failover", "enable_automatic_failover": "enable_automatic_failover"}, {}),
+    "azurerm_lb": ("load_balancer", {"sku": "sku_name"}, {"sku_name": "Standard"}),
+    "azurerm_nat_gateway": ("nat_gateway", {"sku_name": "sku_name"}, {}),
+    "azurerm_redis_cache": ("redis_cache", {"sku_name": "sku_name", "family": "sku_family", "capacity": "sku_capacity"}, {}),
+}
+# Facts only a running Azure resource has (azure_facts): a policy on one of these is decided once the resource exists.
+AZURE_RUNNING = re.compile(r"^(age_days|power_state|deallocated_days|stopped_days|unattached_days|apps|apps_running|apps_stopped|cost_30d|has_lifecycle_policy|owner|environment)$"
+                           r"|_age_days$|_(average|maximum|minimum|total)_\d{1,2}d$")
 CLOUDFORMATION = {
     "AWS::EC2::Instance": ("ec2", {}), "AWS::EC2::Volume": ("ebs", {"volume_type": "gp2"}),
     "AWS::RDS::DBInstance": ("rds", {"multi_az": False, "deletion_protection": False, "storage_encrypted": False}),
@@ -407,12 +443,15 @@ def _terraform_folder(folder: dict, scope: dict) -> list[dict]:
         region = found if isinstance(found, str) and code_prices.REGION.fullmatch(found) else region
         for inner, _ in blocks.get("default_tags", []):
             default_tags = _settle(inner.get("tags", UNKNOWN), scope, set(), budget)
-    mentions = [(kind, set(re.findall(r"(?<![A-Za-z0-9_.\"])(aws_[a-z0-9_]+\.[A-Za-z0-9_-]+)", raw)), attrs, blocks) for kind, _, attrs, blocks, _, _, raw in folder["blocks"]]
+    mentions = [(kind, set(re.findall(r"(?<![A-Za-z0-9_.\"])((?:aws|azurerm)_[a-z0-9_]+\.[A-Za-z0-9_-]+)", raw)), attrs, blocks) for kind, _, attrs, blocks, _, _, raw in folder["blocks"]]
 
     def mentioned_by(me: str, kinds=None):
         return [(attrs, blocks) for kind, names, attrs, blocks in mentions if me in names and (kinds is None or kind in kinds)]
 
     for kind, name, attrs, blocks, path, line, _ in folder["blocks"]:
+        if kind in AZURERM:
+            rows += _azurerm(kind, name, attrs, blocks, path, line, scope, budget, mentioned_by)
+            continue
         if kind not in TERRAFORM:
             continue
         service, renames, defaults = TERRAFORM[kind]
@@ -489,6 +528,81 @@ def _terraform_folder(folder: dict, scope: dict) -> list[dict]:
             row["assumed"] = sorted(used)
         rows.append(row)
     return rows
+
+
+def _azurerm(kind, name, attrs, blocks, path, line, scope, budget, mentioned_by) -> list[dict]:
+    """One azurerm resource as the facts Azure would give it (azure_facts), so the Azure workspace's policies check it."""
+    service, renames, defaults = AZURERM[kind]
+    used, known = set(), {}
+    for key, value in attrs.items():
+        mine: set = set()
+        known[key] = _settle(value, scope, mine, budget)
+        if _counts(known[key]):
+            used |= mine
+    count = known.get("count", 1)
+    if count == 0 and "count" in attrs:
+        return []
+    me = f"{kind}.{name}"
+    row = {"account": None, "file": path, "line": line, "source": "Terraform", "cloud": "azure", "service": service, "resource_id": me, "tags_read": True,
+           "quantity": count if isinstance(count, int) and not isinstance(count, bool) and 0 < count <= 1000 else 1}
+    if "for_each" in attrs or ("count" in attrs and not isinstance(count, int)):
+        row["many"] = True
+    location = known.get("location")
+    if isinstance(location, str) and re.fullmatch(r"[A-Za-z0-9 ]{2,40}", location):
+        row["region"] = row["location"] = location.replace(" ", "").lower()
+    if isinstance(known.get("resource_group_name"), str):
+        row["resource_group"] = known["resource_group_name"]
+    for key, value in known.items():
+        if key in ("count", "for_each", "tags", "provider", "depends_on", "lifecycle", "location", "resource_group_name") or SECRET.search(key):
+            continue
+        if _plain(value):
+            row[key] = value
+        elif isinstance(value, list) and value:
+            row[key + "_count"] = len(value)
+    for old, new in renames.items():
+        if old in row:
+            row[new] = row.pop(old) if old != new else row[old]
+    for key, value in defaults.items():
+        if key not in row and not any(old in attrs for old, new in renames.items() if new == key) and key not in attrs:
+            row[key] = value
+    tags = known.get("tags")
+    if isinstance(tags, dict):
+        for key, value in tags.items():
+            if _plain(value):
+                row["tag_" + re.sub(r"[^a-z0-9]+", "_", re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(key)).lower()).strip("_")] = str(value)
+        row["tag_count"] = len(tags)
+    elif "tags" in attrs:
+        row["tags_read"] = False  # tags from a variable or a function: not known
+    inner = lambda block: {k: _settle(v, scope, used, budget) for k, v in block[0].items()}  # noqa: E731
+    if service == "virtual_machine":
+        for disk in blocks.get("os_disk", []) + blocks.get("storage_os_disk", []):
+            found = inner(disk).get("storage_account_type") or inner(disk).get("managed_disk_type")
+            if isinstance(found, str):
+                row["storage_profile_os_disk_managed_disk_storage_account_type"] = found
+        if kind == "azurerm_virtual_machine":
+            row.setdefault("os_type", "Windows" if blocks.get("os_profile_windows_config") else "Linux" if blocks.get("os_profile_linux_config") else None)
+            if row["os_type"] is None:
+                row.pop("os_type")
+    elif service == "storage_account":
+        tier, copies = known.get("account_tier"), known.get("account_replication_type")
+        if isinstance(tier, str) and isinstance(copies, str):
+            row["sku_name"] = f"{tier}_{copies}"
+        row["has_lifecycle_policy"] = bool(mentioned_by(me, {"azurerm_storage_management_policy"}))
+    elif service == "disk":
+        row["attached"] = bool(mentioned_by(me, {"azurerm_virtual_machine_data_disk_attachment"})) or None
+        if row["attached"] is None:
+            row.pop("attached")
+    elif service == "public_ip":
+        if mentioned_by(me):
+            row["associated"] = True
+    elif service == "aks_cluster":
+        for pool in blocks.get("default_node_pool", []):
+            size = inner(pool).get("vm_size")
+            if isinstance(size, str):
+                row["vm_size"] = size
+    if used:
+        row["assumed"] = sorted(used)
+    return [row]
 
 
 def _template(text: str):
@@ -653,6 +767,31 @@ def _parts(row: dict, home: str):
             return [({"what": "ddb_read", "region": region}, read_units * hours), ({"what": "ddb_write", "region": region}, write_units * hours)], "capacity only; storage is extra"
     if kind in ("lambda", "s3") or (kind == "dynamodb" and row.get("billing_mode") == "PAY_PER_REQUEST"):
         return None
+    if row.get("cloud") == "azure":
+        return _azure_parts(row, hours)
+    return [], ""
+
+
+def _azure_parts(row: dict, hours: int):
+    """An Azure resource's monthly list price in US dollars, from the Azure retail price list (azure_prices)."""
+    from ..query import azure_prices
+    kind, region = row["service"], row.get("region")
+    if not region:
+        return [], ""
+    if kind == "virtual_machine" and isinstance(row.get("vm_size"), str):
+        return [({"what": "azure_vm", "region": region, "size": row["vm_size"], "os": "windows" if row.get("os_type") == "Windows" else "linux"}, hours)], "pay-as-you-go; disks are extra"
+    if kind == "disk" and isinstance(row.get("sku_name"), str) and isinstance(row.get("disk_size_gb"), int):
+        tier = azure_prices.disk_tier(row["sku_name"], row["disk_size_gb"])
+        return ([({"what": "azure_disk", "region": region, "size": tier}, 1)], "the disk tier for its size") if tier else ([], "")
+    if kind == "app_service_plan" and isinstance(row.get("sku_name"), str):
+        count = row.get("sku_capacity") if isinstance(row.get("sku_capacity"), int) and row["sku_capacity"] > 0 else 1
+        return [({"what": "azure_plan", "region": region, "size": row["sku_name"], "os": str(row.get("os_type") or "Linux").lower()}, hours * count)], ""
+    if kind == "public_ip":
+        return [({"what": "azure_ip", "region": region, "size": str(row.get("sku_name") or "Standard")}, hours)], ""
+    if kind == "container_registry" and isinstance(row.get("sku_name"), str):
+        return [({"what": "azure_registry", "region": region, "size": row["sku_name"]}, hours / 24)], "storage above the included amount is extra"
+    if kind in ("storage_account", "function_app", "key_vault", "log_analytics_workspace", "cosmos_db", "snapshot"):
+        return None
     return [], ""
 
 
@@ -691,12 +830,16 @@ def evaluate(rows: list[dict], rules: list[dict], prices: dict | None, home: str
     for rule in rules:
         spec = rule["spec"]
         fields = sorted({a[k] for group in spec["any_of"] for a in group for k in ("field", "other_field") if k in a})
-        later = [f for f in fields if RUNNING.search(f) or policy_usage.wanted(spec["service"], [f])]
+        azure = rule["key"].startswith("az1:")
+        later = [f for f in fields if (AZURE_RUNNING.search(f) if azure else RUNNING.search(f) or policy_usage.wanted(spec["service"], [f]))]
         policies.append({"key": rule["key"], "text": rule["text"], "kind": spec["service"], "fields": fields, "later": bool(later), "breaches": 0, "passes": 0, "unknown": 0})
     for row in rows:
         kind, breaches, unknown, later, passed = row["service"], [], [], [], 0
         for rule, policy in zip(rules, policies):
-            if policy["kind"] != kind:
+            azure_rule = rule["key"].startswith("az1:")
+            if azure_rule != (row.get("cloud") == "azure"):
+                continue  # an AWS policy never checks Azure code, nor an Azure policy AWS code
+            if policy["kind"] != kind and not (azure_rule and policy["kind"] == "any_resource"):
                 continue
             outcome = policy_language.matches(row, rule["spec"])
             if outcome is True:
@@ -711,7 +854,7 @@ def evaluate(rows: list[dict], rules: list[dict], prices: dict | None, home: str
             else:
                 unknown.append({"key": rule["key"], "text": rule["text"], "missing": [f for f in policy["fields"] if row.get(f) is None and not f.startswith("tag_")][:6]})
                 policy["unknown"] += 1
-        item = {"id": row["resource_id"], "kind": kind, "what": WHAT.get(kind, kind), "file": row["file"], "line": row["line"], "source": row["source"],
+        item = {"id": row["resource_id"], "kind": kind, "cloud": row.get("cloud", "aws"), "what": WHAT.get(kind, kind), "file": row["file"], "line": row["line"], "source": row["source"],
                 "quantity": row["quantity"], "many": bool(row.get("many")), "conditional": bool(row.get("conditional")), "assumed": row.get("assumed", []),
                 "outcome": "breach" if breaches else "unknown" if unknown else "pass" if passed else "no_policy",
                 "breaches": breaches, "unknown": unknown, "later": later, "passed": passed, "monthly_nanos": None, "monthly_display": None, "price_note": "", "suggestion": None}
@@ -839,6 +982,7 @@ def pull_request(base_rows: list[dict], head_rows: list[dict], rules: list[dict]
     result = "fail" if any(b["block"] for b in added) else "warn" if added else "pass"
     sign = "+" if delta > 0 else "-" if delta < 0 else ""
     return {"result": result, "new_breaches": added, "fixed": fixed, "standing": standing, "unknown": unknown, "resources": after["totals"]["resources"],
+            "azure": any(i.get("cloud") == "azure" for i in before["resources"] + after["resources"]),
             "later": sum(1 for p in after["policies"] if p["later"]), "priced": prices is not None,
             "head_costs": {"|".join(place): item["monthly_nanos"] for place, item in new.items()},
             "head_breaches": sorted("|".join(place) + "|" + b["key"] for place, item in new.items() for b in item["breaches"]),
@@ -861,12 +1005,13 @@ def comment(found: dict, credit: dict | None = None) -> str:
     count = lambda n, one, many: f"{n} {one if n == 1 else many}"
     lines = [MARK, "### CostLens code check: " + {"pass": "passed", "warn": "warning", "fail": "failed"}[found["result"]], ""]
     first = f"This change adds {count(len(added), 'policy breach', 'policy breaches')}." if added else "This change adds no policy breach."
+    listed = "list prices (AWS and Azure, in US dollars)" if found.get("azure") else "AWS list price"
     if not found["priced"]:
-        second = "The AWS price list could not be read, so the cost is not estimated."
+        second = ("The price lists could not be read" if found.get("azure") else "The AWS price list could not be read") + ", so the cost is not estimated."
     elif cost["nanos"] > 0:
-        second = f"It adds about **{cost['display'].lstrip('+')} a month** at AWS list price."
+        second = f"It adds about **{cost['display'].lstrip('+')} a month** at {listed}."
     elif cost["nanos"] < 0:
-        second = f"It lowers the monthly cost by about **{cost['display'].lstrip('-')}** at AWS list price."
+        second = f"It lowers the monthly cost by about **{cost['display'].lstrip('-')}** at {listed}."
     else:
         second = "It does not change the monthly cost of what can be priced."
     lines += [f"**{first}** {second}", ""]
@@ -884,13 +1029,14 @@ def comment(found: dict, credit: dict | None = None) -> str:
     if found["fixed"]:
         lines += ["#### Fixed by this change", ""] + [f"- {_code(f['id'])}{' (removed)' if f['removed'] else ''}: {_words(f['text'])}" for f in found["fixed"][:MAX_LISTED]] + [""]
     if credit and credit["avoided"]:
-        saved = f" That is about **{_usd(credit['saved_nanos'])} a month** less at AWS list price." if credit["saved_nanos"] else ""
+        saved = f" That is about **{_usd(credit['saved_nanos'])} a month** less at {listed}." if credit["saved_nanos"] else ""
         lines += ["#### Avoided since the first check", "", f"CostLens flagged {count(len(credit['avoided']), 'breach', 'breaches')} on this pull request that a later push removed.{saved}", ""]
         lines += [f"- {_code(a['id'])}: {_words(a['text'])}" for a in credit["avoided"][:MAX_LISTED]] + [""]
     if found["unknown"]:
         lines += ["#### Not known from the code", "", "These are not counted as passing.", ""]
         lines += [f"- {_code(u['id'])}, {_code(u['file'])} line {u['line']}: {_words(u['text'])}" + (f" (the code does not give {', '.join(_code(m) for m in u['missing'])})" if u["missing"] else "") for u in found["unknown"][:MAX_LISTED]] + [""]
-    notes = ["The cost is the AWS on-demand list price for a full month, before discounts, Savings Plans and the free tier."]
+    notes = ["The cost is the AWS on-demand list price for a full month, before discounts, Savings Plans and the free tier."
+             + (" Azure resources are priced at the Azure retail pay-as-you-go price, in US dollars, before reservations and savings plans." if found.get("azure") else "")]
     if cost["by_use"]:
         notes.append(f"{count(cost['by_use'], 'new resource is', 'new resources are')} billed by use and not priced.")
     if cost["unpriced"]:

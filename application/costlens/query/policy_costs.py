@@ -101,7 +101,7 @@ def wanted(rules: list[dict]) -> list[dict]:
     return out
 
 
-def priced(rules: list[dict], resources: list[dict], found: dict, grouped: bool) -> dict:
+def priced(rules: list[dict], resources: list[dict], found: dict, grouped: bool, money=money) -> dict:
     """The page's figures: the cost of non-compliant resources in all, per policy and per resource, and a line per application."""
     cost = {(r["kind"], r["account"], r["id"]): c for r, c in zip(resources, found["costs"])}
 

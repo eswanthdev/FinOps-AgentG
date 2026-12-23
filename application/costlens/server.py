@@ -222,12 +222,143 @@ def make_handler(db_path: str, source_label: str):
                     rule.pop("resources", None)
             return rules
 
+        def _azure_govern(self, conn, path: str, data: dict | None = None, user: str | None = None, orch=None):
+            """Govern in the Azure workspace: written policies over the hourly Azure facts, their exceptions, suggestions, costs and
+            ledger. Only az1: policies are read or changed here; nothing is changed in Azure."""
+            from datetime import timedelta
+            from .agent import azure_policy, policy_suggestions  # noqa: F401
+            from .query import azure_policy_costs as azc
+            from .query import policy_costs
+            doc, why = azure_policy.load()
+            backend = cloud_app.azure_backend()
+            money = lambda n: azc.money(n, backend.currency)  # noqa: E731
+            today = date.fromisoformat(backend.scope.reference_date)
+            context = workflow_access.CURRENT.get()
+            whole = context is None or (context.unrestricted and not context.teams)
+
+            def rules(priced=None, detail=False):
+                found = azure_policy.results(conn, doc, detail=True, why=why)
+                if whole and doc is not None:
+                    try:
+                        policy_ledger.record(conn, found, priced, cloud="azure")
+                    except Exception:  # noqa: BLE001 - the ledger must never keep the policies from being shown
+                        log.error("Azure ledger not written: %s", traceback.format_exc(limit=3))
+                if not detail:
+                    for rule in found:
+                        rule.pop("resources", None)
+                return found
+
+            if data is None:  # reading
+                self._user()
+                if path == "/api/govern":
+                    return self._json(200, {"state": "ok" if doc else "unavailable", "reason": why, "cloud": "azure", "authored_rules": rules(),
+                                            "policies": [], "violations": [], "guardrails": [], "window": None, "as_of": (doc or {}).get("read_at"),
+                                            "totals": {"open_count": 0, "excepted_count": 0, "spend_display": money(0)},
+                                            "policy_origin": "Written policies are checked against every Azure resource of their kind, from Azure Resource Graph and Azure Monitor, read every hour.",
+                                            "method": {"Resources": "Azure Resource Graph: every property of every resource, read hourly",
+                                                       "Usage": "Azure Monitor: the metrics saved policies name, one value a day",
+                                                       "Cost": "The Azure cost export, last 30 days, in the bill's currency"}})
+                if path == "/api/govern/suggestions":
+                    found = azure_policy.suggestions(conn, doc)
+                    if "costs=1" in urlparse(self.path).query.split("&") and found["suggestions"]:
+                        asked = list({(o["id"]): {"kind": offer["kind"], "account": o["account"], "id": o["id"]} for offer in found["suggestions"] for o in offer["outliers"]}.values())[:2000]
+                        priced = dict(zip((a["id"] for a in asked), azc.costs(backend, asked, today - timedelta(days=29), today + timedelta(days=1))["costs"]))
+                        for offer in found["suggestions"]:
+                            known = [priced.get(o["id"]) for o in offer["outliers"]]
+                            offer["cost_display"] = money(sum(c["nanos"] for c in known if c))
+                            offer["unpriced"] = sum(1 for c in known if not c)
+                    for offer in found["suggestions"]:
+                        offer["outliers"] = offer["outliers"][:5]
+                    return self._json(200, found)
+                if path == "/api/govern/ledger":
+                    events = policy_ledger.closed(conn, today, "azure")
+                    measured = {}
+                    if events:
+                        asked = list({e["resource_id"]: {"kind": e["kind"], "account": e["account"], "id": e["resource_id"]} for e in events}.values())
+                        days = dict(zip((a["id"] for a in asked), azc.days(backend, asked, today - timedelta(days=120), today + timedelta(days=1))))
+                        measured = {(e["kind"], e["account"], e["resource_id"], e["day"]): policy_ledger.measure(e, days.get(e["resource_id"]), today) for e in events}
+                    return self._json(200, policy_ledger.view(conn, measured, today, money, cloud="azure"))
+                if path == "/api/govern/costs":
+                    groups = sorted(virtual_tags.CURRENT.get())
+                    group = (parse_qs(urlparse(self.path).query).get("group") or [groups[0] if groups else ""])[0]
+                    if group and group not in groups:
+                        raise ApiError(400, "This business group no longer exists.")
+                    if doc is None:
+                        return self._json(200, {"state": "unavailable", "reason": why})
+                    found_rules = azure_policy.results(conn, doc, detail=True)
+                    wanted = azc.wanted(found_rules)
+                    asked, start = wanted[:2000], today - timedelta(days=29)
+                    found = azc.costs(backend, asked, start, today + timedelta(days=1), virtual_tags.CURRENT.get().get(group) if group else None) if asked else {"costs": [], "left_out": 0}
+                    priced = policy_costs.priced(found_rules, asked, found, bool(group), money=money)
+                    priced["left_out"] += len(wanted) - len(asked)
+                    rules(priced)  # the ledger keeps today's cost with today's counts
+                    for rule in priced["rules"].values():
+                        rule.pop("item_nanos", None)
+                    return self._json(200, {"state": "ok", "window": {"start": start.isoformat(), "end": today.isoformat()}, "group": group, "groups": groups, **priced})
+                raise ApiError(404, "Not found")
+            # changing CostLens's own records: Azure is never written to
+            if path == "/api/govern/ask":  # answered from the facts and the policy results; nothing is applied
+                return self._json(200, azure_policy.ask(data.get("question"), conn, doc, money))
+            if path == "/api/govern/rules":
+                instruction = data.get("instruction")
+                if not isinstance(instruction, str) or not 0 < len(instruction.strip()) <= 1200:
+                    raise ApiError(400, "Enter a policy of up to 1200 characters.")
+                try:
+                    key = azure_policy.key_for(cloud_app.compile_policy(instruction))
+                except ValueError as exc:
+                    raise ApiError(400, str(exc)) from exc
+                authored_rules.save(conn, instruction, key)
+                orch.audit.record("govern.rule_saved", {"user": user, "rule_key": key[:300], "cloud": "azure"})
+                return self._json(200, {"authored_rules": rules()})
+            if path in ("/api/govern/suggestions/accept", "/api/govern/suggestions/dismiss"):
+                key = data.get("key")
+                offer = next((o for o in azure_policy.suggestions(conn, doc)["suggestions"] if o["key"] == key), None) if isinstance(key, str) else None
+                if offer is None:
+                    raise ApiError(400, "This suggestion is no longer offered. Ask for the suggestions again.")
+                if path.endswith("/dismiss"):
+                    conn.execute("INSERT INTO gov_suggestions_dismissed VALUES (?, ?, ?) ON CONFLICT(rule_key) DO NOTHING", (key, user, utc_now()))
+                    orch.audit.record("govern.suggestion_dismissed", {"user": user, "rule_key": key[:300]})
+                    return self._json(200, {"dismissed": True})
+                authored_rules.save(conn, offer["instruction"], key)
+                orch.audit.record("govern.suggestion_accepted", {"user": user, "rule_key": key[:300]})
+                return self._json(200, {"authored_rules": rules()})
+            if path in ("/api/govern/rules/exception", "/api/govern/rules/exception/end"):
+                if path.endswith("/end"):
+                    mine = {r["id"] for r in conn.execute("SELECT id FROM gov_rule_exceptions WHERE rule_key LIKE 'az1:%' AND ended_at IS NULL")}
+                    if type(data.get("id")) is not int or data["id"] not in mine or not authored_rules.end_exception(conn, data["id"]):
+                        raise ApiError(400, "This exception has already ended.")
+                    orch.audit.record("govern.rule_exception_ended", {"user": user, "id": data["id"]})
+                else:
+                    key, place = data.get("rule_key"), {k: data.get(k) for k in ("id", "account", "region")}
+                    rule = next((r for r in azure_policy.results(conn, doc) if r["rule_key"] == key), None) if isinstance(key, str) else None
+                    if rule is None or not any({k: str(i[k]) for k in place} == place for i in rule["failed_items"]):
+                        raise ApiError(400, "This resource is no longer non-compliant with this policy.")
+                    try:
+                        until = authored_rules.add_exception(conn, key, place, data.get("owner"), data.get("reason"), data.get("expires_on"), user, today)
+                    except ValueError as exc:
+                        raise ApiError(400, str(exc)) from exc
+                    orch.audit.record("govern.rule_exception", {"user": user, "rule_key": key[:300], "resource": str(place["id"])[:300], "account": place["account"], "expires_on": until})
+                return self._json(200, {"authored_rules": rules()})
+            if path == "/api/govern/rules/remove":
+                key = data.get("rule_key")
+                if not isinstance(key, str) or not key.startswith(azure_policy.PREFIX) or len(key) > 20000 or not authored_rules.remove(conn, key):
+                    raise ApiError(400, "This policy no longer exists.")
+                orch.audit.record("govern.rule_removed", {"user": user, "rule_key": key[:300]})
+                return self._json(200, {"authored_rules": rules()})
+            raise ApiError(404, "Not found")
+
         def _code_rules(self, conn) -> tuple[list, dict]:
-            """The written policies the code check can use, and what a new breach of each does to a pull request."""
-            from .agent import code_check, policy_language
+            """The written policies the code check can use, and what a new breach of each does to a pull request.
+            AWS policies check aws_ resources and Azure policies (az1:) azurerm_ resources, in one check."""
+            from .agent import azure_policy, code_check, policy_language
             rules = []
             for saved in conn.execute("SELECT rule_key, instruction FROM gov_authored_rules ORDER BY created_at, rule_key"):
-                if saved["rule_key"].startswith("v1:") or saved["rule_key"] in code_check.OLDER:
+                if saved["rule_key"].startswith(azure_policy.PREFIX):
+                    try:
+                        rules.append({"key": saved["rule_key"], "text": saved["instruction"], "spec": azure_policy.spec_of(saved["rule_key"])})
+                    except (ValueError, json.JSONDecodeError):
+                        continue
+                elif saved["rule_key"].startswith("v1:") or saved["rule_key"] in code_check.OLDER:
                     spec = code_check.OLDER.get(saved["rule_key"]) or json.loads(saved["rule_key"][3:])
                     rules.append({"key": saved["rule_key"], "text": saved["instruction"], "spec": policy_language.validate(spec)})
             modes = {r["rule_key"]: r["mode"] for r in conn.execute("SELECT rule_key, mode FROM gov_rule_pull_requests") if r["mode"] in code_check.MODES}
@@ -238,12 +369,22 @@ def make_handler(db_path: str, source_label: str):
             asks = code_check.asks(rows, os.environ.get("AWS_REGION") or "")
             if not asks:
                 return {}
-            if cloud_app.enabled():
+            azure = [a for a in asks if str(a.get("what", "")).startswith("azure_")]
+            aws = [a for a in asks if a not in azure]
+            found: dict = {}
+            if azure:  # the public Azure retail price list, in US dollars like the AWS list prices
+                from .query import azure_prices
+                found.update(zip((tuple(sorted(a.items())) for a in azure), azure_prices.prices(azure)))
+            if aws and cloud_app.enabled():
                 try:
-                    return dict(zip((tuple(sorted(a.items())) for a in asks), cloud_app.code_prices(asks)))
+                    found.update(zip((tuple(sorted(a.items())) for a in aws), cloud_app.code_prices(aws)))
                 except cloud_app.CloudUnavailable:
-                    notes.append("The AWS price list could not be read, so nothing is priced.")
-            return None
+                    notes.append("The AWS price list could not be read, so " + ("AWS resources are not priced." if azure else "nothing is priced."))
+                    if not azure:
+                        return None
+            elif aws:
+                return None if not azure else found
+            return found
 
         def _owner(self, method: str) -> None:
             """The page a resource owner opens from their email: what would change, and two buttons. The answer is a POST, so a mail
@@ -439,7 +580,7 @@ def make_handler(db_path: str, source_label: str):
                     context = workflow_access.resolve(self.headers)
                     access_token = workflow_access.CURRENT.set(context)
                     if self.command in ("POST", "DELETE") and not path.startswith("/api/workflow/"):
-                        read_operations = {"/api/query", "/api/dashboard/plan", "/api/virtual-tags/preview", "/api/whatif", "/api/whatif/check", "/api/whatif/ask", "/api/activity", "/api/activity/ask", "/api/ask", "/api/ask/stream", "/api/budgets/forecast", "/api/forecast", "/api/forecast/accuracy", "/api/recommendations/investigate", "/api/recommendations/ask", "/api/recommendations/safety", "/api/commitments/analysis"}
+                        read_operations = {"/api/query", "/api/dashboard/plan", "/api/virtual-tags/preview", "/api/whatif", "/api/whatif/check", "/api/whatif/ask", "/api/activity", "/api/activity/ask", "/api/ask", "/api/ask/stream", "/api/budgets/forecast", "/api/forecast", "/api/forecast/accuracy", "/api/recommendations/investigate", "/api/recommendations/ask", "/api/recommendations/safety", "/api/commitments/analysis", "/api/govern/ask"}
                         personal = ("/api/conversations", "/api/reports", "/api/memories", "/api/agent/runs/")
                         if path not in read_operations and not path.startswith(personal):
                             context.require("admin" if path.startswith(("/api/budgets", "/api/cost-budgets", "/api/anomalies", "/api/govern", "/api/users", "/api/automations")) else "write")
@@ -561,6 +702,8 @@ def make_handler(db_path: str, source_label: str):
                             raise ApiError(400, "Choose a business group and one of its applications.")
                         return self._json(200, cloud_app.optimization(views[0], group, value))
                     return self._json(200, cloud_app.optimization(views[0]))
+                if clouds.is_azure() and path.startswith("/api/govern") and not path.startswith("/api/govern/code"):
+                    return self._azure_govern(conn, path)
                 if path == "/api/govern":
                     self._user()
                     report = cloud_app.governance() if cloud_app.enabled() else govern.summary(conn)
@@ -916,6 +1059,8 @@ def make_handler(db_path: str, source_label: str):
                 data = self._body()
                 orch = Orchestrator(conn)
                 user = self._user()
+                if clouds.is_azure() and path.startswith("/api/govern") and not path.startswith("/api/govern/code"):
+                    return self._azure_govern(conn, path, data, user, orch)
                 if path == "/api/govern/rules":
                     try:
                         key = authored_rules.compile_rule(data.get("instruction"), cloud_app.compile_policy if cloud_app.enabled() else None)

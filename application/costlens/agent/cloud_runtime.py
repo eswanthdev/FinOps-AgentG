@@ -184,7 +184,13 @@ def _invoke(payload: dict, *, tools=None, client=None):
         if not isinstance(instruction, str) or not 0 < len(instruction.strip()) <= 1200:
             raise ValueError("Invalid guardrail instruction")
         try:
-            result = {"policy": translate(instruction, client or make_client())}
+            from .. import clouds
+            if clouds.is_azure():  # told the kinds and facts of the Azure resources that really exist (azure_policy)
+                from . import azure_policy
+                doc, _ = azure_policy.load()
+                result = {"policy": azure_policy.translate(instruction, client or make_client(), doc)}
+            else:
+                result = {"policy": translate(instruction, client or make_client())}
         except ValueError as exc:
             result = {"clarification": str(exc)}
         return {"status": "ok", "result": result}

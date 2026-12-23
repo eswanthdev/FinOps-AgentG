@@ -112,6 +112,8 @@ def migrate_legacy(conn, context):
         if storage.get(conn, "policy", identity):
             continue
         key = row["rule_key"]
+        if key.startswith("az1:"):
+            continue  # an Azure policy has no AWS form
         spec = json.loads(key[3:]) if key.startswith("v1:") else compile_instruction(row["instruction"])
         save(conn, context, row["instruction"], spec, identity=identity, activate=True)
         count += 1

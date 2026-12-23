@@ -156,11 +156,60 @@ def run(db: str) -> dict:
         finally:
             conn.close()
             clouds.CLOUD.reset(token)
+    def azure_facts_inputs():
+        """What the facts file of written policies needs: the saved Azure policies (for their usage facts) and each resource's cost."""
+        from datetime import date
+        from . import cloud_app, clouds
+        from .agent import azure_policy
+        from .query import azure_topology
+        conn = connect(db)
+        try:
+            specs = azure_policy.specs(conn)
+        finally:
+            conn.close()
+        token = clouds.CLOUD.set("azure")
+        try:
+            backend = cloud_app.azure_backend()
+            found = azure_topology.bill(backend, date.fromisoformat(backend.scope.reference_date))
+            costs = {r["resource"]: r["nanos"] for r in found["resources"]}
+        except Exception:  # noqa: BLE001 - the facts are written without cost_30d
+            costs = None
+        finally:
+            clouds.CLOUD.reset(token)
+        return specs, costs
+
+    def azure_govern():
+        """The Azure workspace's written policies, checked against the facts just written, and the ledger of what changed."""
+        from datetime import date, timedelta
+        from . import cloud_app, clouds
+        from .agent import azure_policy, policy_ledger
+        from .query import azure_policy_costs as azc
+        from .query import policy_costs
+        azure_policy.forget()  # the file written a moment ago, not one read before it
+        doc, why = azure_policy.load()
+        if doc is None:
+            return {"skipped": why}
+        token = clouds.CLOUD.set("azure")
+        conn = connect(db)
+        try:
+            rules = azure_policy.results(conn, doc, detail=True)
+            if not rules:
+                return {"policies": 0}
+            backend = cloud_app.azure_backend()
+            today = date.fromisoformat(backend.scope.reference_date)
+            asked = azc.wanted(rules)[:2000]
+            found = azc.costs(backend, asked, today - timedelta(days=29), today + timedelta(days=1)) if asked else {"costs": [], "left_out": 0}
+            priced = policy_costs.priced(rules, asked, found, False, money=lambda n: azc.money(n, backend.currency))
+            return {"policies": len(rules), "lines": policy_ledger.record(conn, rules, priced, cloud="azure")}
+        finally:
+            conn.close()
+            clouds.CLOUD.reset(token)
     from .ingest import azure_export
     steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("budgets", budgets), ("decisions", decisions), ("automations", automations), ("architecture", architecture), ("connections", connections), ("purge", purge)]
     if azure_export.enabled():  # copies the Azure cost export into the lake when it changed; nothing is written to Azure
         from .ingest import azure_advisor, azure_resources
-        steps[:0] = [("azure", azure_export.run), ("azure_advisor", azure_advisor.run), ("azure_resources", azure_resources.run), ("azure_decisions", azure_decisions)]  # one failing never stops the others
+        steps[:0] = [("azure", azure_export.run), ("azure_advisor", azure_advisor.run), ("azure_resources", lambda: azure_resources.run(facts=azure_facts_inputs)),
+                     ("azure_govern", azure_govern), ("azure_decisions", azure_decisions)]  # one failing never stops the others
     for name, step in steps:
         try:
             done[name] = step()

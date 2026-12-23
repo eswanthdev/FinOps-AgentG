@@ -130,7 +130,7 @@ def test_the_azure_workspace_has_the_aws_menu_and_says_which_modules_are_coming(
     assert {"Subscription", "Location", "Resource group", "Meter"} <= set(page.evaluate("window.CostLensUI.groupOptions(false).map(o => o[1])"))
     card = page.locator("#dataCard").inner_text()
     assert "Subscriptions" in card and "Cost export" in card and "Loaded" in card
-    for module, words in (("govern", "Azure Policy"), ("anomalies", "Unusual daily")):
+    for module, words in (("anomalies", "Unusual daily"),):
         page.locator(f".nav-item[data-view='{module}']").click()
         soon = page.locator("#soonPage")
         soon.get_by_text("Coming for Azure").wait_for()
@@ -202,7 +202,7 @@ def test_the_azure_workspace_has_the_aws_menu_and_says_which_modules_are_coming(
     azure_calls = [p for p, cloud in seen if cloud == "azure"]
     assert {"/api/status", "/api/dimensions", "/api/optimize"} <= set(azure_calls) and "/api/azure" not in azure_calls
     assert "/api/recommendations/safety" in azure_calls  # checked in Azure
-    assert not any(p.startswith(("/api/govern", "/api/anomalies", "/api/budgets")) for p in azure_calls)  # no AWS-only module is asked
+    assert not any(p.startswith(("/api/anomalies", "/api/budgets")) for p in azure_calls)  # no AWS-only module is asked
 
     seen.clear()
     page.locator("#cloudSwitch").get_by_role("button", name="AWS").click()
@@ -521,3 +521,67 @@ def test_buying_an_azure_savings_plan_takes_azures_check_a_review_and_a_typed_am
     assert len([c for c in azure.calls if c[0] == "PUT"]) == 1 and "Bought" in cm.inner_text()
     if os.environ.get("SHOTS"):
         page.screenshot(path=f"{os.environ['SHOTS']}/azure-buy.png", full_page=True)
+
+
+def test_azure_govern_shows_written_policies_over_azure_facts(page, app_url, tmp_path):  # noqa: F811
+    """Govern in the Azure workspace: the real policy code over made-up Azure facts; no AWS violations, drafts or catalogue."""
+    from costlens import store
+    from costlens.agent import authored_rules, azure_policy, policy_ledger
+    from costlens.query import azure_policy_costs, policy_costs
+    from tests.test_azure_govern import facts_doc
+    seen, conn, doc = [], store.connect(tmp_path / "gov.sqlite"), facts_doc()
+    serve_azure(page, seen)
+    key = azure_policy.key_for({"service": "storage_account", "any_of": [[{"field": "minimum_tls_version", "op": "ne", "value": "TLS1_2"}]]})
+    authored_rules.save(conn, "Storage accounts must require TLS 1.2", key)
+    money = lambda n: azure_policy_costs.money(n, "INR")  # noqa: E731
+
+    def answer(route):
+        request = route.request
+        if request.headers.get("x-costlens-cloud") != "azure":
+            return route.continue_()
+        path = request.url.split("?")[0].split("//", 1)[1].split("/", 1)[1]
+        seen.append(("/" + path, "azure"))
+        rules = azure_policy.results(conn, doc, detail=True)
+        if path == "api/govern":
+            body = {"state": "ok", "cloud": "azure", "authored_rules": [{k: v for k, v in r.items() if k != "resources"} for r in rules], "policies": [], "violations": [],
+                    "guardrails": [], "window": None, "totals": {"open_count": 0, "excepted_count": 0, "spend_display": "₹0.00"}, "policy_origin": "Azure", "method": {}}
+        elif path == "api/govern/costs":
+            asked = azure_policy_costs.wanted(rules)
+            found = {"costs": [{"nanos": 250 * 10**9, "groups": {"": 250 * 10**9}} if a["id"].endswith("store0") else None for a in asked], "left_out": 0}
+            priced = policy_costs.priced(rules, asked, found, False, money=money)
+            for r in priced["rules"].values():
+                r.pop("item_nanos", None)
+            body = {"state": "ok", "window": {"start": "2026-11-23", "end": "2026-12-22"}, "group": "", "groups": [], **priced}
+        elif path == "api/govern/ask":
+            body = azure_policy.ask(json.loads(request.post_data)["question"], conn, doc, money)
+        elif path == "api/govern/ledger":
+            body = policy_ledger.view(conn, {}, None, money, cloud="azure")
+        elif path == "api/govern/suggestions":
+            body = azure_policy.suggestions(conn, doc)
+        else:
+            body = {"state": "none"}
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+    page.route("**/api/govern*", answer)
+    page.route("**/api/govern/**", answer)
+    page.goto(app_url)
+    page.wait_for_load_state("networkidle")
+    page.locator("#cloudSwitch").get_by_role("button", name="Azure").click()
+    page.wait_for_load_state("networkidle")
+    page.locator(".nav-item[data-view='govern']").click()
+    gov = page.locator("#governPage")
+    gov.get_by_text("Storage accounts must require TLS 1.2").first.wait_for()
+    assert gov.get_by_role("tab").all_inner_texts() == ["Policies", "Ledger", "Code"]
+    assert "Built-in policies" not in gov.inner_text() and page.locator("#soonPage").is_hidden()
+    gov.get_by_text("₹250.00").first.wait_for()  # the non-compliant storage account's cost, in rupees
+    gov.get_by_text("Storage accounts must require TLS 1.2").first.click()
+    gov.get_by_text("store0 (app, centralindia)").first.wait_for()
+    assert "$" not in gov.locator(".gov-overview").inner_text()
+    assert gov.get_by_label("Guardrail in plain English").get_attribute("placeholder") == "Mark storage accounts without a lifecycle policy as non-compliant"
+    gov.locator(".gov-assistant summary").click()
+    gov.get_by_role("button", name="Which resources break a policy?").click()
+    gov.get_by_text("1 resource breaks at least one of the 1 written policy.").wait_for()
+    if os.environ.get("SHOTS"):
+        page.screenshot(path=f"{os.environ['SHOTS']}/azure-govern.png", full_page=True)
+    gov.get_by_role("tab", name="Ledger").click()
+    page.wait_for_timeout(300)
+    assert ("/api/govern/ledger", "azure") in seen

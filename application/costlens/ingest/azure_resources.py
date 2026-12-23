@@ -257,9 +257,11 @@ def lifecycle(arm: Arm, resources: list[dict], errors: list[str]) -> None:
         r["facts"]["lifecycle"] = bool(found and ((found.get("properties") or {}).get("policy") or {}).get("rules"))
 
 
-def collect(arm: Arm, subs: list[dict], now: datetime | None = None) -> dict:
+def collect(arm: Arm, subs: list[dict], now: datetime | None = None, items: list | None = None) -> dict:
+    """items: a list to receive Resource Graph's own items, settings and all, for the facts file. The returned list never holds them."""
     now = now or datetime.now(timezone.utc)
     resources, errors, skip, read_all = [], [], None, True
+    raw = items if items is not None else []
     ids = [s["id"] for s in subs]
     for _ in range(MAX_PAGES):
         options = {"resultFormat": "objectArray", "$top": PAGE, **({"$skipToken": skip} if skip else {})}
@@ -275,6 +277,7 @@ def collect(arm: Arm, subs: list[dict], now: datetime | None = None) -> dict:
             own = whole.lower() if kind == "microsoft.sql/servers/databases" and DATABASE.fullmatch(whole) else top(whole)
             if not own or len(resources) >= MAX_RESOURCES or own.endswith("/databases/master"):
                 continue
+            raw.append(item)  # every property, for the facts written policies check (azure_facts)
             resources.append({"id": own, "name": _text(item.get("name"), 200) or own.rsplit("/", 1)[-1], "type": kind,
                               "group": _text(item.get("resourceGroup"), 90) or own.split("/")[4], "location": (_text(item.get("location"), 60) or "").lower(),
                               "subscription": str(item.get("subscriptionId") or own.split("/")[2]).lower(), "refs": refs(item, own), "facts": facts(item, kind)})
@@ -297,8 +300,10 @@ def collect(arm: Arm, subs: list[dict], now: datetime | None = None) -> dict:
             "activity": events}
 
 
-def run() -> dict:
-    """The scheduled step: read Resource Graph, write the file. The cost export copy and Advisor are separate steps."""
+def run(facts=None) -> dict:
+    """The scheduled step: read Resource Graph, write the file. The cost export copy and Advisor are separate steps.
+
+    facts: () -> (the saved Azure policies' specs, each resource's cost over 30 days or None), for the facts file of written policies."""
     import os
 
     import boto3
@@ -308,7 +313,8 @@ def run() -> dict:
     subs = subscriptions(arm)
     if not subs:
         raise AdvisorError("the CostLens reader identity sees no subscription; give it the Reader role on the subscription")
-    doc = collect(arm, subs)
+    raw = []
+    doc = collect(arm, subs, items=raw)
     from . import azure_commitments  # reservations, savings plans and Azure's recommendations to buy, for Commitments
     try:
         doc["commitments"] = azure_commitments.collect(arm, subs)
@@ -316,6 +322,17 @@ def run() -> dict:
         doc["commitments"] = {"errors": [f"Azure commitments could not be read: {type(exc).__name__}"]}
     boto3.client("s3").put_object(Bucket=settings["bucket"], Key=KEY, Body=json.dumps(doc, sort_keys=True).encode(),
                                   ExpectedBucketOwner=os.environ["COSTLENS_ACCOUNT"], ContentType="application/json")
+    written = None
+    if facts is not None:  # the facts of every resource, for written policies; its own file, so the resource list stays small
+        from . import azure_facts
+        try:
+            specs, costs = facts()
+            made = azure_facts.build(arm, raw, doc, specs, costs)
+            boto3.client("s3").put_object(Bucket=settings["bucket"], Key=azure_facts.KEY, Body=json.dumps(made, sort_keys=True, separators=(",", ":")).encode(),
+                                          ExpectedBucketOwner=os.environ["COSTLENS_ACCOUNT"], ContentType="application/json")
+            written = {"resources": len(made["resources"]), "kinds": len({r["kind"] for r in made["resources"]}), "errors": made["errors"][5:]}
+        except Exception as exc:  # noqa: BLE001 - the resource list is written either way
+            written = {"errors": [f"The facts of written policies could not be written: {type(exc).__name__}: {str(exc)[:200]}"]}
     held = doc["commitments"]
-    return {"resources": len(doc["resources"]), "errors": doc["errors"], "commitments": {k: len(held[k]) for k in ("savings_plans", "reservations",
+    return {"resources": len(doc["resources"]), "errors": doc["errors"], "facts": written, "commitments": {k: len(held[k]) for k in ("savings_plans", "reservations",
             "savings_plan_recommendations", "reservation_recommendations") if isinstance(held.get(k), list)} | {"errors": held.get("errors", [])}}

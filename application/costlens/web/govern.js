@@ -4,6 +4,9 @@
   const U = () => window.CostLensUI;
   const local = { tab: "policies", readOnly: false };
   const STARTERS = ["Which spend has no owner?", "Draft a guardrail for GPUs in sandbox", "Show policy violations"];
+  const AZURE_STARTERS = ["Which resources have no owner?", "Which resources break a policy?", "What do non-compliant resources cost?"];
+  // The Azure workspace: written policies over Azure's own facts; no AWS violations, drafts or catalogue rules
+  const azure = () => !!(window.CostLensCloud && window.CostLensCloud.get() === "azure");
   const MOVE_TEXT = { in_review: "Send for review", approved: "Record approval", rejected: "Reject", draft: "Back to draft" };
   const RESULT_TEXT = { compliant: "Compliant", violations: "Violations", off: "Off" };
 
@@ -116,7 +119,7 @@
   }
 
   function chatBox() {
-    const ta = el("textarea", { maxlength: "500", rows: "1", placeholder: "Which spend has no owner?", "aria-label": "Ask about governance" });
+    const ta = el("textarea", { maxlength: "500", rows: "1", placeholder: azure() ? "Which resources have no owner?" : "Which spend has no owner?", "aria-label": "Ask about governance" });
     const out = el("div", { class: "opt-answer" });
     const btn = el("button", { class: "btn primary", type: "button", text: "Ask" });
     const go = async text => {
@@ -125,6 +128,14 @@
       btn.disabled = true; out.textContent = "";
       out.appendChild(el("div", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), "Checking the policies…"));
       try {
+        if (azure()) {  // answered from the Azure facts and the policy results
+          const r = await U().api("/api/govern/ask", { method: "POST", body: { question: q } });
+          out.textContent = "";
+          out.append(el("p", { class: "msg-text", text: r.message }), r.items.length ? list(r.items) : "");
+          if (r.state === "other") out.appendChild(el("button", { class: "btn", type: "button", text: "Ask in Visualize", onclick: () => U().ask(q) }));
+          btn.disabled = false;
+          return;
+        }
         const r = await U().api("/api/ask", { method: "POST", body: { question: q } });
         out.textContent = "";
         if (r.kind === "govern") renderChat(out, r, { inPage: true });
@@ -137,12 +148,12 @@
     ta.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); go(); } });
     return el("div", { class: "create-box opt-chat gov-chat" }, el("h3", { text: "Ask about policies and guardrails" }),
       el("div", { class: "muted", text: "Answers use the same evidence as the lists below. Nothing is applied." }),
-      ta, el("div", { class: "create-row" }, btn, STARTERS.map(s => el("button", { class: "followup", type: "button", text: s, onclick: () => go(s) }))), out);
+      ta, el("div", { class: "create-row" }, btn, (azure() ? AZURE_STARTERS : STARTERS).map(s => el("button", { class: "followup", type: "button", text: s, onclick: () => go(s) }))), out);
   }
 
   function ruleEditor(rules, onSaved) {
     const input = el("textarea", { rows: 3, maxlength: 1200, required: true,
-      "aria-label": "Guardrail in plain English", placeholder: "Mark all gp2 volumes as non-compliant" });
+      "aria-label": "Guardrail in plain English", placeholder: azure() ? "Mark storage accounts without a lifecycle policy as non-compliant" : "Mark all gp2 volumes as non-compliant" });
     const submit = el("button", { class: "btn primary", type: "submit", text: "Save guardrail" });
     const feedback = el("p", { role: "status" });
     const list = el("div", { class: "gov-rule-list" });
@@ -424,9 +435,9 @@
       return;
     }
     page.appendChild(el("div", { class: "gov-overview", "aria-label": "Governance status" }, costMetric, brokenMetric, unknownMetric, savedMetric));
-    const tabs = [["policies", "Policies"], ["ledger", "Ledger"], ["code", "Code"],
+    const tabs = [["policies", "Policies"], ["ledger", "Ledger"], ["code", "Code"]].concat(azure() ? [] : [
       ["violations", "Violations (" + s.violations.length + ")"], ["guardrails", "Guardrail drafts (" + s.guardrails.length + ")"],
-      ["catalogue", "Catalogue rules"]];
+      ["catalogue", "Catalogue rules"]]);
     const nav = el("div", { class: "gov-tabs", role: "tablist", "aria-label": "Governance views" });
     for (const [key, label] of tabs) {
       buttons[key] = el("button", { type: "button", role: "tab", id: "gov-tab-" + key, "aria-controls": "gov-panel-" + key,
@@ -435,7 +446,9 @@
         "aria-labelledby": "gov-tab-" + key });
       nav.appendChild(buttons[key]);
     }
-    panels.policies.append(el("div", { class: "gov-apps-head" }, savedHeading, suggest), suggested, authored.list, byApplication, el("h3", { text: "Built-in policies" }), ...(s.policies.length ? s.policies.map(policyRow) : [el("p", { class: "gov-empty", text: "None are set up yet. Use New guardrail to write one." })]));
+    panels.policies.append(el("div", { class: "gov-apps-head" }, savedHeading, suggest), suggested, authored.list, byApplication);
+    if (!azure()) panels.policies.append(el("h3", { text: "Built-in policies" }), ...(s.policies.length ? s.policies.map(policyRow) : [el("p", { class: "gov-empty", text: "None are set up yet. Use New guardrail to write one." })]));
+    if (!azure()) {
     panels.violations.appendChild(el("p", { class: "muted",
       text: s.totals.open_count + " open policy violations · " + s.totals.excepted_count + " excepted · " + s.totals.spend_display + " affected spend" }));
     panels.violations.append(...s.violations.map(v => violationCard(v, {})));
@@ -446,6 +459,7 @@
     if (!s.guardrails.length) panels.guardrails.appendChild(el("p", { class: "gov-empty", text: "No guardrail drafts available." }));
     panels.catalogue.appendChild(el("p", { class: "muted", text: "Loading catalogue rules…" }));
     catalogueRules(panels.catalogue);
+    }
     page.append(nav, ...Object.values(panels));
     selectTab(panels[local.tab] ? local.tab : "policies");
     loadCosts();
@@ -561,7 +575,7 @@
     const tiles = el("div", { class: "gov-overview" },
       U().kpi("Would break a policy", String(t.breaching), t.breaches === t.breaching ? "Resources in the code" : `${t.breaches} breaches in all`),
       U().kpi("Not known from the code", String(t.unknown), "Never counted as passing"),
-      U().kpi("Monthly cost of this code", t.priced ? t.monthly_display : "—", t.priced ? `AWS list price, ${t.priced} of ${t.resources} priced` : "Nothing could be priced"),
+      U().kpi("Monthly cost of this code", t.priced ? t.monthly_display : "—", t.priced ? `list price, ${t.priced} of ${t.resources} priced` : "Nothing could be priced"),
       U().kpi("Resources read", String(t.resources), names.length === 1 ? names[0] : `${names.length} repositories`));
     let all = false, word = "", only = "";
     const list = el("ul", { class: "gov-ledger gov-code" });
@@ -603,7 +617,7 @@
         `The Terraform files and CloudFormation templates of ${names.join(", ")} are read as text. Nothing is run and the code is not kept.`,
         `Each resource is checked against the ${g.policies_saved} written ${g.policies_saved === 1 ? "policy" : "policies"}. What the code does not say (a reference, a function, a variable without a default) is not known, and is never counted as passing.`
           + (cannot ? ` ${cannot} ${cannot === 1 ? "policy needs" : "policies need"} a running resource, such as usage or age, and can only be checked after deployment.` : ""),
-        "The cost is the AWS on-demand list price for a full month (730 hours), before discounts, Savings Plans and the free tier. Functions, buckets and on-demand tables are billed by use and are not priced.",
+        "The cost is the list price for a full month (730 hours), in US dollars: AWS on-demand, or Azure pay-as-you-go from the Azure retail price list. It is before discounts, Savings Plans, reservations and free tiers. Functions, buckets, storage accounts and on-demand tables are billed by use and are not priced.",
         "Servers, disks, databases, functions, tables, buckets, public addresses, NAT gateways and load balancers are read. Resources inside a Terraform module are not."),
       credit(),
       pullRequests(g),
@@ -636,7 +650,7 @@
         el("h4", { text: "Pull requests" }), list, more,
         U().how("How credit is worked out",
           "CostLens remembers what it flagged on a pull request. A flagged breach that a later push removes is avoided. A breach that was already on the base branch and that the pull request removes is fixed.",
-          "The saving is the drop in the monthly AWS list price of that resource, counted once for each resource. It counts when the pull request is merged.",
+          "The saving is the drop in the monthly list price of that resource (AWS or Azure, in US dollars), counted once for each resource. It counts when the pull request is merged.",
           "This is an estimate from the code. Savings measured on the bill are in the Ledger tab, and the two are never added together."));
     }, e => { box.replaceChildren(el("h3", { text: "Credit to developers" }), el("div", { class: "notice error", text: e.message })); });
     return box;

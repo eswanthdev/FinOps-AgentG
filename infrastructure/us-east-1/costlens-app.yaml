@@ -265,7 +265,8 @@ Resources:
           - {Effect: Allow, Action: "secretsmanager:GetSecretValue", Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${AzureSecretName}-??????"}
           - {Effect: Allow, Action: "s3:PutObject", Resource: [!Sub "arn:aws:s3:::${LakePrefix}-azure-${AWS::AccountId}/azure/cost/*", !Sub "arn:aws:s3:::${LakePrefix}-azure-${AWS::AccountId}/azure/state.json",
                                                                 !Sub "arn:aws:s3:::${LakePrefix}-azure-${AWS::AccountId}/azure/advisor/recommendations.json",
-                                                                !Sub "arn:aws:s3:::${LakePrefix}-azure-${AWS::AccountId}/azure/resources/inventory.json"]}
+                                                                !Sub "arn:aws:s3:::${LakePrefix}-azure-${AWS::AccountId}/azure/resources/inventory.json",
+                                                                !Sub "arn:aws:s3:::${LakePrefix}-azure-${AWS::AccountId}/azure/resources/facts.json"]}
   AzureBuy:  # only with an Azure buying identity: the web function may read that one secret, to buy a savings plan an administrator confirmed
     Type: AWS::IAM::Policy
     Condition: HasAzureBuyer
