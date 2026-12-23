@@ -122,10 +122,11 @@ class FakeBackend:
     """The Azure backend's scope and three kinds of query, answered by what they ask for."""
     source = "azure"
 
-    def __init__(self, services=None, resources=None, through="2026-12-20"):
+    def __init__(self, services=None, resources=None, through="2026-12-20", meters=None):
         self.scope = SimpleNamespace(accounts=(SUB,), account_names={SUB: "Sponsorship"}, reference_date=TODAY.isoformat(), workspace_id="w")
         self.currency, self.other_currencies, self.sql = "INR", [], []
         self.through = through
+        self.meter_rows = meters or {}  # resource -> (stored, retention, ingest, ingest_gb)
         self.service_rows = services if services is not None else [
             ("Virtual Machines", "4000000000000", "3", "1"), ("Storage", "900000000000", "5", "1"), ("Bandwidth", "1000000", "1", "1"),
             ("Log Analytics", "250000000000", "1", "1")]
@@ -146,6 +147,9 @@ class FakeBackend:
         self.sql.append(sql)
         if "AS through" in sql:
             return [{"through": self.through}], {}
+        if "AS stored" in sql:
+            wanted = {p.strip("'") for p in parameters}
+            return [{"rid": r, "stored": m[0], "retention": m[1], "ingest": m[2], "ingest_gb": m[3]} for r, m in self.meter_rows.items() if r in wanted], {}
         if "AS rid" in sql:
             wanted = {p.strip("'") for p in parameters}
             return [{"rid": r, "service": s, "n": n} for r, s, n in self.resource_rows if r in wanted], {}
@@ -308,7 +312,7 @@ def test_costlens_checks_find_idle_azure_resources_and_save_their_own_cost():
     assert report["totals"]["costlens_rules"] == 8 and report["totals"]["azure_advisor"] == 1
     assert report["totals"]["potential_monthly_savings_usd"] == 900 + 300 + 5000 + 700 + 200 + 8000 + 4000 + 1500
     rows = {r["key"]: r for r in report["services"]}
-    assert rows["virtual_machines"]["checked_by"] == ["Azure Advisor", "CostLens"] and rows["log_analytics"]["checked_by"] == ["Azure Advisor"]
+    assert rows["virtual_machines"]["checked_by"] == rows["log_analytics"]["checked_by"] == ["Azure Advisor", "CostLens"]
     assert report["sources"]["azure_resources"] == "2026-12-21" and len(report["checks"]) == len(ao.RULES)
     service = optimize_lake.view(report, "service:virtual_machines")
     assert {r["rule_id"] for r in service["recommendations"] if r.get("rule_id")} == {"az-vm-stopped"}
@@ -324,7 +328,7 @@ def test_a_deallocated_machine_that_ran_this_month_is_left_alone_and_a_missing_l
 
 def test_only_fixed_small_facts_are_kept_from_resource_graph():
     vm = {"properties": {"extended": {"instanceView": {"powerState": {"code": "PowerState/deallocated"}}}, "osProfile": {"adminPassword": "x"}}}
-    assert ar.facts(vm, "microsoft.compute/virtualmachines") == {"power": "deallocated"}
+    assert ar.facts(vm, "microsoft.compute/virtualmachines") == {"power": "deallocated", "spot": False}
     disk = {"sku": {"name": "Premium_LRS"}, "properties": {"diskState": "Unattached", "diskSizeGB": 128, "timeCreated": "2025-01-02T03:04:05Z", "encryption": {"type": "x"}}}
     assert ar.facts(disk, "microsoft.compute/disks") == {"state": "Unattached", "size_gb": 128, "created": "2025-01-02", "sku": "Premium_LRS"}
     assert ar.facts({"properties": {"ipConfiguration": None}}, "microsoft.network/publicipaddresses") == {"attached": False}
@@ -333,3 +337,114 @@ def test_only_fixed_small_facts_are_kept_from_resource_graph():
     assert ar.facts(lb, "microsoft.network/loadbalancers") == {"backends": 1}
     assert ar.facts({"properties": {"state": "Stopped<script>"}}, "microsoft.web/sites") == {"state": "Stoppedscript"}
     assert ar.facts({"properties": {"secret": "x"}}, "microsoft.keyvault/vaults") == {} and "sku" in ar.QUERY
+
+
+# ------------------------------------------------------------------ checks from the customer's Azure optimization sheet
+SHEET = {k: f"{RG}/{v}" for k, v in {
+    "win": "microsoft.compute/virtualmachines/win-app", "win_ahb": "microsoft.compute/virtualmachines/win-ahb", "devvm": "microsoft.compute/virtualmachines/dev-1",
+    "devsa": "microsoft.storage/storageaccounts/devdata", "nolc": "microsoft.storage/storageaccounts/logs", "lc": "microsoft.storage/storageaccounts/kept",
+    "srv": "microsoft.sql/servers/sql1", "db1": "microsoft.sql/servers/sql1/databases/a", "db2": "microsoft.sql/servers/sql1/databases/b",
+    "db3": "microsoft.sql/servers/sql1/databases/c", "mi": "microsoft.sql/managedinstances/mi-dev", "cosmos": "microsoft.documentdb/databaseaccounts/cdb-dev",
+    "la": "microsoft.operationalinsights/workspaces/logs-ws", "la_small": "microsoft.operationalinsights/workspaces/small-ws"}.items()}
+
+
+def sheet_res(key, kind, facts, refs=()):
+    rid = SHEET[key]
+    return {"id": rid, "name": rid.rsplit("/", 1)[-1], "type": kind, "group": "app", "location": "centralindia", "subscription": SUB, "refs": list(refs), "facts": facts}
+
+
+def sheet_report():
+    db = {"vcore": True, "serverless": False, "pool": False, "license": "LicenseIncluded", "sku": "GP_Gen5_2"}
+    inventory = {"read_at": "2026-12-21T09:00:00+00:00", "resources": [
+        sheet_res("win", "microsoft.compute/virtualmachines", {"power": "running", "os": "Windows", "size": "Standard_D4s_v5", "spot": False}),
+        sheet_res("win_ahb", "microsoft.compute/virtualmachines", {"power": "running", "os": "Windows", "license": "Windows_Server", "spot": False}),
+        sheet_res("devvm", "microsoft.compute/virtualmachines", {"power": "running", "os": "Linux", "env": "nonprod", "spot": False}),
+        sheet_res("devsa", "microsoft.storage/storageaccounts", {"sku": "Standard_RAGRS", "kind": "StorageV2", "env": "nonprod", "lifecycle": True}),
+        sheet_res("nolc", "microsoft.storage/storageaccounts", {"sku": "Standard_LRS", "kind": "StorageV2", "lifecycle": False, "tier": "Hot"}),
+        sheet_res("lc", "microsoft.storage/storageaccounts", {"sku": "Standard_LRS", "kind": "StorageV2", "lifecycle": True}),
+        sheet_res("db1", "microsoft.sql/servers/databases", {**db, "env": "nonprod", "backup": "Geo"}),
+        sheet_res("db2", "microsoft.sql/servers/databases", {**db, "license": "BasePrice"}),
+        sheet_res("db3", "microsoft.sql/servers/databases", {**db, "license": "BasePrice"}),
+        sheet_res("srv", "microsoft.sql/servers", {}),
+        sheet_res("mi", "microsoft.sql/managedinstances", {"tier": "GeneralPurpose", "license": "BasePrice", "env": "nonprod"}),
+        sheet_res("cosmos", "microsoft.documentdb/databaseaccounts", {"regions": 3, "env": "nonprod"}),
+        sheet_res("la", "microsoft.operationalinsights/workspaces", {"retention": 90, "sku": "PerGB2018", "cap": 50}),
+        sheet_res("la_small", "microsoft.operationalinsights/workspaces", {"retention": 31, "sku": "PerGB2018", "env": "nonprod"})]}
+    cost = lambda key, service, rupees: (SHEET[key], service, str(rupees * 10**9))
+    resources = [cost("win", "Virtual Machines", 8000), cost("win_ahb", "Virtual Machines", 6000), cost("devvm", "Virtual Machines", 1680),
+                 cost("devsa", "Storage", 900), cost("nolc", "Storage", 500), cost("lc", "Storage", 400), cost("db1", "SQL Database", 3000),
+                 cost("db2", "SQL Database", 3000), cost("db3", "SQL Database", 3000), cost("mi", "SQL Managed Instance", 16800),
+                 cost("cosmos", "Azure Cosmos DB", 6000), cost("la", "Log Analytics", 60000), cost("la_small", "Log Analytics", 100)]
+    meters = {SHEET["devsa"]: ("800000000000", "0", "0", "0"), SHEET["nolc"]: ("450000000000", "0", "0", "0"),
+              SHEET["la"]: ("0", "7000000000000", "50000000000000", "4500"), SHEET["la_small"]: ("0", "0", "100000000000", "30")}
+    return ao.Report(FakeBackend(resources=resources, meters=meters), None, inventory=inventory).build()
+
+
+def test_the_sheets_checks_find_licences_non_production_hours_redundancy_and_log_settings():
+    report = sheet_report()
+    got = {(r["rule_id"], r["resource_id"]): r for r in report["recommendations"]}
+    assert set(got) == {("az-vm-hybrid-benefit", "win-app"), ("az-vm-nonprod-hours", "dev-1"), ("az-storage-grs-nonprod", "devdata"),
+                        ("az-storage-no-lifecycle", "logs"), ("az-sql-serverless-nonprod", "a"), ("az-sql-hybrid-benefit", "a"),
+                        ("az-sql-backup-local-nonprod", "a"), ("az-sql-elastic-pool", "sql1"), ("az-sqlmi-stop-nonprod", "mi-dev"),
+                        ("az-cosmos-regions-nonprod", "cdb-dev"), ("az-la-retention", "logs-ws"), ("az-la-commitment-tier", "logs-ws"),
+                        ("az-la-no-cap-nonprod", "small-ws")}
+    saved = {k[0]: r["monthly_savings_usd"] for k, r in got.items()}
+    assert saved["az-vm-nonprod-hours"] == 1080.0                    # 108 of 168 hours of 1,680
+    assert saved["az-storage-grs-nonprod"] == 400.0                  # half of its data stored cost, not of its operations
+    assert saved["az-sqlmi-stop-nonprod"] == 10800.0 and saved["az-cosmos-regions-nonprod"] == 4000.0  # two of three regions
+    assert saved["az-la-retention"] == 7000.0                       # its retention meter only
+    assert {k for k, v in saved.items() if v is None} == {"az-vm-hybrid-benefit", "az-storage-no-lifecycle", "az-sql-serverless-nonprod", "az-sql-hybrid-benefit",
+                                                         "az-sql-backup-local-nonprod", "az-sql-elastic-pool", "az-la-commitment-tier", "az-la-no-cap-nonprod"}
+    assert "about 150 GB a day" in got[("az-la-commitment-tier", "logs-ws")]["logic"]
+    assert got[("az-storage-no-lifecycle", "logs")]["current_monthly_cost_usd"] == 450.0  # its data stored cost
+    assert got[("az-sql-elastic-pool", "sql1")]["current_monthly_cost_usd"] == 9000.0   # the three databases together
+    assert all(r["learn_more"].startswith("https://learn.microsoft.com/") for r in got.values())
+    # a database counts once: of its three findings, the counted one is the largest, and none has an amount, so none is counted
+    a = [r for r in report["recommendations"] if r["resource_key"] == SHEET["db1"]]
+    assert len(a) == 3 and not any(r["counted"] for r in a)
+
+
+def test_the_resource_list_keeps_environment_tags_sql_databases_and_lifecycle_policies():
+    assert ar.environment({"Environment": "UAT"}) == "nonprod" and ar.environment({"env": "Production"}) == "prod"
+    assert ar.environment({"owner": "dev-team"}) is None and ar.environment({"env": "weird<>"}) is None
+    db = {"sku": {"name": "GP_S_Gen5_2", "tier": "GeneralPurpose"}, "kind": "v12.0,user,vcore,serverless", "tags": {"env": "dev"},
+          "properties": {"licenseType": "LicenseIncluded", "requestedBackupStorageRedundancy": "Geo", "elasticPoolId": None}}
+    assert ar.facts(db, "microsoft.sql/servers/databases") == {"sku": "GP_S_Gen5_2", "tier": "GeneralPurpose", "license": "LicenseIncluded", "pool": False,
+                                                               "serverless": True, "vcore": True, "backup": "Geo", "env": "nonprod"}
+    ws = {"properties": {"retentionInDays": 90, "sku": {"name": "PerGB2018"}, "workspaceCapping": {"dailyQuotaGb": -1}}}
+    assert ar.facts(ws, "microsoft.operationalinsights/workspaces") == {"retention": 90, "sku": "PerGB2018"}
+
+    class Arm:
+        def __init__(self):
+            self.urls = []
+
+        def post(self, url, body, what):
+            return {"data": [
+                {"id": f"/subscriptions/{SUB}/resourceGroups/app/providers/Microsoft.Sql/servers/s1/databases/db1", "name": "db1", "type": "Microsoft.Sql/servers/databases",
+                 "resourceGroup": "app", "location": "centralindia", "subscriptionId": SUB, "sku": {"name": "GP_Gen5_2"}, "properties": {}},
+                {"id": f"/subscriptions/{SUB}/resourceGroups/app/providers/Microsoft.Sql/servers/s1/databases/master", "name": "master",
+                 "type": "Microsoft.Sql/servers/databases", "subscriptionId": SUB, "properties": {}},
+                {"id": f"/subscriptions/{SUB}/resourceGroups/app/providers/Microsoft.Storage/storageAccounts/a1", "name": "a1", "type": "Microsoft.Storage/storageAccounts",
+                 "subscriptionId": SUB, "kind": "StorageV2", "sku": {"name": "Standard_LRS"}, "properties": {}},
+                {"id": f"/subscriptions/{SUB}/resourceGroups/app/providers/Microsoft.Storage/storageAccounts/a2", "name": "a2", "type": "Microsoft.Storage/storageAccounts",
+                 "subscriptionId": SUB, "kind": "StorageV2", "properties": {}}]}
+
+        def get(self, url, what):
+            self.urls.append(url)
+            return {"properties": {"policy": {"rules": [{"name": "cool"}]}}} if "/a1/" in url else None
+    arm = Arm()
+    doc = ar.collect(arm, [{"id": SUB, "name": "Sponsorship"}], datetime(2026, 12, 21, tzinfo=timezone.utc))
+    by = {r["name"]: r for r in doc["resources"]}
+    assert set(by) == {"db1", "a1", "a2"} and by["db1"]["id"].endswith("/servers/s1/databases/db1")  # master is free and left out
+    assert by["a1"]["facts"]["lifecycle"] is True and by["a2"]["facts"]["lifecycle"] is False
+    assert all(u.startswith("https://management.azure.com/subscriptions/") and "managementPolicies/default" in u for u in arm.urls)
+
+
+def test_each_sheet_finding_opens_the_decision_that_fits_it():
+    from costlens.workflow import decisions
+    chosen = {r["rule_id"]: decisions.options(r)["recommended_choice"] for r in sheet_report()["recommendations"]}
+    assert chosen == {"az-vm-hybrid-benefit": "hybrid_benefit", "az-vm-nonprod-hours": "auto_shutdown", "az-storage-grs-nonprod": "redundancy",
+                      "az-storage-no-lifecycle": "lifecycle", "az-sql-serverless-nonprod": "serverless", "az-sql-hybrid-benefit": "hybrid_benefit",
+                      "az-sql-backup-local-nonprod": "backup_local", "az-sqlmi-stop-nonprod": "stop_schedule", "az-sql-elastic-pool": "elastic_pool",
+                      "az-cosmos-regions-nonprod": "recommended", "az-la-retention": "recommended", "az-la-commitment-tier": "recommended",
+                      "az-la-no-cap-nonprod": "recommended"}

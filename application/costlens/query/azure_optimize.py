@@ -19,6 +19,8 @@ import time
 from datetime import date, timedelta
 from decimal import ROUND_HALF_EVEN, Decimal
 
+NIGHTS = Decimal(108) / Decimal(168)  # off 20:00 to 08:00 on working days and all weekend, as decisions.NIGHTS
+
 from .athena import _literal
 
 KEY = "azure/advisor/recommendations.json"
@@ -57,7 +59,8 @@ TYPE_SERVICE = {
 }
 CHECKED = {name.lower() for name in TYPE_SERVICE.values()}
 # services whose resources CostLens's own checks look at (RULES below), by the cost export's names
-CHECKS = {"virtual machines", "storage", "virtual network", "azure app service", "load balancer", "application gateway", "nat gateway"}
+CHECKS = {"virtual machines", "storage", "virtual network", "azure app service", "load balancer", "application gateway", "nat gateway", "sql database",
+          "sql managed instance", "azure cosmos db", "log analytics"}
 # Advisor's reservation types -> the service the reservation covers.
 RESERVED = {"virtualmachines": "Virtual Machines", "sqldatabases": "SQL Database", "cosmosdb": "Azure Cosmos DB", "rediscache": "Redis Cache",
             "postgresql": "Azure Database for PostgreSQL", "mysql": "Azure Database for MySQL", "appservice": "Azure App Service",
@@ -88,6 +91,45 @@ RULES = {
     "az-appgw-empty": ("Application gateway with no backends", "Delete the application gateway", "high", "Azure reports no backend in any of its pools",
                        "low", "Low", "Application gateway"),
     "az-nat-unused": ("NAT gateway with no subnets", "Delete the NAT gateway", "high", "Azure reports no subnet using it", "low", "Low", "NAT gateway"),
+    # from the customer's Azure optimization sheet, where the resource list and the bill are enough (no metrics)
+    "az-vm-hybrid-benefit": ("Windows virtual machine without Azure Hybrid Benefit", "Apply Azure Hybrid Benefit if you hold Windows Server licences with Software Assurance",
+                             "medium", "It saves only with licences you hold; count them against the machines first", "low", "Low", "Virtual machine"),
+    "az-vm-nonprod-hours": ("Non-production virtual machine running all week", "Shut it down outside working hours (auto-shutdown or a schedule), or move it to Spot",
+                            "medium", "Read from the environment tag; check nobody uses it at night", "low", "Low", "Virtual machine"),
+    "az-storage-grs-nonprod": ("Geo-redundant storage for non-production data", "Change the redundancy to LRS or ZRS", "medium",
+                               "Read from the environment tag; check a second region is not needed", "medium", "Low", "Storage account"),
+    "az-storage-no-lifecycle": ("Storage account without a lifecycle policy", "Add a lifecycle policy that moves blobs to Cool, Cold or Archive and deletes old ones",
+                                "medium", "Azure reports no lifecycle management rule", "low", "Low", "Storage account"),
+    "az-sql-serverless-nonprod": ("Non-production SQL database on provisioned compute", "Move it to serverless with auto-pause", "medium",
+                                  "Read from the environment tag; serverless suits databases idle for long periods", "low", "Low", "SQL database"),
+    "az-sql-hybrid-benefit": ("SQL with the licence included", "Apply Azure Hybrid Benefit if you hold SQL Server licences with Software Assurance", "medium",
+                              "It saves only with licences you hold", "low", "Low", "SQL database"),
+    "az-sql-backup-local-nonprod": ("Geo-redundant backups for a non-production database", "Change backup storage redundancy to locally redundant", "medium",
+                                    "Read from the environment tag", "low", "Low", "SQL database"),
+    "az-sql-elastic-pool": ("Several single databases on one server", "Consider an elastic pool for databases busy at different times", "low",
+                            "A pool saves only when the databases' peaks do not overlap; check their use first", "medium", "Medium", "SQL server"),
+    "az-sqlmi-stop-nonprod": ("Non-production managed instance running all week", "Stop it outside working hours with a start and stop schedule", "medium",
+                              "Read from the environment tag; General Purpose instances can be stopped", "low", "Low", "SQL managed instance"),
+    "az-cosmos-regions-nonprod": ("Non-production Cosmos DB in several regions", "Remove the extra regions", "medium",
+                                  "Read from the environment tag; check nobody reads it from another region", "medium", "Low", "Cosmos DB account"),
+    "az-la-retention": ("Log Analytics data kept past the included 31 days", "Lower the retention, or move old data to the long-term (archive) tier", "medium",
+                        "Longer retention may be needed for audits; check first", "medium", "Low", "Log Analytics workspace"),
+    "az-la-no-cap-nonprod": ("Non-production workspace without a daily cap", "Set a daily ingestion cap", "medium", "Read from the environment tag", "low", "Low",
+                             "Log Analytics workspace"),
+    "az-la-commitment-tier": ("Log Analytics ingestion large enough for a commitment tier", "Move the workspace to a commitment tier", "high",
+                              "Its own ingestion in the bill passes 100 GB a day", "low", "Low", "Log Analytics workspace"),
+}
+_DOCS = "https://learn.microsoft.com/en-us/azure/"
+LEARN = {
+    "az-disk-unattached": _DOCS + "virtual-machines/disks-find-unattached-portal", "az-vm-stopped": _DOCS + "virtual-machines/states-billing",
+    "az-vm-deallocated-disks": _DOCS + "virtual-machines/states-billing", "az-plan-empty": _DOCS + "app-service/overview-hosting-plans",
+    "az-plan-stopped": _DOCS + "app-service/overview-hosting-plans", "az-vm-hybrid-benefit": _DOCS + "virtual-machines/windows/hybrid-use-benefit-licensing",
+    "az-vm-nonprod-hours": _DOCS + "virtual-machines/auto-shutdown-vm", "az-storage-grs-nonprod": _DOCS + "storage/common/storage-redundancy",
+    "az-storage-no-lifecycle": _DOCS + "storage/blobs/lifecycle-management-overview", "az-sql-serverless-nonprod": _DOCS + "azure-sql/database/serverless-tier-overview",
+    "az-sql-hybrid-benefit": _DOCS + "azure-sql/azure-hybrid-benefit", "az-sql-backup-local-nonprod": _DOCS + "azure-sql/database/automated-backups-overview",
+    "az-sql-elastic-pool": _DOCS + "azure-sql/database/elastic-pool-overview", "az-sqlmi-stop-nonprod": _DOCS + "azure-sql/managed-instance/instance-stop-start-how-to",
+    "az-cosmos-regions-nonprod": _DOCS + "cosmos-db/optimize-cost-regions", "az-la-retention": _DOCS + "azure-monitor/logs/data-retention-configure",
+    "az-la-no-cap-nonprod": _DOCS + "azure-monitor/logs/daily-cap", "az-la-commitment-tier": _DOCS + "azure-monitor/logs/cost-logs",
 }
 
 
@@ -259,6 +301,27 @@ class Report:
                 "counted": False, "overlaps": []})
         return recs
 
+    def meters(self, window, ids):
+        """For each resource: the cost of its data stored, its log retention and its log ingestion, and the GB ingested, in the window."""
+        where, params = self._scope()
+        n, out = self.backend._nanos("cost"), {}
+        q = "CAST(coalesce(nullif(quantity, ''), '0') AS DECIMAL(28,10))"
+        for i in range(0, len(ids), CHUNK):
+            chunk = ids[i:i + CHUNK]
+            rows = self._run(f"SELECT lower(resource_id) AS rid, "
+                             f"CAST(SUM(CASE WHEN lower(meter) LIKE '%data stored%' THEN {n} ELSE 0 END) AS VARCHAR) AS stored, "
+                             f"CAST(SUM(CASE WHEN lower(meter) LIKE '%retention%' THEN {n} ELSE 0 END) AS VARCHAR) AS retention, "
+                             f"CAST(SUM(CASE WHEN lower(meter) LIKE '%data ingestion%' THEN {n} ELSE 0 END) AS VARCHAR) AS ingest, "
+                             f"CAST(SUM(CASE WHEN lower(meter) LIKE '%data ingestion%' THEN {q} ELSE 0 END) AS VARCHAR) AS ingest_gb "
+                             f"FROM {self.backend._table('azure')} WHERE day >= ? AND day < ? AND {where} AND lower(resource_id) IN ("
+                             + ",".join("?" for _ in chunk) + ") GROUP BY 1",
+                             [_literal(window["start"].isoformat()), _literal((window["through"] + timedelta(days=1)).isoformat()), *params,
+                              *map(_literal, chunk)])
+            for r in rows:
+                out[r["rid"]] = {"stored": int(Decimal(r["stored"] or 0)), "retention": int(Decimal(r["retention"] or 0)),
+                                 "ingest": int(Decimal(r["ingest"] or 0)), "ingest_gb": Decimal(r["ingest_gb"] or 0)}
+        return out
+
     def checks(self, window, names):
         """CostLens's own checks (RULES) on the resource list, each with the resource's cost in the window."""
         doc = self.inventory
@@ -269,60 +332,141 @@ class Report:
         mine = {a.lower() for a in self.backend.scope.accounts}
         items = [r for r in doc.get("resources") or [] if r.get("subscription") in mine]
         by_id = {r["id"]: r for r in items}
-        sites = {}
+        sites, databases = {}, {}
         for r in items:
             if r["type"] == "microsoft.web/sites":
                 for ref in r.get("refs") or []:
                     sites.setdefault(ref, []).append(r)
+            if r["type"] == "microsoft.sql/servers/databases":
+                databases.setdefault(r["id"].split("/databases/")[0], []).append(r)
         oldest = (self.today - timedelta(days=OLD_SNAPSHOT_DAYS)).isoformat()
-        found = []  # (rule, resource, ids whose cost is the saving, what Azure reports)
+        # (rule, resource, ids whose cost is counted, what Azure reports, how the saving is worked out)
+        # saving: "all" (the cost goes), ("share", fraction, why), ("meter", name, fraction, why), or None (not estimated, with why)
+        found = []
+        add = lambda rule, r, seen, saving="all", ids=None: found.append((rule, r, ids or [r["id"]], seen, saving))  # noqa: E731
         for r in items:
             f, kind = r.get("facts") or {}, r["type"]
+            nonprod = f.get("env") == "nonprod"
             if kind == "microsoft.compute/disks" and f.get("state") == "Unattached":
-                found.append(("az-disk-unattached", r, [r["id"]], f"Disk state {f['state']}" + (f", {f['size_gb']} GB" if f.get("size_gb") else "") + (f", {f['sku']}" if f.get("sku") else "") + "."))
+                add("az-disk-unattached", r, f"Disk state {f['state']}" + (f", {f['size_gb']} GB" if f.get("size_gb") else "") + (f", {f['sku']}" if f.get("sku") else "") + ".")
             elif kind == "microsoft.network/publicipaddresses" and f.get("attached") is False:
-                found.append(("az-ip-unattached", r, [r["id"]], "No network card, load balancer or NAT gateway uses this address."))
-            elif kind == "microsoft.compute/virtualmachines" and f.get("power") == "stopped":
-                found.append(("az-vm-stopped", r, [r["id"]], "Power state stopped (not deallocated)."))
-            elif kind == "microsoft.compute/virtualmachines" and f.get("power") == "deallocated":
-                disks = [x for x in r.get("refs") or [] if (by_id.get(x) or {}).get("type") == "microsoft.compute/disks"]
-                if disks:
-                    found.append(("az-vm-deallocated-disks", r, disks, f"Power state deallocated; {len(disks)} disk{'s' if len(disks) != 1 else ''} still billed."))
+                add("az-ip-unattached", r, "No network card, load balancer or NAT gateway uses this address.")
+            elif kind == "microsoft.compute/virtualmachines":
+                if f.get("power") == "stopped":
+                    add("az-vm-stopped", r, "Power state stopped (not deallocated).")
+                elif f.get("power") == "deallocated":
+                    disks = [x for x in r.get("refs") or [] if (by_id.get(x) or {}).get("type") == "microsoft.compute/disks"]
+                    if disks:
+                        add("az-vm-deallocated-disks", r, f"Power state deallocated; {len(disks)} disk{'s' if len(disks) != 1 else ''} still billed.", ids=disks)
+                if f.get("power") == "running" and f.get("os") == "Windows" and f.get("license") not in ("Windows_Server", "Windows_Client"):
+                    add("az-vm-hybrid-benefit", r, f"Windows machine{' (' + f['size'] + ')' if f.get('size') else ''} billed with the Windows licence.",
+                        saving=(None, "Not estimated: the licence share depends on the size, and Hybrid Benefit applies only to licences you hold."))
+                if f.get("power") == "running" and nonprod and not f.get("spot"):
+                    add("az-vm-nonprod-hours", r, "Tagged as a non-production machine and running all week.",
+                        saving=("share", NIGHTS, f"{int(NIGHTS * 100)}% of its cost: off 20:00 to 08:00 on working days and all weekend. Disks are still billed."))
             elif kind == "microsoft.compute/snapshots" and f.get("created") and f["created"] < oldest:
-                found.append(("az-snapshot-old", r, [r["id"]], f"Created on {f['created']}."))
+                add("az-snapshot-old", r, f"Created on {f['created']}.")
             elif kind == "microsoft.web/serverfarms" and f.get("sites") == 0 and not sites.get(r["id"]):
-                found.append(("az-plan-empty", r, [r["id"]], "Azure reports 0 apps on this plan" + (f" ({f['sku']})" if f.get("sku") else "") + "."))
+                add("az-plan-empty", r, "Azure reports 0 apps on this plan" + (f" ({f['sku']})" if f.get("sku") else "") + ".")
             elif kind == "microsoft.web/serverfarms" and sites.get(r["id"]) and all((x.get("facts") or {}).get("state") == "Stopped" for x in sites[r["id"]]):
                 apps = sites[r["id"]]
-                found.append(("az-plan-stopped", r, [r["id"]], f"{len(apps)} app{'s' if len(apps) != 1 else ''} on the plan, all stopped: " + ", ".join(x["name"] for x in apps[:5]) + "."))
+                add("az-plan-stopped", r, f"{len(apps)} app{'s' if len(apps) != 1 else ''} on the plan, all stopped: " + ", ".join(x["name"] for x in apps[:5]) + ".")
             elif kind == "microsoft.network/loadbalancers" and f.get("backends") == 0:
-                found.append(("az-lb-empty", r, [r["id"]], "No backend in any pool."))
+                add("az-lb-empty", r, "No backend in any pool.")
             elif kind == "microsoft.network/applicationgateways" and f.get("backends") == 0:
-                found.append(("az-appgw-empty", r, [r["id"]], "No backend in any pool."))
+                add("az-appgw-empty", r, "No backend in any pool.")
             elif kind == "microsoft.network/natgateways" and f.get("subnets") == 0:
-                found.append(("az-nat-unused", r, [r["id"]], "No subnet uses it."))
-        costs = self.resource_costs(window, sorted({i for _, r, ids, _ in found for i in [*ids, r["id"]]})) if found else {}
+                add("az-nat-unused", r, "No subnet uses it.")
+            elif kind == "microsoft.storage/storageaccounts":
+                if nonprod and re.search(r"GRS|GZRS", f.get("sku") or ""):
+                    add("az-storage-grs-nonprod", r, f"Tagged as non-production, with {f['sku']} redundancy.",
+                        saving=("meter", "stored", Decimal("0.5"), "Half of its data stored cost: locally redundant storage is priced about half of geo-redundant."))
+                if f.get("lifecycle") is False and f.get("kind") in ("StorageV2", "BlobStorage"):
+                    add("az-storage-no-lifecycle", r, "No lifecycle management policy" + (f"; default access tier {f['tier']}" if f.get("tier") else "") + ".",
+                        saving=(None, "Not estimated: it depends on how often the data is read. The data stored cost is shown as the cost."), ids=None)
+            elif kind == "microsoft.sql/servers/databases":
+                if nonprod and f.get("vcore") and not f.get("serverless") and not f.get("pool"):
+                    add("az-sql-serverless-nonprod", r, f"Tagged as non-production, provisioned {f.get('sku') or 'vCore'}.",
+                        saving=(None, "Not estimated: serverless bills by use and pauses when idle, so the saving depends on how much it is used."))
+                if f.get("vcore") and not f.get("serverless") and f.get("license") == "LicenseIncluded":
+                    add("az-sql-hybrid-benefit", r, "vCore database with the SQL Server licence included.",
+                        saving=(None, "Not estimated: Hybrid Benefit applies only to SQL Server licences with Software Assurance that you hold."))
+                if nonprod and f.get("backup") in ("Geo", "GeoZone"):
+                    add("az-sql-backup-local-nonprod", r, f"Tagged as non-production, with {f['backup']} backup storage.",
+                        saving=(None, "Not estimated: backup storage is billed by size."))
+            elif kind == "microsoft.sql/managedinstances":
+                if nonprod and f.get("tier") == "GeneralPurpose":
+                    add("az-sqlmi-stop-nonprod", r, "Tagged as non-production, on General Purpose, which can be stopped.",
+                        saving=("share", NIGHTS, f"{int(NIGHTS * 100)}% of its cost: stopped 20:00 to 08:00 on working days and all weekend. Storage is still billed."))
+                if f.get("license") == "LicenseIncluded":
+                    add("az-sql-hybrid-benefit", r, "Managed instance with the SQL Server licence included.",
+                        saving=(None, "Not estimated: Hybrid Benefit applies only to SQL Server licences with Software Assurance that you hold."))
+            elif kind == "microsoft.documentdb/databaseaccounts" and nonprod and (f.get("regions") or 0) > 1:
+                n = f["regions"]
+                add("az-cosmos-regions-nonprod", r, f"Tagged as non-production, in {n} regions.",
+                    saving=("share", Decimal(n - 1) / Decimal(n), f"{n - 1} of {n} parts of its cost: each region is billed for the same throughput and storage."))
+            elif kind == "microsoft.operationalinsights/workspaces":
+                if (f.get("retention") or 0) > 31:
+                    add("az-la-retention", r, f"Data kept {f['retention']} days; the first 31 days are included in the price.",
+                        saving=("meter", "retention", Decimal(1), "Its data retention cost in the 30 days."))
+                if nonprod and f.get("cap") is None:
+                    add("az-la-no-cap-nonprod", r, "Tagged as non-production, with no daily ingestion cap.",
+                        saving=(None, "Not estimated: a cap stops runaway ingestion; it saves only when ingestion would pass it."))
+                if f.get("sku") == "PerGB2018":
+                    add("az-la-commitment-tier", r, "Pay-as-you-go ingestion.", saving=("tier", None, None, ""))
+        # an elastic pool for servers with three or more single databases, provisioned (not serverless)
+        for server, dbs in databases.items():
+            single = [d for d in dbs if not (d.get("facts") or {}).get("pool") and not (d.get("facts") or {}).get("serverless")]
+            if len(single) >= 3:
+                owner = by_id.get(server) or {**single[0], "id": server, "name": server.rsplit("/", 1)[-1], "type": "microsoft.sql/servers"}
+                add("az-sql-elastic-pool", owner, f"{len(single)} single databases on this server: " + ", ".join(d["name"] for d in single[:5]) + ".",
+                    saving=(None, "Not estimated: a pool saves when the databases are busy at different times."), ids=[d["id"] for d in single])
+        if not found:
+            return []
+        wanted = sorted({i for _, r, ids, _, _ in found for i in [*ids, r["id"]]})
+        costs = self.resource_costs(window, wanted)
+        metered = self.meters(window, sorted({r["id"] for _, r, _, _, s in found if isinstance(s, tuple) and s[0] in ("meter", "tier")} |
+                                             {r["id"] for rule, r, *_ in found if rule == "az-storage-no-lifecycle"}))
         through, read = window["through"].isoformat(), (doc.get("read_at") or "")[:10]
         recs = []
-        for rule, r, ids, seen in found:
+        for rule, r, ids, seen, saving in found:
             if rule == "az-vm-deallocated-disks" and (costs.get(r["id"]) or {}).get("nanos", 0) >= PAISA:
                 continue  # it ran in the window, so it may be stopped only for now
             nanos = sum((costs.get(i) or {}).get("nanos", 0) for i in ids)
             if nanos < PAISA:
-                continue  # nothing billed for it in 30 days: no saving to claim
+                continue  # nothing billed for it in 30 days: nothing to claim
+            m = metered.get(r["id"]) or {}
+            cost_shown = m.get("stored") if rule == "az-storage-no-lifecycle" and m.get("stored") else nanos
+            if saving == "all":
+                save, note = nanos, "The resource's cost in the last 30 days of the Azure cost export" + (", disks included" if ids != [r["id"]] else "") + "."
+            elif saving[0] == "share":
+                save, note = int((Decimal(nanos) * saving[1]).quantize(Decimal(1), ROUND_HALF_EVEN)), saving[2]
+            elif saving[0] == "meter":
+                part = m.get(saving[1], 0)
+                if part < PAISA:
+                    continue  # the part this check is about costs nothing here
+                save, note = int((Decimal(part) * saving[2]).quantize(Decimal(1), ROUND_HALF_EVEN)), saving[3]
+            elif saving[0] == "tier":
+                per_day = (m.get("ingest_gb") or Decimal(0)) / WINDOW_DAYS
+                if per_day < 100:
+                    continue  # commitment tiers start at 100 GB a day
+                seen = f"Pay-as-you-go ingestion of about {per_day.quantize(Decimal(1))} GB a day; commitment tiers start at 100 GB a day."
+                save, note = None, "Not estimated here: commitment tiers save up to 30% on Analytics Logs ingestion. The workspace's Usage and estimated costs page shows each tier."
+            else:
+                save, note = None, saving[1]
             title, action, confidence, why, risk, effort, kind = RULES[rule]
             service = max(((costs[i]["service"], costs[i]["nanos"]) for i in ids if i in costs), key=lambda x: (x[1], x[0]))[0]
             recs.append({
                 "id": f"azrule-{rule}-{hashlib.sha256(r['id'].encode()).hexdigest()[:16]}", "service": service_key(service), "section": section_of(service),
                 "kind": "resource", "source_type": "costlens_rule", "rule_id": rule, "recommendation_source": f"CostLens rule {rule}",
                 "evidence_source": ["Azure Resource Graph", "Azure cost export"], "title": title, "action": action,
-                "logic": f"{seen} Azure Resource Graph, read on {read}. Its cost in the 30 days to {through} is the saving.",
+                "logic": f"{seen} Azure Resource Graph, read on {read}. Cost from the 30 days to {through}.",
                 "resource_id": r["name"], "resource_arn": r["id"], "resource_key": r["id"], "resource_type": kind,
                 "account_id": r["subscription"], "account": names.get(r["subscription"], r["subscription"]), "region": r.get("location") or "",
-                "current": None, "recommended": None, "current_monthly_cost_usd": _units(nanos), "monthly_savings_usd": _units(nanos),
-                "savings_note": "The resource's cost in the last 30 days of the Azure cost export" + (", disks included" if len(ids) > 1 or ids != [r["id"]] else "") + ".",
+                "current": None, "recommended": None, "current_monthly_cost_usd": _units(cost_shown),
+                "monthly_savings_usd": None if save is None else _units(save), "savings_note": note,
                 "impact": None, "confidence": confidence, "confidence_reason": why, "risk": risk, "effort": effort, "component": None,
-                "learn_more": None, "type_id": None, "last_evaluated": read or through, "counted": False, "overlaps": []})
+                "learn_more": LEARN.get(rule), "type_id": None, "last_evaluated": read or through, "counted": False, "overlaps": []})
         return recs
 
     @staticmethod
@@ -403,7 +547,9 @@ class Report:
             "notes": list(dict.fromkeys(self.notes)),
             "method": {"Source": "Azure Advisor's cost recommendations, as Azure reports them, read every hour by the CostLens jobs function.",
                        "CostLens checks": "Resources that cost money and do nothing (unattached disks and addresses, stopped machines, empty plans and "
-                                          "load balancers, old snapshots), found in the resource list Azure Resource Graph gives every hour.",
+                                          "load balancers, old snapshots), and settings that cost more than needed (Windows and SQL licences, "
+                                          "non-production machines running all week, geo-redundant non-production storage and backups, missing "
+                                          "lifecycle policies, Log Analytics retention and tiers), found in the resource list Azure Resource Graph gives every hour.",
                        "Cost": f"The Azure cost export (actual cost) for the 30 days to {window['through'].isoformat()}, in {self.currency}.",
                        "Savings": "Advisor's monthly estimate, or for a CostLens check the resource's own cost in the 30 days. Each resource counts once (largest estimate). Reservations and savings plans are shown "
                                   "but never added to the total. An estimate in a currency other than the bill's is shown but not counted.",

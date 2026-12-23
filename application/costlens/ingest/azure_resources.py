@@ -17,15 +17,34 @@ from .azure_export import config
 
 KEY = "azure/resources/inventory.json"
 GRAPH = f"{ARM}/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01"
-QUERY = "Resources | project id, name, type, resourceGroup, location, subscriptionId, managedBy, sku, properties"
+QUERY = "Resources | project id, name, type, resourceGroup, location, subscriptionId, managedBy, sku, kind, tags, properties"
 MAX_RESOURCES, MAX_REFS, PAGE, MAX_PAGES = 5000, 50, 1000, 10
 # A top-level resource ID; anything after its name (a subnet of a network, an IP configuration of a card) belongs to it.
 TOP = re.compile(r"/subscriptions/[0-9a-f-]{36}/resourcegroups/[^/\"\\\\\s]{1,90}/providers/[a-z0-9.]{2,80}/[a-z0-9]{1,80}/[^/\"\\\\\s]{1,260}", re.I)
 
 
+# An Azure SQL database is billed under its own ID (a child of its server), so it keeps that ID.
+DATABASE = re.compile(TOP.pattern + r"/databases/[^/\"\\\s]{1,128}$", re.I)
+NON_PROD = {"dev", "development", "test", "testing", "qa", "uat", "staging", "stage", "sandbox", "sbx", "nonprod", "non-prod", "demo", "poc", "lab"}
+ENV_KEYS = ("environment", "env", "stage", "environmenttype", "env-type", "tier")
+MAX_POLICY_READS = 100  # storage accounts whose lifecycle policy is read each hour
+
+
 def top(resource_id: str) -> str | None:
     m = TOP.match(resource_id or "")
     return m[0].lower() if m else None
+
+
+def environment(tags) -> str | None:
+    """The resource's environment tag, as one of a few words: only its value is kept, never the other tags."""
+    if not isinstance(tags, dict):
+        return None
+    by_key = {str(k).lower(): v for k, v in tags.items()}
+    value = next((by_key[k] for k in ENV_KEYS if isinstance(by_key.get(k), str)), None)
+    if value is None:
+        return None
+    word = re.sub(r"[^a-z-]", "", value.lower())[:20]
+    return "nonprod" if word in NON_PROD else "prod" if word in ("prod", "production", "prd", "live") else None
 
 
 def refs(item: dict, own: str) -> list[str]:
@@ -58,6 +77,7 @@ def facts(item: dict, kind: str) -> dict:
     plan hosts, whether a public address is attached, how many backends a load balancer has. Nothing else is kept."""
     p = item.get("properties") if isinstance(item.get("properties"), dict) else {}
     sku = item.get("sku") if isinstance(item.get("sku"), dict) else {}
+    env = environment(item.get("tags"))
     size = lambda d: _count(d.get("diskSizeGB"))
     pools = lambda: [x.get("properties") or {} for x in (p.get("backendAddressPools") or []) if isinstance(x, dict)]
     found = {}
@@ -67,7 +87,9 @@ def facts(item: dict, kind: str) -> dict:
         found = {"size_gb": size(p), "created": _day(p.get("timeCreated")), "sku": _word(sku.get("name"))}
     elif kind == "microsoft.compute/virtualmachines":
         code = ((((p.get("extended") or {}).get("instanceView") or {}).get("powerState") or {}).get("code"))
-        found = {"power": _word(code.rsplit("/", 1)[-1].lower()) if isinstance(code, str) else None}
+        os_type = (((p.get("storageProfile") or {}).get("osDisk") or {}).get("osType"))
+        found = {"power": _word(code.rsplit("/", 1)[-1].lower()) if isinstance(code, str) else None, "os": _word(os_type),
+                 "license": _word(p.get("licenseType")), "spot": p.get("priority") in ("Spot", "Low"), "size": _word((p.get("hardwareProfile") or {}).get("vmSize"))}
     elif kind == "microsoft.network/publicipaddresses":
         found = {"attached": bool(p.get("ipConfiguration") or p.get("natGateway")), "sku": _word(sku.get("name"))}
     elif kind == "microsoft.web/serverfarms":
@@ -79,7 +101,37 @@ def facts(item: dict, kind: str) -> dict:
                                  + len(x.get("backendAddresses") or []) for x in pools()), "sku": _word(sku.get("name"))}
     elif kind == "microsoft.network/natgateways":
         found = {"subnets": len(p.get("subnets") or [])}
+    elif kind == "microsoft.storage/storageaccounts":
+        found = {"sku": _word(sku.get("name")), "kind": _word(item.get("kind")), "tier": _word(p.get("accessTier"))}
+    elif kind == "microsoft.sql/servers/databases":
+        name, kinds = str(sku.get("name") or ""), str(item.get("kind") or "").lower()
+        found = {"sku": _word(name), "tier": _word(sku.get("tier")), "license": _word(p.get("licenseType")), "pool": bool(p.get("elasticPoolId")),
+                 "serverless": "serverless" in kinds or "_s_" in name.lower(), "vcore": "vcore" in kinds or name.upper().startswith(("GP_", "BC_", "HS_")),
+                 "backup": _word(p.get("requestedBackupStorageRedundancy") or p.get("currentBackupStorageRedundancy"))}
+    elif kind == "microsoft.sql/managedinstances":
+        found = {"tier": _word(sku.get("tier")), "license": _word(p.get("licenseType")), "backup": _word(p.get("requestedBackupStorageRedundancy") or p.get("storageAccountType"))}
+    elif kind == "microsoft.documentdb/databaseaccounts":
+        caps = [str((c or {}).get("name")) for c in p.get("capabilities") or [] if isinstance(c, dict)]
+        found = {"regions": len(p.get("locations") or []) or None, "serverless": "EnableServerless" in caps, "multi_write": bool(p.get("enableMultipleWriteLocations"))}
+    elif kind == "microsoft.operationalinsights/workspaces":
+        cap = (p.get("workspaceCapping") or {}).get("dailyQuotaGb")
+        found = {"retention": _count(p.get("retentionInDays")), "sku": _word((p.get("sku") or {}).get("name")),
+                 "cap": cap if isinstance(cap, (int, float)) and not isinstance(cap, bool) and cap >= 0 else None}
+    if env:
+        found["env"] = env
     return {k: v for k, v in found.items() if v is not None}
+
+
+def lifecycle(arm: Arm, resources: list[dict], errors: list[str]) -> None:
+    """Whether each storage account has a lifecycle management policy (one GET each, at most MAX_POLICY_READS an hour)."""
+    accounts = [r for r in resources if r["type"] == "microsoft.storage/storageaccounts"][:MAX_POLICY_READS]
+    for r in accounts:
+        try:
+            found = arm.get(f"{ARM}{r['id']}/managementPolicies/default?api-version=2023-05-01", "A storage lifecycle policy")
+        except AdvisorError as exc:
+            errors.append(str(exc))
+            return  # one failure says enough; the others would fail the same way
+        r["facts"]["lifecycle"] = bool(found and ((found.get("properties") or {}).get("policy") or {}).get("rules"))
 
 
 def collect(arm: Arm, subs: list[dict], now: datetime | None = None) -> dict:
@@ -94,10 +146,11 @@ def collect(arm: Arm, subs: list[dict], now: datetime | None = None) -> dict:
             errors.append(str(exc))
             break
         for item in page.get("data") or []:
-            own = top(str(item.get("id") or ""))
-            if not own or len(resources) >= MAX_RESOURCES:
-                continue
             kind = (_text(item.get("type"), 120) or "").lower()
+            whole = str(item.get("id") or "")
+            own = whole.lower() if kind == "microsoft.sql/servers/databases" and DATABASE.fullmatch(whole) else top(whole)
+            if not own or len(resources) >= MAX_RESOURCES or own.endswith("/databases/master"):
+                continue
             resources.append({"id": own, "name": _text(item.get("name"), 200) or own.rsplit("/", 1)[-1], "type": kind,
                               "group": _text(item.get("resourceGroup"), 90) or own.split("/")[4], "location": (_text(item.get("location"), 60) or "").lower(),
                               "subscription": str(item.get("subscriptionId") or own.split("/")[2]).lower(), "refs": refs(item, own), "facts": facts(item, kind)})
@@ -106,6 +159,8 @@ def collect(arm: Arm, subs: list[dict], now: datetime | None = None) -> dict:
             break
     if len(resources) >= MAX_RESOURCES:
         errors.append(f"Only the first {MAX_RESOURCES} resources were read.")
+    if hasattr(arm, "get"):
+        lifecycle(arm, resources, errors)
     resources.sort(key=lambda r: r["id"])
     return {"version": 1, "read_at": now.replace(microsecond=0).isoformat(), "subscriptions": subs, "resources": resources, "errors": errors}
 

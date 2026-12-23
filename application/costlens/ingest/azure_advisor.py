@@ -96,6 +96,21 @@ class Arm:
                 return
         raise AdvisorError(f"{what}: more than {MAX_PAGES} pages")
 
+    def get(self, url: str, what: str) -> dict | None:
+        """One read-only GET inside Resource Manager. None when Azure says the item does not exist (404)."""
+        if not url.startswith(ARM + "/"):
+            raise AdvisorError(f"{what}: not a Resource Manager address")
+        try:
+            return json.loads(self.http(url, None, self._headers()))
+        except AdvisorError:
+            raise
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return None
+            raise AdvisorError(f"{what} could not be read: HTTP {exc.code}") from exc
+        except Exception as exc:  # noqa: BLE001
+            raise AdvisorError(f"{what} could not be read: {type(exc).__name__}") from exc
+
     def post(self, url: str, body: dict, what: str) -> dict:
         """One read-only query sent with POST (Azure Resource Graph answers queries this way). Resource Manager only."""
         if not url.startswith(ARM + "/"):
