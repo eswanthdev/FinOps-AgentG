@@ -419,7 +419,7 @@ def test_aws_tools_are_refused_for_azure_and_the_data_page_keeps_clouds_apart(az
     from costlens.agent.cloud_tools import dispatch
     from costlens.query import cloud_dashboard
     b = azure_backend()
-    for name, arguments in (("list_opportunities", {"account": ""}), ("dashboard_optimization", {"view": "commitments"}), ("dashboard_kpis", {}), ("storage_metrics", {"account": "", "bucket": ""})):
+    for name, arguments in (("list_opportunities", {"account": ""}), ("dashboard_optimization", {"view": "commitments"}), ("dashboard_stopped", {}), ("storage_metrics", {"account": "", "bucket": ""})):
         with pytest.raises(PermissionError, match="not available for Azure"):
             dispatch(b, name, arguments)
     assert dispatch(b, "query_costs", {"kind": "explore", "start": "2026-12-01", "end": "2026-12-18", "metric": "unblended", "granularity": "total",

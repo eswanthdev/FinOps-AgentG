@@ -5,7 +5,10 @@
   const U = () => window.CostLensUI;
   const el = (...a) => U().h(...a);
   const PERIODS = [30, 60, 90];
-  const SECTIONS = [["bill", "What it pays for"], ["parts", "Agents"], ["idle", "Idle time"], ["answers", "Cost per answer"], ["cache", "Caching"], ["owners", "Owners"]];
+  const ALL = [["bill", "What it pays for"], ["parts", "Agents"], ["idle", "Idle time"], ["answers", "Cost per answer"], ["cache", "Caching"], ["owners", "Owners"]];
+  // Azure: agent runtimes, CostLens's own answers and prompt caching are read from AWS lines that an Azure bill does not have.
+  let SECTIONS = ALL;
+  const azure = r => r.cloud === "azure";
   const STATE = { saving: ["Saving money", "st-on_track"], losing: ["Losing money", "st-failed"], even: ["No difference", "st-dismissed"], unknown: ["Not enough data", "st-dismissed"] };
   const waiting = text => el("div", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), text);
   const when = iso => new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -24,7 +27,7 @@
     return section("bill", "What the AI bill pays for", r.bill.ratio, strip,
       el("ul", { class: "ai-keys" }, rows.map((x, n) => el("li", { title: x.about }, dot(hue(x.id, n)), el("span", { text: x.name }), el("strong", { text: x.share }), el("small", { text: x.cost })))),
       near.length ? el("div", { class: "ai-near" }, el("h4", { text: "Other AWS cost around your AI apps" }), el("ul", { class: "ai-apps" }, near.map(a => el("li", {}, el("b", { text: a.app }), el("b", { class: "ai-num", text: a.cost }), el("small", { text: a.services.map(s => `${s.name} ${s.cost}`).join(", ") }), el("small", { text: "Called by " + a.callers.join(", ") }))))) : null,
-      how(rows.map(x => `${x.name}: ${x.about}`), near.length ? `The apps add ${r.bill.around_total}. These are not AI charges, so they are not in the AI cost. They are linked by name: the value of the ${r.bill.app_tag} appears in the name of the app that calls the AI.`
+      azure(r) ? how(rows.map(x => `${x.name}: ${x.about}`)) : how(rows.map(x => `${x.name}: ${x.about}`), near.length ? `The apps add ${r.bill.around_total}. These are not AI charges, so they are not in the AI cost. They are linked by name: the value of the ${r.bill.app_tag} appears in the name of the app that calls the AI.`
         : r.bill.app_tag ? `No value of the ${r.bill.app_tag} appears in the name of an app that calls AI, so no servers or databases can be linked yet.` : "Tag your resources with app, or make a business group called App, to see the servers, databases and storage around each AI app."));
   }
 
@@ -191,11 +194,12 @@
     return section("owners", "Who owns it?", `${o.unowned} (${o.unowned_share}) of AI cost has no owner.`,
       o.teams.length ? el("ul", { class: "ai-teams" }, o.teams.map(t => el("li", {}, el("b", { text: t.name }), el("span", { text: `${t.cost}, ${t.share}` })))) : null,
       o.unowned_share !== "0%" ? el("button", { class: "btn primary ai-fix", type: "button", text: "Give it an owner", onclick: () => U().showView("virtual") }) : null,
-      el("div", { class: "tbl-wrap" }, el("table", { class: "tbl ai-table" }, el("thead", {}, el("tr", {}, el("th", { text: "Caller or agent" }), el("th", { text: "Owner" }), el("th", { class: "num", text: "Cost" }), el("th", { class: "num", text: "Share" }))),
+      el("div", { class: "tbl-wrap" }, el("table", { class: "tbl ai-table" }, el("thead", {}, el("tr", {}, el("th", { text: azure(r) ? "Azure resource" : "Caller or agent" }), el("th", { text: "Owner" }), el("th", { class: "num", text: "Cost" }), el("th", { class: "num", text: "Share" }))),
         el("tbody", {}, lines))),
       more,
-      o.more ? el("p", { class: "ai-note", text: `And ${plural(o.more, "smaller caller")}.` }) : null,
-      o.unowned_share !== "0%" ? how(o.tag ? `The owner comes from the ${o.tag}. Most AI charges carry no AWS tag, so use a business group with the field AI caller or Resource ID.` : "Make a business group called Team, with the field AI caller or Resource ID, to give each AI app an owner.") : null);
+      o.more ? el("p", { class: "ai-note", text: `And ${plural(o.more, azure(r) ? "smaller resource" : "smaller caller")}.` }) : null,
+      o.unowned_share !== "0%" ? how(azure(r) ? (o.tag ? `The owner comes from the ${o.tag}. Tag the AI resources in Azure, or use a business group with the field Resource name or Resource group.` : "Make a business group called Team, with the field Resource name or Resource group, to give each AI resource an owner.")
+        : o.tag ? `The owner comes from the ${o.tag}. Most AI charges carry no AWS tag, so use a business group with the field AI caller or Resource ID.` : "Make a business group called Team, with the field AI caller or Resource ID, to give each AI app an owner.") : null);
   }
 
   const DRAW = { bill, parts, idle, answers, cache, owners };
@@ -223,6 +227,8 @@
     function draw(r) {
       const periods = el("div", { class: "ai-periods", role: "group", "aria-label": "Period" }, PERIODS.map(d => el("button", { class: "ai-period" + (d === days ? " active" : ""), type: "button", "aria-pressed": String(d === days), text: `${d} days`, onclick: () => { days = d; load(); } })));
       if (r.status !== "ok") { holder.replaceChildren(el("div", { class: "ai-page" }, periods, el("div", { class: "notice neutral", text: r.reason }))); return; }
+      SECTIONS = azure(r) ? ALL.filter(([id]) => id === "bill" || id === "owners") : ALL;
+      if (!SECTIONS.some(([id]) => id === topic)) topic = "bill";
       const boxes = opts.only ? [DRAW[opts.only](r)] : SECTIONS.map(([id]) => DRAW[id](r));
       const pick = id => { topic = id; SECTIONS.forEach(([s], i) => { boxes[i].hidden = s !== id; topics.children[i].setAttribute("aria-pressed", String(s === id)); }); };
       const topics = opts.only ? null : el("div", { class: "ai-topics", role: "group", "aria-label": "Topic" }, SECTIONS.map(([id, name]) => el("button", { class: "ai-topic", type: "button", "data-topic": id, text: name, onclick: () => pick(id) })));
@@ -232,8 +238,9 @@
         el("div", { class: "ai-tiles" }, r.tiles.map(t => el("div", { class: "ai-tile", "data-tile": t.id }, el("span", { text: t.label }), el("strong", { class: t.value ? "" : "none", text: t.value || "—" }), el("small", { text: t.note })))),
         topics, boxes,
         el("div", { class: "followups" }, opts.only ? el("button", { class: "followup", type: "button", text: "Open AI costs", onclick: () => U().showView("aicost") }) : null,
-          ["What if Bedrock usage doubles?", "AI cost by model"].map(q => el("button", { class: "followup", type: "button", text: q, onclick: () => window.CostLens.ask(q) }))),
-        el("p", { class: "dash-foot ai-foot", text: `From your AWS bill, ${U().fmtDate(r.start)} to ${U().fmtDate(r.data_through)}, before credits and tax.` })));
+          (azure(r) ? ["AI cost by meter", "AI cost by resource"] : ["What if Bedrock usage doubles?", "AI cost by model"]).map(q => el("button", { class: "followup", type: "button", text: q, onclick: () => window.CostLens.ask(q) }))),
+        el("p", { class: "dash-foot ai-foot", text: azure(r) ? `From your Azure cost export, ${U().fmtDate(r.start)} to ${U().fmtDate(r.data_through)}, actual cost.`
+          : `From your AWS bill, ${U().fmtDate(r.start)} to ${U().fmtDate(r.data_through)}, before credits and tax.` })));
     }
   }
 

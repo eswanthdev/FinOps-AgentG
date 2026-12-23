@@ -46,17 +46,9 @@ _FORECAST_RE = re.compile(r"\b(forecast\w*|predict\w*|projection|projected|end o
 _LIST_BUDGETS_RE = re.compile(r"\b(list|show|what are|which|my|all)\b.*\bbudgets\b|^budgets\??$", re.I)
 
 
-class _bill_currency:
-    """Within it, What-if amounts are written in the bill's currency: the Azure export's (often INR), else US dollars."""
-    def __init__(self, facts):
-        self.currency = facts.get("currency") if isinstance(facts, dict) else None
-
-    def __enter__(self):
-        self.token = clouds.CURRENCY.set(self.currency) if self.currency else None
-
-    def __exit__(self, *_):
-        if self.token is not None:
-            clouds.CURRENCY.reset(self.token)
+def _bill_currency(facts):
+    """What-if amounts in the bill's currency: the Azure export's (often INR), else US dollars."""
+    return clouds.bill(facts.get("currency") if isinstance(facts, dict) else None)
 
 
 _SECRET_PATTERNS = [

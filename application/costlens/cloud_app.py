@@ -143,6 +143,14 @@ def azure_backend():
     return made
 
 
+def azure_currency() -> str | None:
+    """The Azure bill's currency, or None while Azure cannot be read."""
+    try:
+        return azure_backend().currency
+    except CloudUnavailable:
+        return None
+
+
 def backend():
     """The scoped backend of the cloud this request is about."""
     from . import clouds
@@ -344,7 +352,7 @@ def topology(account=None):
 def belonging():
     """Candidate groups of resources that may belong together, or a sentence saying why there are none."""
     result = Client().invoke("belonging")
-    if not isinstance(result, dict) or not ({"families", "clarification"} & set(result)):
+    if not isinstance(result, dict) or not ({"families", "groups", "clarification"} & set(result)):  # groups: Azure resource groups
         raise CloudUnavailable("The candidates could not be read")
     return result
 
@@ -654,10 +662,10 @@ def ask(conn,question,previous,user_id,conversation,past,on_event=None):
     if session.tokens_this_month(conn)>=session.monthly_token_cap():
         raise CloudUnavailable("The monthly model limit has been reached. No model request was made.")
     notes = [m["text"] for m in session.list_memories(conn,user_id)]
+    from . import clouds
     from .workflow import architecture
-    known = architecture.brief(conn)
+    known = "" if clouds.is_azure() else architecture.brief(conn)  # the remembered map is of the AWS accounts; never given to the Azure agent
     if on_event:
-        from . import clouds
         from .agent.coordinator import plan
         if clouds.is_azure():
             on_event({"type":"step","text":"Investigating the Azure cost export…"})

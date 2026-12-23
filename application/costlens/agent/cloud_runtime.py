@@ -80,6 +80,20 @@ def belong_together(tools):
             "alone": found["alone"], "unknown": found["unknown"], "looked": found["looked"]}
 
 
+def azure_together(tools):
+    """Azure: what belongs together is first what Azure already keeps together, the resource group. Each one with cost becomes a
+    candidate group; the cost of each comes from the rule preview on the bill, as for the other suggestions."""
+    from ..query import group_clues
+    from ..query.model import QueryError
+    found = tools.call("dashboard_group_clues")["clues"]
+    try:
+        title, definition, groups = group_clues.resource_groups(found)
+    except QueryError as exc:
+        return {"clarification": str(exc)}
+    made = group_clues.with_money(groups, tools.call("dashboard_virtual", definition=definition)["preview"])
+    return {"title": title, "default": definition["default"], "by": "groups", **made} if made["groups"] else {"clarification": "No resource group has cost in the last 30 days."}
+
+
 def suggest_groups(tools, client=None, refine=False):
     """Business groups proposed from the clues on the bill. Simple rules make a draft at once (application and Name tags, the word
     that leads resource names). With refine, the AI model checks the draft: it may drop, merge and rename groups, nothing more.
@@ -198,13 +212,15 @@ def _invoke(payload: dict, *, tools=None, client=None):
         return {"status": "ok", "result": tools.call("dashboard_commitments", page=payload["page"], params=params)}
     if operation == "topology":
         account = payload.get("account")
-        if account is not None and not (isinstance(account, str) and re.fullmatch(r"\d{12}", account)):
+        from ..clouds import is_azure
+        if account is not None and not (isinstance(account, str) and re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}" if is_azure() else r"\d{12}", account)):
             raise ValueError("invalid account")
         return {"status": "ok", "result": tools.call("dashboard_topology", **({"account": account} if account else {}))["found"]}
     if operation == "safety":
         return {"status": "ok", "result": tools.call("dashboard_safety", ids=payload.get("ids"))}
     if operation == "belonging":
-        return {"status": "ok", "result": belong_together(tools)}
+        from ..clouds import is_azure
+        return {"status": "ok", "result": azure_together(tools) if is_azure() else belong_together(tools)}
     if operation == "suggest_groups":
         return {"status": "ok", "result": suggest_groups(tools, client, payload.get("refine") is True)}
     if operation in ("whatif_ask", "audit_ask"):

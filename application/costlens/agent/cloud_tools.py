@@ -109,7 +109,8 @@ for _spec in SPECS:
 NAMES = frozenset(spec["name"] for spec in SPECS)
 # The tools that read the Azure cost export. Everything else reads an AWS source and is refused for Azure.
 AZURE_TOOLS = frozenset({"query_costs", "data_coverage", "dashboard_query", "dashboard_dimensions", "dashboard_status", "dashboard_virtual", "dashboard_azure",
-                         "dashboard_optimization", "dashboard_sections", "dashboard_whatif"})
+                         "dashboard_optimization", "dashboard_sections", "dashboard_whatif", "dashboard_aicost", "dashboard_kpis",
+                         "dashboard_group_clues", "dashboard_topology"})
 
 
 def azure_specs() -> list[dict]:
@@ -246,6 +247,19 @@ def _topology(backend, account):
     refs, unread = topology.read(clients, account, aws["laid"]) if clients else ({}, [])
     return {**out, "topologies": topology.build(account, aws, refs, bill), "unknown": list(dict.fromkeys(aws["unknown"] + unread)),
             "config": aws["config"], "regions": sorted({info["region"] for info in aws["laid"].values()})}
+
+
+def _azure_topology(backend, subscription):
+    """Azure: each resource group of one subscription as an application, from the resource list the jobs function reads hourly."""
+    from ..query import azure_topology
+    names = dict(backend.scope.account_names or {})
+    out = {"account": subscription, "accounts": [{"id": a, "name": names.get(a, "")} for a in backend.scope.accounts], "others": 0, "topologies": [], "unknown": []}
+    inventory, why = azure_topology.load()
+    if inventory is None:
+        return {**out, "unknown": [why]}
+    today = date.fromisoformat(backend.scope.reference_date)
+    cost = _cached(backend, "azure_topology_cost", lambda: {"status": "ok", "bill": azure_topology.bill(backend, today)})["bill"]
+    return {**out, "topologies": azure_topology.build(subscription, inventory, cost), "unknown": list(inventory.get("errors") or [])}
 
 
 def _belonging(backend):
@@ -611,6 +625,10 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             if not isinstance(group, str) or group and group != "account" and not group.startswith(("tag:", "vtag:")):
                 raise ValueError("unknown group")
             tags = json.dumps(made.virtual, sort_keys=True)
+            if getattr(backend, "source", "cur") == "azure":  # the own KPIs from the Azure export; the AWS KPI list has no Azure version
+                from ..query import azure_kpis
+                own = _cached(backend, name + tags, lambda: {"status": "ok", "facts": azure_kpis.athena_facts(made, today)})
+                return {"status": "ok", "facts": own["facts"], "tracker": {"rows": []}}
             with ThreadPoolExecutor(1) as side:  # both read the same bill, side by side
                 own = side.submit(_cached, backend, name + tags, lambda: {"status": "ok", "facts": kpis.athena_facts(made, today)})
                 from ..query import custom_goals
@@ -627,6 +645,8 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             return _cached(backend, name + period, lambda: {"status": "ok", "facts": azure_costs.athena_facts(backend, period, date.fromisoformat(backend.scope.reference_date))})
         if name == "dashboard_aicost":
             from ..query import aicost
+            if getattr(backend, "source", "cur") == "azure":  # the AI lines of the Azure export
+                from ..query import azure_aicost as aicost
             made = backend.with_virtual(arguments.get("virtual") or {})
             days = aicost.check_days(arguments["days"])
             return _cached(backend, name + json.dumps([days, made.virtual], sort_keys=True),
@@ -670,6 +690,8 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             account = arguments.get("account") or backend.scope.accounts[0]
             if set(arguments) - {"account"} or not isinstance(account, str) or account not in backend.scope.accounts:
                 raise PermissionError("requested account is outside the configured CostLens scope")
+            if getattr(backend, "source", "cur") == "azure":
+                return {"status": "ok", "found": _azure_topology(backend, account)}
             return _cached(backend, f"{name}:{account}", lambda: {"status": "ok", "found": _topology(backend, account)})
         if name == "dashboard_belonging":
             return _cached(backend, name, lambda: {"status": "ok", "found": _belonging(backend)})
