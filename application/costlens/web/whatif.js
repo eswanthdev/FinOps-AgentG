@@ -1,13 +1,23 @@
 /* What-if: the monthly cost of anything in the bill, now and after a change. The server does all the arithmetic; this file shows it
    and sends back the chosen change. All text is inserted with textContent. Nothing is changed in AWS or Azure.
-   In the Azure workspace the figures come from the Azure cost export, in its currency; there is no live check of Azure resources yet,
-   so the "What we found" step and the stopped servers (both read from AWS) are left out. */
+   In the Azure workspace the figures come from the Azure cost export, in its currency, and "What we found" and the stopped machines
+   come from Azure's own records (the hourly resource list, Azure Monitor and the Activity Log). */
 (function () {
   "use strict";
   const U = () => window.CostLensUI;
   const el = (...a) => U().h(...a);
   const ROWS = 12;
   const azure = () => (U().state.cloud || "aws") === "azure";
+  // Azure's bill writes billing locations (IN Central, kept as incentral) and its resource list writes regions (centralindia): both as Azure names them.
+  const AZ_PLACES = { incentral: "Central India", centralindia: "Central India", insouth: "South India", southindia: "South India", inwest: "West India", westindia: "West India",
+    useast: "East US", eastus: "East US", useast2: "East US 2", eastus2: "East US 2", uswest: "West US", westus: "West US", uswest2: "West US 2", westus2: "West US 2",
+    uswest3: "West US 3", westus3: "West US 3", uscentral: "Central US", centralus: "Central US", usnorthcentral: "North Central US", northcentralus: "North Central US",
+    ussouthcentral: "South Central US", southcentralus: "South Central US", euwest: "West Europe", westeurope: "West Europe", eunorth: "North Europe", northeurope: "North Europe",
+    uksouth: "UK South", ukwest: "UK West", desouthcentral: "Germany West Central", germanywestcentral: "Germany West Central", frcentral: "France Central", francecentral: "France Central",
+    apsoutheast: "Southeast Asia", southeastasia: "Southeast Asia", apeast: "East Asia", eastasia: "East Asia", jaeast: "Japan East", japaneast: "Japan East", jawest: "Japan West", japanwest: "Japan West",
+    aueast: "Australia East", australiaeast: "Australia East", ausoutheast: "Australia Southeast", australiasoutheast: "Australia Southeast", cacentral: "Canada Central", canadacentral: "Canada Central",
+    brsouth: "Brazil South", brazilsouth: "Brazil South", krcentral: "Korea Central", koreacentral: "Korea Central", aenorth: "UAE North", uaenorth: "UAE North", global: "Global", zone1: "Zone 1", intercontinental: "" };
+  const place = code => azure() && code ? (AZ_PLACES[String(code).toLowerCase()] ?? code) : code;
   const cloud = () => azure() ? "Azure" : "AWS";
   // Questions to start from, for what is ticked (or, with nothing ticked, what is on screen). The person can write anything else.
   function kindOf(i) {
@@ -122,7 +132,7 @@
           field.focus();
         };
       }
-      if (s.action === "region" && r.regions.length) controls.append(pick("Move to", s.to, r.regions.map(x => [x, x]), v => change({ to: v })));
+      if (s.action === "region" && r.regions.length) controls.append(pick("Move to", s.to, r.regions.map(x => [x, place(x)]), v => change({ to: v })));
 
       const answered = r.state === "ok" && s.action !== "none";
       const word = t && t.more ? "More" : "Saving";
@@ -156,8 +166,8 @@ azure() ? el("div", { class: "dash-foot" }, "An estimate from the last 30 days o
       const turn = token.turn, old = () => holder._whatif !== token || token.turn !== turn;
       const safe = card.querySelector(".whatif-safe"), talk = card.querySelector(".whatif-talk");
       if (r.state === "no_data" || r.state === "ended") { safe.hidden = talk.hidden = true; return; }
-      if (r.state === "choose" || r.state === "misfit" || azure()) { safe.hidden = true; chat(r, talk, old); return; } // nothing to check live (Azure: no live check yet): the agent answers about what is listed
-      safe.append(el("h4", { text: "What we found in AWS" }), waiting("Looking in AWS at what these are attached to and who uses them…"));
+      if (r.state === "choose" || r.state === "misfit") { safe.hidden = true; chat(r, talk, old); return; } // nothing to check live: the agent answers about what is listed
+      safe.append(el("h4", { text: `What we found in ${cloud()}` }), waiting(azure() ? "Looking in Azure's records at what uses these, their load and who changed them…" : "Looking in AWS at what these are attached to and who uses them…"));
       let c;
       try { c = await U().api("/api/whatif/check", { method: "POST", body: { scenario: clean(r.scenario) } }); }
       catch (e) { c = { checks: [], summary: "The live check did not finish: " + e.message }; }
@@ -221,7 +231,7 @@ azure() ? el("div", { class: "dash-foot" }, "An estimate from the last 30 days o
       chips.append(...ideas(basis).map(q => el("button", { class: "followup", type: "button", text: q, onclick: () => ask(q) })));
       field.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(field.value.trim()); } });
       talk.append(log, chips, el("form", { class: "whatif-chat", onsubmit: e => { e.preventDefault(); ask(field.value.trim()); } }, field, send),
-        el("p", { class: "muted", text: azure() ? "Answered by AI from the Azure bill. CostLens does not look at Azure resources live yet, and it cannot change anything."
+        el("p", { class: "muted", text: azure() ? "Answered by AI from the Azure bill and Azure's own records. It cannot change anything."
           : "Answered by AI from the bill and the live check in AWS. It cannot change anything." }));
       if (q0) ask(q0);
     }
@@ -243,7 +253,7 @@ azure() ? el("div", { class: "dash-foot" }, "An estimate from the last 30 days o
             const tick = el("input", { type: "checkbox", "aria-label": `Include ${i.name}`, onchange: e => toggle(i.id, e.target.checked) });
             tick.checked = i.picked;
             return el("tr", { class: i.picked ? "" : "off", "data-item": i.id }, el("td", {}, tick),
-              el("td", {}, el("b", { text: i.name, title: i.resource || i.name }), el("small", { text: [i.kind === "Use" ? i.service : i.kind, i.short !== i.name ? i.short : "", i.region, accounts > 1 ? i.account : ""].filter(Boolean).join(" · ") + (i.picked && i.why ? ". " + i.why : "") })),
+              el("td", {}, el("b", { text: i.name, title: i.resource || i.name }), el("small", { text: [i.kind === "Use" ? i.service : i.kind, i.short !== i.name ? i.short : "", place(i.region), accounts > 1 ? i.account : ""].filter(Boolean).join(" · ") + (i.picked && i.why ? ". " + i.why : "") })),
               el("td", { class: "num", text: i.now }), answered ? el("td", { class: "num", text: i.picked ? i.after : "–" }) : null,
               answered ? el("td", { class: "num " + (i.picked && i.better > 0 ? "down" : i.picked && i.better < 0 ? "up" : ""), text: i.picked && i.better ? i.saving : "–" }) : null);
           }))),
@@ -282,11 +292,13 @@ azure() ? el("div", { class: "dash-foot" }, "An estimate from the last 30 days o
         note.replaceChildren(); head("");
         render(holder, { action: "delete", items: s.parts.map(p => p.item), words: s.parts.slice(0, 8).map(p => p.id), label: `what is left of ${s.name}` }, { onScenario: keep });
       };
-      return el("details", Object.assign({ class: "whatif-off" }, rows.length < 6 ? { open: "" } : {}), el("summary", {}, el("b", { text: `${many(rows.length)} stopped server${rows.length === 1 ? "" : "s"} still cost${rows.length === 1 ? "s" : ""} money` }),
+      const thing = azure() ? "machine" : "server";
+      return el("details", Object.assign({ class: "whatif-off" }, rows.length < 6 ? { open: "" } : {}), el("summary", {}, el("b", { text: `${many(rows.length)} stopped ${thing}${rows.length === 1 ? "" : "s"} still cost${rows.length === 1 ? "s" : ""} money` }),
         el("span", { class: "muted", text: account ? "" : `${off.total} a month` })),
-        el("p", { class: "muted", text: "A stopped server is free, but its disks and fixed IP addresses are not. These costs are already counted under Storage and Network." }),
+        el("p", { class: "muted", text: azure() ? "A deallocated machine is free, but its disks and public IP addresses are not. These costs are already counted under Storage and Network."
+          : "A stopped server is free, but its disks and fixed IP addresses are not. These costs are already counted under Storage and Network." }),
         el("div", { class: "tbl-wrap" }, el("table", { class: "tbl" }, el("tbody", {}, rows.map(s => el("tr", {}, el("td", {}, el("b", { text: s.name }),
-          el("small", { text: [s.type, s.since ? "stopped since " + U().fmtDate(s.since) : "", `${s.disks} disk${s.disks === 1 ? "" : "s"}`, s.addresses ? `${s.addresses} fixed IP` : "", s.region, map.accounts.length > 1 ? s.account : ""].filter(Boolean).join(" · ") })),
+          el("small", { text: [s.type, s.since ? "stopped since " + U().fmtDate(s.since) : "", `${s.disks} disk${s.disks === 1 ? "" : "s"}`, s.addresses ? `${s.addresses} ${azure() ? "public IP" : "fixed IP"}` : "", place(s.region), map.accounts.length > 1 ? s.account : ""].filter(Boolean).join(" · ") })),
           el("td", { class: "num", text: s.now }), el("td", {}, s.parts.length ? el("button", { class: "btn-ghost", type: "button", text: "What if I delete it?", "aria-label": `What if I delete ${s.name}?`, onclick: () => remove(s) }) : null)))))));
     }
 
@@ -336,7 +348,7 @@ azure() ? el("div", { class: "dash-foot" }, "An estimate from the last 30 days o
         e => { if (holder.firstChild === start) holder.replaceChildren(el("div", { class: "notice error" }, el("div", { text: e.message }), el("button", { class: "btn-ghost", type: "button", text: "Retry", onclick: begin }))); });
     }
     begin();
-    if (!azure()) U().api("/api/whatif/stopped").then(r => { off = r; if (!map) return; if (!here) home(); else if (here.section === "compute" && !note.firstChild && last && !(last.items || []).length) note.replaceChildren(stopped() || ""); }, () => {});
+    U().api("/api/whatif/stopped").then(r => { off = r; if (!map) return; if (!here) home(); else if (here.section === "compute" && !note.firstChild && last && !(last.items || []).length) note.replaceChildren(stopped() || ""); }, () => {});
   }
 
   window.CostLensWhatIf = { render, page };

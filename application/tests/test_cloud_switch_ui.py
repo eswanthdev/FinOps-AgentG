@@ -281,7 +281,7 @@ def test_the_azure_what_if_is_the_aws_screen_over_the_azure_export(page, app_url
         page.screenshot(path=f"{os.environ['SHOTS']}/azure-whatif-compute.png", full_page=True)
     asked = [p for p, cloud in seen if cloud == "azure"]
     assert "/api/whatif/sections" in asked and "/api/whatif" in asked
-    assert not any(p in asked for p in ("/api/whatif/stopped", "/api/whatif/check"))  # both read AWS
+    assert "/api/whatif/stopped" in asked and "/api/whatif/check" not in asked  # machines that are off come from Azure's records; nothing changed, so nothing to check
 
 
 def test_ai_costs_kpis_business_groups_and_topology_open_in_azure(page, app_url):  # noqa: F811

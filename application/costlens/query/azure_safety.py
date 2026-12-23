@@ -157,3 +157,79 @@ def checks(recs: list[dict], doc: dict | None, today: date | None = None) -> dic
     """recommendation ID -> check, for safety.verdicts."""
     today = today or datetime.utcnow().date()
     return {r["id"]: check(r, doc, today) for r in recs}
+
+
+# What-if: the change a person is weighing, on the resource it would touch, checked with the same records. Nothing is changed in Azure.
+_WHAT_IF = {  # (Azure type, what-if action) -> the check above that asks the same question
+    ("microsoft.compute/disks", "delete"): "az-disk-unattached",
+    ("microsoft.network/publicipaddresses", "delete"): "az-ip-unattached",
+    ("microsoft.web/serverfarms", "delete"): "az-plan-empty", ("microsoft.web/serverfarms", "stop"): "az-plan-empty",
+    ("microsoft.containerregistry/registries", "delete"): "az-registry-unused",
+    ("microsoft.compute/snapshots", "delete"): "az-snapshot-old",
+    ("microsoft.network/loadbalancers", "delete"): "az-lb-empty", ("microsoft.network/applicationgateways", "delete"): "az-appgw-empty",
+    ("microsoft.network/natgateways", "delete"): "az-nat-unused",
+}
+_ACTS = {"stop": "stop", "hours": "switch off for some hours", "delete": "delete", "percent": "use less of", "type": "change the size of", "region": "move", "none": "change"}
+
+
+def _type(rid: str) -> str:
+    parts = rid.split("/providers/", 1)[-1].split("/")
+    return "/".join(parts[:2]) if len(parts) >= 2 else ""
+
+
+def what_if(items: list[dict], action: str, doc: dict | None, today: date) -> list[dict]:
+    """One check per what-if item: {id, name, verdict, headline, facts, steps, unknown, chain}, like the AWS live check."""
+    out = []
+    by_id = {x["id"]: x for x in (doc or {}).get("resources") or []}
+    for item in items:
+        rid = str(item.get("resource") or "").lower()
+        kind = _type(rid)
+        rule = _WHAT_IF.get((kind, action), "")
+        found = check({"resource_key": rid, "rule_id": rule}, doc, today)
+        r = by_id.get(rid)
+        if found["verdict"] not in ("gone", "unknown") and r is not None and not rule:
+            f, users = r.get("facts") or {}, [x for x in by_id.values() if rid in (x.get("refs") or [])]
+            if kind == "microsoft.compute/virtualmachines":
+                power = str(f.get("power") or "").lower()
+                if power in ("deallocated",) and action in ("stop", "hours"):
+                    found = {**found, "verdict": "ok", "headline": "The machine is already deallocated. Only its disks and public address cost money now."}
+                elif action == "delete":
+                    found = {**found, "verdict": "care", "headline": "Deleting a machine cannot be undone, and its disks stay and keep costing until deleted too.",
+                             "steps": ["Take a snapshot of the disks if their data may be needed.", "Ask the owner first."]}
+                elif action == "type":
+                    found = {**found, "verdict": "care", "headline": "A new size needs the machine restarted, and not every size is offered in every location.",
+                             "steps": ["Pick a quiet hour.", "Check the new size has enough memory for what runs on it."]}
+                else:
+                    cpu = load.busiest(r, "Percentage CPU", load.since(today, RECENT))
+                    busy = cpu is not None and cpu >= 40
+                    found = {**found, "verdict": "stop" if busy and action in ("stop", "hours") else "care",
+                             "headline": (f"The machine is {power or 'running'}, and its processor reached {cpu:.0f}% in the last {RECENT} days. Something uses it."
+                                          if busy else f"The machine is {power or 'running'}. Check what runs on it at the hours you would {_ACTS.get(action, 'change')} it.")}
+            elif users and action in ("delete", "stop"):
+                u = users[0]
+                found = {**found, "verdict": "stop", "headline": f"{NAMES.get(u['type'], u['type'].rsplit('/', 1)[-1])} {u['name']} uses it, so it cannot go on its own."}
+            elif action in ("delete", "stop"):
+                found = {**found, "verdict": "care", "headline": "Nothing in Azure's resource list uses it. Deleting cannot be undone, so check with its owner first."}
+        out.append({"id": item["id"], "name": item.get("name") or (r or {}).get("name") or rid.rsplit("/", 1)[-1], "chain": [], **found})
+    return out
+
+
+def stopped_machines(doc: dict | None) -> list[dict]:
+    """Machines that are off (deallocated or stopped) and what of theirs is still billed: their disks, and the public addresses of their
+    network cards. {id, name, region, account, power, since, disks: [id], addresses: [id]}. The cost comes from the bill (the caller)."""
+    if not doc:
+        return []
+    by_id = {x["id"]: x for x in doc.get("resources") or []}
+    out = []
+    for r in by_id.values():
+        power = str((r.get("facts") or {}).get("power") or "").lower()
+        if r.get("type") != "microsoft.compute/virtualmachines" or power not in ("deallocated", "stopped"):
+            continue
+        refs = r.get("refs") or []
+        disks = [x for x in refs if x in by_id and by_id[x]["type"] == "microsoft.compute/disks"]
+        cards = [x for x in refs if x in by_id and by_id[x]["type"] == "microsoft.network/networkinterfaces"]
+        addresses = [a for c in cards for a in by_id[c].get("refs") or [] if a in by_id and by_id[a]["type"] == "microsoft.network/publicipaddresses"]
+        off = [e for e in doc.get("activity") or [] if e.get("resource") == r["id"] and e.get("operation", "").lower().endswith(("/deallocate/action", "/poweroff/action"))]
+        out.append({"id": r["id"], "name": r["name"], "region": r.get("location") or "", "account": r.get("subscription") or "", "power": power,
+                    "since": max(e["time"] for e in off)[:10] if off else None, "disks": disks, "addresses": list(dict.fromkeys(addresses))})
+    return out

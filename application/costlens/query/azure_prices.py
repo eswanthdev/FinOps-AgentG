@@ -36,6 +36,33 @@ def disk_tier(sku: str, size_gb: int) -> str | None:
     return f"{letter}{number} {redundancy}" if number else None
 
 
+# The bill writes billing locations (IN Central, kept as incentral); the price list wants the region (centralindia).
+BILLING = {"incentral": "centralindia", "insouth": "southindia", "inwest": "westindia", "useast": "eastus", "useast2": "eastus2", "uswest": "westus", "uswest2": "westus2",
+           "uswest3": "westus3", "uscentral": "centralus", "usnorthcentral": "northcentralus", "ussouthcentral": "southcentralus", "euwest": "westeurope",
+           "eunorth": "northeurope", "uksouth": "uksouth", "ukwest": "ukwest", "frcentral": "francecentral", "decentral": "germanywestcentral",
+           "apsoutheast": "southeastasia", "apeast": "eastasia", "jaeast": "japaneast", "jawest": "japanwest", "aueast": "australiaeast",
+           "ausoutheast": "australiasoutheast", "cacentral": "canadacentral", "brsouth": "brazilsouth", "krcentral": "koreacentral", "aenorth": "uaenorth"}
+
+
+def region(location: str) -> str:
+    """The price list's region for a location as the bill or the resource list writes it."""
+    return BILLING.get(str(location or "").lower(), str(location or "").lower())
+
+
+def what_if_asks(wanted: list[dict]) -> list[dict | None]:
+    """What-if price keys (service, usage_type = the bill's meter, operation = the meter's detail, region) as price asks, or None."""
+    out = []
+    for w in wanted:
+        meter, detail, where = str(w.get("usage_type") or ""), str(w.get("operation") or "").lower(), region(w.get("region"))
+        if w.get("service") == "Azure App Service":
+            out.append({"what": "azure_plan", "region": where, "size": re.sub(r" App$", "", meter), "os": "linux" if "linux" in detail else "windows"})
+        elif w.get("service") == "Virtual Machines" and re.fullmatch(r"[A-Z]+\d+[a-z]*( v\d+)?", meter):
+            out.append({"what": "azure_vm", "region": where, "size": "Standard_" + meter.replace(" ", "_"), "os": "windows" if "windows" in detail else "linux"})
+        else:
+            out.append(None)
+    return out
+
+
 def _filter(ask: dict) -> str | None:
     region, size = ask.get("region"), ask.get("size")
     if not isinstance(region, str) or not REGION.fullmatch(region) or not isinstance(size, str) or not SIZE.fullmatch(size):

@@ -246,3 +246,103 @@ def answer(path, body):
     finally:
         clouds.CURRENCY.reset(m)
         clouds.CLOUD.reset(c)
+
+
+# ------------------------------------------------------------------ a size smaller or bigger, priced from Azure's retail price list
+def test_a_size_step_comes_from_the_meter_and_is_priced_by_the_ratio_of_retail_prices(lake):
+    from costlens.query import azure_prices
+    line = lambda service, meter: {"service": service, "usage_type": meter}  # noqa: E731
+    token = clouds.CLOUD.set("azure")
+    try:
+        assert whatif._with_type(line("Virtual Machines", "D2s v3"), "smaller") == "D1s v3" and whatif._with_type(line("Virtual Machines", "D2s v3"), "bigger") == "D4s v3"
+        assert whatif._with_type(line("Virtual Machines", "B1s"), "smaller") is None and whatif._with_type(line("Virtual Machines", "D2s v3"), "gp3") is None
+        assert whatif._with_type(line("Azure App Service", "P0v3 App"), "bigger") == "P1v3 App" and whatif._with_type(line("Azure App Service", "P0v3 App"), "smaller") is None
+        assert whatif._with_type(line("Azure App Service", "B1 App"), "bigger") == "B2 App" and whatif._with_type(line("Storage", "P10 LRS Disk"), "smaller") is None
+    finally:
+        clouds.CLOUD.reset(token)
+    assert azure_prices.what_if_asks([{"service": "Azure App Service", "usage_type": "P0v3 App", "operation": "Premium Plan - Linux", "region": "incentral"},
+                                      {"service": "Virtual Machines", "usage_type": "D2s v3", "operation": "", "region": "centralindia"},
+                                      {"service": "Storage", "usage_type": "P10 LRS Disk", "operation": "", "region": "incentral"}]) == [
+        {"what": "azure_plan", "region": "centralindia", "size": "P0v3", "os": "linux"},
+        {"what": "azure_vm", "region": "centralindia", "size": "Standard_D2s_v3", "os": "linux"}, None]
+    vm = whatif.item_id({"account": SUB, "service": "Virtual Machines", "resource": VM, "usage_type": ""})
+    prices = {("Virtual Machines", "D2s v3", "", "centralindia"): "0.096", ("Virtual Machines", "D1s v3", "", "centralindia"): "0.048"}
+    facts = azure_whatif.athena_facts(lake, {}, [], "", TODAY, "compute")
+    token = clouds.CURRENCY.set("INR")
+    try:
+        r = whatif.assess(facts, whatif.validate({"section": "compute", "action": "type", "to": "smaller", "items": [vm], "label": "web-1"}), datetime(2026, 12, 21, 12), prices, {SUB: "Sponsorship"})
+    finally:
+        clouds.CURRENCY.reset(token)
+    assert r["state"] == "ok" and r["totals"]["saving"] == "₹1,520.83"  # half of the machine's ₹3,041.67 a month
+    assert r["items"][0]["why"] == "D1s v3: $0.048 instead of $0.096 an hour at Azure's retail price." and "smaller" in [c["to"] for c in r["choices"]]
+
+
+# ------------------------------------------------------------------ what we found in Azure, and machines that are off
+DOC_RG = f"/subscriptions/{SUB}/resourcegroups/costlens/providers"
+
+
+def doc():
+    vm, nic, ip, disk = f"{DOC_RG}/microsoft.compute/virtualmachines/web-1", f"{DOC_RG}/microsoft.network/networkinterfaces/web-1-nic", \
+        f"{DOC_RG}/microsoft.network/publicipaddresses/web-1-ip", f"{DOC_RG}/microsoft.compute/disks/web-1-os"
+    busy, plan, app = f"{DOC_RG}/microsoft.compute/virtualmachines/busy", f"{DOC_RG}/microsoft.web/serverfarms/asp", f"{DOC_RG}/microsoft.web/sites/shop"
+    r = lambda rid, kind, facts=None, refs=(), metrics=None: {"id": rid, "type": kind, "name": rid.rsplit("/", 1)[-1], "subscription": SUB, "location": "centralindia",  # noqa: E731
+                                                              "refs": list(refs), "facts": facts or {}, "metrics": metrics or {}}
+    return {"read_at": "2026-12-21T09:00:00+00:00", "resources": [
+        r(vm, "microsoft.compute/virtualmachines", {"power": "deallocated"}, [nic, disk]), r(nic, "microsoft.network/networkinterfaces", {}, [ip]),
+        r(ip, "microsoft.network/publicipaddresses", {"attached": True}), r(disk, "microsoft.compute/disks", {"state": "Reserved"}),
+        r(busy, "microsoft.compute/virtualmachines", {"power": "running"}, metrics={"Percentage CPU": {"days": [["2026-12-20", 30.0, 85.0, 30.0]]}}),
+        r(plan, "microsoft.web/serverfarms"), r(app, "microsoft.web/sites", {"state": "Running"}, [plan])],
+        "activity": [{"time": "2026-12-10T08:00:00", "resource": vm, "operation": "Microsoft.Compute/virtualMachines/deallocate/action", "kind": "action", "caller": "amy@example.com"}]}
+
+
+def test_what_we_found_in_azure_for_each_change(monkeypatch):
+    from costlens.query import azure_load, azure_safety
+    monkeypatch.setattr(azure_load, "busiest", lambda r, name, since=None: 85.0 if r["name"] == "busy" else None)
+    item = lambda name, kind: {"id": name, "name": name, "resource": f"{DOC_RG}/{kind}/{name}"}  # noqa: E731
+    d = doc()
+    found = {c["id"]: c for c in azure_safety.what_if([item("web-1", "microsoft.compute/virtualmachines"), item("busy", "microsoft.compute/virtualmachines")], "stop", d, TODAY)}
+    assert found["web-1"]["verdict"] == "ok" and "already deallocated" in found["web-1"]["headline"]
+    assert found["busy"]["verdict"] == "stop" and "85%" in found["busy"]["headline"]
+    plan = azure_safety.what_if([item("asp", "microsoft.web/serverfarms")], "delete", d, TODAY)[0]
+    assert plan["verdict"] == "stop" and "shop on this plan is running" in plan["headline"]
+    disk = azure_safety.what_if([item("web-1-os", "microsoft.compute/disks")], "delete", d, TODAY)[0]
+    assert disk["verdict"] == "stop" and "in use" in disk["headline"]  # reserved: attached to the machine
+    ip = azure_safety.what_if([item("web-1-ip", "microsoft.network/publicipaddresses")], "delete", d, TODAY)[0]
+    assert ip["verdict"] == "stop"
+    nic = azure_safety.what_if([item("web-1-nic", "microsoft.network/networkinterfaces")], "delete", d, TODAY)[0]
+    assert nic["verdict"] == "stop" and "machine web-1 uses it" in nic["headline"]
+    gone = azure_safety.what_if([item("old", "microsoft.compute/disks")], "delete", d, TODAY)[0]
+    assert gone["verdict"] == "gone" and gone["chain"] == [] and gone["name"] == "old"
+    assert azure_safety.what_if([item("web-1", "microsoft.compute/virtualmachines")], "delete", None, TODAY)[0]["verdict"] == "unknown"
+
+
+def test_machines_that_are_off_and_what_of_them_is_billed():
+    from costlens.query import azure_safety
+    found = azure_safety.stopped_machines(doc())
+    assert [(m["name"], m["power"], m["since"], [x.rsplit("/", 1)[-1] for x in m["disks"]], [x.rsplit("/", 1)[-1] for x in m["addresses"]]) for m in found] == [
+        ("web-1", "deallocated", "2026-12-10", ["web-1-os"], ["web-1-ip"])]
+    assert azure_safety.stopped_machines(None) == []
+
+
+def test_the_orchestrator_checks_and_lists_stopped_machines_in_azure(monkeypatch, lake):
+    from costlens import cloud_app
+    from costlens.agent.orchestrator import Orchestrator
+    from costlens.query import azure_policy_costs, azure_topology
+    monkeypatch.setattr(cloud_app, "enabled", lambda: True)
+    monkeypatch.setattr(azure_topology, "load", lambda s3=None: (doc(), None))
+    monkeypatch.setattr(cloud_app, "azure_backend", lambda: lake)
+    monkeypatch.setattr(azure_policy_costs, "costs", lambda backend, asked, start, end, definition=None: {
+        "costs": [{"nanos": 300 * 10**9, "groups": {}} for _ in asked], "left_out": 0})
+    orch = Orchestrator.__new__(Orchestrator)
+    token = clouds.CURRENCY.set("INR")
+    try:
+        off = orch.stopped_servers()
+        checked = orch._what_if_checks({"topic": "", "action": "stop"}, {}, {"items": [
+            {"id": "a", "name": "web-1", "resource": f"{DOC_RG}/microsoft.compute/virtualmachines/web-1", "picked": True, "saving_nanos": str(3000 * 10**9)},
+            {"id": "b", "name": "busy", "resource": f"{DOC_RG}/microsoft.compute/virtualmachines/busy", "picked": True, "saving_nanos": str(1000 * 10**9)},
+            {"id": "c", "name": "Bandwidth", "resource": "", "picked": True, "saving_nanos": "5"}]})
+    finally:
+        clouds.CURRENCY.reset(token)
+    assert off["status"] == "ok" and off["servers"][0]["name"] == "web-1" and off["servers"][0]["disks"] == 1 and off["servers"][0]["addresses"] == 1
+    assert checked["summary"].startswith("Checked 2 of 3 items in Azure's own records:") and "₹3,000.00 of the ₹4,000.00 a month looks safe to save now" in checked["summary"]
+    assert {c["id"]: c["verdict"] for c in checked["checks"]}["a"] == "ok"

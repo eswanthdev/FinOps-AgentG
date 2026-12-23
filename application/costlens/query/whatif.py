@@ -394,8 +394,37 @@ def off_minutes(off: dict, zone: int) -> list[int]:
     return [sum(_off((slot * 60 + m + zone) % 10080, off) for m in range(60)) for slot in range(168)]
 
 
+# Azure: one size smaller or bigger, from the bill's meter. App Service plans move along their tier; machines halve or double their vCPUs.
+_AZ_PLANS = [["P0v3", "P1v3", "P2v3", "P3v3"], ["P1mv3", "P2mv3", "P3mv3", "P4mv3", "P5mv3"], ["P1v2", "P2v2", "P3v2"], ["B1", "B2", "B3"], ["S1", "S2", "S3"],
+             ["I1v2", "I2v2", "I3v2", "I4v2", "I5v2", "I6v2"]]
+_AZ_VM = re.compile(r"(?P<family>[A-Z]+)(?P<n>\d+)(?P<suffix>[a-z]*)(?P<version> v\d+)?")
+
+
+def _azure_size(line: dict, to: str) -> str | None:
+    if to not in ("smaller", "bigger"):
+        return None
+    step = 1 if to == "bigger" else -1
+    meter = line["usage_type"]
+    if line["service"] == "Azure App Service":
+        size, app = re.sub(r" App$", "", meter), meter.endswith(" App")
+        ladder = next((l for l in _AZ_PLANS if size in l), None)
+        if not ladder or not 0 <= ladder.index(size) + step < len(ladder):
+            return None
+        return ladder[ladder.index(size) + step] + (" App" if app else "")
+    if line["service"] == "Virtual Machines":
+        m = _AZ_VM.fullmatch(meter)
+        if not m:
+            return None
+        n = int(m["n"])
+        new = n * 2 if step > 0 else n // 2 if n % 2 == 0 else 0
+        return f"{m['family']}{new}{m['suffix']}{m['version'] or ''}" if 1 <= new <= 96 else None
+    return None
+
+
 def _with_type(line: dict, to: str) -> str | None:
     """The usage type after the switch, or None when this line has no such switch."""
+    if _daily():  # the Azure export: sizes from its meters
+        return _azure_size(line, to)
     usage = line["usage_type"]
     if to == "gp3":
         return usage[:-3] + "gp3" if usage.endswith("VolumeUsage.gp2") else None
@@ -494,8 +523,11 @@ def _after(line: dict, m: dict, scenario: dict, prices: dict) -> tuple[int, str]
         before = prices.get((line["service"], line["usage_type"], line["operation"], line["region"]))
         target = next((p for p in (prices.get((line["service"], u, line["operation"], region)) for u in new) if p is not None), None)
         if not before or target is None:
-            return now, "AWS has no single list price for this switch, so it is left as it is."
+            return now, ("Azure's retail price list has no single price for this size, so it is left as it is." if _daily()
+                         else "AWS has no single list price for this switch, so it is left as it is.")
         top, bottom = (Decimal(target) / Decimal(before)).as_integer_ratio()
+        if _daily():  # Azure retail prices are in US dollars; the ratio of the two is applied to the bill in its own currency
+            return div(now * top, bottom), f"{new[0]}: ${Decimal(target).normalize():f} instead of ${Decimal(before).normalize():f} an hour at Azure's retail price."
         return div(now * top, bottom), f"{new[0] if action == 'type' else region}: ${Decimal(target).normalize():f} instead of ${Decimal(before).normalize():f} per unit at list price."
     return now, ""
 

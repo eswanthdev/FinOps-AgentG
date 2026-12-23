@@ -256,15 +256,21 @@ class Orchestrator:
         if scenario["action"] in ("type", "region") and live:
             picked = [x for x in facts["lines"] if scenario["items"] is None or whatif.item_id(x) in scenario["items"]]
             wanted = whatif.wanted_prices(picked, scenario)
-            found = cloud_app.list_prices(wanted) if wanted else []
+            if clouds.is_azure():  # Azure's public retail price list (query/azure_prices), sizes only
+                from ..query import azure_prices
+                asks = azure_prices.what_if_asks(wanted) if scenario["action"] == "type" else []
+                got = iter(azure_prices.prices([a for a in asks if a]))
+                found = [{**w, "price": next(got) if a else None} for w, a in zip(wanted, asks)]
+            else:
+                found = cloud_app.list_prices(wanted) if wanted else []
             prices = {tuple(p[k] for k in ("service", "usage_type", "operation", "region")): p["price"] for p in found}
         now = datetime.now(timezone.utc).replace(tzinfo=None) if live else datetime(today.year, today.month, today.day)
         accounts = {a["value"]: a["label"] for a in cloud_app.cached_dimensions().get("account", [])} if live else engine.account_names(self.conn)
         with _bill_currency(facts):
             result = whatif.assess(facts, scenario, now, prices, accounts)
-        if clouds.is_azure() and scenario["action"] in ("type", "region") and result["state"] in ("ok", "misfit"):
-            result["lead"] = ("Switching size or Region cannot be priced for Azure yet: CostLens does not read the Azure retail price list yet. "
-                              "Stopping, deleting, fewer hours or using less can be worked out from the bill.")
+        if clouds.is_azure() and scenario["action"] == "region" and result["state"] in ("ok", "misfit"):
+            result["lead"] = ("Moving to another location cannot be priced for Azure yet. Stopping, deleting, fewer hours, using less and a size "
+                              "one smaller or bigger can be worked out from the bill and Azure's retail prices.")
         if scenario["words"] and scenario["items"] is None and result["state"] == "ok":
             result["notes"].insert(0, f"No resource name contains {' or '.join(scenario['words'][:3])}, so this covers all of {scenario['label'] or 'the bill'}.")
         if unknown:
@@ -277,8 +283,8 @@ class Orchestrator:
         from ..query import dependencies, whatif
         from ..query.athena import display
         empty = {"status": "ok", "checks": [], "summary": "", "total": 0}
-        if clouds.is_azure():  # live checks read AWS; Azure resources are not checked live yet
-            return {**empty, "status": "unavailable"}
+        if clouds.is_azure():  # Azure's own records: the hourly resource list, Azure Monitor and the Activity Log (query/azure_safety)
+            return self._azure_what_if_checks(scenario, result, empty)
         if not cloud_app.enabled():
             return {**empty, "status": "unavailable", "summary": "Live checks need a connected AWS account. This figure comes from the bill only."}
         if not result["items"] and scenario["topic"] == "CloudTrail":
@@ -313,6 +319,34 @@ class Orchestrator:
             later = sum(saving[c["id"]] for c in found if c["verdict"] in ("care", "unknown"))
             parts = [f"{display(safe)} of the {display(total)} a month looks safe to save now"] * bool(safe) + [f"{display(later)} a month needs a check first"] * bool(later)
             summary += f" {'; '.join(parts) if parts else 'Nothing here can be saved safely as it is now'}."
+        return {**empty, "checks": found, "summary": summary, "total": len(changed)}
+
+    @staticmethod
+    def _azure_what_if_checks(scenario: dict, result: dict, empty: dict) -> dict:
+        from .. import cloud_app
+        from ..query import azure_safety, azure_topology, dependencies
+        from ..query.athena import display
+        if not cloud_app.enabled():
+            return {**empty, "status": "unavailable"}
+        changed = [i for i in result["items"] if i["picked"] and (scenario["action"] in ("none", "percent") or int(i["saving_nanos"]))]
+        if not changed or scenario["action"] == "region":
+            return empty
+        chosen = [i for i in changed if str(i.get("resource") or "").lower().startswith("/subscriptions/")][:dependencies.MAX_CHECKS]
+        if not chosen:
+            return {**empty, "summary": "These lines of the bill name no single Azure resource, so there is nothing to check in Azure."}
+        doc, _ = azure_topology.load()
+        found = azure_safety.what_if(chosen, scenario["action"], doc, date.today())
+        saving = {i["id"]: int(i["saving_nanos"]) for i in chosen}
+        for c in found:
+            c["saving"] = display(saving.get(c["id"], 0)) if saving.get(c["id"], 0) > 0 else ""
+        count = lambda v: sum(c["verdict"] == v for c in found)  # noqa: E731
+        parts = [f"{count(v)} {text}" for v, text in (("stop", "in use"), ("care", "to check first"), ("ok", "with nothing using it"), ("unknown", "that could not be checked"), ("gone", "already gone")) if count(v)]
+        summary = f"Checked {len(found)} of {len(changed)} item{'s' if len(changed) != 1 else ''} in Azure's own records: {', '.join(parts)}."
+        safe, total = sum(saving[c["id"]] for c in found if c["verdict"] == "ok"), sum(saving.values())
+        if scenario["action"] in ("stop", "delete", "hours") and total > 0:
+            later = sum(saving[c["id"]] for c in found if c["verdict"] in ("care", "unknown"))
+            said = [f"{display(safe)} of the {display(total)} a month looks safe to save now"] * bool(safe) + [f"{display(later)} a month needs a check first"] * bool(later)
+            summary += f" {'; '.join(said) if said else 'Nothing here can be saved safely as it is now'}."
         return {**empty, "checks": found, "summary": summary, "total": len(changed)}
 
     @staticmethod
@@ -438,8 +472,8 @@ class Orchestrator:
         """Servers that are switched off and still cost money: their disks and fixed IP addresses, with the cost from the bill."""
         from .. import cloud_app
         from ..query import whatif
-        if clouds.is_azure():  # read live from AWS; Azure has no such check yet
-            return {"status": "unavailable", "servers": []}
+        if clouds.is_azure():  # Azure's hourly resource list: machines that are off, and their disks and addresses on the bill
+            return self._azure_stopped_machines()
         found = cloud_app.stopped_servers() if cloud_app.enabled() else None
         if found is None:
             return {"status": "unavailable", "servers": []}
@@ -452,6 +486,45 @@ class Orchestrator:
         servers.sort(key=lambda s: (-s["nanos"], s["name"]))
         return {"status": "ok", "total": whatif._money(sum(s["nanos"] for s in servers)), "servers": [{**{k: v for k, v in s.items() if k != "nanos"}, "now": whatif._money(s["nanos"])} for s in servers],
                 "missed": len(found["missed"])}
+
+    @staticmethod
+    def _azure_stopped_machines() -> dict:
+        from .. import cloud_app
+        from ..query import azure_policy_costs, azure_safety, azure_topology, whatif
+        if not cloud_app.enabled():
+            return {"status": "unavailable", "servers": []}
+        doc, _ = azure_topology.load()
+        if doc is None:
+            return {"status": "unavailable", "servers": []}
+        found = azure_safety.stopped_machines(doc)
+        if not found:
+            return {"status": "ok", "total": whatif._money(0), "servers": [], "missed": 0}
+        backend = cloud_app.azure_backend()
+        today = date.fromisoformat(backend.scope.reference_date)
+        by_id = {x["id"]: x for x in doc.get("resources") or []}
+        asked = [{"kind": kind, "account": m["account"], "id": rid} for m in found for kind, ids in (("Disk", m["disks"]), ("Public IP address", m["addresses"])) for rid in ids]
+        costs = azure_policy_costs.costs(backend, asked, today - timedelta(days=29), today + timedelta(days=1))["costs"] if asked else []
+        cost = {a["id"]: c["nanos"] for a, c in zip(asked, costs) if c}
+        items = {}  # resource -> the what-if item of its bill line (subscription|service|resource, as the export writes them)
+        if cost:
+            from ..query.athena import _literal
+            where, params = azure_policy_costs._where(backend, today - timedelta(days=29), today + timedelta(days=1))
+            ids = sorted(cost)[:200]
+            sql = (f"SELECT DISTINCT subscription_id AS a, service AS s, resource_id AS r FROM {backend._table('azure')} WHERE {where} "
+                   f"AND lower(resource_id) IN ({', '.join('?' for _ in ids)})")
+            for row in backend._execute("azure", sql, [*params, *map(_literal, ids)])[0]:
+                items.setdefault(str(row["r"]).lower(), f"{row['a']}|{row['s']}|{row['r']}")
+        names = dict(backend.scope.account_names or {})
+        servers = []
+        for m in found:
+            parts = [{"id": by_id[rid]["name"], "kind": kind, "item": items[rid], "nanos": cost[rid]}
+                     for kind, ids in (("Disk", m["disks"]), ("Public IP address", m["addresses"])) for rid in ids if rid in cost and rid in items]
+            servers.append({"id": m["id"], "name": m["name"], "type": m["power"], "region": m["region"], "since": m["since"], "account": names.get(m["account"]) or m["account"],
+                            "account_id": m["account"], "disks": len(m["disks"]), "addresses": len(m["addresses"]), "nanos": sum(p["nanos"] for p in parts),
+                            "parts": [{"id": p["id"], "kind": p["kind"], "item": p["item"], "now": whatif._money(p["nanos"])} for p in parts]})
+        servers.sort(key=lambda x: (-x["nanos"], x["name"]))
+        return {"status": "ok", "total": whatif._money(sum(x["nanos"] for x in servers)), "servers": [{**{k: v for k, v in x.items() if k != "nanos"}, "now": whatif._money(x["nanos"])} for x in servers],
+                "missed": 0}
 
     def check_what_if(self, data: dict) -> dict:
         """Is it safe? Live, read-only checks in AWS of what the what-if would change."""
