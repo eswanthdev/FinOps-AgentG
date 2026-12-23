@@ -745,6 +745,8 @@ def _parts(row: dict, home: str):
     """What makes up the monthly price of one resource: ([(ask, how many units a month)], what is left out). None: billed by use."""
     kind, region = row["service"], row.get("region") or home
     hours = code_prices.HOURS_PER_MONTH
+    if row.get("cloud") == "azure":  # first: Azure shares some kind names with AWS (public_ip, nat_gateway)
+        return _azure_parts(row, hours)
     number = lambda value: value if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0 else None
     if kind == "ec2" and isinstance(row.get("instance_type"), str):
         return [({"what": "ec2", "region": region, "size": row["instance_type"]}, hours)], "Linux, on demand; disks and data transfer are extra"
@@ -767,8 +769,6 @@ def _parts(row: dict, home: str):
             return [({"what": "ddb_read", "region": region}, read_units * hours), ({"what": "ddb_write", "region": region}, write_units * hours)], "capacity only; storage is extra"
     if kind in ("lambda", "s3") or (kind == "dynamodb" and row.get("billing_mode") == "PAY_PER_REQUEST"):
         return None
-    if row.get("cloud") == "azure":
-        return _azure_parts(row, hours)
     return [], ""
 
 

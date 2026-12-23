@@ -302,6 +302,8 @@ def test_azurerm_code_is_read_into_the_same_facts_and_checked_by_azure_policies_
     assert got["azurerm_linux_virtual_machine.web"]["monthly_display"] == "$30.37" and got["azurerm_managed_disk.data"]["monthly_display"] == "$19.71"
     assert got["azurerm_storage_account.logs"]["price_note"] == "depends on usage"
     assert {"what": "azure_disk", "region": "centralindia", "size": "P10 LRS"} in code_check.asks(rows, "us-east-1")
+    ip, _ = code_check.read({"ip.tf": 'resource "azurerm_public_ip" "a" {\n  location = "centralindia"\n  sku = "Standard"\n}\n'})
+    assert code_check.asks(ip, "us-east-1") == [{"what": "azure_ip", "region": "centralindia", "size": "Standard"}]  # not AWS's address price
     found = code_check.pull_request([], rows, rules, {}, prices, "us-east-1", lambda n: f"${n / 1e9:,.2f}")
     assert "list prices (AWS and Azure, in US dollars)" in code_check.comment(found)
 
