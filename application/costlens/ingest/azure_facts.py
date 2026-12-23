@@ -7,7 +7,7 @@ also gives <name>_age_days. A tag is tag_<key>. Secrets are never kept, even und
 
 A few facts are worked out because people ask for them and Azure does not give them directly: age_days, power_state and
 deallocated_days of a virtual machine, unattached_days of a disk, associated of a public IP, apps / apps_running / apps_stopped of an
-App Service plan, has_lifecycle_policy of a storage account, owner and environment from the tags, and cost_30d from the cost export.
+App Service plan, has_lifecycle_policy of a storage account, owner, has_owner and environment from the tags, and cost_30d from the cost export.
 
 Usage facts are read only when a saved policy names one: <metric>_<average|maximum|minimum|total>_<N>d for any Azure Monitor metric of
 the resource over the last N days (1 to 90), one value a day. A resource younger than the period has no figure, and an average or a
@@ -29,7 +29,7 @@ MAX_FACTS, MAX_DEPTH, MAX_TEXT, MAX_LIST_WORDS = 220, 6, 200, 10
 MAX_USAGE_READS, MAX_KINDS_DEFINED = 400, 40
 IDENT = re.compile(r"[a-z][a-z0-9_]{0,63}")
 USAGE = re.compile(r"(?P<metric>[a-z0-9_]+?)_(?P<agg>average|maximum|minimum|total)_(?P<days>\d{1,2})d")
-SECRET = re.compile(r"password|secret|token|connection_?string|private_?key|primary_?key|secondary_?key|access_?key|_sas_|^sas_|credential|certificate_?data|signature", re.I)
+SECRET = re.compile(r"password|secret|token|connection_?string|private_?key|primary_?key|secondary_?key|access_?key|instrumentation_?key|_sas_|^sas_|credential|certificate_?data|signature", re.I)
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?")
 CREATED = ("time_created", "creation_time", "created_date", "creation_date", "created_at", "date_created", "created_time", "created")
 KINDS = {  # Azure type -> the name a policy uses; any other type gets <provider>_<type> (microsoft.logic/workflows is logic_workflows)
@@ -142,6 +142,8 @@ def derive(row: dict, inventory: dict, events: dict, now: datetime) -> None:
         f["owner"] = known["owner"]
     if known.get("env"):
         f["environment"] = "non-production" if known["env"] == "nonprod" else "production"
+    if f.get("tags_read") is True:  # decided for every resource whose tags were read, so "no owner" is never "not known"
+        f["has_owner"] = bool(f.get("owner"))
     if kind == "virtual_machine":
         code = str(f.get("extended_instance_view_power_state_code") or "")
         if code:

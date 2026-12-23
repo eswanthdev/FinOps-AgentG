@@ -30,7 +30,8 @@ AND group; the resource fails when any group is true. Use exactly one of value (
 other_field (another fact name). service is the kind of Azure resource, from the list below, or any_resource for every resource
 whatever its type (tags, location, cost). Use the fact names listed for that kind. A property not listed can be used by its Azure path
 in snake_case (properties.storageProfile.osDisk.osType is storage_profile_os_disk_os_type); sku.name is sku_name. A tag is tag_<key>
-in snake_case. A resource without a tag: op missing with value true on tag_<key> (value false means the tag is there). A date fact
+in snake_case. A resource without a tag: op missing with value true on tag_<key> (value false means the tag is there). A resource
+without an owner, when no particular tag is named: has_owner eq false (owner is any of the owner, createdby, team or contact tags). A date fact
 also has <name>_age_days; use days for durations. cost_30d is what the resource cost in the last 30 days in the bill's currency.
 Usage over a period: <metric>_<average|maximum|minimum|total>_<N>d for N from 1 to 90 days, where metric is one of the metrics listed
 for the kind (percentage_cpu_average_14d, requests_total_30d). For text the op can also be contains, not_contains, starts_with or

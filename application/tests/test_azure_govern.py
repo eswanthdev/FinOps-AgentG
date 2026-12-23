@@ -35,6 +35,7 @@ RAW = [
     *[item("Microsoft.Storage/storageAccounts", f"store{n}", {"minimumTlsVersion": "TLS1_2" if n else "TLS1_0", "supportsHttpsTrafficOnly": True,
             "creationTime": "2026-11-01T00:00:00Z", "networkAcls": {"ipRules": [], "virtualNetworkRules": [{"id": "x"}]},
             "primaryEndpoints": {"blob": f"https://store{n}.blob.core.windows.net/"}}, tags={"team": "data"} if n else {}, sku={"name": "Standard_LRS"}) for n in range(6)],
+    item("Microsoft.Insights/components", "telemetry", {"InstrumentationKey": "not kept", "ConnectionString": "InstrumentationKey=not kept", "Application_Type": "web"}),
     item("Microsoft.Network/publicIPAddresses", "lonely-ip", {"publicIPAllocationMethod": "Static"}, sku={"name": "Standard"}),
     item("Microsoft.Logic/workflows", "nightly", {"state": "Enabled", "definition": {"actions": {"a": {"type": "Http"}}}}),
 ]
@@ -93,6 +94,7 @@ def test_every_property_becomes_a_fact_and_secrets_never_do():
     store0 = by_name(facts_doc())["store0"]["facts"]
     assert store0["network_acls_ip_rules_count"] == 0 and store0["network_acls_virtual_network_rules_count"] == 1 and store0["minimum_tls_version"] == "TLS1_0"
     assert store0["primary_endpoints_blob"].startswith("https://store0") and store0["sku_name"] == "Standard_LRS" and store0["tag_count"] == 0
+    assert "not kept" not in json.dumps(facts_doc()) and by_name(facts_doc())["telemetry"]["facts"]["application_type"] == "web"
     assert by_name(facts_doc())["nightly"]["kind"] == "logic_workflows"  # a type CostLens has no name for still has its facts
 
 
@@ -142,6 +144,9 @@ def test_a_policy_decides_every_resource_of_its_kind_and_stays_out_of_aws(tmp_pa
     assert found[tls]["failed_items"][0]["id"].endswith("/microsoft.storage/storageaccounts/store0") and found[tls]["failed_items"][0]["account"] == SUB
     assert found[tags]["checked"] == len(RAW) and found[tags]["passed"] == 5 and {r["kind"] for r in found[tags]["resources"]} >= {"disk", "virtual_machine"}
     assert found[idle]["failed"] == ["idle-vm (app, centralindia)"]
+    owner = save(conn, "Resources without an owner", {"service": "any_resource", "any_of": [[{"field": "has_owner", "op": "eq", "value": "false"}]]})
+    by_owner = next(r for r in azure_policy.results(conn, doc) if r["rule_key"] == owner)
+    assert (by_owner["checked"], len(by_owner["failed"]), by_owner["passed"], by_owner["unknown"]) == (len(RAW), 8, len(RAW) - 8, 0)
     assert found[cpu]["unknown"] == 1 and "next hourly read" in found[cpu]["limitation"]  # usage is read from the next hour
     assert authored_rules.results(conn, {}) == []  # AWS never checks an Azure policy
     assert azure_policy.results(conn, None, why="not read yet")[0]["status"] == "awaiting_evidence"
@@ -194,7 +199,7 @@ def test_ask_answers_from_the_facts_and_the_policies(tmp_path):
     conn, doc = db(tmp_path), facts_doc()
     money = lambda n: f"₹{n / 1e9:,.2f}"  # noqa: E731
     owner = azure_policy.ask("Which resources have no owner?", conn, doc, money)
-    assert owner["message"].startswith(f"7 of {len(RAW)} Azure resources have no owner tag")  # the VM's Owner and five team tags count
+    assert owner["message"].startswith(f"8 of {len(RAW)} Azure resources have no owner tag")  # the VM's Owner and five team tags count
     save(conn, "Unattached disks", {"service": "disk", "any_of": [[{"field": "attached", "op": "eq", "value": "false"}]]})
     assert azure_policy.ask("what breaks a policy", conn, doc, money)["items"] == ["Unattached disks: 1 non-compliant, 1 compliant, 0 not known"]
     assert azure_policy.ask("what does that cost", conn, doc, money)["message"].startswith("The 1 resource that breaks a written policy cost ₹0.00")
