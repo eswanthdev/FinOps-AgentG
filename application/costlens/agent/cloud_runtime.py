@@ -395,8 +395,10 @@ class Remembered:
             self.seen[key] = self.backend.call(name, **arguments)
         return self.seen[key]
 
-    def last(self, name):
-        return next((r for (n, _), r in reversed(self.seen.items()) if n == name and isinstance(r, dict) and r.get("status") == "ok"), {})
+    def last(self, name, **about):
+        """The newest good answer of a tool; with about, the one asked with those arguments (a resource the agent looked up later is not it)."""
+        return next((r for (n, asked), r in reversed(self.seen.items()) if n == name and isinstance(r, dict) and r.get("status") == "ok"
+                     and all(json.loads(asked).get(k) == v for k, v in about.items())), {})
 
 
 def _place(rec):
@@ -447,9 +449,9 @@ AZURE_INVESTIGATE = AgentContract("investigate", frozenset({"recommendation_deta
     "or execute anything.")
 
 
-def _azure_shown(memory):
-    """The facts for the person's screen: the resource as Azure lists it, with its bill and owner."""
-    facts, usage = dict(memory.last("azure_resource_facts")), memory.last("azure_resource_usage")
+def _azure_shown(memory, resource):
+    """The facts for the person's screen: the recommendation's own resource as Azure lists it, with its bill and owner."""
+    facts, usage = dict(memory.last("azure_resource_facts", resource=resource)), memory.last("azure_resource_usage", resource=resource)
     if not facts or facts.get("status") != "ok":
         return None
     tags = {k.lower(): v for k, v in (usage.get("tags") or {}).items()}
@@ -500,7 +502,7 @@ def azure_investigate(recommendation_id, tools, client=None):
                                         **{k: result.get(k, 0) for k in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")}}])
     finally:
         conn.close()
-    answer, facts = result.get("answer") or "", _azure_shown(scoped)
+    answer, facts = result.get("answer") or "", _azure_shown(scoped, resource)
     verdict = parse(answer)
     if facts and facts.get("exists") is False and verdict["verdict"]:
         verdict = {"verdict": "Already gone", "confidence": "high"}  # Azure no longer lists it, whatever the text calls it

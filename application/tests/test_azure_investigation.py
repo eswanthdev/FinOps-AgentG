@@ -198,6 +198,9 @@ def test_a_whole_azure_investigation_reads_azure_evidence_and_gives_a_verdict(mo
 
         def create(self, system, messages, tools):
             seen["tools"], seen["system"], seen["task"] = {t["name"] for t in tools}, system, messages[0]["content"]
+            seen["turns"] = seen.get("turns", 0) + 1
+            if seen["turns"] == 1:  # the agent looks at the app on the plan too, as it did live
+                return ModelTurn("tool_use", [{"type": "tool_use", "id": "app", "name": "azure_resource_facts", "input": {"resource": SITE}}])
             return ModelTurn("end_turn", [{"type": "text", "text": (
                 "Verdict: Go ahead\nConfidence: high\nSummary: The plan costs ₹3,397.25 a month while its only app is stopped.\n"
                 "Evidence:\n- agent2hirenew is stopped and served 0.00 requests in 30 days.\n- Processor 1.5% on average.\n"
@@ -212,7 +215,8 @@ def test_a_whole_azure_investigation_reads_azure_evidence_and_gives_a_verdict(mo
     assert [n for n, _ in tools.calls][:3] == ["recommendation_detail", "azure_resource_facts", "azure_resource_usage"]
     assert ("azure_resource_usage", {"resource": PLAN, "days": 30}) in tools.calls
     facts = result["facts"]
-    assert facts["used_by"][0]["state"] == "Stopped" and facts["billed_30_days"] == "₹3,397.25" and facts["owner"] == "eswanth"
+    assert ("azure_resource_facts", {"resource": SITE}) in tools.calls  # the app was looked up after the plan
+    assert facts["resource"] == PLAN and facts["used_by"][0]["state"] == "Stopped" and facts["billed_30_days"] == "₹3,397.25" and facts["owner"] == "eswanth"
     assert "measured" not in facts and result["recommendation"]["rule_id"] == "az-plan-stopped"
 
 
