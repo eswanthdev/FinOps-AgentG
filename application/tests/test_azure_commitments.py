@@ -181,3 +181,29 @@ def test_the_commitments_tool_answers_for_azure(monkeypatch, lake):
     monkeypatch.setattr(azure_topology, "load", lambda s3=None: ({"commitments": ingest.collect(FakeArm(), SUBS, NOW)}, None))
     out = cloud_tools.dispatch(lake, "dashboard_commitments", {"page": "sp_recs", "params": {"term": "P1Y"}})
     assert out["status"] == "ok" and out["summary"]["recommendations"][0]["recommended"]["hourly"] == 20.0
+
+
+def test_azures_reason_is_kept_and_said_once_in_plain_words():
+    import io
+    import json
+    import urllib.error
+    from costlens.ingest.azure_advisor import Arm
+
+    def http(url, data, headers):
+        if "login" in url:
+            return json.dumps({"access_token": "t"}).encode()
+        raise urllib.error.HTTPError(url, 422, "no", {}, io.BytesIO(json.dumps({"error": {"code": "UnprocessableEntity", "message": "Not supported for offer MS-AZR-0036P.\nSee docs."}}).encode()))
+    arm = Arm({"tenant_id": "11111111-2222-3333-4444-555555555555", "client_id": "a", "client_secret": "s"}, http)
+    with pytest.raises(AdvisorError, match=r"HTTP 422 \(UnprocessableEntity: Not supported for offer MS-AZR-0036P. See docs.\)"):
+        list(arm.pages(f"{ARM}/subscriptions/x/providers/Microsoft.CostManagement/benefitRecommendations?api-version=2023-11-01", "Azure savings plan recommendations (P1Y, Last7Days) of subscription x"))
+    said = [f"Azure savings plan recommendations ({t}, {lb}) of subscription x could not be read: HTTP 422 (UnprocessableEntity: Not supported for offer MS-AZR-0036P.)"
+            for t in ingest.TERMS for lb in ingest.LOOKBACKS]
+    assert ac.plain_errors(said + ["Azure reservations could not be read: HTTP 403 (role)"]) == [
+        "Azure gives no savings plan recommendations for this subscription. Azure says: UnprocessableEntity: Not supported for offer MS-AZR-0036P."]
+
+
+def test_the_reservation_api_is_asked_for_seven_days_with_its_own_spelling():
+    arm = FakeArm()
+    ingest.collect(arm, SUBS, NOW)
+    asked = [urllib.parse.parse_qs(urllib.parse.urlsplit(u).query)["$filter"][0] for u in arm.urls if "reservationRecommendations" in u]
+    assert [a.rsplit("eq ", 1)[1] for a in asked] == ["'Last07Days'", "'Last30Days'", "'Last60Days'"]

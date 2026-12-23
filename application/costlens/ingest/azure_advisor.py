@@ -55,6 +55,16 @@ def _day(text):
         return None
 
 
+def _said(exc) -> str:
+    """Azure's own reason for refusing a read, in plain text: its error code and the start of its message."""
+    try:
+        error = json.loads(exc.read() or b"{}").get("error") or {}
+    except Exception:  # noqa: BLE001 - not every answer is JSON
+        return ""
+    text = re.sub(r"[\x00-\x1f\x7f]+", " ", f"{error.get('code') or ''}: {error.get('message') or ''}").strip(" :")
+    return f" ({text[:240]})" if text else ""
+
+
 class Arm:
     """GET requests to Azure Resource Manager with an Entra ID token. Read only; only https://management.azure.com URLs."""
 
@@ -87,7 +97,7 @@ class Arm:
                 raise
             except urllib.error.HTTPError as exc:
                 hint = " (the CostLens reader identity needs the Reader role on the subscription)" if exc.code in (401, 403) else ""
-                raise AdvisorError(f"{what} could not be read: HTTP {exc.code}{hint}") from exc
+                raise AdvisorError(f"{what} could not be read: HTTP {exc.code}{hint}{_said(exc)}") from exc
             except Exception as exc:  # noqa: BLE001
                 raise AdvisorError(f"{what} could not be read: {type(exc).__name__}") from exc
             yield from page.get("value") or []

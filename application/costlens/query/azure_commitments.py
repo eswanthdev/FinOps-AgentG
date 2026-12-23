@@ -242,7 +242,7 @@ def _ri_rec(r: dict) -> dict:
 def page(backend, doc: dict | None, name: str, params: dict, today: date) -> dict:
     held_doc = (doc or {}).get("commitments")
     base = {"page": name, "params": params, "source": SOURCE, "read_at": (held_doc or {}).get("read_at"), "currency": backend.currency, "portal": PORTAL,
-            "errors": [e for e in (held_doc or {}).get("errors") or [] if "401" not in e and "403" not in e][:5]}
+            "errors": plain_errors((held_doc or {}).get("errors") or [])}
     kind = "savings_plans" if name.startswith("sp_") else "reservations"
     subs = {str(x.get("id")): x.get("name") for x in (doc or {}).get("subscriptions") or [] if isinstance(x, dict)}
     named = lambda recs: [{**r, "subscription_name": subs.get(r.get("subscription")) or r.get("subscription")} for r in recs]  # noqa: E731
@@ -309,6 +309,28 @@ def page(backend, doc: dict | None, name: str, params: dict, today: date) -> dic
     return {**base, "why": why, "held": len(rows), "active": len(active), "utilization_30d": _weighted(rows, "utilization_30d", "quantity"),
             "expiring": [r for r in active if r["days_left"] is not None and r["days_left"] <= EXPIRING_DAYS], "coverage": cov,
             "recommendations": len(recs), "savings": [{"currency": c, "savings_month": _money(v)} for c, v in by_currency.items()]}
+
+
+def plain_errors(errors: list[str]) -> list[str]:
+    """What Azure refused, one plain line per kind: the roles for what you hold are said on the page itself, and one refusal
+    repeated for each term and period is said once, with Azure's own reason."""
+    out = []
+    for e in errors:
+        if " 401" in e or " 403" in e:
+            continue
+        reason = e.split(": HTTP ", 1)[1] if ": HTTP " in e else e
+        reason = reason.split(" (", 1)[1].rstrip(")") if " (" in reason else "HTTP " + reason
+        if "savings plan recommendations" in e:
+            line = f"Azure gives no savings plan recommendations for this subscription. Azure says: {reason}"
+        elif "reservation recommendations" in e:
+            line = f"Azure refused some reservation recommendations. Azure says: {reason}"
+        elif "utilization" in e.lower():
+            line = f"Azure refused the daily utilization of a commitment. Azure says: {reason}"
+        else:
+            line = e
+        if line not in out:
+            out.append(line)
+    return out[:5]
 
 
 def _advisor(doc, word: str) -> int:
