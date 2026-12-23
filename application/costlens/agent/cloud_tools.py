@@ -828,7 +828,8 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             raise PermissionError("This tool reads Azure only.")
         from ..query import azure_evidence, azure_topology
         if name == "azure_resource_facts":
-            return azure_evidence.facts(*azure_topology.load(), arguments["resource"])
+            doc, why = azure_topology.load()
+            return azure_evidence.facts(doc, arguments["resource"], why)
         return azure_evidence.usage(backend, arguments["resource"], arguments["days"])
     if name == "resource_facts":
         return _resource_facts(backend, **arguments)

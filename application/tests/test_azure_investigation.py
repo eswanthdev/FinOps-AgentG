@@ -50,6 +50,10 @@ class Arm:
         if "/sites/agent2hirenew/providers/Microsoft.Insights/metrics" in url:
             return {"value": [metric("Requests", "Count", [(d, {"total": 0.0}) for d in range(1, 22)])]}
         if "/virtualmachines/web-1/providers/Microsoft.Insights/metrics" in url:
+            if "metricnames=Percentage%20CPU&" in url:  # alone, the processor is read; the others are refused
+                return {"value": [metric("Percentage CPU", "Percent", [(d, {"average": 20.0, "maximum": 80.0}) for d in range(1, 4)])]}
+            raise ar.AdvisorError("Azure Monitor metrics could not be read: HTTP 400")
+        if "/registries/" in url:
             raise ar.AdvisorError("Azure Monitor metrics could not be read: HTTP 400")
         return None
 
@@ -78,11 +82,11 @@ def test_the_hourly_read_keeps_30_days_of_azure_monitor_load_and_the_activity_lo
     assert set(plan["metrics"]) == {"CpuPercentage", "MemoryPercentage"} and plan["metrics"]["CpuPercentage"]["days"][0] == ["2026-12-01", 1.5, 6.0, None]
     assert plan["facts"] == {"sites": 1, "sku": "P0v3", "tier": "Premium0V3", "owner": "eswanth"}
     assert by["agent2hirenew"]["metrics"]["Requests"]["days"][-1] == ["2026-12-21", None, None, 0.0]
-    assert "metrics" not in by["web-1"] and any("metrics of 1 resource could not be read" in e for e in doc["errors"])
+    assert set(by["web-1"]["metrics"]) == {"Percentage CPU"} and not any("metrics of" in e for e in doc["errors"])  # read one by one after a refusal
     # only successful changes, newest first, by top-level resource; a failed write and a read are left out
     assert [(e["kind"], e["resource"], e["caller"]) for e in doc["activity"]] == [("action", SITE, "ankith@example.com"), ("changed", PLAN, "eswanth@example.com")]
     metric_urls = [u for u in arm.urls if "Microsoft.Insights/metrics" in u]
-    assert len(metric_urls) == 3 and all("interval=P1D" in u and "aggregation=Average,Maximum,Total" in u for u in metric_urls)
+    assert len(metric_urls) == 3 + 4 and all("interval=P1D" in u and "aggregation=Average,Maximum,Total" in u for u in metric_urls)
     assert "metricnames=CpuPercentage,MemoryPercentage,HttpQueueLength" in next(u for u in metric_urls if "serverfarms" in u)
     assert "metricnames=Percentage%20CPU,Available%20Memory%20Bytes" in next(u for u in metric_urls if "virtualmachines" in u)
     assert ar.owner({"Owner": "eswanth <script>"}) == "eswanth script" and ar.owner({"cost": "x"}) is None
@@ -251,3 +255,17 @@ def test_a_question_about_an_azure_recommendation_reads_the_azure_facts(monkeypa
     assert result["status"] == "ok" and "ankith@example.com" in result["message"]
     assert "azure_resource_facts" in seen["tools"] and "check_resource" not in seen["tools"] and "audit_events" not in seen["tools"]
     assert "careful Azure engineer" in seen["system"] and ("azure_resource_facts", {"resource": PLAN}) in tools.calls
+
+
+def test_the_facts_tool_reads_the_resource_list_through_the_real_tool_path(monkeypatch):
+    from costlens.query import azure_topology
+    doc = inventory()
+    monkeypatch.setattr(azure_topology, "load", lambda s3=None: (doc, None))
+
+    class AzureBackend:
+        source = "azure"
+        scope = None
+    out = cloud_tools.dispatch(AzureBackend(), "azure_resource_facts", {"resource": PLAN.replace("serverfarms", "serverFarms")})
+    assert out["status"] == "ok" and out["exists"] and out["used_by"][0]["name"] == "agent2hirenew"
+    monkeypatch.setattr(azure_topology, "load", lambda s3=None: (None, "Azure resources have not been read yet."))
+    assert cloud_tools.dispatch(AzureBackend(), "azure_resource_facts", {"resource": PLAN})["reason"] == "Azure resources have not been read yet."

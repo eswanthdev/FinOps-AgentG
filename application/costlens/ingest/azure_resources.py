@@ -171,17 +171,26 @@ def metrics(arm: Arm, resources: list[dict], errors: list[str], now: datetime) -
     span = urllib.parse.quote(f"{start}/{now.strftime('%Y-%m-%dT%H:%M:%SZ')}", safe="")
     failed = []
 
+    def ask(r, names):
+        quoted = urllib.parse.quote(",".join(names), safe=",")
+        return arm.get(f"{ARM}{r['id']}/providers/Microsoft.Insights/metrics?api-version=2023-10-01&metricnames={quoted}&timespan={span}"
+                       f"&interval=P1D&aggregation=Average,Maximum,Total", "Azure Monitor metrics") or {}
+
     def read(r):
-        names = urllib.parse.quote(",".join(METRICS[r["type"]]), safe=",")
-        url = (f"{ARM}{r['id']}/providers/Microsoft.Insights/metrics?api-version=2023-10-01&metricnames={names}&timespan={span}"
-               f"&interval=P1D&aggregation=Average,Maximum,Total")
         try:
-            found = arm.get(url, "Azure Monitor metrics") or {}
+            values = ask(r, METRICS[r["type"]]).get("value") or []
         except AdvisorError as exc:
-            failed.append(str(exc))
-            return
+            values, problem = [], exc  # one metric Azure does not offer for this resource refuses the whole request: ask one by one
+            for name in METRICS[r["type"]]:
+                try:
+                    values += ask(r, [name]).get("value") or []
+                except AdvisorError as one:
+                    problem = one
+            if not values:
+                failed.append(str(problem))
+                return
         out = {}
-        for metric in found.get("value") or []:
+        for metric in values:
             name = str(((metric.get("name") or {}).get("value")) or "")
             if name not in METRICS[r["type"]]:
                 continue
