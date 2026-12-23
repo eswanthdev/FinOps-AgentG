@@ -28,7 +28,7 @@ from . import anomalies, budgets, dashboards, hosting, login, notify, cloud_app,
 from .agent import govern, optimize, session, verify
 from .agent.orchestrator import ACTIVE_WORKERS, Orchestrator, PLANNED_WORKERS, model_mode
 from .agent import boards
-from .query import aicost, answers, azure_costs, custom_goals, engine, kpi_tracker, kpis, virtual_tags
+from .query import aicost, answers, azure_costs, azure_kpi_tracker, custom_goals, engine, kpi_tracker, kpis, virtual_tags
 from .query.athena import display
 from .query.model import CostQuery, QueryError
 from .status import data_status
@@ -39,8 +39,6 @@ from .workflow import api as workflow_api, access as workflow_access, storage as
 from .workflow import purchases, repositories
 
 WEB_DIR = Path(__file__).parent / "web"
-AZURE_KPI_LIST = ("The KPI list with goals is the AWS Cloud Intelligence KPI Dashboard's. It measures AWS services such as EC2, EBS, S3 and RDS, "
-                  "so it has no Azure version yet. The KPIs below are measured on the Azure bill.")
 STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "explorer.js": "text/javascript", "topology.js": "text/javascript", "kpis.js": "text/javascript", "virtual.js": "text/javascript", "whatif.js": "text/javascript", "activity.js": "text/javascript", "aicost.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
           "optimize.js": "text/javascript", "commitments.js": "text/javascript", "govern.js": "text/javascript", "aws-anomalies.js": "text/javascript", "aws-budgets.js": "text/javascript", "budget-settings.js": "text/javascript",
           "investigate.js": "text/javascript", "azure.js": "text/javascript", "agent.js": "text/javascript", "workflow.js": "text/javascript",
@@ -852,12 +850,16 @@ def make_handler(db_path: str, source_label: str):
                     written = [{"id": r["id"], "spec": json.loads(r["spec"]), "words": r["words"]} for r in conn.execute("SELECT id, spec, words FROM kpi_goals ORDER BY id")]
                     context = workflow_access.CURRENT.get()
                     can_edit = context is None or "write" in workflow_access.ROLES[context.role]
-                    if clouds.is_azure():  # the own KPIs, in rupees, with their own targets; the AWS KPI list has no Azure version
-                        facts, _ = cloud_app.kpi_facts("", [])
+                    if clouds.is_azure():  # the own KPIs and the Azure KPI list, in the bill's currency, with their own targets
+                        if not live:
+                            raise ApiError(400, "The Azure KPIs are read from the data lake, which is not connected here.")
+                        facts, tracked = cloud_app.kpi_facts(group, [])
                         targets = {r["kpi"][6:]: r["target"] for r in conn.execute("SELECT kpi, target FROM kpi_targets WHERE kpi LIKE 'azure:%'")}
+                        names = {a["value"]: a["label"] for a in cloud_app.cached_dimensions().get("account", [])} if group == "account" else {}
                         with clouds.bill(facts.get("currency")):
                             made = kpis.report(facts, targets, today)
-                        return self._json(200, {**made, "tracker": {"status": "unavailable", "groups": [], "specs": [], "months": [], "reason": AZURE_KPI_LIST}, "group": "", "can_edit": can_edit})
+                            listed = kpi_tracker.report(tracked if tracked.get("rows") is not None else {"rows": []}, targets, today, names, [], kit=azure_kpi_tracker)
+                        return self._json(200, {**made, "tracker": listed, "group": group, "can_edit": can_edit})
                     facts, tracked = cloud_app.kpi_facts(group, written) if live else (kpis.local_facts(conn, today), {"rows": []})
                     names = ({a["value"]: a["label"] for a in cloud_app.cached_dimensions().get("account", [])} if live else engine.account_names(conn)) if group == "account" else {}
                     targets = {r["kpi"]: r["target"] for r in conn.execute("SELECT kpi, target FROM kpi_targets WHERE kpi NOT LIKE 'azure:%'")}
@@ -1389,9 +1391,11 @@ def make_handler(db_path: str, source_label: str):
                 if path == "/api/kpis":
                     if data != {"reset": True}:
                         raise ApiError(400, "Send reset.")
-                    conn.execute(f"DELETE FROM kpi_targets WHERE kpi IN ({','.join('?' * len(kpi_tracker.GOALS))})", list(kpi_tracker.GOALS))
-                    orch.audit.record("kpi.goals_reset", {"user": user})
-                    return self._json(200, {"goals": kpi_tracker.GOALS})
+                    kit = azure_kpi_tracker if clouds.is_azure() else kpi_tracker
+                    keys = [("azure:" if clouds.is_azure() else "") + k for k in kit.GOALS]
+                    conn.execute(f"DELETE FROM kpi_targets WHERE kpi IN ({','.join('?' * len(keys))})", keys)
+                    orch.audit.record("kpi.goals_reset", {"user": user, "cloud": clouds.current()})
+                    return self._json(200, {"goals": kit.GOALS})
                 if path.startswith("/api/kpi-goals") and clouds.is_azure():
                     raise ApiError(400, "Goals in your own words are measured on the AWS bill. They are not available for Azure yet.")
                 if path == "/api/kpi-goals/draft":
@@ -1435,8 +1439,10 @@ def make_handler(db_path: str, source_label: str):
                 if goal:
                     if set(data) != {"target"}:
                         raise ApiError(400, "Send the target.")
-                    if clouds.is_azure() and goal.group(1) not in kpis.IDS:
-                        raise ApiError(400, "The AWS KPI list has no Azure version.")
+                    if clouds.is_azure() and goal.group(1) not in kpis.IDS and goal.group(1) not in azure_kpi_tracker.IDS:
+                        raise ApiError(400, "That KPI is not measured on the Azure bill.")
+                    if not clouds.is_azure() and goal.group(1) in set(azure_kpi_tracker.IDS) - set(kpi_tracker.IDS):
+                        raise ApiError(400, "That KPI is measured on the Azure bill only.")
                     target = kpis.parse_target(goal.group(1), data["target"])
                     key = ("azure:" if clouds.is_azure() else "") + goal.group(1)  # an Azure target is in the Azure bill's currency, so it is kept apart
                     conn.execute("INSERT INTO kpi_targets(kpi, target, updated_by, updated_at) VALUES (?,?,?,?) ON CONFLICT(kpi) DO UPDATE SET "

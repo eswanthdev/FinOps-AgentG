@@ -265,15 +265,25 @@ def test_ai_costs_kpis_business_groups_and_topology_open_in_azure(page, app_url)
     if os.environ.get("SHOTS"):
         page.wait_for_timeout(300)  # buttons fade their colour over 0.15 s
         page.screenshot(path=f"{os.environ['SHOTS']}/azure-aicost.png", full_page=True)
-    # KPI dashboard: the own KPIs in rupees, and why the AWS list is not there
+    # KPI dashboard: the own KPIs and the Azure KPI list, in rupees
     tabs.get_by_role("button", name="KPI dashboard").click()
     kp = page.locator("#kpiPage")
     kp.locator(".kpi-card").first.wait_for()
-    assert kp.locator(".kt-tab").all_inner_texts() == ["Scorecard"] and "has no Azure version" in kp.inner_text()
+    assert kp.locator(".kt-tab").all_inner_texts() == ["Scorecard", "Month by month", "Goals"]
     cards = {c.locator("h3").inner_text(): c.locator(".kc-value").inner_text() for c in kp.locator(".kpi-card").all()}
     assert cards == {"Cost so far": "₹1,640.00", "Month at this pace": "₹2,542.00", "Change on last month": "—", "AI spend": "₹640.00", "Cost with an owner": "75.6%"}
+    assert "0 of 3 goals met in Nov" in kp.inner_text() and "VMs on an older series" in kp.inner_text() and "EC2" not in kp.inner_text()
     if os.environ.get("SHOTS"):
         page.screenshot(path=f"{os.environ['SHOTS']}/azure-kpis.png", full_page=True)
+    kp.get_by_role("tab", name="Month by month").click()
+    kp.locator("table.kt").first.wait_for()
+    if os.environ.get("SHOTS"):
+        page.screenshot(path=f"{os.environ['SHOTS']}/azure-kpi-months.png", full_page=True)
+    assert "Commitments: share still at pay-as-you-go prices" in kp.inner_text() and "₹" in kp.locator(".kt-spend").first.inner_text() and "AWS" not in kp.inner_text()
+    kp.get_by_role("tab", name="Goals").click()
+    kp.locator(".kg-row").first.wait_for()
+    assert "Back to the defaults" in kp.inner_text() and "Your goals" not in kp.inner_text() and "AWS" not in kp.inner_text()
+    kp.get_by_role("tab", name="Scorecard").click()
     # Business groups: open, with Azure fields
     tabs.get_by_role("button", name="Business groups").click()
     page.locator("#view-virtual").get_by_text("Find what belongs together").wait_for()

@@ -27,7 +27,7 @@ API_VERSION = "2023-11-03"
 MAX_RUN_BYTES = 300 * 1024 * 1024  # one month of one export; well inside the jobs function's memory
 COLUMNS = ("day", "billing_period", "subscription_id", "subscription_name", "resource_group", "location", "service",
            "service_detail", "meter", "resource_id", "resource_name", "charge_type", "publisher_type", "cost", "currency",
-           "quantity", "unit", "tags")
+           "quantity", "unit", "tags", "pricing_model", "payg_cost")
 # canonical column -> names Azure uses for it (compared without case, spaces or underscores), first match wins
 ALIASES = {
     "day": ("date", "usagedatetime", "usagedate", "chargeperiodstart"),
@@ -46,7 +46,15 @@ ALIASES = {
     "quantity": ("quantity", "usagequantity", "consumedquantity"),
     "unit": ("unitofmeasure", "unit", "consumedunit"),
     "tags": ("tags",),
+    # how the line was priced (Microsoft Customer Agreement and EA name it PricingModel, FOCUS PricingCategory), and the same use at
+    # pay-as-you-go prices (paygCostInBillingCurrency, FOCUS ListCost; EA gives PayGPrice per unit instead). Older exports have neither.
+    "pricing_model": ("pricingmodel", "pricingcategory"),
+    "payg_cost": ("paygcostinbillingcurrency", "listcost"),
+    "payg_price": ("paygprice",),
 }
+# Azure's words for how a line was priced, as three: pay-as-you-go, Spot, or a commitment (reservation or savings plan).
+PRICING = {"ondemand": "OnDemand", "standard": "OnDemand", "spot": "Spot", "dynamic": "Spot", "reservation": "Commitment",
+           "savingsplan": "Commitment", "committed": "Commitment"}
 REQUIRED = ("day", "cost")
 _ACCOUNT = re.compile(r"[a-z0-9]{3,24}")
 _CONTAINER = re.compile(r"[a-z0-9](?!.*--)[a-z0-9-]{1,61}[a-z0-9]")
@@ -261,6 +269,12 @@ def normalise(records, names, run: str) -> list[dict]:
         row["resource_group"] = row["resource_group"].lower()  # Azure writes the same group in mixed case
         row["location"] = row["location"].lower().replace(" ", "")
         row["currency"] = row["currency"].upper() or "USD"
+        row["pricing_model"] = PRICING.get(re.sub(r"[^a-z]", "", str(get("pricing_model") or "").lower()), "")
+        payg = exact(get("payg_cost"), 10)
+        if payg is None and get("payg_price") is not None and row["quantity"]:
+            price = exact(get("payg_price"))
+            payg = None if price is None else exact(Decimal(price) * Decimal(row["quantity"]), 10)
+        row["payg_cost"] = payg or ""
         rows.append(row)
     if skipped and not rows:
         raise AzureExportError(f"no row of run {run} had a readable date and amount")

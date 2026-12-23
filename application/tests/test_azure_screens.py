@@ -100,7 +100,7 @@ def test_the_kpi_page_in_azure_keeps_its_own_targets_and_no_aws_list(monkeypatch
     conn.execute("INSERT INTO kpi_targets(kpi, target, updated_by, updated_at) VALUES ('month_pace', '500', 'a', 'now'), ('azure:month_pace', '3000', 'a', 'now')")
     targets = {r["kpi"][6:]: r["target"] for r in conn.execute("SELECT kpi, target FROM kpi_targets WHERE kpi LIKE 'azure:%'")}
     assert targets == {"month_pace": "3000"}  # the query the Azure page uses; the dollar target stays with AWS
-    assert "has no Azure version" in server.AZURE_KPI_LIST
+    assert not hasattr(server, "AZURE_KPI_LIST")  # Azure has its own KPI list now (tests/test_azure_kpi_tracker.py)
 
 
 def test_group_suggestions_read_names_tags_and_resource_groups_of_the_azure_bill(azure):
@@ -234,8 +234,12 @@ def page_answer(path):
             from costlens.query import kpis
             facts = {"days": [{"day": f"2026-12-{d:02d}", **dict.fromkeys(kpis.MEASURES, 82 * 10**9), "ai": 32 * 10**9, "tagged": 62 * 10**9} for d in range(1, 21)],
                      "tag_key": "team", "cloud": "azure", "currency": "INR"}
-            from costlens.server import AZURE_KPI_LIST
-            return {**kpis.report(facts, {}, TODAY), "tracker": {"status": "unavailable", "groups": [], "specs": [], "months": [], "reason": AZURE_KPI_LIST}, "group": "", "can_edit": True}
+            from costlens.query import azure_kpi_tracker as akt
+            from costlens.query import kpi_tracker
+            month = lambda m: {"group": "All", "month": m, **dict.fromkeys(akt.NAMES, 0), "spend": 1640 * 10**9, "vm": 770 * 10**9, "vm_old": 100 * 10**9,
+                               "vm_windows": 400 * 10**9, "blob": 40 * 10**9, "blob_hot": 30 * 10**9}
+            tracked = {"rows": [month("2026-11"), month("2026-12")], "oldest": "2026-11-01", "priced": False}
+            return {**kpis.report(facts, {}, TODAY), "tracker": kpi_tracker.report(tracked, {}, TODAY, {}, [], kit=akt), "group": "", "can_edit": True}
 
         class Arm:
             def post(self, url, body, what):

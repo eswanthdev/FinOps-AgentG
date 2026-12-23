@@ -633,9 +633,10 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
                 raise ValueError("unknown group")
             tags = json.dumps(made.virtual, sort_keys=True)
             if getattr(backend, "source", "cur") == "azure":  # the own KPIs from the Azure export; the AWS KPI list has no Azure version
-                from ..query import azure_kpis
+                from ..query import azure_kpi_tracker, azure_kpis
                 own = _cached(backend, name + tags, lambda: {"status": "ok", "facts": azure_kpis.athena_facts(made, today)})
-                return {"status": "ok", "facts": own["facts"], "tracker": {"rows": []}}
+                tracker = _cached(backend, name + "tracker" + json.dumps(group) + tags, lambda: {"status": "ok", "facts": azure_kpi_tracker.athena_facts(made, group, today)})
+                return {"status": "ok", "facts": own["facts"], "tracker": tracker["facts"]}
             with ThreadPoolExecutor(1) as side:  # both read the same bill, side by side
                 own = side.submit(_cached, backend, name + tags, lambda: {"status": "ok", "facts": kpis.athena_facts(made, today)})
                 from ..query import custom_goals

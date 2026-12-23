@@ -180,8 +180,8 @@ def _show(unit: str, value) -> str:
 
 def parse_target(kpi: str, raw) -> str | None:
     """A target as typed by a person: dollars or percent. None removes the target."""
-    from . import kpi_tracker
-    if kpi in kpi_tracker.IDS:
+    from . import azure_kpi_tracker, kpi_tracker
+    if kpi in kpi_tracker.IDS or kpi in azure_kpi_tracker.IDS:
         text = str(raw).strip().rstrip("%").strip() if isinstance(raw, (str, int)) and not isinstance(raw, bool) else ""
         if not re.fullmatch(r"\d{1,3}", text) or int(text) > 100:
             raise ValueError("Give the goal as a whole number from 0 to 100.")

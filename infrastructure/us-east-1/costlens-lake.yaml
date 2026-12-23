@@ -173,6 +173,8 @@ Resources:
             - {Name: quantity, Type: string}
             - {Name: unit, Type: string}
             - {Name: tags, Type: string}
+            - {Name: pricing_model, Type: string}
+            - {Name: payg_cost, Type: string}
   AthenaPolicy:
     Type: AWS::S3::BucketPolicy
     Properties:

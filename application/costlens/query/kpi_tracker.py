@@ -9,6 +9,7 @@ no value, not 0%. Several KPIs describe the same spending, so the total counts o
 from __future__ import annotations
 
 import json
+import sys
 from datetime import date
 from decimal import ROUND_HALF_EVEN, Decimal
 from pathlib import Path
@@ -44,6 +45,13 @@ SPECS = [
 ]
 IDS = {s[0]: s for s in SPECS}
 GOALS = {s[0]: str(s[4]) for s in SPECS}
+CLOUD = "aws"
+DEFAULTS = "AWS default"
+SOURCE = "KPIs, default goals and saving rates come from the AWS Cloud Intelligence KPI Dashboard. AWS counts only the gap to the goal, so the savings are careful estimates."
+
+
+def missing(spec, facts: dict) -> str | None:  # noqa: ARG001 - the Azure list has reasons of its own
+    return None
 
 
 def _months(today: date) -> list[str]:
@@ -159,14 +167,14 @@ def _round(value: Decimal) -> int:
     return int(value.quantize(Decimal(1), rounding=ROUND_HALF_EVEN))
 
 
-def _value(spec, row: dict) -> Decimal | None:
+def _value(spec, row: dict, counts=None) -> Decimal | None:
     part, whole = spec[5]
-    return Decimal(row[part]) / Decimal(row[whole]) if row[whole] >= (1 if whole in COUNTS else CENT) else None
+    return Decimal(row[part]) / Decimal(row[whole]) if row[whole] >= (1 if whole in (COUNTS if counts is None else counts) else CENT) else None
 
 
-def _cell(spec, row: dict, goal: Decimal | None, usable: bool) -> tuple[dict, int | None]:
+def _cell(spec, row: dict, goal: Decimal | None, usable: bool, counts=None) -> tuple[dict, int | None]:
     """What the table shows, and the saving in nano-USD if the goal were met: possible saving x distance to the goal, as AWS calculates it."""
-    value = _value(spec, row) if usable else None
+    value = _value(spec, row, counts) if usable else None
     if value is None:
         tiny = usable and row[spec[5][1]] != 0
         return {"value": None, "met": None, "saving": None, **({"note": "Costs less than 1 cent, too little for a percentage"} if tiny else {})}, None
@@ -178,8 +186,11 @@ def _cell(spec, row: dict, goal: Decimal | None, usable: bool) -> tuple[dict, in
     return {"value": _percent(value), "met": met, "saving": money(saving)}, saving
 
 
-def report(facts: dict, targets: dict[str, str | None], today: date, labels: dict | None = None, written: list[dict] = ()) -> dict:
-    """written: the goals people wrote, as {"id", "spec", "words"}; each row of facts carries their sums."""
+def report(facts: dict, targets: dict[str, str | None], today: date, labels: dict | None = None, written: list[dict] = (), kit=None) -> dict:
+    """written: the goals people wrote, as {"id", "spec", "words"}; each row of facts carries their sums.
+    kit is the module that holds the KPI list: this one for AWS, azure_kpi_tracker for Azure."""
+    kit = kit or sys.modules[__name__]
+    SPECS, GOALS, NAMES, COUNTS = kit.SPECS, kit.GOALS, kit.NAMES, kit.COUNTS  # noqa: N806 - the list's own names
     months = _months(today)
     goals = {s[0]: targets.get(s[0], GOALS[s[0]]) for s in SPECS}
     labels = labels or {}
@@ -200,7 +211,7 @@ def report(facts: dict, targets: dict[str, str | None], today: date, labels: dic
             cells, savings = [], []
             for month, row in columns:
                 usable = spec[0] != "snapshots" or (age(months[-1] if month == "total" else month) >= 12)
-                cell, saving = _cell(spec, row, goal, usable)
+                cell, saving = _cell(spec, row, goal, usable, COUNTS)
                 cells.append(cell)
                 if month == "total":  # the months add up to it, so that people can check the sum
                     saving = sum(s for s in savings if s) if any(s is not None for s in savings) else None
@@ -219,9 +230,9 @@ def report(facts: dict, targets: dict[str, str | None], today: date, labels: dic
         for k in whole["kpis"]:
             met = k["cells"][len(months) - 2]["met"]
             counts["unused" if met is None else "met" if met else "missed"] += 1
-    return {"status": "ok" if groups else "no_data", "reason": None if groups else "There are no billed days in the last four months.", "months": [{"month": m, "partial": m == months[-1]} for m in months],
+    return {"status": "ok" if groups else "no_data", "reason": None if groups else "There are no billed days in the last four months.", "source": kit.SOURCE, "defaults": kit.DEFAULTS, "months": [{"month": m, "partial": m == months[-1]} for m in months],
             "specs": [{"id": s[0], "name": s[1], "group": s[2], "better": s[3], "default": GOALS[s[0]], "goal": goals[s[0]], "formula": s[8], "saving": s[9], "behind": {"group_by": s[10][0], "filters": s[10][1]},
-                       "missing": f"Needs 12 months of bills. Yours start in {oldest}." if s[0] == "snapshots" and oldest and age(months[-1]) < 12 else None} for s in SPECS]
+                       "missing": f"Needs 12 months of bills. Yours start in {oldest}." if s[0] == "snapshots" and oldest and age(months[-1]) < 12 else kit.missing(s, facts)} for s in SPECS]
             + [{"id": f"goal{g['id']}", "name": g["spec"]["name"], "group": "Your goals", "better": "min" if g["spec"]["better"] == "at_least" else "max", "default": g["spec"]["target"],
                 "goal": g["spec"]["target"], "unit": "%" if g["spec"]["measure"] == "share" else "$", "formula": custom_goals.describe(g["spec"]), "saving": None, "behind": None, "missing": None,
                 "custom": g["id"], "words": g.get("words", "")} for g in written],
