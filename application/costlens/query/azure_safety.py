@@ -134,7 +134,7 @@ def check(rec: dict, doc: dict | None, today: date) -> dict:
     if rule in SETTINGS:
         return made("care", SETTINGS[rule])
     # Azure Advisor's recommendations: the facts, and a person's look
-    return made("care", "CostLens has no Azure check for this kind of change; the facts below are what Azure reports.")
+    return made("care", "CostLens has no Azure check for this kind of change. Look at the resource in Azure before acting.")
 
 
 def _advisor_rule(rec: dict) -> str:

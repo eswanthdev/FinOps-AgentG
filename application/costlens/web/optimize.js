@@ -573,12 +573,12 @@
       groupPick(tags),
       el("div", { class: "opt-sections one" }, el("section", { class: "opt-section-card", "aria-label": "Applications" }, apps.map(a => appRow(a, most)),
         apart.recommendation_count ? el("button", { type: "button", class: "opt-service opt-app", dataset: { app: "" }, onclick: () => goApp(APART) },
-          el("span", { class: "opt-service-name" }, el("b", { text: "In no application" }), el("small", { text: "about an account or a kind of usage" })),
+          el("span", { class: "opt-service-name" }, el("b", { text: "In no application" }), el("small", { text: `about ${azure() ? "a subscription" : "an account"} or a kind of usage` })),
           el("span", { class: "opt-service-cost", text: "" }), el("span", { class: "opt-service-recs", text: plural(apart.recommendation_count, "recommendation") }),
           el("strong", { text: apart.potential_monthly_savings_usd ? "Save " + usd(apart.potential_monthly_savings_usd) : "" })) : null)),
       U().how("How applications are formed", `An application is one value of the business group ${s.group}. A recommendation follows its resource: it belongs to the application its resource is billed in, over the 30 days to ${U().fmtDate(s.window.end)}.`,
         "The bar shows what the application cost. The dark part is what it could save.",
-        `Anything that is in no business group yet is under ${s.rest}. A recommendation about a whole account or a kind of usage has no resource, so it is in no application.`,
+        `Anything that is in no business group yet is under ${s.rest}. A recommendation about a whole ${azure() ? "subscription" : "account"} or a kind of usage has no resource, so it is in no application.`,
         s.left_out ? `${s.left_out} resources with the smallest savings were not placed, to keep this page fast.` : "Each recommendation is in one place, so the applications add up to the total.")];
   }
   function resourceList(s) {
@@ -616,7 +616,7 @@
           el("div", { class: "card-range", text: s.total_recommendations > items.length ? `The ${items.length} largest of ${s.total_recommendations}` : `Each resource is counted once, with its largest saving` }))), recTable(items, true))
         : el("div", { class: "empty-pins" }, el("p", { text: `Nothing to improve in ${name} right now.` })),
       resourceList(s),
-      v2.app === APART ? U().how("Why these are in no application", "These are about a whole account or a kind of usage, or about a resource that the bill did not show in the last 30 days.",
+      v2.app === APART ? U().how("Why these are in no application", `These are about a whole ${azure() ? "subscription" : "account"} or a kind of usage, or about a resource that the bill did not show in the last 30 days.`,
         "An application is made of resources, so there is nothing to place them by.") : null];
   }
 
@@ -691,8 +691,8 @@
   function renderV2(page, s) {
     page.appendChild(el("div", { class: "page-head opt-head" }, el("h2", { text: "Optimize" }), queueLink(),
       el("p", { class: "muted", text: `Where you can spend less. CostLens changes nothing in ${azure() ? "Azure" : "AWS"}.` })));
-    if (!azure()) page.appendChild(modeBar());  // applications are business groups over AWS evidence; Azure has the kinds of service only
-    const apps = v2.mode === "app" && !azure();
+    page.appendChild(modeBar());  // each cloud reads its own business groups
+    const apps = v2.mode === "app";
     page.appendChild(!apps ? nav(s) : s.tags.length ? appNav(s) : el("span", { hidden: true }));
     if ((s.notes || []).length) page.appendChild(el("details", { class: "notice neutral opt-notes" }, el("summary", { text: `Data notes (${s.notes.length})` }), list(s.notes)));
     const content = apps ? (!s.tags.length ? noGroups() : s.view === "applications" ? appsView(s, s.tags) : appView(s)) : s.view === "service" ? serviceView(s) : s.view === "section" ? sectionView(s) : overview(s);

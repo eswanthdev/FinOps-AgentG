@@ -709,8 +709,8 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
                 raise ValueError("view must be overview, actions, commitments, governance, applications, application, unplaced, section:<id> or service:<key>")
             if getattr(backend, "source", "cur") == "azure":
                 from ..query import azure_optimize
-                # Actions, Commitments, Govern and the views by application come later for Azure
-                if view in ("actions", "commitments", "governance", "applications", "application", "unplaced"):
+                # Actions, Commitments and Govern come later for Azure; the views by application read the Azure business groups
+                if view in ("actions", "commitments", "governance"):
                     raise PermissionError("This is not available for Azure yet.")
                 report = azure_optimize.report(backend)
             else:

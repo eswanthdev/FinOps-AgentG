@@ -336,3 +336,57 @@ def test_ai_costs_kpis_business_groups_and_topology_open_in_azure(page, app_url)
         page.screenshot(path=f"{os.environ['SHOTS']}/azure-topology.png", full_page=True)
     asked = [p for p, cloud in seen if cloud == "azure"]
     assert {"/api/ai-costs", "/api/kpis", "/api/topology"} <= set(asked) and "/api/repositories" not in asked
+
+
+def test_azure_optimize_by_application_reads_the_azure_business_group(page, app_url):  # noqa: F811
+    """The Azure workspace's own business group: what each application could save, from the real code over the sample report."""
+    from costlens.query import optimize_apps, optimize_lake
+    from tests.test_azure_optimize import DISK, VM, sample_report
+    seen = []
+    serve_azure(page, seen)
+    definition = {"rules": [{"value": "Web", "when": [{"field": "resource_group", "op": "is", "values": ["web"]}]},
+                            {"value": "Data", "when": [{"field": "resource_group", "op": "is", "values": ["data"]}]}], "default": "Unallocated"}
+    report = sample_report()[1]
+    preview = {"rules": [{"nanos": 3005 * 10**9}, {"nanos": 400 * 10**9}], "rest": 100 * 10**9}
+    found = {"by_id": {VM.lower(): {"Web": 1}, DISK.lower(): {"Data": 1}}, "by_tail": {}, "left_out": 0}
+
+    def groups(route):
+        if route.request.headers.get("x-costlens-cloud") != "azure":
+            return route.continue_()
+        seen.append(("/api/virtual-tags", "azure"))
+        route.fulfill(status=200, content_type="application/json",
+                      body=json.dumps({"tags": [{"key": "applications", "name": "Applications", "definition": definition}], "fields": AZURE_FIELDS, "operators": OPERATORS, "can_edit": True}))
+
+    def optimize(route):
+        from urllib.parse import parse_qs, urlsplit
+        query = parse_qs(urlsplit(route.request.url).query)
+        view = query["view"][0]
+        seen.append(("/api/optimize:" + view, "azure"))
+        base = {**optimize_lake.common(report), "view": view, "group": "applications", "rest": "Unallocated"}
+        if view == "applications":
+            body = {**base, **optimize_apps.applications(report, definition, preview, found)}
+        elif view in ("application", "unplaced"):
+            made_of = {"resources": [{"resource": DISK, "service": "Storage", "nanos": 400 * 10**9}], "more": False} if view == "application" else None
+            body = {**base, **optimize_apps.application(report, definition, preview, found, query.get("value", [""])[0] if view == "application" else None, made_of)}
+        else:
+            body = optimize_lake.view(report, view)
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+    page.route("**/api/virtual-tags", groups)
+    page.route("**/api/optimize?*", optimize)
+    page.goto(app_url)
+    page.wait_for_load_state("networkidle")
+    page.locator("#cloudSwitch").get_by_role("button", name="Azure").click()
+    page.wait_for_load_state("networkidle")
+    page.locator(".nav-item[data-view='optimize']").click()
+    opt = page.locator("#optimizePage")
+    opt.get_by_role("button", name="By application").click()
+    opt.locator(".opt-app[data-app='Web']").wait_for()
+    text = opt.inner_text()
+    assert "₹" in opt.locator(".opt-hero").inner_text() and "$" not in text
+    assert "about a subscription or a kind of usage" in text and "an account" not in text  # the reservation and savings plan advice
+    opt.locator(".opt-app[data-app='Data']").click()
+    opt.get_by_text("You could save in Data").wait_for()
+    opt.locator(".opt-row", has_text="Delete unattached disk").wait_for()
+    assert "What it is made of" in opt.inner_text() and ("/api/optimize:application", "azure") in seen
+    if os.environ.get("SHOTS"):
+        page.screenshot(path=f"{os.environ['SHOTS']}/azure-optimize-apps.png", full_page=True)

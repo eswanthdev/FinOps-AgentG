@@ -44,6 +44,20 @@ def _usd(nanos: int) -> float:
     return float((Decimal(nanos) / Decimal(10_000_000)).quantize(Decimal(1), ROUND_HALF_EVEN) / 100)
 
 
+def _source(backend) -> str:
+    """The billing table the backend reads: the AWS CUR, or the Azure cost export."""
+    return getattr(backend, "source", "cur")
+
+
+def _table(backend) -> str:
+    return backend._table(_source(backend))
+
+
+def _money(backend) -> str:
+    """The cost of one billing line as whole nanos: unblended cost on AWS, the actual cost on Azure."""
+    return backend._nanos(backend._cost(CostQuery(start=date(2000, 1, 1), end=date(2000, 1, 2), group_by=None, credits="exclude")))
+
+
 def _period(backend, start: date, end: date):
     return backend._where(CostQuery(start=start, end=end, group_by=None, credits="exclude"))
 
@@ -54,14 +68,14 @@ def athena_places(backend, definition: dict, recs: list[dict], start: date, end:
     wanted = list(dict.fromkeys(tail(i) for r in recs for i in ids(r)[:1] if tail(i)))
     asked, left_out = wanted[:MAX_RESOURCES], max(0, len(wanted) - MAX_RESOURCES)
     where, params = _period(backend, start, end)
-    d, money = backend._dimension, backend._nanos("line_item_unblended_cost")
+    d, money, table = backend._dimension, _money(backend), _table(backend)
     group = virtual_tags.case(definition, d)
 
     def read(part):
         sql = (f"SELECT resource, grp, CAST(SUM(n) AS VARCHAR) AS nanos FROM (SELECT lower({d('resource')}) AS resource, {group} AS grp, {money} AS n "
-               f"FROM {backend._table('cur')} WHERE {where} AND regexp_extract(lower({d('resource')}), '[^/:]+$') IN ({', '.join('?' for _ in part)})) x "
+               f"FROM {table} WHERE {where} AND regexp_extract(lower({d('resource')}), '[^/:]+$') IN ({', '.join('?' for _ in part)})) x "
                f"GROUP BY 1, 2 ORDER BY SUM(n) DESC, 1, 2 LIMIT {backend.scope.max_rows}")
-        return backend._execute("cur", sql, [*params, *map(_literal, part)])[0]
+        return backend._execute(_source(backend), sql, [*params, *map(_literal, part)])[0]
 
     parts = [asked[n:n + CHUNK] for n in range(0, len(asked), CHUNK)]
     with ThreadPoolExecutor(4) as pool:
@@ -87,9 +101,9 @@ def athena_resources(backend, definition: dict, value: str, start: date, end: da
     where, params = _period(backend, start, end)
     d, limit = backend._dimension, min(LISTED, backend.scope.max_rows - 1)
     sql = (f"SELECT resource, service, CAST(SUM(n) AS VARCHAR) AS nanos FROM (SELECT {d('resource')} AS resource, {d('service')} AS service, "
-           f"{virtual_tags.case(definition, d)} AS grp, {backend._nanos('line_item_unblended_cost')} AS n FROM {backend._table('cur')} "
+           f"{virtual_tags.case(definition, d)} AS grp, {_money(backend)} AS n FROM {_table(backend)} "
            f"WHERE {where} AND coalesce({d('resource')}, '') <> '') x WHERE grp = ? GROUP BY 1, 2 HAVING SUM(n) > 0 ORDER BY SUM(n) DESC, 1 LIMIT {limit + 1}")
-    rows, _ = backend._execute("cur", sql, [*params, _literal(value)])
+    rows, _ = backend._execute(_source(backend), sql, [*params, _literal(value)])
     return {"resources": [{"resource": r["resource"], "service": r["service"] or "", "nanos": int(r["nanos"])} for r in rows[:limit]], "more": len(rows) > limit}
 
 
