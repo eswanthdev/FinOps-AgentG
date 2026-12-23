@@ -1010,8 +1010,14 @@ def make_handler(db_path: str, source_label: str):
                     if not cloud_app.enabled():
                         raise ApiError(400, "The topology is read from AWS, which is not connected here.")
                     size = 36 if clouds.is_azure() else 12  # a subscription ID is longer than an AWS account ID
-                    if clouds.is_azure():  # read hourly from Azure Resource Graph by the jobs function; the remembered map is AWS's only
-                        found = {**cloud_app.topology(account or None), "memory": None, "config": {}}
+                    if clouds.is_azure():  # read hourly from Azure Resource Graph by the jobs function, and remembered like the AWS map
+                        from .workflow import architecture
+                        now = utc_now()
+                        found = None if parse_qs(urlparse(self.path).query).get("refresh", [""])[0] == "1" else architecture.latest(conn, account or None)
+                        live = cloud_app.topology(account or None)  # the picture is drawn from the latest hourly read
+                        if not architecture.fresh(found, now) or found["account"] != live["account"]:
+                            architecture.remember(conn, live, now)
+                        found = {**live, "memory": architecture.latest(conn, live["account"])["memory"], "config": {}}
                     else:
                         from .workflow import architecture  # the remembered map; read again from AWS when a day old or when asked
                         now = utc_now()

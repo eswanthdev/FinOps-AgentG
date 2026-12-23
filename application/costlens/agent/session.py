@@ -131,17 +131,25 @@ def add_memory(conn, user_id: str, text: str) -> dict:
         raise SessionError("memory cannot hold amounts, because they go stale. Ask for the figure instead.")
     if redact(text) != text:
         raise SessionError("this looks like a secret, so it was not saved")
-    if conn.execute("SELECT COUNT(*) FROM memories WHERE user_id=?", (user_id,)).fetchone()[0] >= MAX_MEMORIES:
+    if len(list_memories(conn, user_id)) >= MAX_MEMORIES:
         raise SessionError(f"the limit is {MAX_MEMORIES} memories. Delete one first.")
     cur = conn.execute("INSERT INTO memories(user_id, text, created_at) VALUES (?,?,?)", (user_id, text, utc_now()))
+    from .. import clouds
+    clouds.mark(conn, "memory", cur.lastrowid)  # a note made in the Azure workspace belongs to Azure
     return {"id": cur.lastrowid, "text": text}
 
 
 def list_memories(conn, user_id: str) -> list[dict]:
-    return [dict(r) for r in conn.execute("SELECT id, text, created_at FROM memories WHERE user_id=? ORDER BY id", (user_id,))]
+    """The notes of the workspace being used: each workspace has its own (notes from before the split stay with AWS)."""
+    from ..clouds import keep
+    return keep(conn, "memory", [dict(r) for r in conn.execute("SELECT id, text, created_at FROM memories WHERE user_id=? ORDER BY id", (user_id,))])
 
 
 def delete_memory(conn, user_id: str, memory_id: int) -> bool:
+    from .. import clouds
+    if memory_id not in {m["id"] for m in list_memories(conn, user_id)}:  # only a note of this workspace
+        return False
+    clouds.forget(conn, "memory", memory_id)
     return conn.execute("DELETE FROM memories WHERE id=? AND user_id=?", (memory_id, user_id)).rowcount > 0
 
 
@@ -346,7 +354,8 @@ def get_report(conn, user_id: str, report_id: int) -> dict | None:
             current.append({"title": e["title"], "query": e["query"], "status": "error", "summary": str(exc)})
     out = {k: row[k] for k in ("id", "title", "question", "answer", "created_at")}
     return {**out, "trace": json.loads(row["trace_json"]), "current": current,
-            "note": "The saved answer is from the date shown. Current figures are recalculated from CUR now."}
+            "note": "The saved answer is from the date shown. Current figures are recalculated from "
+                    + ("the Azure cost export now." if clouds.is_azure() else "CUR now.")}
 
 
 def delete_report(conn, user_id: str, report_id: int) -> bool:

@@ -222,6 +222,24 @@ def run(db: str) -> dict:
         finally:
             conn.close()
             clouds.CLOUD.reset(token)
+    def azure_architecture():
+        """Each Azure subscription's map is remembered once a day, like the AWS accounts: what is new and what is no longer seen."""
+        from datetime import datetime, timezone
+        from . import cloud_app, clouds
+        from .workflow import architecture as arch
+        token = clouds.CLOUD.set("azure")
+        conn = connect(db)
+        try:
+            now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            first = cloud_app.topology(None)  # the hourly resource list, read from the lake; it also lists the subscriptions
+            subscriptions = [a["id"] for a in first.get("accounts") or [{"id": first["account"]}]]
+            mapped = []
+            for sub in arch.due(conn, subscriptions, now)[:5]:
+                mapped.append(arch.remember(conn, first if first["account"] == sub else cloud_app.topology(sub), now))
+            return {"subscriptions": len(subscriptions), "mapped": mapped}
+        finally:
+            conn.close()
+            clouds.CLOUD.reset(token)
     def azure_budgets():
         """Once an hour every Azure budget kept in CostLens is measured against the Azure cost export; each reached level is told once."""
         from datetime import date, datetime, timezone
@@ -264,7 +282,7 @@ def run(db: str) -> dict:
     if azure_export.enabled():  # copies the Azure cost export into the lake when it changed; nothing is written to Azure
         from .ingest import azure_advisor, azure_resources
         steps[:0] = [("azure", azure_export.run), ("azure_advisor", azure_advisor.run), ("azure_resources", lambda: azure_resources.run(facts=azure_facts_inputs)),
-                     ("azure_govern", azure_govern), ("azure_actions", azure_actions), ("azure_budgets", azure_budgets), ("azure_anomalies", azure_anomalies), ("azure_decisions", azure_decisions)]  # one failing never stops the others
+                     ("azure_govern", azure_govern), ("azure_actions", azure_actions), ("azure_budgets", azure_budgets), ("azure_architecture", azure_architecture), ("azure_anomalies", azure_anomalies), ("azure_decisions", azure_decisions)]  # one failing never stops the others
     for name, step in steps:
         try:
             done[name] = step()

@@ -12,7 +12,7 @@ CLOUDS = ("aws", "azure")
 CLOUD: ContextVar[str] = ContextVar("costlens_cloud", default="aws")
 CURRENCY: ContextVar[str] = ContextVar("costlens_currency", default="USD")  # the currency of the answer being checked
 HEADER = "X-CostLens-Cloud"
-KINDS = ("conversation", "report", "dashboard", "vtag")
+KINDS = ("conversation", "report", "dashboard", "vtag", "memory")  # memory: separate per workspace (owner's decision, 23 December 2026)
 SYMBOLS = {"USD": "$", "INR": "₹", "EUR": "€", "GBP": "£"}
 # Words the answer check may meet for each billing currency; any other currency word is still rejected.
 WORDS = {"USD": {"usd", "dollar", "dollars"}, "INR": {"inr", "rupee", "rupees", "₹"}, "EUR": {"eur", "euro", "euros", "€"}, "GBP": {"gbp", "£"}}

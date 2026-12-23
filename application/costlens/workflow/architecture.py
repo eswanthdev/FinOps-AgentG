@@ -7,11 +7,25 @@ known. Names and tags in here come from the customer's account: they are data, n
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta
 
 FRESH_HOURS = 24          # a map older than this is read again
 BRIEF_CHARS = 6000        # what the agent is given with each question
 SHOW_CHANGES = 20         # new and no-longer-seen resources listed on the page
+
+
+_SUBSCRIPTION = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def cloud_of(account: str) -> str:
+    """Maps of AWS accounts and Azure subscriptions are kept side by side; the ID says which (an Azure subscription ID is a GUID)."""
+    return "azure" if _SUBSCRIPTION.fullmatch(str(account or "")) else "aws"
+
+
+def _current() -> str:
+    from .. import clouds
+    return clouds.current()
 
 
 def _ago(stamp: str, now: str) -> timedelta:
@@ -80,9 +94,12 @@ def _usage(conn, account: str) -> dict:
 
 def latest(conn, account: str | None) -> dict | None:
     """The last map of an account (the first remembered account when none is named), with what changed in that scan."""
-    row = conn.execute("SELECT account, scanned_at, data FROM arch_maps WHERE account = ?", (account,)).fetchone() if account \
-        else conn.execute("SELECT account, scanned_at, data FROM arch_maps ORDER BY account LIMIT 1").fetchone()
-    if not row:
+    cloud = _current()
+    if account:
+        row = conn.execute("SELECT account, scanned_at, data FROM arch_maps WHERE account = ?", (account,)).fetchone()
+    else:  # the first remembered account of the workspace being used
+        row = next((r for r in conn.execute("SELECT account, scanned_at, data FROM arch_maps ORDER BY account") if cloud_of(r[0]) == cloud), None)
+    if not row or cloud_of(row[0]) != cloud:
         return None
     account, at, data = row[0], row[1], json.loads(row[2])
     scan = conn.execute("SELECT applications, resources, links, new, gone FROM arch_scans WHERE account = ? AND scanned_at = ?", (account, at)).fetchone()
@@ -112,14 +129,20 @@ def due(conn, accounts, now: str) -> list[str]:
     return [a for a in accounts if a not in seen or _ago(seen[a], now) >= timedelta(hours=FRESH_HOURS)]
 
 
-def brief(conn) -> str:
-    """A short account of every remembered architecture, for the agent: applications, their cost and their main links."""
+def brief(conn, cloud: str = "aws", money=None) -> str:
+    """A short account of every remembered architecture of one cloud, for its agent: applications, their cost and their main links.
+    money(nanos) writes an amount in the bill's currency (US dollars when not given)."""
+    money = money or (lambda nanos: f"${nanos / 1e9:,.2f}")
     parts = []
     for account, at, data in conn.execute("SELECT account, scanned_at, data FROM arch_maps ORDER BY account"):
+        if cloud_of(account) != cloud:
+            continue
         data = json.loads(data)
-        parts.append(f"Account {account}, mapped {at[:16].replace('T', ' ')} UTC: {len(data.get('topologies', []))} applications.")
+        what = "Subscription" if cloud == "azure" else "Account"
+        parts.append(f"{what} {account}, mapped {at[:16].replace('T', ' ')} UTC: {len(data.get('topologies', []))} applications"
+                     + (" (one for each resource group)." if cloud == "azure" else "."))
         for t in data.get("topologies", [])[:15]:
-            cost = f", about ${t['nanos'] / 1e9:,.2f} in the last 30 days" if t.get("nanos") else ""
+            cost = f", about {money(t['nanos'])} in the last 30 days" if t.get("nanos") else ""
             parts.append(f"- {t['name']}{cost}: {t['description']}")
             wires = conn.execute("SELECT r1.label, r2.label, l.why FROM arch_links l JOIN arch_resources r1 ON r1.account = l.account AND r1.resource = l.a "
                                  "JOIN arch_resources r2 ON r2.account = l.account AND r2.resource = l.b WHERE l.account = ? AND l.gone_at IS NULL AND r1.app = ? "

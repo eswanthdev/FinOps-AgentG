@@ -664,7 +664,15 @@ def ask(conn,question,previous,user_id,conversation,past,on_event=None):
     notes = [m["text"] for m in session.list_memories(conn,user_id)]
     from . import clouds
     from .workflow import architecture
-    known = "" if clouds.is_azure() else architecture.brief(conn)  # the remembered map is of the AWS accounts; never given to the Azure agent
+    if clouds.is_azure():  # each workspace's agent is given its own remembered map
+        try:
+            from .query.azure_policy_costs import money
+            currency = azure_currency() or "USD"
+            known = architecture.brief(conn, "azure", lambda nanos: money(nanos, currency))
+        except Exception:  # noqa: BLE001 - the question is answered without it
+            known = ""
+    else:
+        known = architecture.brief(conn)
     found = ""
     if clouds.is_azure():  # what the hourly anomaly check found, so "why did it go up?" starts from it
         from . import azure_anomalies

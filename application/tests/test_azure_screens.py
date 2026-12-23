@@ -249,8 +249,8 @@ def page_answer(path):
                 "topologies": [{**{k: t[k] for k in ("name", "description", "resources", "boxes", "edges")}, "display": "₹3,000.00"} for t in shown]}
 
 
-def test_the_remembered_aws_map_is_never_given_to_the_azure_agent(monkeypatch):
-    """The architecture memory holds the AWS accounts; an Azure question must not carry it."""
+def test_each_workspace_agent_is_given_its_own_remembered_map(monkeypatch):
+    """The architecture memory holds the AWS accounts and the Azure subscriptions; each question carries only its workspace's map."""
     from costlens import cloud_app
     from costlens.agent import session
     from costlens.workflow import architecture
@@ -266,7 +266,9 @@ def test_the_remembered_aws_map_is_never_given_to_the_azure_agent(monkeypatch):
     monkeypatch.setattr(session, "tokens_this_month", lambda conn: 0)
     monkeypatch.setattr(session, "monthly_token_cap", lambda: 1)
     monkeypatch.setattr(session, "list_memories", lambda conn, user: [])
-    monkeypatch.setattr(architecture, "brief", lambda conn: "Remembered AWS map: shop-api in 123456789012")
+    monkeypatch.setattr(architecture, "brief", lambda conn, cloud="aws", money=None: "Remembered AWS map: shop-api in 123456789012" if cloud == "aws"
+                        else f"Remembered Azure map: costlens in {SUB}, {money(4500 * 10**9) if money else ''}")
+    monkeypatch.setattr(cloud_app, "azure_currency", lambda: "INR")
     monkeypatch.setattr(cloud_app, "Client", Client)
     for cloud in ("azure", "aws"):
         token = clouds.CLOUD.set(cloud)
@@ -275,4 +277,38 @@ def test_the_remembered_aws_map_is_never_given_to_the_azure_agent(monkeypatch):
                 cloud_app.ask(None, "What is in my resource group costlens?", None, 1, None, [])
         finally:
             clouds.CLOUD.reset(token)
-    assert "architecture" not in sent[0] and sent[1]["architecture"].startswith("Remembered AWS map")
+    assert sent[0]["architecture"] == f"Remembered Azure map: costlens in {SUB}, ₹4,500.00" and sent[1]["architecture"].startswith("Remembered AWS map")
+
+
+def test_an_azure_subscription_map_is_remembered_apart_from_the_aws_accounts(tmp_path):
+    from costlens import store
+    from costlens.ingest import azure_resources as ar
+    from costlens.query import azure_topology
+    from costlens.workflow import architecture
+
+    class Arm:
+        def post(self, url, body, what):
+            return {"data": GRAPH}
+    inventory = ar.collect(Arm(), [{"id": SUB, "name": "Sponsorship"}])
+    cost = {"resources": [{"resource": VM2.lower(), "account": SUB, "nanos": 3000 * 10**9}]}
+    conn = store.connect(tmp_path / "t.sqlite")
+    aws = {"account": "123456789012", "accounts": [], "topologies": [{"name": "shop", "description": "A shop", "nanos": 10**9, "members": [
+        {"end": "arn:aws:ec2:us-east-1:123456789012:instance/i-1", "kind": "server", "label": "web"}], "links": []}]}
+    architecture.remember(conn, aws, "2026-12-23T10:00:00+00:00")
+    found = {"account": SUB, "accounts": [{"id": SUB, "name": "Sponsorship"}], "topologies": azure_topology.build(SUB, inventory, cost)}
+    done = architecture.remember(conn, found, "2026-12-23T10:00:00+00:00")
+    assert done["first"] and done["applications"] == 1 and done["resources"] > 5
+    assert architecture.latest(conn, None)["account"] == "123456789012"  # the AWS workspace sees its own account first
+    token = clouds.CLOUD.set("azure")
+    try:
+        mine = architecture.latest(conn, None)
+        assert mine["account"] == SUB and mine["memory"]["scans"] == 1 and architecture.latest(conn, "123456789012") is None
+    finally:
+        clouds.CLOUD.reset(token)
+    said = architecture.brief(conn, "azure", lambda nanos: f"₹{nanos / 1e9:,.2f}")
+    assert said.startswith(f"Subscription {SUB}, mapped 2026-12-23 10:00 UTC: 1 applications (one for each resource group).")
+    assert "about ₹3,000.00 in the last 30 days" in said and "123456789012" not in said
+    assert "Subscription" not in architecture.brief(conn) and "shop" in architecture.brief(conn)
+    # a day later a resource is gone: the next map says so
+    smaller = {**found, "topologies": azure_topology.build(SUB, {**inventory, "resources": [r for r in inventory["resources"] if r["name"] != "web-1-os"]}, cost)}
+    assert architecture.remember(conn, smaller, "2026-12-24T10:00:00+00:00")["gone"] == 1

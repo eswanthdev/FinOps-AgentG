@@ -26,7 +26,9 @@
   }
 
   async function renderMemory() {
-    const p = page("memoryPage", "Memory", "Only you can add memory, here or by saying “remember that …” in chat. The agent cannot change it. Amounts are not kept, because they go stale.");
+    const azure = (U().state || {}).cloud === "azure";
+    const p = page("memoryPage", "Memory", `Only you can add memory, here or by saying “remember that …” in chat. The agent cannot change it. Amounts are not kept, because they go stale. ` +
+      `These notes are for the ${azure ? "Azure" : "AWS"} workspace; the ${azure ? "AWS" : "Azure"} workspace has its own.`);
     const input = el("input", { type: "text", maxlength: "300", placeholder: "e.g. I care about production accounts first", "aria-label": "New memory" });
     const add = async () => {
       if (!input.value.trim()) return;
@@ -50,7 +52,7 @@
   }
 
   async function openReport(id) {
-    const p = page("reportsPage", "Report", "Saved answer, with current figures recalculated from CUR.");
+    const p = page("reportsPage", "Report", (U().state || {}).cloud === "azure" ? "Saved answer, with current figures recalculated from the Azure cost export." : "Saved answer, with current figures recalculated from CUR.");
     let r;
     try { r = await U().api("/api/reports/" + id); } catch (e) { return failed(p, e); }
     const download = () => { const a = el("a", { href: URL.createObjectURL(new Blob([markdown(r)], { type: "text/markdown" })), download: `costlens-report-${r.id}.md` }); a.click(); URL.revokeObjectURL(a.href); };

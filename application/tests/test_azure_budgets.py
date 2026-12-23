@@ -122,3 +122,18 @@ def test_the_azure_budget_routes_never_reach_aws_budgets(server, monkeypatch):  
     call(server, "POST", "/api/cost-budgets/suggest", {"group_by": None, "metric": "amortized"}, H)
     assert all(q["metric"] == "unblended" for q in asked[-2:])
     assert call(server, "POST", "/api/cost-budgets/delete", {"id": made["id"]}, H)[1] == {"removed": True}
+
+
+def test_memory_is_separate_per_workspace(tmp_path):
+    from costlens.agent import session
+    conn = store.connect(tmp_path / "t.sqlite")
+    old = session.add_memory(conn, "amy", "I care about production accounts first")  # made in AWS, as every note before the split
+    token = clouds.CLOUD.set("azure")
+    try:
+        mine = session.add_memory(conn, "amy", "JaWealth lives in the jawealth-rg resource group")
+        assert [m["text"] for m in session.list_memories(conn, "amy")] == ["JaWealth lives in the jawealth-rg resource group"]
+        assert session.delete_memory(conn, "amy", old["id"]) is False  # not a note of this workspace
+    finally:
+        clouds.CLOUD.reset(token)
+    assert [m["id"] for m in session.list_memories(conn, "amy")] == [old["id"]]
+    assert session.delete_memory(conn, "amy", mine["id"]) is False and session.delete_memory(conn, "amy", old["id"]) is True
