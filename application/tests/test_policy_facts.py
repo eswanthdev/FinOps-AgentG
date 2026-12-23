@@ -1,6 +1,6 @@
 """Written policies on live resources: any plain fact AWS returns can be checked, and a missing fact never passes."""
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from costlens import store
 from costlens.agent import authored_rules, governance_inventory, policy_facts, policy_language
@@ -144,7 +144,7 @@ class Place:
         return {"Reservations": [{"Instances": {
             "us-east-1": [{"InstanceId": "i-busy", "InstanceType": "m5.large", "State": {"Name": "running"}, "LaunchTime": old, "Tags": [{"Key": "Name", "Value": "Shop-API"}]},
                           {"InstanceId": "i-idle", "InstanceType": "m5.large", "State": {"Name": "running"}, "LaunchTime": old, "Tags": [{"Key": "Name", "Value": "dev-box"}]},
-                          {"InstanceId": "i-young", "InstanceType": "m5.large", "State": {"Name": "running"}, "LaunchTime": datetime(2026, 12, 16, tzinfo=timezone.utc)},
+                          {"InstanceId": "i-young", "InstanceType": "m5.large", "State": {"Name": "running"}, "LaunchTime": datetime.now(timezone.utc) - timedelta(days=3)},
                           {"InstanceId": "i-off", "InstanceType": "m5.large", "State": {"Name": "stopped"}, "LaunchTime": old}],
             "ap-south-1": [{"InstanceId": "i-far", "InstanceType": "t3.micro", "State": {"Name": "running"}, "LaunchTime": old, "Tags": [{"Key": "Name", "Value": "DEV-far"}]}]}[self.region]}]}
 
