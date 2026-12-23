@@ -3,7 +3,10 @@
 AWS Budgets cannot see a business group, and CostLens does not write budgets to AWS. So these live here: a budget is
 a limit, a period, the same filters as a cost query, alert levels and the email addresses to tell. Each hour the bill
 is read once for every budget; what was found is kept so the page opens fast. An alert goes out once for each level
-in each period. Amounts are whole cents from the exact bill figures; the limit is kept in nano-USD.
+in each period. Amounts are whole cents from the exact bill figures; the limit is kept in nanos of the bill's currency.
+
+A budget belongs to one cloud's workspace. Azure budgets (owner's decision, 23 December 2026) read the Azure cost export through the
+same queries, in the bill's currency, on actual cost: the export has no amortized cost and no credits.
 """
 from __future__ import annotations
 
@@ -35,7 +38,7 @@ def window(period: str, today: date) -> tuple[date, date]:
     return date(today.year, 1, 1), date(today.year, 12, 31)
 
 
-def clean(data) -> dict:
+def clean(data, cloud: str = "aws") -> dict:
     """Exactly what a budget may hold; anything else is refused before it is kept."""
     if not isinstance(data, dict) or set(data) - {"id", "name", "period", "limit", "metric", "credits", "filters", "alerts", "emails"}:
         raise ValueError("A budget has a name, a period, a limit, a cost type, a choice about credits, filters, alert levels and email addresses.")
@@ -49,9 +52,11 @@ def clean(data) -> dict:
     except InvalidOperation:
         limit = Decimal(0)
     if not limit.is_finite() or limit <= 0 or limit > Decimal("1000000000") or limit != limit.quantize(Decimal("0.01")):
-        raise ValueError("Enter the limit in dollars and cents, for example 2500 or 2500.50.")
-    metric = data.get("metric", "amortized")
+        raise ValueError("Enter the limit as an amount, for example 2500 or 2500.50." if cloud == "azure" else "Enter the limit in dollars and cents, for example 2500 or 2500.50.")
+    metric = data.get("metric", "unblended" if cloud == "azure" else "amortized")
     credits = data.get("credits", "exclude")  # before credits unless asked: a bill that credits pay in full would always read zero
+    if cloud == "azure" and (metric != "unblended" or credits != "exclude"):
+        raise ValueError("Azure budgets use actual cost: the Azure cost export has no amortized cost and no credits.")
     filters = data.get("filters") or {}
     CostQuery.from_dict({"start": "2026-01-01", "end": "2026-01-02", "metric": metric, "credits": credits, "granularity": "daily", "group_by": None, "filters": filters}).validate()
     alerts = data.get("alerts") or []
@@ -65,18 +70,21 @@ def clean(data) -> dict:
     emails = sorted({e.strip().lower() for e in emails if isinstance(e, str) and e.strip()})
     if any(len(e) > 254 or not EMAIL.fullmatch(e) for e in emails):
         raise ValueError("Check the email addresses: one per line, for example name@company.com.")
-    return {"name": name, "period": data["period"], "limit_nanos": int(limit * 100) * NANOS_PER_CENT, "metric": metric, "credits": credits,
+    spec = {"name": name, "period": data["period"], "limit_nanos": int(limit * 100) * NANOS_PER_CENT, "metric": metric, "credits": credits,
             "filters": {k: sorted(set(v)) for k, v in sorted(filters.items())}, "alerts": [{"percent": p, "on": on} for p, on in alerts], "emails": emails}
+    if cloud != "aws":
+        spec["cloud"] = cloud
+    return spec
 
 
-def save(conn, user: str, data, now: str) -> dict:
-    spec = clean(data)
+def save(conn, user: str, data, now: str, cloud: str = "aws") -> dict:
+    spec = clean(data, cloud)
     budget_id = data.get("id") if isinstance(data, dict) else None
     if budget_id is None:
         if conn.execute("SELECT COUNT(*) FROM cost_budgets WHERE deleted = 0").fetchone()[0] >= MOST:
             raise ValueError(f"There are already {MOST} budgets. Remove one first.")
         budget_id = uuid.uuid4().hex
-    elif not isinstance(budget_id, str) or not ID.fullmatch(budget_id) or not conn.execute("SELECT 1 FROM cost_budgets WHERE id = ? AND deleted = 0", (budget_id,)).fetchone():
+    elif not isinstance(budget_id, str) or not ID.fullmatch(budget_id) or budget_id not in {b["id"] for b in stored(conn, cloud)}:
         raise ValueError("This budget no longer exists. Refresh and try again.")
     conn.execute("INSERT INTO cost_budgets (id, spec, created_by, created_at, updated_by, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?, 0) "
                  "ON CONFLICT(id) DO UPDATE SET spec = excluded.spec, updated_by = excluded.updated_by, updated_at = excluded.updated_at",
@@ -84,16 +92,18 @@ def save(conn, user: str, data, now: str) -> dict:
     return {"id": budget_id, **spec}
 
 
-def remove(conn, budget_id, user: str, now: str) -> None:
-    if not isinstance(budget_id, str) or not ID.fullmatch(budget_id):
+def remove(conn, budget_id, user: str, now: str, cloud: str = "aws") -> None:
+    if not isinstance(budget_id, str) or not ID.fullmatch(budget_id) or budget_id not in {b["id"] for b in stored(conn, cloud)}:
         raise ValueError("Choose a budget from the list.")
     conn.execute("UPDATE cost_budgets SET deleted = 1, updated_by = ?, updated_at = ? WHERE id = ?", (user, now, budget_id))
 
 
-def stored(conn) -> list[dict]:
+def stored(conn, cloud: str = "aws") -> list[dict]:
+    """The budgets of one cloud's workspace."""
     rows = conn.execute("SELECT b.id, b.spec, b.updated_by, b.updated_at, s.measured, s.measured_at FROM cost_budgets b LEFT JOIN cost_budget_state s ON s.budget_id = b.id "
                         "WHERE b.deleted = 0 ORDER BY b.created_at").fetchall()
-    return [{"id": r[0], **json.loads(r[1]), "updated_by": r[2], "updated_at": r[3], "measured": json.loads(r[4]) if r[4] else None, "measured_at": r[5]} for r in rows]
+    found = [{"id": r[0], **json.loads(r[1]), "updated_by": r[2], "updated_at": r[3], "measured": json.loads(r[4]) if r[4] else None, "measured_at": r[5]} for r in rows]
+    return [b for b in found if b.get("cloud", "aws") == cloud]
 
 
 def measure(spec: dict, run_query, today: date) -> dict:
@@ -183,7 +193,7 @@ def nice(cents: int) -> int:
 HEADROOM = Decimal("1.10")  # a suggested limit leaves a tenth above what the bill says
 
 
-def suggest(conn, run_query, today: date, group_by: str | None, metric: str = "amortized", credits: str = "exclude") -> dict:
+def suggest(conn, run_query, today: date, group_by: str | None, metric: str = "amortized", credits: str = "exclude", cloud: str = "aws") -> dict:
     """A monthly limit for the whole bill or for each line of one split: the higher of the average of the last three whole months
     and what this month is expected to end at, plus a tenth, rounded up. Lines that already have a monthly budget are marked."""
     this_month = today.replace(day=1)
@@ -198,7 +208,7 @@ def suggest(conn, run_query, today: date, group_by: str | None, metric: str = "a
     def month_end_total(line):
         return line["months"][0]["total"] if line and line.get("status") == "ok" and line.get("months") else None
 
-    have = {json.dumps(b["filters"], sort_keys=True) for b in stored(conn) if b["period"] == "monthly"}
+    have = {json.dumps(b["filters"], sort_keys=True) for b in stored(conn, cloud) if b["period"] == "monthly"}
     lines = []
 
     def add(key, name, filters, past, expected):
@@ -254,7 +264,7 @@ def dollars(cents: int) -> str:
     return f"${cents // 100:,}.{cents % 100:02d}"
 
 
-def message(budget: dict, measured: dict, alert: dict, site: str) -> tuple[str, str]:
+def message(budget: dict, measured: dict, alert: dict, site: str, dollars=dollars) -> tuple[str, str]:
     what = "Billed cost" if alert["on"] == "actual" else "Expected cost"
     subject = f"CostLens budget {budget['name']}: {what.lower()} reached {alert['percent']}% of the limit"[:100]
     scope = "; ".join(f"{k}: {', '.join(v)}" for k, v in budget["filters"].items()) or "the whole bill"
@@ -272,10 +282,11 @@ def message(budget: dict, measured: dict, alert: dict, site: str) -> tuple[str, 
     return subject, "\n".join(lines)
 
 
-def check_all(conn, run_query, today: date, now: str, send=None, site: str = "") -> dict:
-    """The hourly check: measure every budget, keep what was found, and tell each reached level once."""
+def check_all(conn, run_query, today: date, now: str, send=None, site: str = "", cloud: str = "aws", money=dollars) -> dict:
+    """The hourly check of one cloud's budgets: measure each, keep what was found, and tell each reached level once.
+    money(cents) writes an amount in the bill's currency for the alert email."""
     done = {"budgets": 0, "alerts": 0, "failed": 0}
-    for budget in stored(conn):
+    for budget in stored(conn, cloud):
         try:
             measured = measure(budget, run_query, today)
         except Exception:  # noqa: BLE001 - one budget that cannot be read must not stop the others
@@ -286,7 +297,7 @@ def check_all(conn, run_query, today: date, now: str, send=None, site: str = "")
         for alert in due(conn, budget, measured):
             sent = 0
             if send is not None:
-                subject, text = message(budget, measured, alert, site)
+                subject, text = message(budget, measured, alert, site, money)
                 sent = sum(1 for email in budget["emails"] if send(email, subject, text))
             told(conn, budget["id"], measured["period_start"], alert, now, sent)
             done["alerts"] += 1

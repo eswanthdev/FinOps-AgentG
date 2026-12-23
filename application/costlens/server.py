@@ -835,8 +835,8 @@ def make_handler(db_path: str, source_label: str):
                             states = alerts_sns.states(alerts_sns.client(), alerts_sns.topic())
                         except Exception:  # noqa: BLE001 - the list still opens when AWS does not answer
                             states = {}
-                    found = cost_budgets.stored(conn)
-                    return self._json(200, {"can_edit": can_edit, "alerts_ready": bool(alerts_sns.topic()), "today": reference_day(conn).isoformat(),
+                    found = cost_budgets.stored(conn, clouds.current())
+                    return self._json(200, {"can_edit": can_edit, "alerts_ready": bool(alerts_sns.topic()), "today": reference_day(conn).isoformat(), "cloud": clouds.current(),
                                             "budgets": [{**b, "emails": [{"email": e, "state": states.get(e, "waiting" if alerts_sns.topic() else "off")} for e in b["emails"]] if can_edit else [],
                                                          "limit": b["limit_nanos"] // cost_budgets.NANOS_PER_CENT, "told": cost_budgets.history(conn, b["id"])} for b in found]})
                 if path == "/api/users":  # who may sign in and with which role; only people who manage access may read it
@@ -959,6 +959,11 @@ def make_handler(db_path: str, source_label: str):
                     return self._json(200, found)
                 if path == "/api/agent/runs":
                     return self._json(200, session.runs_summary(conn))
+                if clouds.is_azure() and path.startswith("/api/budgets"):  # Azure: only the budgets kept in CostLens; AWS Budgets is never read here
+                    if path != "/api/budgets":
+                        raise ApiError(404, "Not found")
+                    return self._json(200, {"source": "costlens_azure", "cloud": "azure", "budgets": [], "read_only": True, "today": reference_day(conn).isoformat(),
+                                            "currency": cloud_app.azure_currency() if cloud_app.enabled() else None})
                 if path == "/api/budgets":
                     if cloud_app.enabled():
                         return self._json(200, {**aws_budgets.backend().summary(), "read_only": not cloud_app.aws_writes_enabled()})
@@ -1109,6 +1114,8 @@ def make_handler(db_path: str, source_label: str):
                     return self._azure_govern(conn, path, data, user, orch)
                 if clouds.is_azure() and path.startswith("/api/anomalies"):
                     return self._azure_anomalies(conn, path, data, user, orch)
+                if clouds.is_azure() and path.startswith("/api/budgets"):
+                    raise ApiError(404, "AWS Budgets is not part of the Azure workspace. Azure budgets are kept in CostLens.")
                 if path == "/api/govern/rules":
                     try:
                         key = authored_rules.compile_rule(data.get("instruction"), cloud_app.compile_policy if cloud_app.enabled() else None)
@@ -1217,19 +1224,26 @@ def make_handler(db_path: str, source_label: str):
                     asked = {"start": (today - timedelta(days=215)).isoformat(), "end": (today + timedelta(days=1)).isoformat(), "kind": "explore", "granularity": "daily",
                              "metric": data.get("metric", "amortized"), "credits": data.get("credits", "exclude"), "group_by": None,
                              "filters": data.get("filters") if isinstance(data.get("filters"), dict) else {}, "top_n": 1, "chart": "auto"}
+                    if clouds.is_azure():  # the Azure export holds actual cost only, with no credits
+                        asked.update(metric="unblended", credits="exclude")
                     return self._json(200, forecast.backtest(forecast.settled_days(orch.run_query(asked)["result"], today)))
                 if path == "/api/cost-budgets/suggest":  # limits proposed from the bill; nothing is kept until a budget is created
                     from .workflow import cost_budgets
+                    azure = clouds.is_azure()  # the Azure export holds actual cost only, with no credits
                     return self._json(200, cost_budgets.suggest(conn, lambda q: orch.run_query(q)["result"], reference_day(conn), data.get("group_by") or None,
-                                                                data.get("metric", "amortized"), data.get("credits", "exclude")))
+                                                                "unblended" if azure else data.get("metric", "amortized"), "exclude" if azure else data.get("credits", "exclude"),
+                                                                clouds.current()))
                 if path in ("/api/cost-budgets", "/api/cost-budgets/delete"):
                     from . import alerts_sns
                     from .workflow import cost_budgets
                     if path.endswith("/delete"):
-                        cost_budgets.remove(conn, data.get("id"), user, utc_now())
+                        try:
+                            cost_budgets.remove(conn, data.get("id"), user, utc_now(), clouds.current())
+                        except ValueError as exc:
+                            raise ApiError(400, str(exc)) from exc
                         orch.audit.record("budget.remove", {"user": user, "id": str(data.get("id"))[:32]})
                         return self._json(200, {"removed": True})
-                    saved = cost_budgets.save(conn, user, data, utc_now())
+                    saved = cost_budgets.save(conn, user, data, utc_now(), clouds.current())
                     orch.audit.record("budget.save", {"user": user, "id": saved["id"], "name": saved["name"], "limit_nanos": saved["limit_nanos"], "period": saved["period"]})
                     note = ""
                     try:  # look at the bill right away, so the list shows where the budget stands
@@ -1473,10 +1487,12 @@ def make_handler(db_path: str, source_label: str):
                     asked = {"start": (today - timedelta(days=91)).isoformat(), "end": (today + timedelta(days=1)).isoformat(), "kind": "explore", "granularity": "daily",
                              "metric": data.get("metric", "amortized"), "credits": data.get("credits", "exclude"), "group_by": data.get("group_by") or None,
                              "filters": data.get("filters") if isinstance(data.get("filters"), dict) else {}, "top_n": 12, "chart": "auto"}
+                    if clouds.is_azure():  # the Azure export holds actual cost only, with no credits
+                        asked.update(metric="unblended", credits="exclude")
                     found = forecast.report(orch.run_query(asked)["result"], months, today, until)
                     if not asked["group_by"] and not asked["filters"]:  # decided savings that are not yet on the bill, for the whole bill
                         from .workflow import decisions
-                        found["decided"] = decisions.planned(conn)
+                        found["decided"] = decisions.planned(conn, clouds.current())
                     return self._json(200, found)
                 if path == "/api/query":
                     if not isinstance(data.get("query"), dict):
@@ -1704,6 +1720,8 @@ def make_handler(db_path: str, source_label: str):
             def route(conn):
                 data = self._body()  # enforces JSON content type + same origin
                 user = self._user()
+                if clouds.is_azure() and path.startswith("/api/budgets"):
+                    raise ApiError(404, "AWS Budgets is not part of the Azure workspace.")
                 if cloud_app.enabled() and path == "/api/budgets/aws":
                     if not cloud_app.aws_writes_enabled():
                         raise ApiError(403, "Read-only: CostLens does not delete AWS Budgets.")

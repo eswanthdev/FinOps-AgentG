@@ -282,7 +282,7 @@
     try { data = await U().api("/api/budgets"); }
     catch (e) { page.textContent = ""; page.appendChild(el("div", { class: "notice error", text: e.message })); return; }
     page.textContent = "";
-    if (data.source === "aws_budgets") {
+    if (data.source === "aws_budgets" || data.source === "costlens_azure") {
       window.CostLensAWSBudgets.render(page, data);
       return;
     }

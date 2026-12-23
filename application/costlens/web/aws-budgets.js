@@ -230,7 +230,7 @@
   }
   const CREDITS = [["exclude", "Before credits"], ["include", "After credits"]];
   function forecastView(today) {
-    let asked = { group_by: "", metric: "amortized", credits: "exclude", months: 0, until: null }, turn = 0, shown = 5;
+    let asked = { group_by: "", metric: azure() ? "unblended" : "amortized", credits: "exclude", months: 0, until: null }, turn = 0, shown = 5;
     const last = h("input", { type: "date", "aria-label": "Last day of the forecast", min: U().addDays(today, 1), max: U().addDays(today, 366) });
     const lastNote = h("small", { class: "date-pair-note", role: "status" });
     const custom = h("div", { class: "ctl ctl-dates", hidden: true }, h("div", { class: "date-pair" }, h("label", {}, h("span", { text: "Last day" }), last), lastNote));
@@ -253,13 +253,15 @@
         if (v === "custom") { asked.until = last.value || null; if (asked.until) load(); else last.focus(); } else { asked.until = null; asked.months = +v; load(); }
       }),
       custom,
-      pick("Cost", "amortized", [["amortized", "Amortized"], ["unblended", "Unblended"]], v => { asked.metric = v; load(); }),
-      pick("Credits", "exclude", CREDITS, v => { asked.credits = v; load(); }));
-    const how = () => U().how("How this is worked out", "This is CostLens's estimate from your bill, not an AWS figure. AWS cannot forecast a business group, because the rules for groups live in CostLens.",
+      azure() ? null : pick("Cost", "amortized", [["amortized", "Amortized"], ["unblended", "Unblended"]], v => { asked.metric = v; load(); }),
+      azure() ? null : pick("Credits", "exclude", CREDITS, v => { asked.credits = v; load(); }));
+    const how = () => U().how("How this is worked out", azure() ? "This is CostLens's estimate from the Azure cost export, in the bill's currency, not an Azure figure. It covers business groups too, because their rules live in CostLens."
+      : "This is CostLens's estimate from your bill, not an AWS figure. AWS cannot forecast a business group, because the rules for groups live in CostLens.",
       "The usual day is the average of the last 14 days. Half of the change against the 14 days before is carried forward for 30 days and then held. Each weekday keeps its usual share, so quiet weekends stay quiet.",
       "The likely range comes from how far single days strayed from that pattern in the last 28 days. It gets wider the further ahead you look.",
-      "Today and yesterday are left out because their bill is still filling up. A line with fewer than 14 days of history gets no figure. Charges that land once a month, such as upfront fees, are spread best by amortized cost.",
-      "Before credits is what your usage costs. After credits is what is left to pay once AWS credits are taken off, which is zero while credits cover the whole bill.");
+      azure() ? "Today and yesterday are left out because Azure is still filling them in. A line with fewer than 14 days of history gets no figure. Azure's cost export holds actual cost, so charges that land once a month count on the day they land."
+        : "Today and yesterday are left out because their bill is still filling up. A line with fewer than 14 days of history gets no figure. Charges that land once a month, such as upfront fees, are spread best by amortized cost.",
+      azure() ? null : "Before credits is what your usage costs. After credits is what is left to pay once AWS credits are taken off, which is zero while credits cover the whole bill.");
     function table(r) {
       const end = r.whole.months[r.whole.months.length - 1].month, name = l => l.key === "Other" ? "Everything else" : l.name;
       const sum = l => l.status === "ok" ? l.months.reduce((a, m) => a + m.total, 0) : null;
@@ -355,7 +357,12 @@
   }
   // Budgets kept in CostLens: any filter of the bill, business groups included. AWS cannot hold these, so CostLens checks them each hour.
   const STATE = { on_track: ["On track", "ok"], will_exceed: ["Expected to go over", "warn"], exceeded: ["Over the limit", "over"], no_data: ["No cost found yet", "none"] };
-  const DIMS = [["service", "Service"], ["account", "Account"], ["region", "Region"], ["usage_type", "Usage type"], ["line_item_type", "Charge type"]];
+  // The Azure workspace keeps its budgets in CostLens too, on the Azure cost export: actual cost in the bill's currency, in Azure words.
+  const azure = () => (U().state || {}).cloud === "azure";
+  const AZURE_DIMS = [["service", "Service"], ["account", "Subscription"], ["region", "Location"], ["resource_group", "Resource group"], ["usage_type", "Meter"], ["line_item_type", "Charge type"]];
+  const AWS_DIMS = [["service", "Service"], ["account", "Account"], ["region", "Region"], ["usage_type", "Usage type"], ["line_item_type", "Charge type"]];
+  const DIMS = new Proxy([], { get: (_, key) => { const list = azure() ? AZURE_DIMS : AWS_DIMS; const v = list[key]; return typeof v === "function" ? v.bind(list) : v; } });
+  const currencyCode = () => azure() ? ((U().state.status || {}).currency || "INR") : "USD";
   const dimLabel = d => d.startsWith("vtag:") ? "Business group " + d.slice(5).replace(/_/g, " ") : d.startsWith("tag:") ? "Tag " + d.slice(4).replace(/^user[:_]/, "") : (DIMS.find(([k]) => k === d) || [d, d])[1];
   function dimValues(d) {
     const dims = U().state.dims || {};
@@ -370,8 +377,8 @@
     let filters = JSON.parse(JSON.stringify((current && current.filters) || {})), levels = current ? current.alerts.map(a => ({ ...a })) : [{ percent: 80, on: "actual" }, { percent: 100, on: "forecast" }];
     const name = input("Budget name", current ? current.name : "", { required: true, maxlength: 100 });
     const period = select("Budget period", [["monthly", "Monthly"], ["quarterly", "Quarterly"], ["yearly", "Yearly"]]);
-    const limit = input("Limit in US dollars", current ? (current.limit / 100).toFixed(2) : "", { type: "number", min: "0.01", step: "0.01", required: true });
-    const metric = select("Cost type", [["amortized", "Amortized cost"], ["unblended", "Unblended cost"]]);
+    const limit = input(azure() ? "Limit in " + currencyCode() : "Limit in US dollars", current ? (current.limit / 100).toFixed(2) : "", { type: "number", min: "0.01", step: "0.01", required: true });
+    const metric = select("Cost type", azure() ? [["unblended", "Actual cost"]] : [["amortized", "Amortized cost"], ["unblended", "Unblended cost"]]);
     const credits = select("Credits", CREDITS);
     if (current) { period.value = current.period; metric.value = current.metric; credits.value = current.credits || "exclude"; }
     const emails = h("textarea", { "aria-label": "Email addresses to alert, one per line", rows: 3, placeholder: "name@company.com" });
@@ -413,7 +420,7 @@
       } catch (error) { said.textContent = error.message; saveBtn.disabled = false; }
     } },
       h("h3", { text: current ? "Change budget" : "New budget" }),
-      h("div", { class: "aws-form-grid" }, field("Name", name), field("Period", period), field("Limit (USD)", limit), field("Cost type", metric), field("Credits", credits)),
+      h("div", { class: "aws-form-grid" }, field("Name", name), field("Period", period), field(`Limit (${currencyCode()})`, limit), azure() ? null : field("Cost type", metric), azure() ? null : field("Credits", credits)),
       h("div", { class: "bg-block" }, h("b", { text: "What it covers" }), chips, h("div", { class: "bg-pick" }, pickDim, values)),
       h("div", { class: "bg-block" }, h("b", { text: "When to alert" }), levelBox),
       h("div", { class: "bg-block" }, h("b", { text: "Who to alert by email" }), emails,
@@ -479,7 +486,7 @@
         h("thead", {}, h("tr", {}, ["", found.group_by ? dimLabel(found.group_by) : "Budget", "Usual month", "Expected this month", "Suggested monthly limit"].map((t, i) => h("th", { class: i > 1 ? "num" : "", text: t })))),
         h("tbody", {}, found.lines.slice(0, shown).map(l => {
           const box = h("input", { type: "checkbox", "aria-label": "Create a budget for " + l.name, disabled: l.has, onchange: e => { e.target.checked ? picked.add(l.key) : picked.delete(l.key); draw(); } }); box.checked = picked.has(l.key);
-          const limit = h("input", { type: "number", min: "1", step: "1", class: "bg-sug-limit", "aria-label": "Monthly limit in US dollars for " + l.name, disabled: l.has, onchange: e => { limits[l.key] = e.target.value; } });
+          const limit = h("input", { type: "number", min: "1", step: "1", class: "bg-sug-limit", "aria-label": (azure() ? `Monthly limit in ${currencyCode()} for ` : "Monthly limit in US dollars for ") + l.name, disabled: l.has, onchange: e => { limits[l.key] = e.target.value; } });
           limit.value = limits[l.key] != null ? limits[l.key] : String(l.suggested / 100);
           return h("tr", {}, h("td", {}, box), h("td", {}, h("b", { text: l.name }), l.has ? h("small", { text: "Already has a monthly budget" }) : null),
             h("td", { class: "num" }, l.usual != null ? usd(l.usual) : "–", l.past.length ? h("small", { text: `Average of ${l.past.length} month${l.past.length === 1 ? "" : "s"}` }) : null),
@@ -500,7 +507,7 @@
       make.disabled = true; let made = 0;
       for (const l of lines) {
         said.textContent = `Creating ${made + 1} of ${lines.length}: ${l.name}…`;
-        try { await U().api("/api/cost-budgets", { method: "POST", body: { name: (l.name + " monthly").slice(0, 100), period: "monthly", limit: limits[l.key] != null ? limits[l.key] : String(l.suggested / 100), metric: "amortized", credits: "exclude",
+        try { await U().api("/api/cost-budgets", { method: "POST", body: { name: (l.name + " monthly").slice(0, 100), period: "monthly", limit: limits[l.key] != null ? limits[l.key] : String(l.suggested / 100), metric: azure() ? "unblended" : "amortized", credits: "exclude",
           filters: l.filters, alerts: [{ percent: 80, on: "actual" }, { percent: 100, on: "forecast" }], emails: to } }); made++; }
         catch (e) { said.textContent = `${l.name}: ${e.message}`; make.disabled = false; if (made) picked = new Set(lines.slice(made).map(x => x.key)); return; }
       }
@@ -512,7 +519,8 @@
       h("div", { class: "bg-block" }, h("b", { text: "Who to alert by email" }), emails, h("small", { text: alertsReady ? "One address per line. AWS sends each new address one confirmation email." : "Email alerts are not switched on for this site yet; the budgets are still checked every hour." })),
       said, h("div", { class: "bg-acts" }, make, h("button", { type: "button", class: "btn", text: "Cancel", onclick: cancel })),
       U().how("How a limit is suggested", "CostLens takes the average of the last three whole months and what this month is expected to end at, uses the higher of the two, adds a tenth and rounds up.",
-        "Cost is amortized and before credits. Change any limit before you create the budget, or change it afterwards.", "A line that already has a monthly budget is shown and cannot be ticked. What is left over after the largest twelve lines has no suggestion, because no filter can name it."));
+        azure() ? "Cost is the actual cost on the Azure cost export, in the bill's currency. Change any limit before you create the budget, or change it afterwards."
+          : "Cost is amortized and before credits. Change any limit before you create the budget, or change it afterwards.", "A line that already has a monthly budget is shown and cannot be ticked. What is left over after the largest twelve lines has no suggestion, because no filter can name it."));
   }
   function costBudgets() {
     const box = h("section", { class: "bg", "aria-label": "CostLens budgets" });
@@ -562,7 +570,8 @@
         list.length ? h("div", { class: "tbl-wrap" }, h("table", { class: "tbl bg-table" }, h("thead", {}, h("tr", {}, ["Budget", "Period", "Limit", "Billed so far", "", "Expected", "State"].map((t, i) => h("th", { class: [2, 3, 5].includes(i) ? "num" : "", text: t })))),
           h("tbody", {}, list.slice(0, shown).flatMap(row)))) : h("p", { class: "gov-empty", text: state.can_edit ? "No budgets yet. Let CostLens suggest limits from your bill, or create one for the whole bill, a service, a usage type or a business group." : "No budgets yet." }),
         list.length > shown ? h("button", { type: "button", class: "btn small", text: `Show all ${list.length}`, onclick: () => { shown = list.length; draw(); } }) : null,
-        U().how("How budgets work here", "These budgets are kept in CostLens, so they can cover anything the bill can be split by: a service, a usage type, an account, a Region, a tag or a business group. AWS Budgets cannot see business groups.",
+        U().how("How budgets work here", azure() ? "These budgets are kept in CostLens and read the Azure cost export, so they can cover anything it can be split by: a service, a meter, a subscription, a location, a resource group, a tag or a business group. Nothing is written to Azure."
+          : "These budgets are kept in CostLens, so they can cover anything the bill can be split by: a service, a usage type, an account, a Region, a tag or a business group. AWS Budgets cannot see business groups.",
           "Every hour CostLens reads the bill for each budget. Billed so far is the cost in the current period. Expected is CostLens's estimate for the end of the period, from the last weeks of the bill.",
           "Open a budget to see the period as a picture, the day billed or expected cost meets the limit, and what grew most inside it when it is heading over.",
           "Each alert level is told once in each period, by email to the addresses on the budget. An address gets alerts only after its owner clicked the confirmation link AWS sent.")].filter(Boolean));
@@ -573,6 +582,19 @@
   }
   function render(page, data) {
     const readOnly = data.read_only !== false;
+    if (data.source === "costlens_azure") {  // Azure: CostLens's budgets and forecast only; AWS Budgets is never shown or read here
+      page.replaceChildren(h("div", { class: "page-head" }, h("h2", { text: "Budgets & forecasting" }), h("p", { class: "muted", text: "Azure cost export" })),
+        h("p", { class: "notice neutral", text: "Budgets kept in CostLens are checked against your Azure cost export every hour, in the bill's currency. Nothing is written to Azure." }));
+      const nav = h("div", { class: "gov-tabs", role: "tablist", "aria-label": "Budget views" });
+      const body = h("div", { class: "stack" });
+      const show = key => {
+        [...nav.children].forEach(b => { b.classList.toggle("on", b.dataset.tab === key); b.setAttribute("aria-selected", String(b.dataset.tab === key)); });
+        body.replaceChildren(key === "forecast" ? forecastView(data.today) : costBudgets());
+      };
+      for (const [key, label] of [["budgets", "Budgets"], ["forecast", "Forecasting"]]) nav.appendChild(h("button", { type: "button", role: "tab", dataset: { tab: key }, text: label, onclick: () => show(key) }));
+      page.append(nav, body); show("budgets");
+      return;
+    }
     page.replaceChildren(h("div", { class: "page-head" }, h("h2", { text: "Budgets & forecasting" }),
       h("p", { class: "muted", text: "Account " + data.account })),
       h("p", { class: "notice neutral", text: "Budgets kept in CostLens are checked against your bill every hour. Budgets in AWS Budgets are shown below them with AWS's own figures." +

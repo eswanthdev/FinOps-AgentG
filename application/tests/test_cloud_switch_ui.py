@@ -130,12 +130,11 @@ def test_the_azure_workspace_has_the_aws_menu_and_says_which_modules_are_coming(
     assert {"Subscription", "Location", "Resource group", "Meter"} <= set(page.evaluate("window.CostLensUI.groupOptions(false).map(o => o[1])"))
     card = page.locator("#dataCard").inner_text()
     assert "Subscriptions" in card and "Cost export" in card and "Loaded" in card
-    for module, words in (("budgets", "Your Azure budgets"),):
-        page.locator(f".nav-item[data-view='{module}']").click()
+    for module, words in (("workflow", "Workspace tools for Azure"),):  # the internal AWS workflow engine has no menu entry and no Azure page yet
+        page.evaluate(f"window.CostLens.showView('{module}')")
         soon = page.locator("#soonPage")
         soon.get_by_text("Coming for Azure").wait_for()
         assert words in soon.inner_text() and page.locator(f"#view-{module}").is_hidden()  # never the AWS page with AWS figures
-        assert page.locator(f".nav-item[data-view='{module}']").get_attribute("class").split().count("active") == 1
     # Optimize works on Azure: Advisor's recommendations next to the cost export, in rupees
     page.locator(".nav-item[data-view='optimize']").click()
     opt = page.locator("#optimizePage")
@@ -177,8 +176,8 @@ def test_the_azure_workspace_has_the_aws_menu_and_says_which_modules_are_coming(
         opt.get_by_text("Largest savings").wait_for()
         page.screenshot(path=f"{os.environ['SHOTS']}/azure-optimize.png", full_page=True)
     page.locator(".nav-item[data-view='chat']").click()
-    for view, words in (("budgets", "Your Azure budgets"),):
-        page.locator(f".nav-item[data-view='{view}']").click()
+    for view, words in (("workflow", "Workspace tools for Azure"),):
+        page.evaluate(f"window.CostLens.showView('{view}')")
         page.locator("#soonPage").get_by_text(words).wait_for()
         assert page.locator(f"#view-{view}").is_hidden()  # never the AWS page
     page.locator("#soonPage").get_by_role("button", name="Ask about Azure costs").click()
@@ -202,7 +201,7 @@ def test_the_azure_workspace_has_the_aws_menu_and_says_which_modules_are_coming(
     azure_calls = [p for p, cloud in seen if cloud == "azure"]
     assert {"/api/status", "/api/dimensions", "/api/optimize"} <= set(azure_calls) and "/api/azure" not in azure_calls
     assert "/api/recommendations/safety" in azure_calls  # checked in Azure
-    assert not any(p.startswith("/api/budgets") for p in azure_calls)  # no AWS-only module is asked
+    assert not any(p.startswith("/api/workflow") for p in azure_calls)  # the AWS workflow engine is not asked from Azure
 
     seen.clear()
     page.locator("#cloudSwitch").get_by_role("button", name="AWS").click()
@@ -706,3 +705,63 @@ def test_azure_actions_watch_azure_resources_in_azure_words(page, app_url, tmp_p
     assert "voiceagentnew" in act.inner_text() and "P0v3 · 1 stopped app" in act.inner_text()
     if os.environ.get("SHOTS"):
         act.screenshot(path=f"{os.environ['SHOTS']}/azure-actions.png")
+
+
+def test_azure_budgets_and_forecast_in_rupees_without_aws_budgets(page, app_url, tmp_path):  # noqa: F811
+    """Budgets & forecasting in the Azure workspace: CostLens budgets and the forecast on the Azure export, actual cost only, in rupees."""
+    from datetime import date
+    from costlens import store
+    from costlens.query import forecast
+    from costlens.workflow import cost_budgets as cb
+    from tests.test_azure_budgets import TODAY, daily
+    seen, conn = [], store.connect(tmp_path / "bud.sqlite")
+    serve_azure(page, seen)
+    made = cb.save(conn, "amy", {"name": "Azure bill", "period": "monthly", "limit": "6000", "alerts": [{"percent": 80, "on": "actual"}]}, "now", "azure")
+    cb.keep(conn, made["id"], cb.measure(made, daily(230), TODAY), "2026-12-23T10:00:00+00:00")
+    posted = []
+
+    def answer(route):
+        request = route.request
+        if request.headers.get("x-costlens-cloud") != "azure":
+            return route.continue_()
+        path = "/" + request.url.split("?")[0].split("//", 1)[1].split("/", 1)[1]
+        seen.append((path, "azure"))
+        if request.method == "POST":
+            posted.append((path, json.loads(request.post_data)))
+        if path == "/api/budgets":
+            body = {"source": "costlens_azure", "cloud": "azure", "budgets": [], "read_only": True, "today": TODAY.isoformat(), "currency": "INR"}
+        elif path == "/api/cost-budgets":
+            body = {"can_edit": True, "alerts_ready": True, "today": TODAY.isoformat(), "cloud": "azure",
+                    "budgets": [{**b, "emails": [], "told": [], "limit": b["limit_nanos"] // cb.NANOS_PER_CENT} for b in cb.stored(conn, "azure")]}
+        elif path == "/api/forecast":
+            body = forecast.report(daily(230)({}), 0, TODAY)
+        else:
+            body = {}
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+    for pattern in ("**/api/budgets*", "**/api/cost-budgets*", "**/api/cost-budgets/**", "**/api/forecast*"):
+        page.route(pattern, answer)
+    page.goto(app_url)
+    page.wait_for_load_state("networkidle")
+    page.locator("#cloudSwitch").get_by_role("button", name="Azure").click()
+    page.wait_for_load_state("networkidle")
+    page.locator(".nav-item[data-view='budgets']").click()
+    box = page.locator("#budgetPage")
+    box.get_by_text("Azure bill").first.wait_for()
+    text = box.inner_text()
+    assert "checked against your Azure cost export" in text and "Nothing is written to Azure" in text and "AWS Budgets" not in text
+    assert "₹6,000" in text and "$" not in text and page.locator("#soonPage").is_hidden()
+    box.get_by_role("button", name="Create budget").first.click()
+    form = box.locator("form.bg-form")
+    assert form.get_by_label("Limit in INR").count() == 1 and "Cost type" not in form.inner_text() and "Credits" not in form.inner_text()
+    form.get_by_label("Budget name").fill("Rupees")
+    form.get_by_label("Limit in INR").fill("5000")
+    form.get_by_role("button", name="Create budget").click()
+    page.wait_for_timeout(500)
+    assert posted[-1][0] == "/api/cost-budgets" and posted[-1][1]["metric"] == "unblended" and posted[-1][1]["credits"] == "exclude"
+    box.get_by_role("tab", name="Forecasting").click()
+    box.get_by_text("Billed so far this month").wait_for()
+    forecast_text = box.inner_text()
+    assert "₹" in forecast_text and "$" not in forecast_text and "Amortized" not in forecast_text and "After credits" not in forecast_text
+    assert any(p == "/api/forecast" and b["metric"] == "unblended" for p, b in posted)
+    if os.environ.get("SHOTS"):
+        box.screenshot(path=f"{os.environ['SHOTS']}/azure-forecast.png")

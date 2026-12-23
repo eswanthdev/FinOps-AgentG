@@ -266,16 +266,24 @@ def set_feedback(conn, user_id: str, run_id: int, rating: int, note: str = "") -
 
 
 def runs_summary(conn, limit: int = 50) -> dict:
-    """Operator view for the Agent runs page. It holds no answers from other users."""
+    """Operator view for the Agent runs page, for the workspace being used: a run belongs to the cloud of its conversation.
+    It holds no answers from other users. The monthly token cap is one limit for the whole site."""
+    from .. import clouds
+    azure, wanted = clouds.azure_ids(conn, "conversation"), clouds.is_azure()
+    mine = lambda r: (str(r["conversation_id"]) in azure if r["conversation_id"] else False) == wanted  # noqa: E731 - a run with no conversation is AWS's
     since = (datetime.now(timezone.utc) - timedelta(days=30)).replace(microsecond=0).isoformat()
-    t = conn.execute(
-        "SELECT COUNT(*) AS runs, COALESCE(SUM(status='ok'),0) AS ok, COALESCE(SUM(repaired),0) AS repaired, COALESCE(SUM(input_tokens),0) AS input_tokens, "
-        "COALESCE(SUM(output_tokens),0) AS output_tokens, COALESCE(SUM(rating=1),0) AS thumbs_up, COALESCE(SUM(rating=-1),0) AS thumbs_down "
-        "FROM agent_runs WHERE started_at >= ?", (since,)).fetchone()
-    durations = sorted(r["duration_ms"] for r in conn.execute("SELECT duration_ms FROM agent_runs WHERE started_at >= ?", (since,)))
-    runs = [dict(r) for r in conn.execute(
-        "SELECT id, started_at, duration_ms, status, note, model, turns, tool_calls, input_tokens, output_tokens, repaired, rating, trace_json "
-        "FROM agent_runs ORDER BY id DESC LIMIT ?", (limit,))]
+    window = [r for r in conn.execute("SELECT conversation_id, status, repaired, input_tokens, output_tokens, rating, duration_ms FROM agent_runs WHERE started_at >= ?", (since,)) if mine(r)]
+    t = {"runs": len(window), "ok": sum(r["status"] == "ok" for r in window), "repaired": sum(r["repaired"] or 0 for r in window),
+         "input_tokens": sum(r["input_tokens"] for r in window), "output_tokens": sum(r["output_tokens"] for r in window),
+         "thumbs_up": sum(r["rating"] == 1 for r in window), "thumbs_down": sum(r["rating"] == -1 for r in window)}
+    durations = sorted(r["duration_ms"] for r in window)
+    runs = []
+    for r in conn.execute("SELECT id, conversation_id, started_at, duration_ms, status, note, model, turns, tool_calls, input_tokens, output_tokens, repaired, rating, trace_json "
+                          "FROM agent_runs ORDER BY id DESC LIMIT ?", (limit * 20,)):
+        if mine(r):
+            runs.append({k: r[k] for k in r.keys() if k != "conversation_id"})
+            if len(runs) == limit:
+                break
     price = prices()
     for r in runs:
         trace = json.loads(r.pop("trace_json"))
@@ -288,14 +296,15 @@ def runs_summary(conn, limit: int = 50) -> dict:
     month_cost = None
     if price:
         month_cost = 0.0
-        for row in conn.execute("SELECT input_tokens, output_tokens, trace_json FROM agent_runs WHERE substr(started_at,1,7)=?", (month,)):
-            month_cost += estimate(row["input_tokens"], row["output_tokens"], json.loads(row["trace_json"]), price)["total_usd"]
+        for row in conn.execute("SELECT conversation_id, input_tokens, output_tokens, trace_json FROM agent_runs WHERE substr(started_at,1,7)=?", (month,)):
+            if mine(row):
+                month_cost += estimate(row["input_tokens"], row["output_tokens"], json.loads(row["trace_json"]), price)["total_usd"]
     rates = "; ".join(f"{p['label'] or model} ${p['input']:g} / ${p['output']:g}" for model, p in price["models"].items()) if price else ""
     note = ("Estimated from measured tokens and Athena bytes at configured list prices per million input / output tokens "
             f"({rates}; cached input at the cache rates) and Athena ${price['athena_per_tb']:g} per TB with a 10 MB minimum per query. "
             "Not your AWS invoice: discounts, taxes and Lambda/AgentCore usage are not included." if price else
             "Tokens are measured. Dollar cost is not shown because no model price is configured (COSTLENS_MODEL_PRICES).")
-    return {"last_30_days": {**dict(t), "failed": t["runs"] - t["ok"], "median_ms": durations[len(durations) // 2] if durations else None},
+    return {"cloud": clouds.current(), "last_30_days": {**t, "failed": t["runs"] - t["ok"], "median_ms": durations[len(durations) // 2] if durations else None},
             "tokens_this_month": tokens_this_month(conn), "monthly_token_cap": monthly_token_cap(), "runs": runs,
             "cost_this_month_usd": round(month_cost, 2) if month_cost is not None else None, "pricing": price, "cost_note": note}
 

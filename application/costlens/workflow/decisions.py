@@ -509,9 +509,10 @@ def wrong_by_rule(rows: list[dict]) -> list[dict]:
     return sorted(({"check": k, "times": len(v), "reasons": v[:5]} for k, v in found.items()), key=lambda x: (-x["times"], x["check"]))
 
 
-def planned(conn) -> dict:
-    """Decided savings that are not yet on the bill: approved or done, not yet measured. For the forecast."""
+def planned(conn, cloud: str = "aws") -> dict:
+    """Decided savings that are not yet on the bill: approved or done, not yet measured. For the forecast of one cloud's bill."""
     rows = [json.loads(r[0]) for r in conn.execute("SELECT data FROM decisions WHERE status IN ('approved', 'done', 'confirmed')")]
+    rows = [d for d in rows if cloud_of(d) == cloud]
     priced = [d for d in rows if d.get("saving_nanos")]
     return {"monthly_nanos": sum(d["saving_nanos"] for d in priced), "count": len(priced), "unpriced": len(rows) - len(priced),
             "items": [{"on": d.get("done_on") or d.get("planned_on"), "monthly_nanos": d["saving_nanos"]} for d in priced]}

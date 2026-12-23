@@ -222,6 +222,25 @@ def run(db: str) -> dict:
         finally:
             conn.close()
             clouds.CLOUD.reset(token)
+    def azure_budgets():
+        """Once an hour every Azure budget kept in CostLens is measured against the Azure cost export; each reached level is told once."""
+        from datetime import date, datetime, timezone
+        from . import alerts_sns, cloud_app, clouds
+        from .query import virtual_tags
+        from .query.azure_policy_costs import money
+        from .workflow import cost_budgets
+        token = clouds.CLOUD.set("azure")
+        conn = connect(db)
+        try:
+            virtual_tags.CURRENT.set(virtual_tags.load(conn))
+            currency = cloud_app.azure_currency() or "USD"
+            send = alerts_sns.sender(alerts_sns.client(), alerts_sns.topic()) if alerts_sns.topic() else None
+            site = "https://" + os.environ.get("COSTLENS_ALLOWED_HOSTS", "").split(",")[0].strip()
+            return cost_budgets.check_all(conn, cloud_app.query, date.today(), datetime.now(timezone.utc).isoformat(timespec="seconds"), send, site,
+                                          cloud="azure", money=lambda cents: money(cents * 10_000_000, currency))
+        finally:
+            conn.close()
+            clouds.CLOUD.reset(token)
     def azure_anomalies():
         """Unusual daily rises in the Azure cost export, found, explained and kept for the page; each alert is emailed its new ones."""
         from datetime import date, datetime, timezone
@@ -245,7 +264,7 @@ def run(db: str) -> dict:
     if azure_export.enabled():  # copies the Azure cost export into the lake when it changed; nothing is written to Azure
         from .ingest import azure_advisor, azure_resources
         steps[:0] = [("azure", azure_export.run), ("azure_advisor", azure_advisor.run), ("azure_resources", lambda: azure_resources.run(facts=azure_facts_inputs)),
-                     ("azure_govern", azure_govern), ("azure_actions", azure_actions), ("azure_anomalies", azure_anomalies), ("azure_decisions", azure_decisions)]  # one failing never stops the others
+                     ("azure_govern", azure_govern), ("azure_actions", azure_actions), ("azure_budgets", azure_budgets), ("azure_anomalies", azure_anomalies), ("azure_decisions", azure_decisions)]  # one failing never stops the others
     for name, step in steps:
         try:
             done[name] = step()
