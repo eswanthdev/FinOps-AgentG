@@ -665,6 +665,13 @@ def ask(conn,question,previous,user_id,conversation,past,on_event=None):
     from . import clouds
     from .workflow import architecture
     known = "" if clouds.is_azure() else architecture.brief(conn)  # the remembered map is of the AWS accounts; never given to the Azure agent
+    found = ""
+    if clouds.is_azure():  # what the hourly anomaly check found, so "why did it go up?" starts from it
+        from . import azure_anomalies
+        try:
+            found = azure_anomalies.brief(conn)
+        except Exception:  # noqa: BLE001 - the question is answered without them
+            found = ""
     if on_event:
         from .agent.coordinator import plan
         if clouds.is_azure():
@@ -674,7 +681,8 @@ def ask(conn,question,previous,user_id,conversation,past,on_event=None):
             on_event({"type":"step","text":f"Coordinator routed this to {names}. Investigating cloud evidence through AgentCore…"})
     started = time.monotonic()
     try:
-        response = Client().invoke("ask",question=question,previous=previous,history=past,notes=notes,**({"architecture":known} if known else {}))
+        response = Client().invoke("ask",question=question,previous=previous,history=past,notes=notes,**({"architecture":known} if known else {}),
+                                   **({"anomalies":found} if found else {}))
     except CloudUnavailable:
         session.record_run(conn,user_id,conversation,"AgentCore scoped investigator",question,
             {"status":"failed", "usage_complete":False, "note":"Remote execution failed; usage could not be recovered."}, int((time.monotonic()-started)*1000))

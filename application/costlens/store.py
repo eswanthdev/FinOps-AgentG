@@ -78,6 +78,44 @@ CREATE TABLE IF NOT EXISTS anomaly_states (
     updated_at TEXT NOT NULL
 );
 
+-- Azure cost anomalies found by CostLens in the Azure cost export (azure_anomalies.py): one row per finding, rewritten each hour.
+-- feedback is a person's answer (yes, no, planned); no and planned close the finding.
+CREATE TABLE IF NOT EXISTS cloud_anomalies (
+    id TEXT PRIMARY KEY,
+    cloud TEXT NOT NULL,
+    data TEXT NOT NULL,
+    first_seen TEXT NOT NULL,
+    last_seen TEXT NOT NULL,
+    feedback TEXT NOT NULL DEFAULT '',
+    feedback_by TEXT NOT NULL DEFAULT '',
+    feedback_at TEXT NOT NULL DEFAULT ''
+);
+
+-- Who hears about a new anomaly, by email: right away (at the hourly run that finds it) or once a day.
+CREATE TABLE IF NOT EXISTS cloud_anomaly_alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cloud TEXT NOT NULL,
+    name TEXT NOT NULL,
+    recipients TEXT NOT NULL,
+    frequency TEXT NOT NULL,
+    amount_nanos INTEGER,
+    percentage REAL,
+    join_with TEXT NOT NULL DEFAULT 'or',
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    last_daily TEXT NOT NULL DEFAULT ''
+);
+
+-- Each finding is emailed once per alert and recipient; the outcome stays for the page.
+CREATE TABLE IF NOT EXISTS cloud_anomaly_sent (
+    alert_id INTEGER NOT NULL,
+    anomaly_id TEXT NOT NULL,
+    recipient TEXT NOT NULL,
+    sent_at TEXT NOT NULL,
+    problem TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (alert_id, anomaly_id, recipient)
+);
+
 CREATE TABLE IF NOT EXISTS budgets (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,

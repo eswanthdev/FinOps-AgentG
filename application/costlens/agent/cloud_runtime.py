@@ -135,7 +135,7 @@ def _invoke(payload: dict, *, tools=None, client=None):
     if not isinstance(payload, dict):
         raise ValueError("invocation must be an object")
     operation = payload.get("operation","ask")
-    allowed = {"ask":{"question","previous","operation","history","notes","architecture"},"health":{"operation"},
+    allowed = {"ask":{"question","previous","operation","history","notes","architecture","anomalies"},"health":{"operation"},
                "query":{"operation","query","virtual"},"virtual":{"operation","definition"},"sections":{"operation","account"},"stopped":{"operation"},"whatif":{"operation","filters","words","topic","section","kind","find","page","virtual"},"prices":{"operation","wanted"},"checks":{"operation","items","action","off","zone","lines","trails"},"names":{"operation","places"},"whatif_ask":{"operation","question","context","history"},"audit_ask":{"operation","question","context","history"},"audit":{"operation","filters"},"aicost":{"operation","days","virtual"},"azure":{"operation","period"},"dimensions":{"operation"},"status":{"operation"},"kpis":{"operation","virtual","group","goals"},"optimization":{"operation","view","virtual","value"},"safety":{"operation","ids"},"governance":{"operation"},"opportunities":{"operation","account"}}
     allowed["compile_policy"] = {"operation", "instruction"}
     allowed["resource_costs"] = {"operation", "resources", "virtual", "daily"}
@@ -255,10 +255,12 @@ def _invoke(payload: dict, *, tools=None, client=None):
         or m["role"] not in ("user","assistant") or not isinstance(m["content"],str) for m in history)
         or sum(len(m["content"]) for m in history)>12_000 or not isinstance(notes,list) or len(notes)>50
         or any(not isinstance(note,str) or len(note)>300 for note in notes)
-        or not isinstance(payload.get("architecture",""),str) or len(payload.get("architecture",""))>7000):
+        or not isinstance(payload.get("architecture",""),str) or len(payload.get("architecture",""))>7000
+        or not isinstance(payload.get("anomalies",""),str) or len(payload.get("anomalies",""))>4000):
         raise ValueError("invalid bounded conversation context")
-    from .investigator import ARCHITECTURE
+    from .investigator import ANOMALIES, ARCHITECTURE
     ARCHITECTURE.set(payload.get("architecture",""))
+    ANOMALIES.set(payload.get("anomalies",""))
     from .. import clouds
     azure = clouds.is_azure()
     if azure and role == "coordinator":
@@ -371,7 +373,10 @@ This workspace is Microsoft Azure, never AWS. The data is the Azure cost export:
 - In query_costs, account is the subscription, region the Azure location, usage_type the meter, line_item_type the charge type, operation \
 the meter subcategory and resource_group the resource group. In the answer, use the Azure words: subscription, location, meter, resource group.
 - The export has no amortized cost and no credits. Do not mention AWS, CUR, Savings Plans or Reserved Instances unless the user asks.
-- Savings recommendations, budgets, anomalies and governance are not connected for Azure yet. If asked, say so and give the cost evidence you have.
+- Budgets are not connected for Azure yet. If asked, say so and give the cost evidence you have.
+- Cost anomalies: CostLens checks the Azure export every hour and lists what it found in the anomalies block. For unusual or unexpected \
+cost, a spike or a rise, use that block first and say these are CostLens's findings; then explain with query_costs. Never call a rise an \
+anomaly unless the block lists it, and say so when the block lists none.
 - Dates use an inclusive start and EXCLUSIVE end. A full month ends on the first day of the next month. For total bills call query_costs with \
 granularity total and group_by service, then copy total_display. top_n must be between 1 and 20; use 8 for total bills. For explore set \
 compare_start and compare_end to empty strings. If a tool rejects your input, correct it and retry."""

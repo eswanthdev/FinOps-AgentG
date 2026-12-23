@@ -84,6 +84,10 @@
     try { data = await U().api("/api/anomalies?days=" + (window.CostLensAWSAnomalies?.period() || "30")); }
     catch (e) { page.textContent = ""; page.appendChild(el("div", { class: "notice error", text: e.message })); return; }
     local.lastAnomalies = data;
+    if (data.source === "costlens_azure") {
+      window.CostLensAzureAnomalies.render(page, data);
+      return;
+    }
     if (data.source === "aws_cost_anomaly_detection") {
       window.CostLensAWSAnomalies.render(page, data);
       return;

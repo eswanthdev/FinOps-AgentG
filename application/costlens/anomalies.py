@@ -52,6 +52,30 @@ def _anomaly_id(account: str, service: str, start: str) -> str:
     return hashlib.sha256(f"{account}|{service}|{start}".encode()).hexdigest()[:16]
 
 
+def events(all_days: list[str], vals: dict[str, int], min_abs: int = MIN_ABS_NANOS) -> list[list[dict]]:
+    """The method above over one series: runs of consecutive anomalous days, each day with its actual and expected cost."""
+    found: list[list[dict]] = []
+    current: list[dict] = []
+    for i, day in enumerate(all_days):
+        if i < BASELINE_DAYS:
+            continue
+        base_days = all_days[i - BASELINE_DAYS:i]
+        base = [vals.get(d, 0) for d in base_days]
+        expected = int(statistics.median(base))
+        mad = statistics.median([abs(b - expected) for b in base])
+        spread = 1.4826 * mad
+        actual = vals.get(day, 0)
+        if actual - expected >= max(SIGMA * spread, MIN_REL * expected, min_abs):
+            current.append({"day": day, "actual": actual, "expected": expected,
+                            "baseline_start": base_days[0], "baseline_end": base_days[-1]})
+        elif current:
+            found.append(current)
+            current = []
+    if current:
+        found.append(current)
+    return found
+
+
 def detect(conn, since: date | None = None) -> list[dict]:
     names = account_names(conn)
     ref = reference_date(conn)
@@ -66,28 +90,7 @@ def detect(conn, since: date | None = None) -> list[dict]:
     states = {r["anomaly_id"]: dict(r) for r in conn.execute("SELECT * FROM anomaly_states")}
     found: list[dict] = []
     for (acct, svc), vals in series.items():
-        events: list[list[dict]] = []
-        current: list[dict] = []
-        for i, day in enumerate(all_days):
-            if i < BASELINE_DAYS:
-                continue
-            base_days = all_days[i - BASELINE_DAYS:i]
-            base = [vals.get(d, 0) for d in base_days]
-            expected = int(statistics.median(base))
-            mad = statistics.median([abs(b - expected) for b in base])
-            spread = 1.4826 * mad
-            actual = vals.get(day, 0)
-            excess = actual - expected
-            threshold = max(SIGMA * spread, MIN_REL * expected, MIN_ABS_NANOS)
-            if excess >= threshold:
-                current.append({"day": day, "actual": actual, "expected": expected,
-                                "baseline_start": base_days[0], "baseline_end": base_days[-1]})
-            elif current:
-                events.append(current)
-                current = []
-        if current:
-            events.append(current)
-        for ev in events:
+        for ev in events(all_days, vals):
             start, end = ev[0]["day"], ev[-1]["day"]
             if since and date.fromisoformat(end) < since:
                 continue

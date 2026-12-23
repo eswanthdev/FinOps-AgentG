@@ -40,7 +40,7 @@ from .workflow import purchases, repositories
 
 WEB_DIR = Path(__file__).parent / "web"
 STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "explorer.js": "text/javascript", "topology.js": "text/javascript", "kpis.js": "text/javascript", "virtual.js": "text/javascript", "whatif.js": "text/javascript", "activity.js": "text/javascript", "aicost.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
-          "optimize.js": "text/javascript", "commitments.js": "text/javascript", "azure-commitments.js": "text/javascript", "govern.js": "text/javascript", "aws-anomalies.js": "text/javascript", "aws-budgets.js": "text/javascript", "budget-settings.js": "text/javascript",
+          "optimize.js": "text/javascript", "commitments.js": "text/javascript", "azure-commitments.js": "text/javascript", "govern.js": "text/javascript", "aws-anomalies.js": "text/javascript", "azure-anomalies.js": "text/javascript", "aws-budgets.js": "text/javascript", "budget-settings.js": "text/javascript",
           "investigate.js": "text/javascript", "azure.js": "text/javascript", "agent.js": "text/javascript", "workflow.js": "text/javascript",
           "onboarding.js": "text/javascript", "onboarding.css": "text/css", "users.js": "text/javascript", "actions.js": "text/javascript", "decisions.js": "text/javascript", "owner.css": "text/css",
           "shell.js": "text/javascript", "design.css": "text/css", "module-design.css": "text/css", "visualize.css": "text/css", "onest.woff2": "font/woff2",
@@ -221,6 +221,37 @@ def make_handler(db_path: str, source_label: str):
                 for rule in rules:
                     rule.pop("resources", None)
             return rules
+
+        def _azure_anomalies(self, conn, path: str, data: dict | None = None, user: str | None = None, orch=None):
+            """Anomalies in the Azure workspace: CostLens's findings in the Azure cost export, answers to them, and email alerts.
+            The hourly jobs step finds them; nothing here reads Azure or changes it."""
+            from datetime import datetime, timezone
+            from . import azure_anomalies as found
+            from . import mail_ses
+            if not cloud_app.enabled():
+                raise ApiError(501, "Azure anomalies need the cloud data lake.")
+            currency = cloud_app.azure_currency()
+            page = lambda: found.summary(conn, currency, bool(mail_ses.sender()))  # noqa: E731
+            if data is None:
+                if path != "/api/anomalies":
+                    raise ApiError(404, "Not found")
+                return self._json(200, {**page(), "read_only": False})
+            now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            try:
+                if path == "/api/anomalies/feedback":
+                    answer = found.set_feedback(conn, data.get("id"), str(data.get("feedback") or ""), user or "", now)
+                    orch.audit.record("azure.anomalies.feedback", {"id": answer["id"], "feedback": answer["feedback"], "user": user})
+                elif path == "/api/anomalies/alerts":
+                    alert = found.save_alert(conn, data, user or "", now)
+                    orch.audit.record("azure.anomalies.alert", {"id": alert, "user": user})
+                elif path == "/api/anomalies/alerts/remove":
+                    found.remove_alert(conn, data.get("id"))
+                    orch.audit.record("azure.anomalies.alert_removed", {"id": data.get("id"), "user": user})
+                else:
+                    raise ApiError(404, "Not found")
+            except found.AlertError as exc:
+                raise ApiError(400, str(exc)) from exc
+            return self._json(200, {**page(), "read_only": False})
 
         def _azure_govern(self, conn, path: str, data: dict | None = None, user: str | None = None, orch=None):
             """Govern in the Azure workspace: written policies over the hourly Azure facts, their exceptions, suggestions, costs and
@@ -704,6 +735,8 @@ def make_handler(db_path: str, source_label: str):
                     return self._json(200, cloud_app.optimization(views[0]))
                 if clouds.is_azure() and path.startswith("/api/govern") and not path.startswith("/api/govern/code"):
                     return self._azure_govern(conn, path)
+                if clouds.is_azure() and path.startswith("/api/anomalies"):
+                    return self._azure_anomalies(conn, path)
                 if path == "/api/govern":
                     self._user()
                     report = cloud_app.governance() if cloud_app.enabled() else govern.summary(conn)
@@ -1061,6 +1094,8 @@ def make_handler(db_path: str, source_label: str):
                 user = self._user()
                 if clouds.is_azure() and path.startswith("/api/govern") and not path.startswith("/api/govern/code"):
                     return self._azure_govern(conn, path, data, user, orch)
+                if clouds.is_azure() and path.startswith("/api/anomalies"):
+                    return self._azure_anomalies(conn, path, data, user, orch)
                 if path == "/api/govern/rules":
                     try:
                         key = authored_rules.compile_rule(data.get("instruction"), cloud_app.compile_policy if cloud_app.enabled() else None)

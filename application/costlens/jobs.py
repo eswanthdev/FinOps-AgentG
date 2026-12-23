@@ -204,12 +204,30 @@ def run(db: str) -> dict:
         finally:
             conn.close()
             clouds.CLOUD.reset(token)
+    def azure_anomalies():
+        """Unusual daily rises in the Azure cost export, found, explained and kept for the page; each alert is emailed its new ones."""
+        from datetime import date, datetime, timezone
+        from . import azure_anomalies as anomalies
+        from . import cloud_app, clouds, mail_ses
+        from .query import azure_topology
+        inventory, _ = azure_topology.load()
+        site = "https://" + os.environ.get("COSTLENS_ALLOWED_HOSTS", "").split(",")[0].strip()
+        token = clouds.CLOUD.set("azure")
+        conn = connect(db)
+        try:
+            backend = cloud_app.azure_backend()
+            now = datetime.now(timezone.utc)
+            return anomalies.run(conn, backend, now.date(), now, (inventory or {}).get("activity") or [],
+                                 mail_ses.send if mail_ses.sender() else None, site)
+        finally:
+            conn.close()
+            clouds.CLOUD.reset(token)
     from .ingest import azure_export
     steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("budgets", budgets), ("decisions", decisions), ("automations", automations), ("architecture", architecture), ("connections", connections), ("purge", purge)]
     if azure_export.enabled():  # copies the Azure cost export into the lake when it changed; nothing is written to Azure
         from .ingest import azure_advisor, azure_resources
         steps[:0] = [("azure", azure_export.run), ("azure_advisor", azure_advisor.run), ("azure_resources", lambda: azure_resources.run(facts=azure_facts_inputs)),
-                     ("azure_govern", azure_govern), ("azure_decisions", azure_decisions)]  # one failing never stops the others
+                     ("azure_govern", azure_govern), ("azure_anomalies", azure_anomalies), ("azure_decisions", azure_decisions)]  # one failing never stops the others
     for name, step in steps:
         try:
             done[name] = step()

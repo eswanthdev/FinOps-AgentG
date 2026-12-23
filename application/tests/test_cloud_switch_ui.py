@@ -130,7 +130,7 @@ def test_the_azure_workspace_has_the_aws_menu_and_says_which_modules_are_coming(
     assert {"Subscription", "Location", "Resource group", "Meter"} <= set(page.evaluate("window.CostLensUI.groupOptions(false).map(o => o[1])"))
     card = page.locator("#dataCard").inner_text()
     assert "Subscriptions" in card and "Cost export" in card and "Loaded" in card
-    for module, words in (("anomalies", "Unusual daily"),):
+    for module, words in (("budgets", "Your Azure budgets"),):
         page.locator(f".nav-item[data-view='{module}']").click()
         soon = page.locator("#soonPage")
         soon.get_by_text("Coming for Azure").wait_for()
@@ -177,7 +177,7 @@ def test_the_azure_workspace_has_the_aws_menu_and_says_which_modules_are_coming(
         opt.get_by_text("Largest savings").wait_for()
         page.screenshot(path=f"{os.environ['SHOTS']}/azure-optimize.png", full_page=True)
     page.locator(".nav-item[data-view='chat']").click()
-    for view, words in (("anomalies", "Unusual daily changes in Azure cost"),):
+    for view, words in (("budgets", "Your Azure budgets"),):
         page.locator(f".nav-item[data-view='{view}']").click()
         page.locator("#soonPage").get_by_text(words).wait_for()
         assert page.locator(f"#view-{view}").is_hidden()  # never the AWS page
@@ -202,7 +202,7 @@ def test_the_azure_workspace_has_the_aws_menu_and_says_which_modules_are_coming(
     azure_calls = [p for p, cloud in seen if cloud == "azure"]
     assert {"/api/status", "/api/dimensions", "/api/optimize"} <= set(azure_calls) and "/api/azure" not in azure_calls
     assert "/api/recommendations/safety" in azure_calls  # checked in Azure
-    assert not any(p.startswith(("/api/anomalies", "/api/budgets")) for p in azure_calls)  # no AWS-only module is asked
+    assert not any(p.startswith("/api/budgets") for p in azure_calls)  # no AWS-only module is asked
 
     seen.clear()
     page.locator("#cloudSwitch").get_by_role("button", name="AWS").click()
@@ -585,3 +585,78 @@ def test_azure_govern_shows_written_policies_over_azure_facts(page, app_url, tmp
     gov.get_by_role("tab", name="Ledger").click()
     page.wait_for_timeout(300)
     assert ("/api/govern/ledger", "azure") in seen
+
+
+def test_azure_anomalies_show_the_bill_findings_answers_and_alerts(page, app_url, tmp_path):  # noqa: F811
+    """Anomalies in the Azure workspace: the real summary over made-up findings, in rupees; answers and alerts post to the Azure routes."""
+    from costlens import azure_anomalies as az
+    from costlens import store
+    from tests.test_azure_anomalies import SUB, TODAY, rows
+    seen, conn = [], store.connect(tmp_path / "anom.sqlite")
+    serve_azure(page, seen)
+    found, judged = az.find(rows(spikes={25: 1500, 26: 1400, 27: 1500}), TODAY, "INR", {SUB: "Sponsorship"})
+    found[0].update(az.explain(found[0], [{"meter": "P1 v3", "resource": "/subscriptions/x/resourcegroups/app/providers/microsoft.web/serverfarms/plan",
+                                          "group": "app", "tags": '{"owner": "amy@example.com"}', "first": 1700 * 10**9, "base": 14 * 200 * 10**9}], []))
+    az.keep(conn, found, judged, "2026-12-23T10:00:00+00:00")
+    posted = []
+
+    def answer(route):
+        request = route.request
+        if request.headers.get("x-costlens-cloud") != "azure":
+            return route.continue_()
+        path = "/" + request.url.split("?")[0].split("//", 1)[1].split("/", 1)[1]
+        seen.append((path, "azure"))
+        if request.method == "POST":
+            body = json.loads(request.post_data)
+            posted.append((path, body))
+            try:
+                if path == "/api/anomalies/feedback":
+                    az.set_feedback(conn, body["id"], body["feedback"], "amy", "2026-12-23T11:00:00+00:00")
+                elif path == "/api/anomalies/alerts":
+                    az.save_alert(conn, body, "amy", "now")
+            except az.AlertError as exc:
+                return route.fulfill(status=400, content_type="application/json", body=json.dumps({"error": str(exc)}))
+        route.fulfill(status=200, content_type="application/json", body=json.dumps({**az.summary(conn, "INR", True), "read_only": False}))
+    page.route("**/api/anomalies*", answer)
+    page.route("**/api/anomalies/**", answer)
+    page.goto(app_url)
+    page.wait_for_load_state("networkidle")
+    page.locator("#cloudSwitch").get_by_role("button", name="Azure").click()
+    page.wait_for_load_state("networkidle")
+    page.locator(".nav-item[data-view='anomalies']").click()
+    box = page.locator("#anomalyPage")
+    box.get_by_text("Azure App Service · Sponsorship").wait_for()
+    text = box.inner_text()
+    assert "checked through 21 Dec" in text.replace(",", "") or "checked through Dec 21" in text.replace(",", "")
+    assert "still arriving" in text and "₹850.00 a day or more above expected" in text and "$" not in text
+    assert page.locator("#soonPage").is_hidden() and "Anomalous days:" in text
+    assert "amy@example.com" in text and "1 new cost line" not in text and "Higher P1 v3 cost on plan." in text
+    card = box.locator("[data-anomaly]").first
+    assert card.locator("table").count() == 1  # the only finding opens with its chart and drivers
+    if os.environ.get("SHOTS"):
+        box.screenshot(path=f"{os.environ['SHOTS']}/azure-anomalies.png")
+        card.scroll_into_view_if_needed()
+        card.screenshot(path=f"{os.environ['SHOTS']}/azure-anomaly-card.png")
+        page.emulate_media(color_scheme="dark")
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.wait_for_timeout(300)
+        box.screenshot(path=f"{os.environ['SHOTS']}/azure-anomalies-390-dark.png")
+        page.emulate_media(color_scheme="light")
+        page.set_viewport_size({"width": 1440, "height": 900})
+    card.get_by_label("Answer for Azure App Service", exact=False).select_option("planned")
+    box.get_by_text("No open anomalies").wait_for()
+    assert posted[-1] == ("/api/anomalies/feedback", {"id": found[0]["id"], "feedback": "planned"})
+    box.get_by_role("tab", name="Email alerts (0)").click()
+    box.get_by_text("New alert", exact=True).click()
+    box.get_by_label("Alert name").fill("Team")
+    box.get_by_label("Email addresses").first.fill("amy@example.com")
+    box.get_by_role("button", name="Create alert").click()
+    box.get_by_text("Enter an amount, a percentage, or both.").wait_for()  # the form says why
+    box.get_by_label("Amount above expected in INR").fill("1000")
+    box.get_by_role("button", name="Create alert").click()
+    box.get_by_role("tab", name="Email alerts (1)").wait_for()
+    alert = box.locator("article.card", has_text="Team")
+    assert "Right away · ₹1,000.00 or more above expected" in alert.inner_text() and "Nothing emailed yet" in alert.inner_text()
+    assert posted[-1][1]["amount"] == "1000" and posted[-1][1]["recipients"] == "amy@example.com"
+    if os.environ.get("SHOTS"):
+        box.screenshot(path=f"{os.environ['SHOTS']}/azure-anomalies-alerts.png")
