@@ -12,18 +12,28 @@
     "eu-north-1", "eu-south-1", "eu-south-2", "il-central-1", "me-south-1", "me-central-1", "af-south-1", "ap-south-1", "ap-south-2", "ap-east-1", "ap-east-2", "ap-southeast-1", "ap-southeast-2",
     "ap-southeast-3", "ap-southeast-4", "ap-southeast-5", "ap-southeast-7", "ap-northeast-1", "ap-northeast-2", "ap-northeast-3"];
   const dims = name => ((U().state.dims || {})[name] || []);
+  // The Azure workspace has the same rules over Azure: subscriptions and locations in place of accounts and Regions.
+  const azure = () => !!state && state.cloud === "azure";
+  const W = () => azure() ? { cloud: "Azure", account: "subscription", Accounts: "Subscriptions", everyAccount: "Every subscription", Regions: "Locations", everyRegion: "Every location",
+                              everywhere: "Every subscription and location" }
+    : { cloud: "AWS", account: "account", Accounts: "Accounts", everyAccount: "Every account", Regions: "Regions", everyRegion: "Every Region", everywhere: "Every account and Region" };
   const accountChoices = chosen => {
-    const known = dims("account").filter(a => /^\d{12}$/.test(a.value)).map(a => [a.value, a.label && a.label !== a.value ? `${a.label} (${a.value})` : a.value]);
+    const form = azure() ? /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/ : /^\d{12}$/;
+    const known = dims("account").filter(a => form.test(a.value)).map(a => [a.value, a.label && a.label !== a.value ? `${a.label} (${a.value})` : a.value]);
     return known.concat(chosen.filter(v => !known.some(([k]) => k === v)).map(v => [v, v]));
   };
   const regionChoices = chosen => {
+    if (azure()) {  // Azure writes a location in its resource list like centralindia; the bill may say Central India
+      const billed = [...new Set(dims("region").map(r => String(r.value).toLowerCase().replace(/[^a-z0-9]/g, "")).filter(v => /^[a-z0-9]{2,40}$/.test(v)))];
+      return [...new Set(billed.concat(chosen))].sort().map(v => [v, billed.includes(v) ? `${v} · on the bill` : v]);
+    }
     const billed = dims("region").map(r => r.value).filter(v => /^[a-z]{2}(-[a-z]+)+-\d$/.test(v));
     return [...new Set(billed.concat(REGIONS, chosen))].sort().map(v => [v, billed.includes(v) ? `${v} · on the bill` : v]);
   };
   // A list to choose from: nothing ticked means every one. Text is set with textContent only.
   function picker(label, everyText, unit, choices, chosen) {
     const picked = new Set(chosen), box = h("details", { class: "act-pick" }), summary = h("summary", { "aria-label": label });
-    const short = new Map(choices.map(([value, text]) => [value, text.replace(/ \(\d{12}\)$/, "").replace(/ · on the bill$/, "")]));
+    const short = new Map(choices.map(([value, text]) => [value, text.replace(/ \((\d{12}|[0-9a-f-]{36})\)$/, "").replace(/ · on the bill$/, "")]));
     const sayPicked = () => { summary.textContent = picked.size ? (picked.size <= 2 ? [...picked].map(v => short.get(v) || v).join(", ") : `${picked.size} ${unit}`) : everyText; };
     const list = h("div", { class: "act-pick-list", role: "group", "aria-label": label });
     const search = choices.length > 8 ? h("input", { type: "search", class: "act-pick-search", placeholder: "Search", "aria-label": "Search " + unit,
@@ -42,10 +52,10 @@
 
   const scopeText = r => {
     const parts = [];
-    if (r.accounts.length) parts.push(plural(r.accounts.length, "account"));
+    if (r.accounts.length) parts.push(plural(r.accounts.length, W().account));
     if (r.regions.length) parts.push(r.regions.join(", "));
     Object.entries(r.tags).forEach(([k, v]) => parts.push(`${k}: ${v.join(" or ")}`));
-    return parts.length ? parts.join(" · ") : "Every account and Region";
+    return parts.length ? parts.join(" · ") : W().everywhere;
   };
   const entry = kind => state.catalog.find(c => c.kind === kind) || { title: kind, does: "", looks_for: "", undo: "", saving_note: "" };
   const limits = r => [r.wait_days != null ? `after ${plural(r.wait_days, "day")}` : null, `at most ${r.cap} a run`, r.snapshot_days != null ? `snapshot kept ${plural(r.snapshot_days, "day")}` : null,
@@ -58,8 +68,8 @@
       h("div", { class: "tbl-wrap" }, h("table", { class: "tbl" },
         h("thead", {}, h("tr", {}, ["Resource", "Where", waits ? "Seen like this" : null, "Cost, last 30 days", acting ? "Saving a month" : null].filter(Boolean).map((t, i) => h("th", { class: i > 2 || (!waits && i > 1) ? "num" : "", text: t })))),
         h("tbody", {}, items.slice(0, shown).map(i => h("tr", {},
-          h("td", {}, h("b", { text: i.name || i.id }), h("small", { text: [i.name ? i.id : "", i.what].filter(Boolean).join(" · ") })),
-          h("td", { text: `${i.account} · ${i.region}` }),
+          h("td", {}, h("b", { text: i.name || i.id }), h("small", { text: [i.name && !azure() ? i.id : "", i.what].filter(Boolean).join(" · ") })),
+          h("td", { text: azure() ? [(/\/resourcegroups\/([^/]+)/i.exec(i.id) || [])[1], i.region].filter(Boolean).join(" · ") : `${i.account} · ${i.region}` }),
           waits ? h("td", { text: `${plural(i.days, "day")}, since ${U().fmtDate(i.since)}` }) : null,
           h("td", { class: "num", text: i.cost_cents != null ? usd(i.cost_cents) : "Not on the bill" }),
           acting ? h("td", { class: "num", text: i.saving_cents != null ? usd(i.saving_cents) : "–" }) : null))))),
@@ -74,7 +84,7 @@
       f ? resources(f.over_cap ? `Would act on these now (the first ${r.cap} in this run, the other ${f.over_cap} in later runs)` : "Would act on these now", f.would_act, r.id + "a", r.wait_days != null, true) : null,
       f && f.would_act.length && c.saving_note ? h("p", { class: "muted", text: c.saving_note }) : null,
       f ? resources("Waiting: not long enough yet", f.waiting, r.id + "w", true, false) : null,
-      f && !f.would_act.length && !f.waiting.length ? h("p", { class: "gov-empty", text: f.complete ? "Nothing in the account matches this rule right now." : "Nothing matched in the part of the account that could be read." }) : null,
+      f && !f.would_act.length && !f.waiting.length ? h("p", { class: "gov-empty", text: f.complete ? `Nothing in the ${azure() ? "subscriptions" : "account"} matches this rule right now.` : `Nothing matched in the part of the ${azure() ? "subscriptions" : "account"} that could be read.` }) : null,
       f && f.kept ? h("p", { class: "muted", text: `${plural(f.kept, "resource")} left alone because of the ${state.keep_tag} tag.` }) : null,
       f && f.notes && f.notes.length ? h("p", { class: "notice", text: f.notes.join(" ") }) : null,
       r.runs.length > 1 ? h("p", { class: "muted", text: "Earlier runs: " + r.runs.slice(1, 6).map(x => `${x.period}: ${x.would_act} would be acted on`).join("; ") + "." }) : null,
@@ -107,8 +117,8 @@
     const field = (label, control, note) => h("label", {}, label, control, note ? h("small", { text: note }) : null);
     const name = input("Rule name", rule ? rule.name : c.title, { required: true, maxlength: 100 });
     const schedule = h("select", { "aria-label": "How often the rule runs" }, SCHEDULES.map(([value, text]) => h("option", { value, text }))); schedule.value = rule ? rule.schedule : "daily";
-    const accounts = picker("Accounts", "Every account", "accounts", accountChoices(rule ? rule.accounts : []), rule ? rule.accounts : []);
-    const regions = picker("Regions", "Every Region", "Regions", regionChoices(rule ? rule.regions : []), rule ? rule.regions : []);
+    const accounts = picker(W().Accounts, W().everyAccount, W().Accounts.toLowerCase(), accountChoices(rule ? rule.accounts : []), rule ? rule.accounts : []);
+    const regions = picker(W().Regions, W().everyRegion, W().Regions.toLowerCase(), regionChoices(rule ? rule.regions : []), rule ? rule.regions : []);
     const tags = h("textarea", { "aria-label": c.needs_tags ? "Tags, required, one per line, written key: value" : "Tags, one per line, written key: value", rows: 2,
       placeholder: c.needs_tags ? "nightly-shutdown: true" : "environment: dev", required: !!c.needs_tags, "aria-required": String(!!c.needs_tags) });
     tags.value = Object.entries(rule ? rule.tags : c.default_tags || {}).map(([k, v]) => `${k}: ${v.join(", ")}`).join("\n");
@@ -157,11 +167,11 @@
         field("Most in one run", cap, "The rest wait for the next run"), snap ? field("Keep the snapshot", snap, "Days, before it is removed") : null,
         stop ? field("Stop at", stop, "Hour of the day, UTC") : null, start ? field("Start at", start, "Hour of the day, UTC") : null),
       weekend ? h("label", { class: "act-check" }, weekend, "Also off at weekends") : null,
-      h("div", { class: "bg-block" }, h("b", { text: "Where it applies" }), h("div", { class: "aws-form-grid" }, h("div", { class: "act-field" }, h("span", { text: "Accounts" }), accounts.box),
-        h("div", { class: "act-field" }, h("span", { text: "Regions" }), regions.box)),
+      h("div", { class: "bg-block" }, h("b", { text: "Where it applies" }), h("div", { class: "aws-form-grid" }, h("div", { class: "act-field" }, h("span", { text: W().Accounts }), accounts.box),
+        h("div", { class: "act-field" }, h("span", { text: W().Regions }), regions.box)),
         field(c.needs_tags ? "Tags (required)" : "Tags (optional)", tags, c.needs_tags
           ? `Only resources with every tag here are part of this rule. One per line, written key: value. A resource tagged ${state.keep_tag} is always left alone.`
-          : `Leave empty for every resource in the accounts and Regions above. One per line, written key: value; several values with commas. A resource tagged ${state.keep_tag} is always left alone.`)),
+          : `Leave empty for every resource in the ${W().Accounts.toLowerCase()} and ${W().Regions.toLowerCase()} above. One per line, written key: value; several values with commas. A resource tagged ${state.keep_tag} is always left alone.`)),
       said, out, h("div", { class: "bg-acts" }, save, preview, h("button", { type: "button", class: "btn", text: "Cancel", onclick: () => { view.form = null; draw(); } })));
   }
 
@@ -177,7 +187,7 @@
     const acting = rules.reduce((a, r) => a + (r.latest ? Math.min(r.latest.would_act_count, r.cap) : 0), 0), priced = rules.filter(r => r.latest && r.latest.saving_cents != null);
     page.replaceChildren(...[
       h("div", { class: "page-head" }, h("h2", { text: "Actions" }), h("p", { class: "muted", text: "Rules that clean up on a schedule." })),
-      h("p", { class: "notice neutral", text: "Rules only watch for now. They read the account, show what they would do and what it is worth, and change nothing in AWS." }),
+      h("p", { class: "notice neutral", text: `Rules only watch for now. They read the ${azure() ? "Azure resources" : "account"}, show what they would do and what it is worth, and change nothing in ${W().cloud}.` }),
       h("div", { class: "bg-head" }, h("div", { class: "kpis" }, U().kpi("Rules", String(rules.length), "All watching"),
         U().kpi("Would act on now", String(acting), acting ? "Resources, across all rules" : "Nothing matches yet"),
         U().kpi("Worth a month", priced.length ? usd(priced.reduce((a, r) => a + r.latest.saving_cents, 0)) : "–", priced.length ? "From what these resources cost on the bill" : "")),
@@ -188,8 +198,10 @@
         h("thead", {}, h("tr", {}, ["Rule", "Where and limits", "Runs", "Would act on", "Worth a month", "State"].map((t, i) => h("th", { class: [i === 3 || i === 4 ? "num" : "", i === 1 ? "act-where" : i === 2 ? "act-runs" : ""].join(" ").trim(), text: t })))),
         h("tbody", {}, rules.flatMap(row)))) : h("p", { class: "gov-empty", text: state.can_edit ? "No rules yet. Add one to see what it would clean up in your account." : "No rules yet." }),
       U().how("How Actions work", "A rule looks for one kind of waste on a schedule, such as a disk attached to nothing. In this release every rule only watches: it lists what it would do and what those resources cost on the bill.",
-        "Waiting is counted from the first time CostLens saw the resource like this, because AWS does not say when a disk was detached. So a new rule may list resources as waiting for a few days.",
-        `A rule is limited to the accounts, Regions and tags you give it, and to a number of resources in one run. A resource tagged ${state.keep_tag} is never touched by any rule.`,
+        azure() ? "Azure says when a disk was last detached, so a disk's wait counts from then. Addresses and plans count from the first time CostLens saw them like this, so a new rule may list them as waiting for a few days."
+          : "Waiting is counted from the first time CostLens saw the resource like this, because AWS does not say when a disk was detached. So a new rule may list resources as waiting for a few days.",
+        azure() ? "Rules read Azure's resource list every hour and what each resource cost on the Azure cost export, in the bill's currency." : null,
+        `A rule is limited to the ${W().Accounts.toLowerCase()}, ${W().Regions.toLowerCase()} and tags you give it, and to a number of resources in one run. A resource tagged ${state.keep_tag} is never touched by any rule.`,
         "Before a rule may act, an administrator will have to switch it on with a typed confirmation. A rule that deletes takes a snapshot first and keeps it for the days you set. Every run is recorded.",
         "One-off changes, such as resizing one server, are in Optimize under Work queue.")].filter(Boolean));
   }

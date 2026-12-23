@@ -660,3 +660,49 @@ def test_azure_anomalies_show_the_bill_findings_answers_and_alerts(page, app_url
     assert posted[-1][1]["amount"] == "1000" and posted[-1][1]["recipients"] == "amy@example.com"
     if os.environ.get("SHOTS"):
         box.screenshot(path=f"{os.environ['SHOTS']}/azure-anomalies-alerts.png")
+
+
+def test_azure_actions_watch_azure_resources_in_azure_words(page, app_url, tmp_path):  # noqa: F811
+    """Actions in the Azure workspace: the Azure catalogue, subscriptions and locations, rupees from the export, and nothing changed in Azure."""
+    from costlens import store
+    from costlens.workflow import automations as auto
+    from tests.test_azure_actions import NOW, costs, survey
+    seen, conn = [], store.connect(tmp_path / "act.sqlite")
+    serve_azure(page, seen)
+    auto.save(conn, "amy", {"kind": "azure_unattached_disk", "name": "Remove unattached disks"}, NOW.isoformat(), "azure")
+    auto.check_all(conn, survey, costs, NOW, cloud="azure")
+
+    def answer(route):
+        request = route.request
+        if request.headers.get("x-costlens-cloud") != "azure":
+            return route.continue_()
+        path = "/" + request.url.split("?")[0].split("//", 1)[1].split("/", 1)[1]
+        seen.append((path, "azure"))
+        if path == "/api/automations/preview":
+            import json as j
+            body = auto.preview(conn, j.loads(request.post_data), survey, costs, NOW, cloud="azure")
+        else:
+            body = {"can_edit": True, "acting": False, "keep_tag": auto.KEEP_TAG, "catalog": auto.catalog("azure"), "cloud": "azure",
+                    "rules": [{**r, "latest": auto.latest(conn, r["id"]), "runs": auto.runs(conn, r["id"]), "next_run": "2026-12-24"} for r in auto.stored(conn, "azure")]}
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+    page.route("**/api/automations*", answer)
+    page.route("**/api/automations/**", answer)
+    page.goto(app_url)
+    page.wait_for_load_state("networkidle")
+    page.locator("#cloudSwitch").get_by_role("button", name="Azure").click()
+    page.wait_for_load_state("networkidle")
+    page.locator(".nav-item[data-view='actions']").click()
+    act = page.locator("#actionsPage")
+    act.get_by_text("Remove unattached disks").first.wait_for()
+    text = act.inner_text()
+    assert "change nothing in Azure" in text and "Every subscription and location" in text and "₹900" in text and "$" not in text
+    assert page.locator("#soonPage").is_hidden()
+    act.get_by_role("button", name="Add a rule").click()
+    assert act.locator(".act-card b").all_inner_texts() == ["Remove unattached disks", "Remove unused public IP addresses", "Scale down App Service plans with no running app"]
+    act.locator(".act-card", has_text="Scale down App Service plans").click()
+    assert act.get_by_label("Subscriptions").count() >= 1 and act.get_by_label("Locations").count() >= 1 and act.get_by_label("Accounts").count() == 0
+    act.get_by_role("button", name="See what it would do").click()
+    act.get_by_text("Waiting: not long enough yet").wait_for()
+    assert "voiceagentnew" in act.inner_text() and "P0v3 · 1 stopped app" in act.inner_text()
+    if os.environ.get("SHOTS"):
+        act.screenshot(path=f"{os.environ['SHOTS']}/azure-actions.png")

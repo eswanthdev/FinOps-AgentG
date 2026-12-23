@@ -539,6 +539,18 @@ def make_handler(db_path: str, source_label: str):
 
         def _automation_readers(self, conn):
             """How Actions reads the account (live, read-only) and what a resource costs on the bill. Neither can change anything."""
+            if clouds.is_azure():  # the hourly Azure facts file and the Azure cost export; nothing in Azure is changed
+                from datetime import timedelta
+                from .agent import azure_policy
+                from .query import azure_policy_costs as azc
+                from .workflow import automations
+                if not cloud_app.enabled():
+                    raise PermissionError("Azure is read from the cloud data lake, which is not connected here.")
+                doc, why = azure_policy.load()
+                backend = cloud_app.azure_backend()
+                today = date.fromisoformat(backend.scope.reference_date)
+                return (lambda kinds: automations.azure_inventory(doc, why, kinds),
+                        lambda resources: azc.costs(backend, resources, today - timedelta(days=29), today + timedelta(days=1)))
             report = cloud_app.governance() if cloud_app.enabled() else govern.summary(conn)
             context = workflow_access.CURRENT.get()
             survey = lambda kinds: governance_inventory.survey(report, context, kinds=kinds)
@@ -806,10 +818,11 @@ def make_handler(db_path: str, source_label: str):
                     from .workflow import automations
                     context = workflow_access.CURRENT.get()
                     now = datetime.now(timezone.utc)
+                    cloud = clouds.current()
                     return self._json(200, {"can_edit": context is None or "admin" in workflow_access.ROLES[context.role], "acting": False, "keep_tag": automations.KEEP_TAG,
-                                            "catalog": automations.catalog(),
+                                            "catalog": automations.catalog(cloud), "cloud": cloud,
                                             "rules": [{**r, "latest": automations.latest(conn, r["id"]), "runs": automations.runs(conn, r["id"]), "next_run": automations.next_run(r["schedule"], now)}
-                                                      for r in automations.stored(conn)]})
+                                                      for r in automations.stored(conn, cloud)]})
                 if path == "/api/cost-budgets":  # budgets kept in CostLens, with what the last check found
                     self._user()
                     from . import alerts_sns
@@ -1169,26 +1182,30 @@ def make_handler(db_path: str, source_label: str):
                     return self._json(200, saved)
                 if path.startswith("/api/automations"):  # Actions rules: saved, removed, previewed and checked. Watch mode only: nothing here changes AWS
                     from .workflow import automations
+                    cloud = clouds.current()
                     if path == "/api/automations/delete":
-                        automations.remove(conn, data.get("id"), user, utc_now())
+                        try:
+                            automations.remove(conn, data.get("id"), user, utc_now(), cloud)
+                        except ValueError as exc:
+                            raise ApiError(400, str(exc)) from exc
                         orch.audit.record("automation.remove", {"user": user, "id": str(data.get("id"))[:32]})
                         return self._json(200, {"removed": True})
                     try:
                         survey, costs = self._automation_readers(conn)
                         if path == "/api/automations/preview":
-                            return self._json(200, automations.preview(conn, data, survey, costs))
+                            return self._json(200, automations.preview(conn, data, survey, costs, cloud=cloud))
                         if path == "/api/automations/check":
-                            if not isinstance(data.get("id"), str) or data["id"] not in {r["id"] for r in automations.stored(conn)}:
+                            if not isinstance(data.get("id"), str) or data["id"] not in {r["id"] for r in automations.stored(conn, cloud)}:
                                 raise ApiError(400, "This rule no longer exists.")
-                            automations.check_all(conn, survey, costs, only=data["id"])
+                            automations.check_all(conn, survey, costs, only=data["id"], cloud=cloud)
                             return self._json(200, {"checked": True})
                         if path != "/api/automations":
                             raise ApiError(404, "Not found")
-                        saved = automations.save(conn, user, data, utc_now())
+                        saved = automations.save(conn, user, data, utc_now(), cloud)
                         orch.audit.record("automation.save", {"user": user, "id": saved["id"], "kind": saved["kind"], "name": saved["name"], "mode": saved["mode"]})
                         note = ""
                         try:  # look at the account right away, so the rule shows what it would do
-                            automations.check_all(conn, survey, costs, only=saved["id"])
+                            automations.check_all(conn, survey, costs, only=saved["id"], cloud=cloud)
                         except Exception:  # noqa: BLE001 - the rule is saved; the hourly check reads the account
                             note = "Saved. The account could not be read just now; the rule is checked within the hour."
                         return self._json(200, {"id": saved["id"], "note": note})

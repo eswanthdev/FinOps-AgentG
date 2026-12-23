@@ -43,8 +43,24 @@ CATALOG = {
         default_tags={"nightly-shutdown": ["true"]},
         looks_for="Running EC2 instances tagged for it, such as nightly-shutdown: true", does="Stops them in the evening and starts them again in the morning, on working days",
         undo="Start the instance", saving_note="The figure is the share of the week the servers would be off, taken from what they cost now. Their disks are still billed."),
+    # Azure (owner's decision, 23 December 2026): read from the hourly Azure facts file; watch only, nothing is changed in Azure
+    "azure_unattached_disk": dict(cloud="azure", title="Remove unattached disks", reads="azure_disk", waits=True, deletes=True, share=Decimal(1),
+        looks_for="Managed disks that are attached to nothing", does="Takes a snapshot, then deletes the disk",
+        undo="Create a disk from its snapshot", saving_note="The snapshot that is kept costs a little; the bill after a real run shows the net figure."),
+    "azure_unused_ip": dict(cloud="azure", title="Remove unused public IP addresses", reads="azure_public_ip", waits=True, deletes=False, share=Decimal(1),
+        looks_for="Public IP addresses that are associated with nothing", does="Deletes the address",
+        undo="A deleted address cannot be had back; create a new one", saving_note=""),
+    "azure_empty_plan": dict(cloud="azure", title="Scale down App Service plans with no running app", reads="azure_app_service_plan", waits=True, deletes=False, share=Decimal(1),
+        looks_for="App Service plans whose apps are all stopped, or that have no app", does="Moves the plan to the Free tier (F1), keeping its apps",
+        undo="Scale the plan back to its size", saving_note="The Free tier costs nothing. Scaling down fails if an app uses something Free does not have; the rule would then say so."),
 }
+CLOUDS = ("aws", "azure")
 _ACCOUNT, _REGION = re.compile(r"\d{12}"), re.compile(r"[a-z]{2}(-[a-z]+)+-\d")
+_SUBSCRIPTION, _LOCATION = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"), re.compile(r"[a-z0-9]{2,40}")
+
+
+def cloud_of(entry_or_spec: dict) -> str:
+    return entry_or_spec.get("cloud", "aws")
 _TAG_KEY, _TAG_VALUE = re.compile(r"[\w .:/=+@-]{1,128}"), re.compile(r"[\w .:/=+@-]{0,256}")
 
 
@@ -52,26 +68,27 @@ def _tag(key: str) -> str:
     return "tag_" + policy_facts.snake(key)
 
 
-def clean(data) -> dict:
-    """Exactly what a rule may hold. Anything else, and any mode other than watch, is refused."""
+def clean(data, cloud: str = "aws") -> dict:
+    """Exactly what a rule may hold. Anything else, and any mode other than watch, is refused. A rule belongs to one cloud's workspace."""
     allowed = {"id", "kind", "name", "mode", "schedule", "accounts", "regions", "tags", "wait_days", "cap", "snapshot_days", "stop_hour", "start_hour", "weekend_off"}
     if not isinstance(data, dict) or set(data) - allowed:
         raise ValueError("A rule has a kind, a name, a schedule, a scope and its limits.")
     kind = data.get("kind")
-    if kind not in CATALOG:
+    if kind not in CATALOG or cloud_of(CATALOG[kind]) != cloud:
         raise ValueError("Choose one of the rules in the catalogue.")
     if data.get("mode", "watch") not in MODES:
-        raise ValueError("Rules only watch in this release. Nothing in AWS is changed.")
+        raise ValueError(f"Rules only watch in this release. Nothing in {'Azure' if cloud == 'azure' else 'AWS'} is changed.")
     name = data.get("name").strip() if isinstance(data.get("name"), str) else ""
     if not 1 <= len(name) <= 100 or any(ord(c) < 32 for c in name):
         raise ValueError("Give the rule a name of up to 100 characters.")
     if data.get("schedule", "daily") not in SCHEDULES:
         raise ValueError("A rule runs daily, weekly or monthly.")
     accounts, regions, tags = data.get("accounts") or [], data.get("regions") or [], data.get("tags") or {}
-    if not isinstance(accounts, list) or len(accounts) > 50 or any(not isinstance(a, str) or not _ACCOUNT.fullmatch(a) for a in accounts):
-        raise ValueError("Accounts are 12-digit account numbers.")
-    if not isinstance(regions, list) or len(regions) > 40 or any(not isinstance(r, str) or not _REGION.fullmatch(r) for r in regions):
-        raise ValueError("Regions are written like us-east-1.")
+    account_form, region_form = (_SUBSCRIPTION, _LOCATION) if cloud == "azure" else (_ACCOUNT, _REGION)
+    if not isinstance(accounts, list) or len(accounts) > 50 or any(not isinstance(a, str) or not account_form.fullmatch(a) for a in accounts):
+        raise ValueError("Subscriptions are written as their ID, like a54bc50d-aed4-4161-811c-f62db29603ad." if cloud == "azure" else "Accounts are 12-digit account numbers.")
+    if not isinstance(regions, list) or len(regions) > 40 or any(not isinstance(r, str) or not region_form.fullmatch(r) for r in regions):
+        raise ValueError("Locations are written like centralindia." if cloud == "azure" else "Regions are written like us-east-1.")
     if not isinstance(tags, dict) or len(tags) > 10 or any(
             not isinstance(k, str) or not _TAG_KEY.fullmatch(k) or not isinstance(v, list) or not 1 <= len(v) <= 20 or any(not isinstance(x, str) or not _TAG_VALUE.fullmatch(x) for x in v)
             for k, v in tags.items()):
@@ -87,6 +104,8 @@ def clean(data) -> dict:
 
     spec = {"kind": kind, "name": name, "mode": "watch", "schedule": data.get("schedule", "daily"), "accounts": sorted(set(accounts)), "regions": sorted(set(regions)),
             "tags": {k: sorted(set(v)) for k, v in sorted(tags.items())}, "cap": whole("cap", 20, 1, 100, "The most resources in one run")}
+    if cloud != "aws":
+        spec["cloud"] = cloud
     if CATALOG[kind]["waits"]:
         spec["wait_days"] = whole("wait_days", 7, 1, 365, "The days to wait")
     if CATALOG[kind]["deletes"]:
@@ -106,10 +125,10 @@ def off_share(spec: dict) -> Decimal:
     return Decimal(hours) / Decimal(168)
 
 
-def save(conn, user: str, data, now: str) -> dict:
-    spec, rule_id = clean(data), data.get("id") if isinstance(data, dict) else None
+def save(conn, user: str, data, now: str, cloud: str = "aws") -> dict:
+    spec, rule_id = clean(data, cloud), data.get("id") if isinstance(data, dict) else None
     if rule_id is not None:
-        if not isinstance(rule_id, str) or not conn.execute("SELECT 1 FROM automation_rules WHERE id = ? AND deleted = 0", (rule_id,)).fetchone():
+        if not isinstance(rule_id, str) or rule_id not in {r["id"] for r in stored(conn, cloud)}:
             raise ValueError("This rule no longer exists.")
         conn.execute("UPDATE automation_rules SET spec = ?, updated_by = ?, updated_at = ? WHERE id = ?", (json.dumps(spec, sort_keys=True), user, now, rule_id))
     else:
@@ -121,18 +140,26 @@ def save(conn, user: str, data, now: str) -> dict:
     return {"id": rule_id, **spec}
 
 
-def remove(conn, rule_id, user: str, now: str) -> None:
-    if not isinstance(rule_id, str) or not conn.execute("SELECT 1 FROM automation_rules WHERE id = ? AND deleted = 0", (rule_id,)).fetchone():
+def remove(conn, rule_id, user: str, now: str, cloud: str = "aws") -> None:
+    if not isinstance(rule_id, str) or rule_id not in {r["id"] for r in stored(conn, cloud)}:
         raise ValueError("This rule no longer exists.")
     conn.execute("UPDATE automation_rules SET deleted = 1, updated_by = ?, updated_at = ? WHERE id = ?", (user, now, rule_id))
 
 
-def stored(conn) -> list[dict]:
+def stored(conn, cloud: str = "aws") -> list[dict]:
+    """The rules of one cloud's workspace."""
     rows = conn.execute("SELECT id, spec, updated_by, updated_at FROM automation_rules WHERE deleted = 0 ORDER BY created_at").fetchall()
-    return [{"id": r[0], **json.loads(r[1]), "updated_by": r[2], "updated_at": r[3]} for r in rows]
+    found = [{"id": r[0], **json.loads(r[1]), "updated_by": r[2], "updated_at": r[3]} for r in rows]
+    return [r for r in found if cloud_of(r) == cloud]
 
 
 def _in_state(kind: str, row: dict) -> bool:
+    if kind == "azure_unattached_disk":
+        return row.get("attached") is False
+    if kind == "azure_unused_ip":
+        return row.get("associated") is False
+    if kind == "azure_empty_plan":
+        return row.get("apps_running") == 0
     if kind == "unattached_volume":
         return row.get("state") == "available"
     if kind == "unused_address":
@@ -148,6 +175,13 @@ def _in_scope(spec: dict, row: dict) -> bool:
 
 
 def _what(kind: str, row: dict) -> str:
+    if kind == "azure_unattached_disk":
+        return " ".join(str(p) for p in (f"{row.get('size_gib')} GiB" if row.get("size_gib") is not None else "", row.get("sku") or "") if p)
+    if kind == "azure_unused_ip":
+        return str(row.get("public_ip") or row.get("sku") or "")
+    if kind == "azure_empty_plan":
+        apps = row.get("apps")
+        return " · ".join(p for p in (str(row.get("sku") or ""), f"{apps} stopped app{'s' if apps != 1 else ''}" if isinstance(apps, int) and apps else "no app") if p)
     if CATALOG[kind]["reads"] == "ebs":
         return " ".join(str(p) for p in (f"{row.get('size_gib')} GiB" if row.get("size_gib") is not None else "", row.get("volume_type") or "") if p)
     return str(row.get("public_ip") or "") if kind == "unused_address" else str(row.get("instance_type") or "")
@@ -189,6 +223,9 @@ def evaluate(spec: dict, inventory: dict, seen: dict, now: datetime) -> dict:
         item = {"id": row["resource_id"], "account": row.get("account"), "region": row.get("region"), "name": row.get("tag_name") or "", "what": _what(kind, row)}
         if entry["waits"]:
             since = seen.get((kind, row.get("account"), row["resource_id"]), now)
+            known = row.get("days_in_state")  # Azure says when a disk was last detached; use it when it is longer than CostLens's own clock
+            if isinstance(known, int) and not isinstance(known, bool) and known >= 0:
+                since = min(since, now - timedelta(days=known))
             item["days"] = int((now - since).total_seconds() // 86400)
             item["since"] = since.date().isoformat()
             if item["days"] < spec["wait_days"]:
@@ -259,22 +296,22 @@ def latest(conn, rule_id: str) -> dict | None:
     return {**json.loads(row[0]), "checked_at": row[1]} if row else None
 
 
-def needed(rules: list[dict]) -> set[str]:
-    return {CATALOG[r["kind"]]["reads"] for r in rules} | {e["reads"] for e in CATALOG.values() if e["waits"]}
+def needed(rules: list[dict], cloud: str = "aws") -> set[str]:
+    return {CATALOG[r["kind"]]["reads"] for r in rules} | {e["reads"] for e in CATALOG.values() if e["waits"] and cloud_of(e) == cloud}
 
 
-def check_all(conn, survey, resource_costs, now: datetime | None = None, only: str | None = None) -> dict:
-    """One check of every rule (or one): read the account once, note what is waiting, and record what each rule would do.
+def check_all(conn, survey, resource_costs, now: datetime | None = None, only: str | None = None, cloud: str = "aws") -> dict:
+    """One check of every rule of one cloud (or one rule): read once, note what is waiting, and record what each rule would do.
 
-    `survey(kinds)` reads live resources, read-only. Nothing here calls an AWS operation that changes anything."""
+    `survey(kinds)` reads resources, read-only. Nothing here calls an operation that changes anything in AWS or Azure."""
     now = now or datetime.now(timezone.utc)
-    rules = stored(conn)
+    rules = stored(conn, cloud)
     done = {"rules": 0, "would_act": 0}
     if not rules and only is None:
-        inventory = survey({e["reads"] for e in CATALOG.values() if e["waits"]})  # the clock for waiting starts before the first rule exists
+        inventory = survey(needed([], cloud))  # the clock for waiting starts before the first rule exists
         note_seen(conn, inventory, now)
         return done
-    inventory = survey(needed(rules))
+    inventory = survey(needed(rules, cloud))
     note_seen(conn, inventory, now)
     seen = first_seen(conn)
     for rule in rules:
@@ -288,17 +325,42 @@ def check_all(conn, survey, resource_costs, now: datetime | None = None, only: s
     return done
 
 
-def preview(conn, data, survey, resource_costs, now: datetime | None = None) -> dict:
+def preview(conn, data, survey, resource_costs, now: datetime | None = None, cloud: str = "aws") -> dict:
     """What a rule that is not saved yet would do right now."""
-    now, spec = now or datetime.now(timezone.utc), clean(data)
+    now, spec = now or datetime.now(timezone.utc), clean(data, cloud)
     inventory = survey({CATALOG[spec["kind"]]["reads"]})
     found = evaluate(spec, inventory, first_seen(conn), now)
     price(spec, found, resource_costs)
     return {**found, "would_act_count": len(found["would_act"]), "waiting_count": len(found["waiting"]), "would_act": found["would_act"][:MOST_SHOWN], "waiting": found["waiting"][:MOST_SHOWN]}
 
 
-def catalog() -> list[dict]:
-    return [{"kind": kind, "needs_tags": False, "default_tags": {}, **{k: v for k, v in entry.items() if k not in ("share", "reads")}} for kind, entry in CATALOG.items()]
+def catalog(cloud: str = "aws") -> list[dict]:
+    return [{"kind": kind, "needs_tags": False, "default_tags": {}, **{k: v for k, v in entry.items() if k not in ("share", "reads", "cloud")}}
+            for kind, entry in CATALOG.items() if cloud_of(entry) == cloud]
+
+
+def azure_inventory(doc: dict | None, why: str | None, kinds: set[str]) -> dict:
+    """The Azure resources the rules read, from the hourly Azure facts file (azure_facts), in the rows the rules compare."""
+    wanted = {"azure_disk": "disk", "azure_public_ip": "public_ip", "azure_app_service_plan": "app_service_plan"}
+    if doc is None:
+        return {kind: {"records": [], "complete": False, "errors": [why or "The Azure resources have not been read yet. They are read every hour."]} for kind in kinds if kind in wanted}
+    out = {}
+    for kind in kinds:
+        if kind not in wanted:
+            continue
+        records = []
+        for r in doc.get("resources") or []:
+            if r.get("kind") != wanted[kind]:
+                continue
+            f = r.get("facts") or {}
+            row = {k: v for k, v in f.items() if k.startswith("tag_") and k != "tag_count"}
+            row.update(resource_id=r["id"], account=r.get("subscription"), region=r.get("location"), tag_name=r.get("name") or "",
+                       attached=f.get("attached"), associated=f.get("associated"), apps_running=f.get("apps_running"), apps=f.get("apps"),
+                       sku=f.get("sku_name"), size_gib=f.get("disk_size_gb"), public_ip=f.get("ip_address"),
+                       days_in_state=f.get("unattached_days") if kind == "azure_disk" and f.get("attached") is False else None)
+            records.append(row)
+        out[kind] = {"records": records, "complete": bool(doc.get("complete")), "errors": list(doc.get("errors") or [])[:3]}
+    return out
 
 
 def next_run(schedule: str, now: datetime) -> str:
