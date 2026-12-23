@@ -282,6 +282,7 @@ def build(arm, raw: list[dict], inventory_doc: dict, specs: list[dict], costs: d
         derive(row, inventory, events, now)
         if costs is not None:
             row["facts"]["cost_30d"] = round(costs.get(own, 0) / 1e9, 2)  # in the bill's currency; a resource the export does not name cost nothing
+            row["cost_nanos"] = int(costs.get(own, 0))  # the exact figure for sums; cost_30d is for policies to compare
         rows.append(row)
     rows.sort(key=lambda r: r["id"])
     wanted = wanted_usage(specs)

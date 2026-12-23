@@ -195,6 +195,16 @@ def test_suggestions_come_from_the_azure_habits(tmp_path):
     assert "Mark storage accounts without the tag team as non-compliant" in offers and "6 storage accounts" in found["read"]
 
 
+def test_ask_adds_exact_amounts_not_rounded_ones(tmp_path):
+    conn = db(tmp_path)
+    costs = {next(r["id"] for r in facts_doc()["resources"] if r["name"] == name): 1_004_000_000 for name in ("old-disk", "os-disk", "idle-vm")}
+    doc = facts_doc(costs=costs)
+    assert by_name(doc)["old-disk"]["facts"]["cost_30d"] == 1.0 and by_name(doc)["old-disk"]["cost_nanos"] == 1_004_000_000
+    save(conn, "Every resource needs a team tag", {"service": "any_resource", "any_of": [[{"field": "tag_team", "op": "missing", "value": "true"}]]})
+    said = azure_policy.ask("what does that cost", conn, doc, lambda n: f"₹{n / 1e9:,.3f}")["message"]
+    assert "₹3.012" in said  # three times 1.004, not three times 1.00
+
+
 def test_ask_answers_from_the_facts_and_the_policies(tmp_path):
     conn, doc = db(tmp_path), facts_doc()
     money = lambda n: f"₹{n / 1e9:,.2f}"  # noqa: E731

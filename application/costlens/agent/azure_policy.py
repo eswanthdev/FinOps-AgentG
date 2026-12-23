@@ -271,7 +271,8 @@ def ask(question: str, conn, doc: dict | None, money) -> dict:
     if doc is None:
         return {**out, "state": "unavailable", "message": "Azure resources have not been read for policies yet. The jobs function reads them every hour."}
     resources = doc.get("resources") or []
-    priced = lambda rows: sum(int(round(float(r["facts"].get("cost_30d") or 0) * 1e9)) for r in rows)  # noqa: E731 - the export's 30 days, per resource
+    priced = lambda rows: sum(r["cost_nanos"] if isinstance(r.get("cost_nanos"), int) else int(round(float(r["facts"].get("cost_30d") or 0) * 1e9))  # noqa: E731
+                              for r in rows)  # the export's 30 days, per resource, exact (files written before cost_nanos fall back to cost_30d)
     if "owner" in words:
         none = sorted((r for r in resources if not r["facts"].get("owner")), key=lambda r: -float(r["facts"].get("cost_30d") or 0))
         cost = f", costing {money(priced(none))} in the last 30 days" if doc.get("costs_read") else ""
