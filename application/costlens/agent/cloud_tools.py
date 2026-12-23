@@ -118,7 +118,7 @@ NAMES = frozenset(spec["name"] for spec in SPECS)
 # The tools that read the Azure cost export. Everything else reads an AWS source and is refused for Azure.
 AZURE_TOOLS = frozenset({"query_costs", "data_coverage", "dashboard_query", "dashboard_dimensions", "dashboard_status", "dashboard_virtual", "dashboard_azure",
                          "dashboard_optimization", "dashboard_sections", "dashboard_whatif", "dashboard_aicost", "dashboard_kpis",
-                         "dashboard_group_clues", "dashboard_topology", "recommendation_detail", "azure_resource_facts", "azure_resource_usage"})
+                         "dashboard_group_clues", "dashboard_topology", "recommendation_detail", "azure_resource_facts", "azure_resource_usage", "dashboard_safety"})
 
 
 def azure_specs() -> list[dict]:
@@ -606,6 +606,16 @@ def _safety(backend, ids):
     from ..query import dependencies, safety
     if not isinstance(ids, list) or not 1 <= len(ids) <= safety.MAX_IDS or any(not isinstance(i, str) or not 0 < len(i) <= 200 for i in ids):
         raise ValueError(f"give 1 to {safety.MAX_IDS} recommendation IDs")
+    if getattr(backend, "source", "cur") == "azure":  # Azure's own records: the hourly resource list, its metrics and the Activity Log
+        from ..query import azure_optimize, azure_safety, azure_topology
+        report = azure_optimize.report(backend)
+        if report.get("state") != "ok":
+            return {"status": "unavailable", "reason": report.get("reason", "No optimization evidence")}
+        wanted = set(ids)
+        recs = [r for r in report["recommendations"] if r["id"] in wanted and r.get("kind") == "resource"]
+        doc, _ = azure_topology.load()
+        return {"status": "ok", "checks": azure_safety.checks(recs, doc, date.fromisoformat(backend.scope.reference_date)), "why": {}, "read": doc is not None,
+                "known": [{"id": r["id"]} for r in recs]}
     report = _live_report(backend)
     if report.get("state") != "ok":
         return {"status": "unavailable", "reason": report.get("reason", "No optimization evidence")}

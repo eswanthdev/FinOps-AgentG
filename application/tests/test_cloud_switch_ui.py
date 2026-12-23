@@ -66,6 +66,12 @@ def serve_azure(page, seen):
             body = {"id": 1, "recommendation_id": json.loads(request.post_data)["recommendation_id"], "status": "ok", "verdict": "Go ahead", "confidence": "high",
                     "created_at": "2026-12-23T10:00:00+00:00", "facts": {**facts, "billed_30_days": "₹3,397.25"}, "questions": [],
                     "answer": "Verdict: Go ahead\nConfidence: high\nSummary: The plan is billed ₹3,397.25 while its only app is stopped.\nEvidence:\n- Processor 1.5% on average.\nNot known:\n- Nothing\nNext steps:\n- Ask the owner, then delete the app and the plan."}
+        if path == "api/recommendations/safety":  # the real Azure check over the sample report and a resource list
+            from costlens.query import azure_safety, safety
+            from tests.test_azure_optimize import TODAY, safe_doc, sample_report
+            ids = json.loads(request.post_data)["ids"]
+            recs = [r for r in sample_report()[1]["recommendations"] if r["id"] in ids and r.get("kind") == "resource"]
+            body = {"verdicts": safety.verdicts([{"id": r["id"]} for r in recs], azure_safety.checks(recs, safe_doc(), TODAY), None, {}, True)}
         if path == "api/decisions/options":  # the real Azure choices for the recommendation the page sends
             from costlens.workflow import decisions
             body = {**decisions.options(json.loads(request.post_data)["recommendation"]), "decision": None, "can_approve": True, "owner_mail": False}
@@ -137,13 +143,16 @@ def test_the_azure_workspace_has_the_aws_menu_and_says_which_modules_are_coming(
     assert opt.locator(".opt-hero strong").first.inner_text() == "₹2,800" and "With a savings plan" in opt.inner_text()
     assert "changes nothing in Azure" in opt.inner_text() and "$" not in opt.locator(".opt-hero").inner_text()
     assert opt.locator(".opt-src").first.inner_text() == "Azure Advisor" and opt.locator(".opt-chat").count() == 0
-    assert opt.locator("thead th").all_inner_texts() == ["Recommendation", "Source", "Monthly savings", "Rating", "Updated"]
+    assert opt.locator("thead th").all_inner_texts() == ["Recommendation", "Source", "Monthly savings", "Rating", "Safe to do?"]
+    opt.locator(".opt-row", has_text="Delete unattached disk").get_by_text("Go ahead").wait_for()  # from Azure's own records
+    assert "checking in AWS" not in opt.inner_text()
     assert opt.get_by_role("button", name="Savings logbook").is_visible()
     opt.locator(".opt-section-card[data-section='storage'] .opt-service", has_text="Storage").click()
     opt.get_by_text("Checked by").wait_for()
     opt.locator(".opt-row", has_text="Use Standard SSD").click()
     detail = opt.locator(".opt-detail").inner_text()
     assert "12.00 USD a month. The bill is in INR, so it is not counted" in detail and "still exists in Azure" in detail
+    assert "Check first" in detail and "Azure's resource list, Azure Monitor and the Activity Log" in detail
     assert opt.get_by_role("link", name="Azure Advisor documentation").get_attribute("href") == "https://aka.ms/aa_lowusagerec"
     opt.locator(".inv-fold summary", has_text="Record your decision").click()  # Azure choices, in rupees, kept in CostLens only
     opt.get_by_text("Choices for this managed disk").wait_for()
@@ -192,8 +201,8 @@ def test_the_azure_workspace_has_the_aws_menu_and_says_which_modules_are_coming(
     assert ("/api/ask/stream", "azure") in seen or ("/api/dashboard/plan", "azure") in seen
     azure_calls = [p for p, cloud in seen if cloud == "azure"]
     assert {"/api/status", "/api/dimensions", "/api/optimize"} <= set(azure_calls) and "/api/azure" not in azure_calls
-    assert not any(p.startswith(("/api/govern", "/api/anomalies", "/api/budgets", "/api/recommendations/safety"))
-                   for p in azure_calls)  # no AWS-only module is asked; Azure recommendations are investigated and decided
+    assert "/api/recommendations/safety" in azure_calls  # checked in Azure
+    assert not any(p.startswith(("/api/govern", "/api/anomalies", "/api/budgets")) for p in azure_calls)  # no AWS-only module is asked
 
     seen.clear()
     page.locator("#cloudSwitch").get_by_role("button", name="AWS").click()

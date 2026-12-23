@@ -60,7 +60,7 @@ TYPE_SERVICE = {
 CHECKED = {name.lower() for name in TYPE_SERVICE.values()}
 # services whose resources CostLens's own checks look at (RULES below), by the cost export's names
 CHECKS = {"virtual machines", "storage", "virtual network", "azure app service", "load balancer", "application gateway", "nat gateway", "sql database",
-          "sql managed instance", "azure cosmos db", "log analytics"}
+          "sql managed instance", "azure cosmos db", "log analytics", "container registry"}
 # Advisor's reservation types -> the service the reservation covers.
 RESERVED = {"virtualmachines": "Virtual Machines", "sqldatabases": "SQL Database", "cosmosdb": "Azure Cosmos DB", "rediscache": "Redis Cache",
             "postgresql": "Azure Database for PostgreSQL", "mysql": "Azure Database for MySQL", "appservice": "Azure App Service",
@@ -119,6 +119,24 @@ RULES = {
     "az-la-commitment-tier": ("Log Analytics ingestion large enough for a commitment tier", "Move the workspace to a commitment tier", "high",
                               "Its own ingestion in the bill passes 100 GB a day", "low", "Low", "Log Analytics workspace"),
 }
+RULES.update({
+    # from the sheet, where Azure Monitor's figures decide (the hourly read keeps 30 days of them)
+    "az-plan-underused": ("App Service plan larger than its load", "Move the plan to the next smaller size of its tier", "medium",
+                          "Read from 30 days of processor and memory; check the busiest hours of the week first", "medium", "Low", "App Service plan"),
+    "az-plan-scale-in": ("App Service plan with more instances than its load needs", "Remove one instance, or add autoscale rules", "medium",
+                         "Read from 30 days of processor; autoscale keeps the busiest hours covered", "low", "Low", "App Service plan"),
+    "az-vm-underused": ("Virtual machine almost idle", "Shut it down, or move it to a smaller size", "medium",
+                        "Read from 30 days of processor; programs inside may need it at times the figures do not show", "medium", "Medium", "Virtual machine"),
+    "az-registry-unused": ("Container registry nobody pulls from", "Delete the registry, after exporting any images you need", "high",
+                           "Azure Monitor counted no image pulls or pushes", "medium", "Low", "Container registry"),
+    "az-sql-underused": ("SQL database almost idle", "Scale it down, or move it to serverless", "medium",
+                         "Read from 30 days of processor", "low", "Low", "SQL database"),
+    "az-cosmos-ru-low": ("Cosmos DB throughput far above its use", "Lower the provisioned throughput, or switch to autoscale", "medium",
+                         "Read from 30 days of normalized RU use", "low", "Low", "Cosmos DB account"),
+})
+MEASURED_DAYS = 14  # a figure counts only when Azure Monitor has at least this many days of it
+# sizes that have a smaller size in the same tier, which is priced at half (P2v3 -> P1v3 -> P0v3, B3 -> B2 -> B1, and so on)
+SMALLER = re.compile(r"^(B[23]|S[23]|P[23]|P[23]v2|P[1-3]v3|P[2-5]mv3|I[2-6]v2|I[2-5]mv2)$", re.I)
 _DOCS = "https://learn.microsoft.com/en-us/azure/"
 LEARN = {
     "az-disk-unattached": _DOCS + "virtual-machines/disks-find-unattached-portal", "az-vm-stopped": _DOCS + "virtual-machines/states-billing",
@@ -130,6 +148,9 @@ LEARN = {
     "az-sql-elastic-pool": _DOCS + "azure-sql/database/elastic-pool-overview", "az-sqlmi-stop-nonprod": _DOCS + "azure-sql/managed-instance/instance-stop-start-how-to",
     "az-cosmos-regions-nonprod": _DOCS + "cosmos-db/optimize-cost-regions", "az-la-retention": _DOCS + "azure-monitor/logs/data-retention-configure",
     "az-la-no-cap-nonprod": _DOCS + "azure-monitor/logs/daily-cap", "az-la-commitment-tier": _DOCS + "azure-monitor/logs/cost-logs",
+    "az-plan-underused": _DOCS + "app-service/manage-scale-up", "az-plan-scale-in": _DOCS + "app-service/manage-automatic-scaling",
+    "az-vm-underused": _DOCS + "advisor/advisor-cost-recommendations", "az-registry-unused": _DOCS + "container-registry/container-registry-skus",
+    "az-sql-underused": _DOCS + "azure-sql/database/serverless-tier-overview", "az-cosmos-ru-low": _DOCS + "cosmos-db/optimize-cost-throughput",
 }
 
 
@@ -414,6 +435,42 @@ class Report:
                         saving=(None, "Not estimated: a cap stops runaway ingestion; it saves only when ingestion would pass it."))
                 if f.get("sku") == "PerGB2018":
                     add("az-la-commitment-tier", r, "Pay-as-you-go ingestion.", saving=("tier", None, None, ""))
+        # what Azure Monitor measured: only figures with at least MEASURED_DAYS days count
+        from . import azure_load as load
+        for r in items:
+            f, kind = r.get("facts") or {}, r["type"]
+            cpu = lambda name: (load.average(r, name), load.busiest(r, name)) if load.measured(r, name) >= MEASURED_DAYS else (None, None)  # noqa: E731
+            if kind == "microsoft.web/serverfarms":
+                running = [x for x in sites.get(r["id"], []) if (x.get("facts") or {}).get("state") == "Running"]
+                avg, top = cpu("CpuPercentage")
+                memory = load.average(r, "MemoryPercentage") if load.measured(r, "MemoryPercentage") >= MEASURED_DAYS else None
+                if running and avg is not None and avg < 10 and top < 40 and (memory is None or memory < 50) and SMALLER.match(f.get("sku") or ""):
+                    add("az-plan-underused", r, f"{f['sku']} plan: processor {avg:.1f}% on average and {top:.1f}% at the busiest minute"
+                        + (f", memory {memory:.1f}% on average" if memory is not None else "") + " over 30 days.",
+                        saving=("share", Decimal("0.5"), "Half of its cost: the next smaller size of a tier is priced at half."))
+                elif running and avg is not None and (f.get("workers") or 1) > 1 and avg < 20 and top < 60:
+                    n = f["workers"]
+                    add("az-plan-scale-in", r, f"{n} instances; processor {avg:.1f}% on average and {top:.1f}% at the busiest minute over 30 days.",
+                        saving=("share", Decimal(1) / Decimal(n), f"One of its {n} instances."))
+            elif kind == "microsoft.compute/virtualmachines" and f.get("power") == "running":
+                avg, top = cpu("Percentage CPU")
+                if avg is not None and avg < 5 and top < 20:
+                    add("az-vm-underused", r, f"Processor {avg:.1f}% on average and {top:.1f}% at the busiest minute over 30 days.",
+                        saving=("share", Decimal("0.5"), "Half of its cost: the next smaller size of a series is priced at half. Shutting it down saves all of it."))
+            elif kind == "microsoft.containerregistry/registries":
+                pulls, pushes = load.total(r, "TotalPullCount"), load.total(r, "TotalPushCount")
+                if load.measured(r, "TotalPullCount") >= MEASURED_DAYS and pulls == 0 and (pushes or 0) == 0:
+                    add("az-registry-unused", r, f"No image pulled or pushed on any of {load.measured(r, 'TotalPullCount')} days measured.")
+            elif kind == "microsoft.sql/servers/databases" and f.get("vcore") and not f.get("serverless"):
+                avg, top = cpu("cpu_percent")
+                if avg is not None and avg < 5 and top < 20:
+                    add("az-sql-underused", r, f"Processor {avg:.1f}% on average and {top:.1f}% at the busiest minute over 30 days.",
+                        saving=("share", Decimal("0.5"), "Half of its cost: half the vCores are priced at half."))
+            elif kind == "microsoft.documentdb/databaseaccounts" and not f.get("serverless"):
+                avg, top = cpu("NormalizedRUConsumption")
+                if top is not None and top < 30:
+                    add("az-cosmos-ru-low", r, f"Normalized RU use {avg:.1f}% on average and {top:.1f}% at the busiest minute over 30 days.",
+                        saving=(None, f"Not estimated: the busiest minute used {top:.1f}% of the throughput; how far to lower it depends on growth."))
         # an elastic pool for servers with three or more single databases, provisioned (not serverless)
         for server, dbs in databases.items():
             single = [d for d in dbs if not (d.get("facts") or {}).get("pool") and not (d.get("facts") or {}).get("serverless")]

@@ -333,7 +333,9 @@
       v.facts.length ? [el("h5", { text: "What the check found" }), list(v.facts)] : null,
       v.steps.length ? [el("h5", { text: "Before you do it" }), list(v.steps)] : null,
       v.unknown.length ? [el("h5", { text: "What could not be read" }), list(v.unknown)] : null,
-      el("p", { class: "muted", text: v.by === "person" ? "This is what a person recorded for this recommendation." : v.by === "check" ? "From a read-only check in AWS, made a few minutes ago at most. Nothing was changed." : "No check was made in AWS." }));
+      el("p", { class: "muted", text: v.by === "person" ? "This is what a person recorded for this recommendation." : v.by === "check"
+        ? (azure() ? "From Azure's resource list, Azure Monitor and the Activity Log, read within the last hour. Nothing was changed." : "From a read-only check in AWS, made a few minutes ago at most. Nothing was changed.")
+        : `No check was made in ${azure() ? "Azure" : "AWS"}.` }));
   }
   function showSafe(id) {
     const v = v2.safe.get(id);
@@ -350,7 +352,6 @@
   }
   // Asks for the answers that are not here yet, twelve at a time, and fills the cells as they come. then() runs after each part.
   async function checkSafety(items, then) {
-    if (azure()) return;  // the live check reads AWS; Azure has none yet
     const want = items.filter(r => (r.kind || "resource") === "resource" && !v2.safe.has(r.id)).slice(0, SAFE_AT_ONCE).map(r => r.id);
     const parts = [];
     for (let i = 0; i < want.length; i += SAFE_PER_CALL) parts.push(want.slice(i, i + SAFE_PER_CALL));
@@ -373,7 +374,8 @@
     return { go: sum("go"), check: sum("check"), keep: sum("keep"), waiting: counted.filter(r => !v2.safe.has(r.id)).length, counted: counted.length };
   }
   function safeHero(items, total) {
-    const go = el("b", { text: "…" }), goNote = el("small", { text: "checking in AWS" }), check = el("b", { text: "…" }), checkNote = el("small", { text: "checking in AWS" });
+    const where = azure() ? "checking in Azure" : "checking in AWS";
+    const go = el("b", { text: "…" }), goNote = el("small", { text: where }), check = el("b", { text: "…" }), checkNote = el("small", { text: where });
     const fill = done => {
       const x = safeSplit(items), checked = x.counted - x.waiting, part = total > items.length || x.waiting ? `, of the ${checked} largest` : "";
       if (!done && x.waiting === x.counted) return;
@@ -438,7 +440,7 @@
         el("td", { "data-label": "Source" }, srcBadge(r.source_type)),
         el("td", { class: "num", "data-label": "Monthly savings" }, savingsCell(r)),
         azure() ? el("td", { "data-label": "Rating" }, level("conf", r.impact || r.confidence)) : el("td", { "data-label": "Confidence" }, level("conf", r.confidence)),
-        azure() ? el("td", { "data-label": "Updated", text: r.last_evaluated ? U().fmtDate(r.last_evaluated) : "—" }) : safeCell(r));
+        safeCell(r));
       const open = el("tr", { class: "opt-open", hidden: !isOpen }, el("td", { colspan: "5" }, isOpen ? recDetail(r) : null));
       const toggle = () => {
         if (v2.open.has(r.id)) { v2.open.delete(r.id); open.hidden = true; row.classList.remove("open"); row.setAttribute("aria-expanded", "false"); }
@@ -449,7 +451,7 @@
       body.append(row, open);
     });
     return el("div", { class: "tbl-wrap opt-rec-list" }, el("table", { class: "tbl opt-table opt-v2-recs" },
-      el("thead", {}, el("tr", {}, (azure() ? ["Recommendation", "Source", "Monthly savings", "Rating", "Updated"] : ["Recommendation", "Source", "Monthly savings", "Confidence", "Safe to do?"])
+      el("thead", {}, el("tr", {}, (azure() ? ["Recommendation", "Source", "Monthly savings", "Rating", "Safe to do?"] : ["Recommendation", "Source", "Monthly savings", "Confidence", "Safe to do?"])
         .map((t, i) => el("th", { class: i === 2 ? "num" : "", text: t })))),
       body));
   }
@@ -476,7 +478,7 @@
     return [
       el("div", { class: "opt-hero" },
         el("div", {}, el("span", { text: "You could save" }), el("strong", { text: usd(t.potential_monthly_savings_usd) }), el("small", { text: `a month, from ${t.recommendation_count} recommendations` })),
-        top.length && !azure() ? safe.blocks : null,
+        top.length ? safe.blocks : null,
         c ? el("div", {}, el("span", { text: azure() ? "With a savings plan" : "With one Savings Plan" }), el("b", { text: usd(c.best_single_savings_plan_usd) }), el("small", { text: "not in the total" })) : null,
         c ? el("div", {}, el("span", { text: "With reservations" }), el("b", { text: usd(c.reservations_usd) }), el("small", { text: "not in the total" })) : null),
       el("div", {}, strip, el("div", { class: "opt-sections" }, sections.map(x => el("section", { class: "opt-section-card", dataset: { section: x.id }, "aria-label": x.name },
@@ -512,6 +514,7 @@
   // One Azure service: its cost, who checks it (Azure Advisor, CostLens's own checks), and what they found.
   function azureServiceView(s) {
     const r = s.service, items = s.recommendations || [];
+    if (items.length) checkSafety(items);
     return [
       el("div", { class: "card opt-totals" }, el("div", { class: "card-head" }, el("div", {}, el("div", { class: "card-title", text: r.label }),
           el("div", { class: "card-range", text: `Cost export ${U().fmtDate(s.window.start)} – ${U().fmtDate(s.window.end)}${r.last_evaluated ? " · Advisor updated " + U().fmtDate(r.last_evaluated) : ""}` }))),

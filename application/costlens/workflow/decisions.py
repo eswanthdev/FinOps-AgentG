@@ -118,7 +118,7 @@ CHOICES = {
         _c("recommended", "Make the recommended change", "Do what the recommendation says.", "Depends on the change.", saving="recommended", words=("",)),
     ],
     "az_vm": [
-        _c("rightsize", "Resize", "Change to the suggested size.", "Change the size back.", saving="recommended", words=("right-size", "rightsiz", "resize", "sku")),
+        _c("rightsize", "Resize", "Change to the suggested size.", "Change the size back.", saving="recommended", words=("right-size", "rightsiz", "resize", "sku", "smaller size")),
         _c("hybrid_benefit", "Apply Azure Hybrid Benefit", "Set the machine's licence type to Windows Server, using a licence with Software Assurance you hold.",
            "Set it back to pay-as-you-go licensing.", words=("hybrid benefit",)),
         _c("auto_shutdown", "Shut down at night", "Turn on auto-shutdown for the machine, or a schedule in Azure Automation, outside working hours.", "Turn it off.",
@@ -148,7 +148,7 @@ CHOICES = {
     "az_plan": [
         _c("delete", "Delete the plan", "Move or delete the apps on it, then delete the App Service plan.", "Create a new plan.", risky=True, saving=Decimal(1),
            words=("no apps", "all stopped", "delete"), check="gone"),
-        _c("scale_down", "Scale down", "Change the plan to the suggested, smaller tier.", "Scale it up again.", saving="recommended", words=("scale", "tier", "right-size", "sku")),
+        _c("scale_down", "Scale down", "Change the plan to the suggested, smaller tier.", "Scale it up again.", saving="recommended", words=("scale", "tier", "right-size", "sku", "instance", "autoscale")),
         _c("move_free", "Move the apps to a Free plan", "Move the apps to a Free plan, then delete this one.", "Move them back.", saving=Decimal(1), words=("free",)),
     ],
     "az_sql": [

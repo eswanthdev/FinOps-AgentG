@@ -449,3 +449,114 @@ def test_each_sheet_finding_opens_the_decision_that_fits_it():
                       "az-sql-backup-local-nonprod": "backup_local", "az-sqlmi-stop-nonprod": "stop_schedule", "az-sql-elastic-pool": "elastic_pool",
                       "az-cosmos-regions-nonprod": "recommended", "az-la-retention": "recommended", "az-la-commitment-tier": "recommended",
                       "az-la-no-cap-nonprod": "recommended"}
+
+
+# ------------------------------------------------------------------ checks that read Azure Monitor's figures
+def days(n, average=None, busiest=None, total=None):
+    return [[f"2026-12-{d:02d}", average, busiest, total] for d in range(22 - n, 22)]
+
+
+def measured_report():
+    M = {k: f"{RG}/{v}" for k, v in {
+        "big": "microsoft.web/serverfarms/big-plan", "big_app": "microsoft.web/sites/big-app", "busy": "microsoft.web/serverfarms/busy-plan",
+        "busy_app": "microsoft.web/sites/busy-app", "wide": "microsoft.web/serverfarms/wide-plan", "wide_app": "microsoft.web/sites/wide-app",
+        "idle_vm": "microsoft.compute/virtualmachines/idle", "acr": "microsoft.containerregistry/registries/oldimages",
+        "acr_used": "microsoft.containerregistry/registries/builds", "sql": "microsoft.sql/servers/s9/databases/quiet",
+        "cosmos": "microsoft.documentdb/databaseaccounts/roomy", "young": "microsoft.web/serverfarms/new-plan", "young_app": "microsoft.web/sites/new-app"}.items()}
+    one = lambda key, kind, facts, metrics, refs=(): {"id": M[key], "name": M[key].rsplit("/", 1)[-1], "type": kind, "group": "app", "location": "centralindia",  # noqa: E731
+                                                      "subscription": SUB, "refs": list(refs), "facts": facts, "metrics": metrics}
+    plan = "microsoft.web/serverfarms"
+    cpu = lambda avg, top, n=30: {"CpuPercentage": {"unit": "Percent", "days": days(n, avg, top)}, "MemoryPercentage": {"unit": "Percent", "days": days(n, 30.0, 40.0)}}  # noqa: E731
+    inventory = {"read_at": "2026-12-21T09:00:00+00:00", "resources": [
+        one("big", plan, {"sites": 1, "sku": "P2v3"}, cpu(4.0, 25.0)), one("big_app", "microsoft.web/sites", {"state": "Running"}, {}, [M["big"]]),
+        one("busy", plan, {"sites": 1, "sku": "P1v3"}, cpu(3.9, 53.0)), one("busy_app", "microsoft.web/sites", {"state": "Running"}, {}, [M["busy"]]),
+        one("wide", plan, {"sites": 1, "sku": "P0v3", "workers": 3}, cpu(12.0, 45.0)), one("wide_app", "microsoft.web/sites", {"state": "Running"}, {}, [M["wide"]]),
+        one("young", plan, {"sites": 1, "sku": "P2v3"}, cpu(1.0, 5.0, n=7)), one("young_app", "microsoft.web/sites", {"state": "Running"}, {}, [M["young"]]),
+        one("idle_vm", "microsoft.compute/virtualmachines", {"power": "running"}, {"Percentage CPU": {"unit": "Percent", "days": days(30, 1.2, 9.0)}}),
+        one("acr", "microsoft.containerregistry/registries", {}, {"TotalPullCount": {"unit": "Count", "days": days(31, 0.0, 0.0, 0.0)},
+                                                                  "TotalPushCount": {"unit": "Count", "days": days(31, 0.0, 0.0, 0.0)}}),
+        one("acr_used", "microsoft.containerregistry/registries", {}, {"TotalPullCount": {"unit": "Count", "days": days(31, 1.0, 3.0, 40.0)}}),
+        one("sql", "microsoft.sql/servers/databases", {"vcore": True, "serverless": False}, {"cpu_percent": {"unit": "Percent", "days": days(30, 2.0, 11.0)}}),
+        one("cosmos", "microsoft.documentdb/databaseaccounts", {"serverless": False}, {"NormalizedRUConsumption": {"unit": "Percent", "days": days(30, 4.0, 18.0)}})]}
+    cost = lambda key, service, rupees: (M[key], service, str(rupees * 10**9))  # noqa: E731
+    resources = [cost("big", "Azure App Service", 12000), cost("busy", "Azure App Service", 6000), cost("wide", "Azure App Service", 9000),
+                 cost("young", "Azure App Service", 12000), cost("idle_vm", "Virtual Machines", 7000), cost("acr", "Container Registry", 285),
+                 cost("acr_used", "Container Registry", 285), cost("sql", "SQL Database", 4000), cost("cosmos", "Azure Cosmos DB", 5000)]
+    return M, ao.Report(FakeBackend(resources=resources), None, inventory=inventory).build()
+
+
+def test_checks_read_azure_monitor_and_count_only_well_measured_figures():
+    M, report = measured_report()
+    got = {r["rule_id"]: r for r in report["recommendations"]}
+    assert {(k, r["resource_id"]) for k, r in got.items()} == {("az-plan-underused", "big-plan"), ("az-plan-scale-in", "wide-plan"), ("az-vm-underused", "idle"),
+                                                              ("az-registry-unused", "oldimages"), ("az-sql-underused", "quiet"), ("az-cosmos-ru-low", "roomy")}
+    assert got["az-plan-underused"]["monthly_savings_usd"] == 6000.0 and "processor 4.0% on average and 25.0% at the busiest minute" in got["az-plan-underused"]["logic"]
+    assert got["az-plan-scale-in"]["monthly_savings_usd"] == 3000.0  # one of three instances
+    assert got["az-vm-underused"]["monthly_savings_usd"] == 3500.0 and got["az-sql-underused"]["monthly_savings_usd"] == 2000.0
+    assert got["az-registry-unused"]["monthly_savings_usd"] == 285.0 and "31 days measured" in got["az-registry-unused"]["logic"]
+    assert got["az-cosmos-ru-low"]["monthly_savings_usd"] is None and "18.0%" in got["az-cosmos-ru-low"]["savings_note"]
+    # busy-plan peaks at 53%, P0v3 has no smaller size, new-plan has only 7 days of figures, builds is pulled from: no finding
+    assert not {"busy-plan", "new-plan", "builds"} & {r["resource_id"] for r in report["recommendations"]}
+    assert ao.SMALLER.match("P1v3") and ao.SMALLER.match("B2") and not ao.SMALLER.match("P0v3") and not ao.SMALLER.match("B1") and not ao.SMALLER.match("P1v2")
+
+
+# ------------------------------------------------------------------ is it safe to do: Azure's own records
+from costlens.query import azure_safety, safety  # noqa: E402
+
+PLAN2, APP2 = f"{RG}/microsoft.web/serverfarms/p", f"{RG}/microsoft.web/sites/a"
+
+
+def safe_doc(app_state="Stopped", requests=0.0, stop_day=None, disk_state="Unattached"):
+    events = [{"time": f"{stop_day}T12:25:00", "resource": APP2, "operation": "Microsoft.Web/sites/stop/action", "kind": "action", "caller": "amrutha@example.com"}] if stop_day else []
+    return {"read_at": "2026-12-23T11:00:00+00:00", "activity": events, "resources": [
+        {"id": PLAN2, "name": "p", "type": "microsoft.web/serverfarms", "refs": [], "facts": {"sku": "P0v3"}, "metrics": {"CpuPercentage": {"days": days(20, 2.0, 9.0)}}},
+        {"id": APP2, "name": "a", "type": "microsoft.web/sites", "refs": [PLAN2], "facts": {"state": app_state},
+         "metrics": {"Requests": {"days": [*days(31, 0.0, 0.0, 0.0)[:-10], *[[f"2026-12-{d:02d}", 0.0, 0.0, requests] for d in range(12, 22)]]}}},
+        {"id": DISK.lower(), "name": "old-disk", "type": "microsoft.compute/disks", "refs": [], "facts": {"state": disk_state}},
+        {"id": SHEET["win"], "name": "win-app", "type": "microsoft.compute/virtualmachines", "refs": [], "facts": {"power": "running"}}]}
+
+
+def answer(rule, doc, resource=PLAN2, outcome=None):
+    rec = {"id": "azrule-x", "rule_id": rule, "resource_key": resource, "kind": "resource"}
+    return safety.verdicts([rec], azure_safety.checks([rec], doc, TODAY), {"azrule-x": outcome} if outcome else None)["azrule-x"]
+
+
+def test_a_plan_with_stopped_unused_apps_is_safe_and_one_used_lately_is_checked_first():
+    assert answer("az-plan-stopped", safe_doc())["verdict"] == "go"
+    used = answer("az-plan-stopped", safe_doc(requests=40.0))
+    assert used["verdict"] == "check" and "served 400 requests in the last 14 days, the last on 2026-12-21" in used["reason"]
+    stopped = answer("az-plan-stopped", safe_doc(stop_day="2026-12-15"))
+    assert stopped["verdict"] == "check" and "amrutha@example.com stopped an app on it on 15 December at 12:25 UTC" in stopped["reason"]
+    running = answer("az-plan-stopped", safe_doc(app_state="Running"))
+    assert running["verdict"] == "keep" and "a on this plan is running now" in running["reason"]
+    assert any("app a uses it and is stopped" in f for f in answer("az-plan-stopped", safe_doc())["facts"])
+    assert answer("az-plan-stopped", safe_doc(), outcome={"outcome": "keep_justified", "note": "demo next week"})["verdict"] == "keep"
+
+
+def test_other_azure_findings_get_the_answer_that_fits_them():
+    assert answer("az-disk-unattached", safe_doc(), DISK)["verdict"] == "go"
+    assert answer("az-disk-unattached", safe_doc(disk_state="Attached"), DISK)["verdict"] == "keep"
+    gone = answer("az-plan-empty", safe_doc(), f"{RG}/microsoft.web/serverfarms/deleted")
+    assert gone["verdict"] == "gone" and "Azure no longer lists it" in gone["reason"]
+    licence = answer("az-vm-hybrid-benefit", safe_doc(), SHEET["win"])
+    assert licence["verdict"] == "check" and "Count them first" in licence["reason"]
+    assert answer("az-registry-unused", {"read_at": "x", "resources": [{"id": SHEET["la"], "name": "r", "type": "microsoft.containerregistry/registries", "refs": [],
+                                                                      "facts": {}, "metrics": {"TotalPullCount": {"days": days(20, 0.0, 0.0, 0.0)}}}]}, SHEET["la"])["verdict"] == "check"
+    assert answer("az-plan-empty", None)["verdict"] == "check"
+
+
+def test_the_safety_tool_answers_for_azure_from_the_resource_list(monkeypatch):
+    from costlens.agent import cloud_tools
+    from costlens.query import azure_topology
+    backend, report = sample_report()
+    monkeypatch.setattr(ao, "report", lambda b: report)
+    monkeypatch.setattr(azure_topology, "load", lambda s3=None: (safe_doc(), None))
+    ids = [r["id"] for r in report["recommendations"] if r["resource_key"] == DISK.lower()]
+    out = cloud_tools._safety(backend, ids)
+    verdicts = {report_title(report, i): c["verdict"] for i, c in out["checks"].items()}
+    assert out["status"] == "ok" and out["read"] and verdicts == {"Delete unattached disk": "ok", "Use Standard SSD": "care"}
+    assert "dashboard_safety" in cloud_tools.AZURE_TOOLS
+
+
+def report_title(report, rec_id):
+    return next(r["title"] for r in report["recommendations"] if r["id"] == rec_id)

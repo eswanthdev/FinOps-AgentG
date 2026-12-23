@@ -124,7 +124,7 @@ def facts(item: dict, kind: str) -> dict:
     elif kind == "microsoft.network/publicipaddresses":
         found = {"attached": bool(p.get("ipConfiguration") or p.get("natGateway")), "sku": _word(sku.get("name"))}
     elif kind == "microsoft.web/serverfarms":
-        found = {"sites": _count(p.get("numberOfSites")), "sku": _word(sku.get("name")), "tier": _word(sku.get("tier"))}
+        found = {"sites": _count(p.get("numberOfSites")), "sku": _word(sku.get("name")), "tier": _word(sku.get("tier")), "workers": _count(sku.get("capacity"))}
     elif kind == "microsoft.web/sites":
         found = {"state": _word(p.get("state"))}
     elif kind in ("microsoft.network/loadbalancers", "microsoft.network/applicationgateways"):
