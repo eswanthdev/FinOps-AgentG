@@ -11,6 +11,7 @@ Nothing is bought or changed in Azure. Amounts stay in the currency Azure gives;
 """
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
@@ -320,8 +321,12 @@ def plain_errors(errors: list[str]) -> list[str]:
             continue
         reason = e.split(": HTTP ", 1)[1] if ": HTTP " in e else e
         reason = reason.split(" (", 1)[1].rstrip(")") if " (" in reason else "HTTP " + reason
+        reason = re.sub(r"\s*\(Request ID: [^)]*\)?", "", reason).strip()
         if "savings plan recommendations" in e:
             line = f"Azure gives no savings plan recommendations for this subscription. Azure says: {reason}"
+            if "only Enterprise Agreement and Microsoft Customer Agreement" in reason:
+                line = ("Azure gives savings plan recommendations, and its Purchase Analyzer simulations, only for Enterprise Agreement and "
+                        "Microsoft Customer Agreement subscriptions. This subscription has another offer, so these pages stay empty for it.")
         elif "reservation recommendations" in e:
             line = f"Azure refused some reservation recommendations. Azure says: {reason}"
         elif "utilization" in e.lower():

@@ -158,8 +158,7 @@ def collect(arm, subs: list[dict], now: datetime | None = None) -> dict:
                     if found:
                         sp_recs.append(found)
         for lookback in LOOKBACKS:
-            asked = {"Last7Days": "Last07Days"}.get(lookback, lookback)  # the reservation API writes seven days with a zero
-            query = urllib.parse.urlencode({"api-version": "2023-05-01", "$filter": f"properties/scope eq 'Single' AND properties/lookBackPeriod eq '{asked}'"})
+            query = urllib.parse.urlencode({"api-version": "2023-05-01", "$filter": f"properties/scope eq 'Single' AND properties/lookBackPeriod eq '{lookback}'"})
             for item in _list(arm, f"{ARM}/subscriptions/{sid}/providers/Microsoft.Consumption/reservationRecommendations?{query}",
                               f"Azure reservation recommendations ({lookback}) of subscription {sid}", errors, limit=MAX_RECS) or []:
                 found = reservation_recommendation(item, sid, lookback)

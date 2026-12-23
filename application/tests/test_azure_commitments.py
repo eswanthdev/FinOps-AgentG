@@ -202,8 +202,9 @@ def test_azures_reason_is_kept_and_said_once_in_plain_words():
         "Azure gives no savings plan recommendations for this subscription. Azure says: UnprocessableEntity: Not supported for offer MS-AZR-0036P."]
 
 
-def test_the_reservation_api_is_asked_for_seven_days_with_its_own_spelling():
+def test_the_reservation_api_is_asked_for_each_period_as_azure_names_it():
     arm = FakeArm()
     ingest.collect(arm, SUBS, NOW)
     asked = [urllib.parse.parse_qs(urllib.parse.urlsplit(u).query)["$filter"][0] for u in arm.urls if "reservationRecommendations" in u]
-    assert [a.rsplit("eq ", 1)[1] for a in asked] == ["'Last07Days'", "'Last30Days'", "'Last60Days'"]
+    assert [a.rsplit("eq ", 1)[1] for a in asked] == ["'Last7Days'", "'Last30Days'", "'Last60Days'"]  # Azure refuses 'Last07Days'
+
