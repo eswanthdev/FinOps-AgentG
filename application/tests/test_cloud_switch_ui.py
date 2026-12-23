@@ -58,7 +58,14 @@ def serve_azure(page, seen):
         if path == "api/azure":
             body = az.report(facts(), request.url.split("period=")[1], TODAY)
         if path == "api/recommendations/reviews":
-            body = {"reviews": {}, "outcomes": {}, "investigation_available": False}
+            body = {"reviews": {}, "outcomes": {}, "investigation_available": True}
+        if path == "api/recommendations/investigate":  # the saved investigation, with the facts the Azure evidence gives for a stopped plan
+            from tests.test_azure_investigation import PLAN, inventory
+            from costlens.query import azure_evidence
+            facts = {k: v for k, v in azure_evidence.facts(inventory(), PLAN).items() if k not in ("measured", "settings", "status")}
+            body = {"id": 1, "recommendation_id": json.loads(request.post_data)["recommendation_id"], "status": "ok", "verdict": "Go ahead", "confidence": "high",
+                    "created_at": "2026-12-23T10:00:00+00:00", "facts": {**facts, "billed_30_days": "₹3,397.25"}, "questions": [],
+                    "answer": "Verdict: Go ahead\nConfidence: high\nSummary: The plan is billed ₹3,397.25 while its only app is stopped.\nEvidence:\n- Processor 1.5% on average.\nNot known:\n- Nothing\nNext steps:\n- Ask the owner, then delete the app and the plan."}
         if path == "api/decisions/options":  # the real Azure choices for the recommendation the page sends
             from costlens.workflow import decisions
             body = {**decisions.options(json.loads(request.post_data)["recommendation"]), "decision": None, "can_approve": True, "owner_mail": False}
@@ -136,12 +143,24 @@ def test_the_azure_workspace_has_the_aws_menu_and_says_which_modules_are_coming(
     opt.get_by_text("Checked by").wait_for()
     opt.locator(".opt-row", has_text="Use Standard SSD").click()
     detail = opt.locator(".opt-detail").inner_text()
-    assert "12.00 USD a month. The bill is in INR, so it is not counted" in detail and "Agent investigation of Azure recommendations comes later" in detail
+    assert "12.00 USD a month. The bill is in INR, so it is not counted" in detail and "still exists in Azure" in detail
     assert opt.get_by_role("link", name="Azure Advisor documentation").get_attribute("href") == "https://aka.ms/aa_lowusagerec"
     opt.locator(".inv-fold summary", has_text="Record your decision").click()  # Azure choices, in rupees, kept in CostLens only
     opt.get_by_text("Choices for this managed disk").wait_for()
     form = opt.locator(".inv-outcome").inner_text()
     assert "Change the disk type" in form and "Snapshot, then delete" in form and "Nothing changes in Azure" in form and "EC2" not in form
+    # the investigation: Azure's facts, its load per day and the questions to ask
+    assert "still exists in Azure" in opt.locator(".inv-box").inner_text()
+    opt.locator(".inv-box").get_by_role("button", name="Investigate").click()
+    opt.locator(".inv-verdict", has_text="Go ahead").wait_for()
+    box = opt.locator(".inv-box").inner_text()
+    assert "App Service plan" in box and "agent2hirenew (stopped)" in box and "Busiest minute 6.0%" in box and "Last changed by" in box
+    assert "eswanth@example.com" in box and "Not in the records" not in box
+    assert "Billed in 30 days" in box and "₹3,397.25" in box and "AWS" not in box and "CloudWatch" not in box
+    assert opt.locator(".inv-load figcaption").inner_text().startswith("Processor load per day") and "busiest minute" in opt.locator(".inv-load figcaption").inner_text()
+    assert "Who changed this plan last?" in box and "Azure's resource list, Azure Monitor, the Activity Log" in box
+    if os.environ.get("SHOTS"):
+        page.screenshot(path=f"{os.environ['SHOTS']}/azure-investigation.png", full_page=True)
     assert page.locator("#optimizeCount").inner_text() == "6"
     if os.environ.get("SHOTS"):
         page.screenshot(path=f"{os.environ['SHOTS']}/azure-optimize-storage.png")
@@ -173,8 +192,8 @@ def test_the_azure_workspace_has_the_aws_menu_and_says_which_modules_are_coming(
     assert ("/api/ask/stream", "azure") in seen or ("/api/dashboard/plan", "azure") in seen
     azure_calls = [p for p, cloud in seen if cloud == "azure"]
     assert {"/api/status", "/api/dimensions", "/api/optimize"} <= set(azure_calls) and "/api/azure" not in azure_calls
-    assert not any(p.startswith(("/api/govern", "/api/anomalies", "/api/budgets", "/api/recommendations/investigate", "/api/recommendations/safety"))
-                   for p in azure_calls)  # no AWS-only module is asked; the decisions on Azure recommendations are read
+    assert not any(p.startswith(("/api/govern", "/api/anomalies", "/api/budgets", "/api/recommendations/safety"))
+                   for p in azure_calls)  # no AWS-only module is asked; Azure recommendations are investigated and decided
 
     seen.clear()
     page.locator("#cloudSwitch").get_by_role("button", name="AWS").click()

@@ -166,6 +166,75 @@ PLAYBOOKS = {
 }
 
 
+# Azure: the facts come from the hourly Azure resource list (state, settings, what uses it, Azure Monitor load, the Activity Log)
+# and the bill from the Azure cost export. Amounts are in the bill's currency.
+AZURE_DECIDE = DECIDE.replace("resource_facts says exists is false", "the facts say the resource no longer exists")
+AZURE_GENERIC = {
+    "label": "Azure resource",
+    "checks": [
+        "Start with the facts: does it still exist, its state and settings, what uses it and what it uses, its owner and environment tags.",
+        "Load: what Azure Monitor measured in the last 30 days (processor, memory, requests, transactions, pulls or calls). Say on how many days it was measured.",
+        "The bill: what it cost each day and by meter. Is the cost steady, falling or new?",
+        "Who changed it recently, from the Activity Log of the last 30 days. Older changes are not in it.",
+        "What the recommendation is worth a month, from the recommendation. A finding with no estimate is still a finding: say what decides it.",
+    ],
+    "limits": ["Why the resource was made, and whether somebody still plans to use it, is in no Azure record.",
+               "The Activity Log in CostLens covers 30 days; who created an older resource is not shown."],
+    "verdict": ("Go ahead when the resource costs money every day and the load shows it is not used. Keep as it is when it is used regularly. "
+                "Check first when use stopped recently, the owner is unknown, or the change depends on something no record shows. " + AZURE_DECIDE),
+}
+AZURE_PLAN = {
+    "label": "App Service plan",
+    "checks": [
+        "Which apps run on the plan (used_by) and their state. A plan is billed for every hour it exists, whether its apps run or are stopped.",
+        "Plan load: processor and memory over 30 days. Requests of each app, if measured. A stopped app serves no requests.",
+        "Who stopped the apps or changed the plan, and when, from the Activity Log.",
+        "The bill of the plan: the same amount every day means it is billed whatever its apps do.",
+        "Other things that only exist for the app, such as a custom domain, certificate, storage account or network, may also go: name them if the facts show them.",
+    ],
+    "limits": ["Whether the stopped apps will be started again soon is in no Azure record.", "Settings inside the apps are not read."],
+    "owner_checks": ["Ask the owner whether the apps are needed. If not, delete the apps and then the plan.",
+                     "If an app is needed only now and then, move it to a Free (F1) or Basic plan and delete this one."],
+    "verdict": ("Go ahead when every app on the plan is stopped, has served no requests for weeks, and the plan is billed every day. Check first when "
+                "the apps were stopped recently or no owner is recorded. Keep as it is when an app on it serves requests. " + AZURE_DECIDE),
+}
+AZURE_VM = {
+    "label": "Azure virtual machine",
+    "checks": [
+        "State: running, stopped (still billed for compute) or deallocated (only its disks are billed).",
+        "Processor load over 30 days: the average and the busiest minute; memory if measured; network in and out.",
+        "Environment and owner tags. A non-production machine is a candidate for nights and weekends off or for Spot.",
+        "Windows machines: is the licence paid with the machine (no Azure Hybrid Benefit)?",
+        "Who changed it recently, and what disks and network cards it uses.",
+    ],
+    "limits": ["Which programs run inside the machine is not visible from outside.", "Memory is visible only when Azure Monitor reports it."],
+    "verdict": ("Go ahead when the load is almost nothing all month or the machine is stopped but not deallocated. Check first when it is busy at "
+                "set times, or when the change needs a restart. Keep as it is when the load is regular and high. " + AZURE_DECIDE),
+}
+AZURE_DISK = {
+    "label": "Azure managed disk",
+    "checks": ["Is the disk attached (its state) and to which machine (used_by)?", "Reads and writes a second over 30 days, if measured.",
+               "Is there a snapshot? Who made or changed the disk recently?"],
+    "limits": ["What is stored on the disk is not visible."],
+    "verdict": "Go ahead when the disk is unattached and unused. Check first when no snapshot is known and the owner is unknown. " + AZURE_DECIDE,
+}
+AZURE_STORAGE = {
+    "label": "Azure storage account",
+    "checks": ["Transactions and used capacity over 30 days: is the data read at all?", "Redundancy (LRS, ZRS, GRS) and the environment tag.",
+               "Lifecycle policy, default access tier, and the data stored cost by meter.", "What uses the account (used_by), such as function apps."],
+    "limits": ["Which blobs are read, and how old they are, is not in the platform metrics."],
+    "verdict": "Go ahead when the data is not read and a cooler tier or lifecycle policy fits. Check first when apps depend on it. " + AZURE_DECIDE,
+}
+AZURE_PLAYBOOKS = {"microsoft.web/serverfarms": AZURE_PLAN, "microsoft.compute/virtualmachines": AZURE_VM, "microsoft.compute/disks": AZURE_DISK,
+                   "microsoft.compute/snapshots": AZURE_DISK, "microsoft.storage/storageaccounts": AZURE_STORAGE}
+
+
+def azure_playbook(resource_id: str) -> dict:
+    """By the kind of Azure resource, read from its ID."""
+    m = re.search(r"/providers/([a-z0-9.]+/[a-z0-9]+)/[^/]+$", (resource_id or "").lower())
+    return AZURE_PLAYBOOKS.get(m[1] if m else "", AZURE_GENERIC)
+
+
 def playbook(service: str, resource: str = "") -> dict:
     """By the kind of resource first: one service tab can hold servers, disks and snapshots."""
     kind = re.search(r"(?:^|/)(i|vol)-[0-9a-f]+$", resource or "")

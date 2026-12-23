@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from .azure_advisor import ARM, AdvisorError, Arm, _text, subscriptions
 from .azure_export import config
@@ -28,6 +28,28 @@ DATABASE = re.compile(TOP.pattern + r"/databases/[^/\"\\\s]{1,128}$", re.I)
 NON_PROD = {"dev", "development", "test", "testing", "qa", "uat", "staging", "stage", "sandbox", "sbx", "nonprod", "non-prod", "demo", "poc", "lab"}
 ENV_KEYS = ("environment", "env", "stage", "environmenttype", "env-type", "tier")
 MAX_POLICY_READS = 100  # storage accounts whose lifecycle policy is read each hour
+OWNER_KEYS = ("owner", "createdby", "created-by", "created_by", "team", "contact", "costowner", "technicalowner", "businessowner")
+# Azure Monitor platform metrics read for each kind of resource: 30 days, one value a day (average, busiest minute, total).
+# Only these numbers are kept. Names are Azure's own; a resource whose kind is not listed is not measured.
+METRICS = {
+    "microsoft.compute/virtualmachines": ["Percentage CPU", "Available Memory Bytes", "Network In Total", "Network Out Total"],
+    "microsoft.web/serverfarms": ["CpuPercentage", "MemoryPercentage", "HttpQueueLength"],
+    "microsoft.web/sites": ["Requests", "Http5xx"],
+    "microsoft.storage/storageaccounts": ["Transactions", "UsedCapacity"],
+    "microsoft.compute/disks": ["Composite Disk Read Operations/sec", "Composite Disk Write Operations/sec"],
+    "microsoft.sql/servers/databases": ["cpu_percent", "storage_percent"],
+    "microsoft.documentdb/databaseaccounts": ["NormalizedRUConsumption", "TotalRequestUnits"],
+    "microsoft.containerregistry/registries": ["TotalPullCount", "TotalPushCount", "StorageUsed"],
+    "microsoft.cognitiveservices/accounts": ["TotalCalls", "ProcessedPromptTokens"],
+    "microsoft.search/searchservices": ["SearchQueriesPerSecond"],
+    "microsoft.cache/redis": ["percentProcessorTime", "usedmemorypercentage"],
+    "microsoft.network/loadbalancers": ["ByteCount"],
+    "microsoft.network/applicationgateways": ["Throughput"],
+    "microsoft.network/natgateways": ["ByteCount"],
+    "microsoft.network/publicipaddresses": ["ByteCount"],
+}
+MAX_METRIC_READS, METRIC_DAYS = 300, 30
+MAX_EVENTS, ACTIVITY_DAYS = 2000, 30
 
 
 def top(resource_id: str) -> str | None:
@@ -70,6 +92,15 @@ def _count(value) -> int | None:
 def _day(value) -> str | None:
     m = re.match(r"(\d{4}-\d{2}-\d{2})", value) if isinstance(value, str) else None
     return m[1] if m else None
+
+
+def owner(tags) -> str | None:
+    """Who the resource's tags name as its owner or team, as a short text; never the other tags."""
+    if not isinstance(tags, dict):
+        return None
+    by_key = {re.sub(r"[\s]", "", str(k).lower()): v for k, v in tags.items()}
+    value = next((by_key[k] for k in OWNER_KEYS if isinstance(by_key.get(k), str) and by_key[k].strip()), None)
+    return re.sub(r"[^\w@.\- ]", "", value)[:80] or None if value else None
 
 
 def facts(item: dict, kind: str) -> dict:
@@ -119,7 +150,90 @@ def facts(item: dict, kind: str) -> dict:
                  "cap": cap if isinstance(cap, (int, float)) and not isinstance(cap, bool) and cap >= 0 else None}
     if env:
         found["env"] = env
+    who = owner(item.get("tags"))
+    if who:
+        found["owner"] = who
     return {k: v for k, v in found.items() if v is not None}
+
+
+def _number(value):
+    return round(float(value), 3) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def metrics(arm: Arm, resources: list[dict], errors: list[str], now: datetime) -> None:
+    """Azure Monitor: for each listed kind of resource, one value a day for 30 days, as [day, average, busiest minute, total]."""
+    import urllib.parse
+    from concurrent.futures import ThreadPoolExecutor
+    wanted = [r for r in resources if r["type"] in METRICS][:MAX_METRIC_READS]
+    if not wanted:
+        return
+    start = (now - timedelta(days=METRIC_DAYS)).strftime("%Y-%m-%dT00:00:00Z")
+    span = urllib.parse.quote(f"{start}/{now.strftime('%Y-%m-%dT%H:%M:%SZ')}", safe="")
+    failed = []
+
+    def read(r):
+        names = urllib.parse.quote(",".join(METRICS[r["type"]]), safe=",")
+        url = (f"{ARM}{r['id']}/providers/Microsoft.Insights/metrics?api-version=2023-10-01&metricnames={names}&timespan={span}"
+               f"&interval=P1D&aggregation=Average,Maximum,Total")
+        try:
+            found = arm.get(url, "Azure Monitor metrics") or {}
+        except AdvisorError as exc:
+            failed.append(str(exc))
+            return
+        out = {}
+        for metric in found.get("value") or []:
+            name = str(((metric.get("name") or {}).get("value")) or "")
+            if name not in METRICS[r["type"]]:
+                continue
+            days = []
+            for series in (metric.get("timeseries") or [])[:1]:
+                for point in (series.get("data") or [])[-METRIC_DAYS - 1:]:
+                    day = _day(point.get("timeStamp"))
+                    values = [_number(point.get(k)) for k in ("average", "maximum", "total")]
+                    if day and any(v is not None for v in values):
+                        days.append([day, *values])
+            if days:
+                out[name] = {"unit": _word(metric.get("unit")) or "", "days": days}
+        if out:
+            r["metrics"] = out
+
+    if hasattr(arm, "_headers"):
+        arm._headers()  # sign in once, before the reads run side by side
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(read, wanted))
+    if failed:
+        errors.append(f"Azure Monitor metrics of {len(failed)} resource{'s' if len(failed) != 1 else ''} could not be read: {failed[0]}")
+
+
+def activity(arm: Arm, subs: list[dict], errors: list[str], now: datetime) -> list[dict]:
+    """The Azure Activity Log of the last 30 days: who created, changed or deleted which resource, and when. Successful changes only."""
+    import urllib.parse
+    events = []
+    start = (now - timedelta(days=ACTIVITY_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    end = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    for sub in subs:
+        query = urllib.parse.quote(f"eventTimestamp ge '{start}' and eventTimestamp le '{end}'", safe="")
+        url = (f"{ARM}/subscriptions/{sub['id']}/providers/Microsoft.Insights/eventtypes/management/values?api-version=2015-04-01"
+               f"&$filter={query}&$select=eventTimestamp,operationName,resourceId,caller,status")
+        try:
+            for item in arm.pages(url, "The Azure Activity Log"):
+                op = str(((item.get("operationName") or {}).get("value")) or "")
+                if ((item.get("status") or {}).get("value")) != "Succeeded" or not re.search(r"/(write|delete|action)$", op, re.I):
+                    continue
+                resource = top(str(item.get("resourceId") or ""))
+                if not resource:
+                    continue
+                kind = "deleted" if op.lower().endswith("/delete") else "changed" if op.lower().endswith("/write") else "action"
+                events.append({"time": str(item.get("eventTimestamp") or "")[:19], "resource": resource, "operation": _text(op, 120),
+                               "kind": kind, "caller": _text(item.get("caller"), 120) or ""})
+                if len(events) >= MAX_EVENTS:
+                    break
+        except AdvisorError as exc:
+            errors.append(str(exc))
+        if len(events) >= MAX_EVENTS:
+            break
+    events.sort(key=lambda e: e["time"], reverse=True)
+    return events
 
 
 def lifecycle(arm: Arm, resources: list[dict], errors: list[str]) -> None:
@@ -159,10 +273,14 @@ def collect(arm: Arm, subs: list[dict], now: datetime | None = None) -> dict:
             break
     if len(resources) >= MAX_RESOURCES:
         errors.append(f"Only the first {MAX_RESOURCES} resources were read.")
+    events = []
     if hasattr(arm, "get"):
         lifecycle(arm, resources, errors)
+        metrics(arm, resources, errors, now)
+        events = activity(arm, subs, errors, now) if hasattr(arm, "pages") else []
     resources.sort(key=lambda r: r["id"])
-    return {"version": 1, "read_at": now.replace(microsecond=0).isoformat(), "subscriptions": subs, "resources": resources, "errors": errors}
+    return {"version": 1, "read_at": now.replace(microsecond=0).isoformat(), "subscriptions": subs, "resources": resources, "errors": errors,
+            "activity": events}
 
 
 def run() -> dict:

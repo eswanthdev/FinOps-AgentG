@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import copy
+from decimal import Decimal
 import re
 from datetime import date, timedelta
 
@@ -93,6 +94,13 @@ INVESTIGATION_SPECS = [
      "input_schema": {"type": "object", "additionalProperties": False, "properties": {
          "account": {"type": "string", "description": "12-digit account ID of the bucket"},
          "bucket": {"type": "string", "description": "Bucket name"}}, "required": ["account", "bucket"]}},
+    {"name": "azure_resource_facts", "description": "Facts of one Azure resource from the hourly Azure resource list: whether it still exists, its state, size and settings, what it uses and what uses it, owner and environment tags, 30 days of Azure Monitor load (processor, memory, requests, transactions, pulls), and who changed or deleted it in the Azure Activity Log.",
+     "input_schema": {"type": "object", "additionalProperties": False, "properties": {
+         "resource": {"type": "string", "description": "The full Azure resource ID, exactly as the recommendation gives it"}}, "required": ["resource"]}},
+    {"name": "azure_resource_usage", "description": "What one Azure resource cost each day, by meter, from the Azure cost export, with its tags. Amounts in the bill's currency.",
+     "input_schema": {"type": "object", "additionalProperties": False, "properties": {
+         "resource": {"type": "string", "description": "The full Azure resource ID, exactly as the recommendation gives it"},
+         "days": {"type": "integer", "description": "Window, 7 to 90"}}, "required": ["resource", "days"]}},
 ]
 SPECS += INVESTIGATION_SPECS
 from ..workflow.tools import SPECS as WORKFLOW_SPECS
@@ -110,7 +118,7 @@ NAMES = frozenset(spec["name"] for spec in SPECS)
 # The tools that read the Azure cost export. Everything else reads an AWS source and is refused for Azure.
 AZURE_TOOLS = frozenset({"query_costs", "data_coverage", "dashboard_query", "dashboard_dimensions", "dashboard_status", "dashboard_virtual", "dashboard_azure",
                          "dashboard_optimization", "dashboard_sections", "dashboard_whatif", "dashboard_aicost", "dashboard_kpis",
-                         "dashboard_group_clues", "dashboard_topology"})
+                         "dashboard_group_clues", "dashboard_topology", "recommendation_detail", "azure_resource_facts", "azure_resource_usage"})
 
 
 def azure_specs() -> list[dict]:
@@ -160,6 +168,29 @@ def recommendation_detail(backend, recommendation_id):
                        if rule.get(k) not in (None, "", [], {})}
     return {"status": "ok", "recommendation": out, "report_window": report.get("window"),
             "note": "CostLens recommendations are proposals from billing and AWS evidence; nothing has been changed."}
+
+
+def azure_recommendation_detail(backend, recommendation_id):
+    """An Azure recommendation as Optimize shows it, with the check that produced it. Amounts in the bill's currency."""
+    if not isinstance(recommendation_id, str) or not _REC_ID.fullmatch(recommendation_id):
+        raise ValueError("invalid recommendation ID")
+    from ..query import azure_optimize
+    report = azure_optimize.report(backend)
+    if report.get("state") != "ok":
+        return {"status": "unavailable", "reason": report.get("reason", "No Azure optimization evidence")}
+    rec = next((r for r in report["recommendations"] if r.get("id") == recommendation_id), None)
+    if rec is None:
+        return {"status": "not_found", "reason": "The recommendation is not in the current Optimize report (it may have been resolved)."}
+    out = {k: rec.get(k) for k in (*_REC_FIELDS, "impact", "learn_more") if rec.get(k) not in (None, "", [])}
+    for key in ("monthly_savings_usd", "current_monthly_cost_usd"):
+        if rec.get(key) is not None:
+            out[key.removesuffix("_usd") + "_display"] = backend.show(int(Decimal(str(rec[key])) * 1_000_000_000))
+        out.pop(key, None)
+    rule = azure_optimize.RULES.get(rec.get("rule_id") or "")
+    if rule:
+        out["rule"] = {"id": rec["rule_id"], "title": rule[0], "action": rule[1], "confidence": rule[2], "why": rule[3], "risk": rule[4], "source": "CostLens check on the Azure resource list"}
+    return {"status": "ok", "recommendation": out, "report_window": report.get("window"), "currency": report.get("currency"),
+            "note": "CostLens recommendations are proposals from the Azure cost export, the Azure resource list and Azure Advisor; nothing has been changed."}
 
 
 def gateway_schema(schema):
@@ -789,7 +820,16 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
     if name == "data_coverage":
         return backend.coverage(**arguments)
     if name == "recommendation_detail":
+        if getattr(backend, "source", "cur") == "azure":
+            return azure_recommendation_detail(backend, arguments["recommendation_id"])
         return recommendation_detail(backend, arguments["recommendation_id"])
+    if name in ("azure_resource_facts", "azure_resource_usage"):
+        if getattr(backend, "source", "cur") != "azure":
+            raise PermissionError("This tool reads Azure only.")
+        from ..query import azure_evidence, azure_topology
+        if name == "azure_resource_facts":
+            return azure_evidence.facts(*azure_topology.load(), arguments["resource"])
+        return azure_evidence.usage(backend, arguments["resource"], arguments["days"])
     if name == "resource_facts":
         return _resource_facts(backend, **arguments)
     if name in ("resource_usage", "peer_resources", "bucket_profile"):

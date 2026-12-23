@@ -712,7 +712,7 @@ def make_handler(db_path: str, source_label: str):
                             continue  # the other workspace's decision
                         found["reviews"].setdefault(d["recommendation_id"], {"investigation": None, "outcome": None})["decision"] = {
                             "choice": d["choice"], "label": d["choice_label"], "status": d["status"], "attention": decisions.attention(d, reference_day(conn))}
-                    return self._json(200, {**found, "investigation_available": cloud_app.enabled() and not clouds.is_azure()})
+                    return self._json(200, {**found, "investigation_available": cloud_app.enabled()})
                 if cloud_app.enabled() and path in ("/api/optimize","/api/govern"):
                     raise ApiError(501,"This module is not connected to the cloud backend yet.")
                 if path == "/api/commitments/purchases":  # what was ordered through CostLens, and whether this person may buy

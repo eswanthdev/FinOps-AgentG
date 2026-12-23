@@ -68,23 +68,27 @@
   function tiles(f) {
     const load = f.load || {}, c = f.comparison, rows = [];
     const add = (label, value, below) => { if (value) rows.push(el("div", {}, el("dt", { text: label }), el("dd", {}, el("b", { text: value }), below ? el("span", { text: below }) : null))); };
-    const gone = f.exists === false, what = f.kind === "server" ? "Server" : f.kind === "disk" ? "Disk" : "Resource";
+    const gone = f.exists === false, what = f.kind === "server" ? "Server" : f.kind === "disk" ? "Disk" : f.kind === "serverfarms" ? "App Service plan" : "Resource";
     add(what, gone ? "Deleted" : f.state ? title(f.state) : f.exists ? "Exists" : "", gone && f.deleted_by ? "by " + person(f.deleted_by).join(", ") : f.name || f.resource);
     if (c) add("Size", `${c.from} to ${c.to}`, c.summary); else if (f.type) add("Size", f.type, f.size);
-    if (load.cpu_average) add("Processor", load.cpu_average + " on average", "Busiest 5 minutes " + load.cpu_busiest_5_minutes);
+    if (load.cpu_average) add(load.cpu_name || "Processor", load.cpu_average + " on average", `Busiest ${load.busiest || "5 minutes"} ` + load.cpu_busiest_5_minutes);
+    if (load.cpu_average && load.operations) add("Use", load.operations, load.speed);
     else if (load.operations) add("Use", load.operations, load.speed);
-    if (load.memory) add("Memory", /^Not measured/.test(load.memory) ? "Not measured" : load.memory.replace(/^Memory in use: |\.$/g, ""), /^Not measured/.test(load.memory) ? "Needs the CloudWatch agent" : "");
+    if (load.memory) add("Memory", /^Not measured/.test(load.memory) ? "Not measured" : load.memory.replace(/^Memory (in use|free): |\.$/g, ""), /^Not measured/.test(load.memory) ? (f.cloud === "azure" ? "Azure Monitor does not report it" : "Needs the CloudWatch agent") : "");
+    if ((f.used_by || []).length) add("Used by", f.used_by.map(u => u.name + (u.state ? ` (${u.state.toLowerCase()})` : "")).join(", "));
     if (f.created_by) add("Made by", ...person(f.created_by));
+    else if (f.last_changed_by) add("Last changed by", ...person(f.last_changed_by));
+    if (f.billed_30_days && f.cloud === "azure") add("Billed in 30 days", f.billed_30_days);
     add("Owner", f.owner || "Not recorded", f.owner ? "" : "No owner tag on it");
     return el("dl", { class: "inv-facts" }, rows);
   }
   // Processor load per day: the busiest five minutes behind, the average in front.
   function loadChart(f) {
-    const days = (f.load || {}).daily_cpu || [];
+    const days = (f.load || {}).daily_cpu || [], busiest = (f.load || {}).busiest === "minute" ? "busiest minute" : "busiest 5 minutes", what = (f.load || {}).cpu_name === "RU use" ? "RU use" : "Processor load";
     if (days.length < 3) return null;
     const NS = "http://www.w3.org/2000/svg", W = 720, H = 92, top = Math.max(10, ...days.map(d => d[2])), step = W / days.length, svg = document.createElementNS(NS, "svg");
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("preserveAspectRatio", "none"); svg.setAttribute("role", "img");
-    svg.setAttribute("aria-label", `Processor load per day, highest ${top}%`);
+    svg.setAttribute("aria-label", `${what} per day, highest ${top}%`);
     days.forEach((d, i) => [[d[2], "peak"], [d[1], "mean"]].forEach(([v, cls]) => {
       const r = document.createElementNS(NS, "rect"), h = Math.max(1.5, v / top * H);
       for (const [k, x] of Object.entries({ x: i * step + step * .15, y: H - h, width: step * .7, height: h, class: cls })) r.setAttribute(k, x);
@@ -92,7 +96,7 @@
       svg.append(r);
     }));
     const day = s => new Date(s + "T00:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
-    return el("figure", { class: "inv-load" }, el("figcaption", {}, el("b", { text: "Processor load per day" }), el("span", { class: "mean", text: "average" }), el("span", { class: "peak", text: "busiest 5 minutes" }), el("span", { class: "inv-top", text: `top ${top}%` })),
+    return el("figure", { class: "inv-load" }, el("figcaption", {}, el("b", { text: what + " per day" }), el("span", { class: "mean", text: "average" }), el("span", { class: "peak", text: busiest }), el("span", { class: "inv-top", text: `top ${top}%` })),
       svg, el("div", { class: "inv-days" }, el("span", { text: day(days[0][0]) }), el("span", { text: day(days[days.length - 1][0]) })));
   }
   const RESULT = { fits: "Fits", check: "Check", "too small": "Too small" };
@@ -102,7 +106,8 @@
       c.other_processor ? el("p", { text: c.other_processor }) : null, c.list_price_a_month ? el("p", { text: "List price a month: " + c.list_price_a_month }) : null, c.assumption ? el("p", { class: "muted", text: c.assumption }) : null]);
   }
   function suggestions(r, f) {
-    const thing = f && f.kind === "server" ? "this server" : f && f.kind === "disk" ? "this disk" : "it", size = f && f.comparison ? f.comparison.to : "";
+    const thing = f && f.kind === "server" ? "this server" : f && f.kind === "disk" ? "this disk" : f && f.kind === "serverfarms" ? "this plan" : "it", size = f && f.comparison ? f.comparison.to : "";
+    if (f && f.cloud === "azure") return ["What breaks if we do this?", `Who changed ${thing} last?`, `Who is the owner of ${thing}?`, "How much does it cost us now?"];
     return [size && f.kind === "server" ? `Will it get slower on ${size}?` : "What breaks if we do this?", `Who created ${thing}?`, `Who is the owner of ${thing}?`, f && f.kind === "server" ? "What do we have to do before the change?" : "How much does it cost us now?"];
   }
   function asking(r, ctx) {
@@ -113,7 +118,7 @@
     const asked = (question, body, open) => el("details", Object.assign({ class: "whatif-answer" }, open ? { open: "" } : {}), el("summary", { class: "whatif-q", text: question }), body);
     const show = (q, i, all) => log.append(asked(q.question, answer(q), i === all.length - 1)); // earlier questions stay folded
     const ask = async question => {
-      const wait = el("p", { class: "muted", text: "Checking AWS and the bill…" }), spot = asked(question, wait, true);
+      const wait = el("p", { class: "muted", text: `Checking ${ctx.cloud === "azure" ? "Azure" : "AWS"} and the bill…` }), spot = asked(question, wait, true);
       log.append(spot); send.disabled = true;
       try {
         const q = await U().api("/api/recommendations/ask", { method: "POST", body: { recommendation_id: r.id, question } });
@@ -127,15 +132,15 @@
     return el("section", { class: "inv-ask" }, el("h4", { text: "Ask about it" }), log,
       el("div", { class: "inv-chips" }, suggestions(r, (ctx.review().investigation || {}).facts).map(q => el("button", { class: "btn-ghost", type: "button", text: q, onclick: () => go(q) }))),
       el("form", { class: "whatif-ask", onsubmit: e => { e.preventDefault(); go(field.value.trim()); } }, field, send),
-      el("p", { class: "muted", text: "Answered by AI from live AWS figures, the bill and the activity records. It cannot change anything." }));
+      el("p", { class: "muted", text: ctx.cloud === "azure" ? "Answered by AI from Azure's resource list, Azure Monitor, the Activity Log and the bill. It cannot change anything." : "Answered by AI from live AWS figures, the bill and the activity records. It cannot change anything." }));
   }
-  const USED = { recommendation_detail: "The recommendation", resource_facts: "Live facts from AWS: state, load, uses and who made it", resource_usage: "The bill of this resource", peer_resources: "Similar resources in the bill", bucket_profile: "S3 Storage Lens",
+  const USED = { azure_resource_facts: "Facts from Azure: state, what uses it, load and who changed it", azure_resource_usage: "The bill of this resource", recommendation_detail: "The recommendation", resource_facts: "Live facts from AWS: state, load, uses and who made it", resource_usage: "The bill of this resource", peer_resources: "Similar resources in the bill", bucket_profile: "S3 Storage Lens",
     audit_events: "The activity records of all accounts", check_resource: "Live check of another resource", query_costs: "The bill", data_coverage: "Which days the bill covers" };
 
   function block(r, ctx) {
     const box = el("div", { class: "inv-box" });
     async function run(btn) {
-      btn.disabled = true; btn.textContent = "Checking AWS and the bill… (up to 2 minutes)";
+      btn.disabled = true; btn.textContent = `Checking ${ctx.cloud === "azure" ? "Azure" : "AWS"} and the bill… (up to 2 minutes)`;
       try {
         const res = await U().api("/api/recommendations/investigate", { method: "POST", body: { recommendation_id: r.id } });
         ctx.set({ investigation: res });
@@ -163,13 +168,11 @@
     }
     function draw() {
       const inv = ctx.review().investigation, button = ctx.info.investigation_available ? el("button", { class: inv ? "btn-ghost" : "btn", type: "button", text: inv ? "Check again" : "Investigate", onclick: e => run(e.currentTarget) }) : null;
-      if (ctx.cloud === "azure") {  // the investigating agent reads AWS; an Azure recommendation gets the decision only, for now
-        box.replaceChildren(el("h4", { text: "What will you do with it?" }), el("p", { class: "muted", text: "Agent investigation of Azure recommendations comes later. Record your decision here; it goes into the Savings logbook." }), outcome(null));
-        return;
-      }
       if (!inv) {
-        box.replaceChildren(el("h4", { text: "Is this safe, and is it worth it?" }), el("p", { class: "muted", text: "The agent checks whether it still exists, how busy it was in the last 30 days, who made it and what it costs, and then says what to do. It only reads." }),
-          el("div", { class: "inv-actions" }, button || el("span", { class: "muted", text: ctx.info.error ? "Investigations are not available: " + ctx.info.error : "Investigations need a connected AWS account." })), outcome(null));
+        box.replaceChildren(el("h4", { text: "Is this safe, and is it worth it?" }), el("p", { class: "muted", text: ctx.cloud === "azure"
+            ? "The agent checks whether it still exists in Azure, what uses it, how busy Azure Monitor measured it in the last 30 days, who changed it and what it costs, and then says what to do. It only reads."
+            : "The agent checks whether it still exists, how busy it was in the last 30 days, who made it and what it costs, and then says what to do. It only reads." }),
+          el("div", { class: "inv-actions" }, button || el("span", { class: "muted", text: ctx.info.error ? "Investigations are not available: " + ctx.info.error : `Investigations need a connected ${ctx.cloud === "azure" ? "Azure subscription" : "AWS account"}.` })), outcome(null));
         return;
       }
       const p = parts(inv.answer), f = inv.facts;

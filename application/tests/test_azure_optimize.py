@@ -437,7 +437,8 @@ def test_the_resource_list_keeps_environment_tags_sql_databases_and_lifecycle_po
     by = {r["name"]: r for r in doc["resources"]}
     assert set(by) == {"db1", "a1", "a2"} and by["db1"]["id"].endswith("/servers/s1/databases/db1")  # master is free and left out
     assert by["a1"]["facts"]["lifecycle"] is True and by["a2"]["facts"]["lifecycle"] is False
-    assert all(u.startswith("https://management.azure.com/subscriptions/") and "managementPolicies/default" in u for u in arm.urls)
+    policies = [u for u in arm.urls if "managementPolicies/default" in u]
+    assert len(policies) == 2 and all(u.startswith("https://management.azure.com/subscriptions/") for u in arm.urls)
 
 
 def test_each_sheet_finding_opens_the_decision_that_fits_it():
