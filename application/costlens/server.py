@@ -102,7 +102,8 @@ GCP_PATHS = frozenset({"/api/status", "/api/gcp", "/api/ai-costs", "/api/topolog
                        "/api/budgets", "/api/cost-budgets", "/api/cost-budgets/suggest", "/api/cost-budgets/delete", "/api/forecast", "/api/forecast/accuracy", "/api/gcp/sources", "/api/agent/runs",
                        "/api/decisions", "/api/decisions/options", "/api/decisions/approve", "/api/decisions/done", "/api/decisions/clear", "/api/decisions/ask-owner",
                        "/api/govern", "/api/govern/suggestions", "/api/govern/ledger", "/api/govern/costs", "/api/govern/ask", "/api/govern/rules",
-                       "/api/govern/rules/exception", "/api/govern/rules/exception/end", "/api/govern/rules/remove"})
+                       "/api/govern/rules/exception", "/api/govern/rules/exception/end", "/api/govern/rules/remove",
+                       "/api/govern/code", "/api/govern/code/credit", "/api/govern/code/keys", "/api/govern/code/keys/revoke", "/api/govern/code/modes", "/api/repositories"})
 GCP_PREFIXES = ("/api/kpis", "/api/conversations", "/api/reports", "/api/memories", "/api/dashboards", "/api/virtual-tags/", "/api/users/")
 
 
@@ -518,18 +519,21 @@ def make_handler(db_path: str, source_label: str):
 
         def _code_rules(self, conn) -> tuple[list, dict]:
             """The written policies the code check can use, and what a new breach of each does to a pull request.
-            AWS policies check aws_ resources and Azure policies (az1:) azurerm_ resources, in one check."""
-            from .agent import azure_policy, code_check, policy_language
+            AWS policies check aws_ resources, Azure policies (az1:) azurerm_ resources and Google Cloud policies (gcp1:) google_ resources, in one check."""
+            from .agent import azure_policy, code_check, gcp_policy, policy_language
             rules = []
             for saved in conn.execute("SELECT rule_key, instruction FROM gov_authored_rules ORDER BY created_at, rule_key"):
-                if saved["rule_key"].startswith(azure_policy.PREFIX):
-                    try:
-                        rules.append({"key": saved["rule_key"], "text": saved["instruction"], "spec": azure_policy.spec_of(saved["rule_key"])})
-                    except (ValueError, json.JSONDecodeError):
-                        continue
-                elif saved["rule_key"].startswith("v1:") or saved["rule_key"] in code_check.OLDER:
-                    spec = code_check.OLDER.get(saved["rule_key"]) or json.loads(saved["rule_key"][3:])
-                    rules.append({"key": saved["rule_key"], "text": saved["instruction"], "spec": policy_language.validate(spec)})
+                for prefix, module in ((azure_policy.PREFIX, azure_policy), (gcp_policy.PREFIX, gcp_policy)):
+                    if saved["rule_key"].startswith(prefix):
+                        try:
+                            rules.append({"key": saved["rule_key"], "text": saved["instruction"], "spec": module.spec_of(saved["rule_key"])})
+                        except (ValueError, json.JSONDecodeError):
+                            pass
+                        break
+                else:
+                    if saved["rule_key"].startswith("v1:") or saved["rule_key"] in code_check.OLDER:
+                        spec = code_check.OLDER.get(saved["rule_key"]) or json.loads(saved["rule_key"][3:])
+                        rules.append({"key": saved["rule_key"], "text": saved["instruction"], "spec": policy_language.validate(spec)})
             modes = {r["rule_key"]: r["mode"] for r in conn.execute("SELECT rule_key, mode FROM gov_rule_pull_requests") if r["mode"] in code_check.MODES}
             return rules, modes
 
@@ -539,11 +543,19 @@ def make_handler(db_path: str, source_label: str):
             if not asks:
                 return {}
             azure = [a for a in asks if str(a.get("what", "")).startswith("azure_")]
-            aws = [a for a in asks if a not in azure]
+            google = [a for a in asks if str(a.get("what", "")).startswith("gcp_")]
+            aws = [a for a in asks if a not in azure and a not in google]
             found: dict = {}
             if azure:  # the public Azure retail price list, in US dollars like the AWS list prices
                 from .query import azure_prices
                 found.update(zip((tuple(sorted(a.items())) for a in azure), azure_prices.prices(azure)))
+            if google:  # Google's public price catalogue, kept in the lake once a day by the jobs function
+                from .ingest import gcp_prices
+                held = gcp_prices.load()
+                if held is None:
+                    notes.append("Google Cloud prices are not read yet, so Google Cloud resources are not priced.")
+                found.update(zip((tuple(sorted(a.items())) for a in google), gcp_prices.prices(google, held or {})))
+                azure = azure + google  # either list is enough to price something
             if aws and cloud_app.enabled():
                 try:
                     found.update(zip((tuple(sorted(a.items())) for a in aws), cloud_app.code_prices(aws)))

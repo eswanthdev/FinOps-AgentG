@@ -58,4 +58,4 @@ def test_the_ledger_and_the_server_keep_gcp_apart():
     from costlens.agent import policy_ledger
     assert policy_ledger._cloud("gcp")[0] == "rule_key LIKE 'gcp1:%'" and "gcp1" in policy_ledger._cloud("aws")[0]
     assert {"/api/govern", "/api/govern/rules", "/api/govern/rules/remove"} <= server.GCP_PATHS
-    assert not any(p.startswith("/api/govern/code") for p in server.GCP_PATHS)
+    assert {"/api/govern/code", "/api/repositories"} <= server.GCP_PATHS  # the code check reads google_ Terraform too

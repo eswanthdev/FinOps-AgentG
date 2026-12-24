@@ -24,7 +24,9 @@ WHAT = {"ec2": "server", "ebs": "disk", "rds": "database", "lambda": "function",
         "storage_account": "Azure storage account", "app_service_plan": "Azure App Service plan", "web_app": "Azure web app", "function_app": "Azure function app",
         "sql_database": "Azure SQL database", "container_registry": "Azure container registry", "key_vault": "Azure key vault", "aks_cluster": "AKS cluster",
         "cosmos_db": "Azure Cosmos DB account", "log_analytics_workspace": "Log Analytics workspace", "load_balancer": "Azure load balancer",
-        "redis_cache": "Azure Cache for Redis", "snapshot": "Azure disk snapshot"}
+        "redis_cache": "Azure Cache for Redis", "snapshot": "Azure disk snapshot", "compute_instance": "Google VM", "compute_disk": "Google persistent disk",
+        "compute_address": "Google static IP address", "compute_snapshot": "Google disk snapshot", "storage_bucket": "Cloud Storage bucket",
+        "sqladmin_instance": "Cloud SQL instance", "container_cluster": "GKE cluster", "run_service": "Cloud Run service", "cloudfunctions_function": "Cloud Function"}
 # Terraform type -> kind, attributes that live facts know under another name, and what AWS uses when the code says nothing.
 TERRAFORM = {
     "aws_instance": ("ec2", {}, {}),
@@ -68,6 +70,24 @@ AZURERM = {
     "azurerm_nat_gateway": ("nat_gateway", {"sku_name": "sku_name"}, {}),
     "azurerm_redis_cache": ("redis_cache", {"sku_name": "sku_name", "family": "sku_family", "capacity": "sku_capacity"}, {}),
 }
+# Terraform google type -> the kind Google's resource list gives it (gcp_policy.kind_of), attributes under the fact names the resource list
+# uses, and what Google uses when the code says nothing.
+GOOGLE = {
+    "google_compute_instance": ("compute_instance", {}, {"state": "RUNNING"}),
+    "google_compute_disk": ("compute_disk", {"type": "disk_type", "size": "size_gb"}, {"disk_type": "pd-standard"}),
+    "google_compute_region_disk": ("compute_disk", {"type": "disk_type", "size": "size_gb"}, {"disk_type": "pd-standard"}),
+    "google_compute_address": ("compute_address", {}, {"address_type": "EXTERNAL"}),
+    "google_compute_global_address": ("compute_address", {}, {"address_type": "EXTERNAL"}),
+    "google_compute_snapshot": ("compute_snapshot", {}, {}),
+    "google_storage_bucket": ("storage_bucket", {}, {"storage_class": "STANDARD"}),
+    "google_sql_database_instance": ("sqladmin_instance", {}, {}),
+    "google_container_cluster": ("container_cluster", {}, {}),
+    "google_cloud_run_v2_service": ("run_service", {}, {}),
+    "google_cloud_run_service": ("run_service", {}, {}),
+    "google_cloudfunctions2_function": ("cloudfunctions_function", {}, {}),
+    "google_cloudfunctions_function": ("cloudfunctions_function", {}, {}),
+}
+GOOGLE_RUNNING = re.compile(r"^(age_days|state|status|stopped_days|unattached_days|users|cost_30d|owner|environment|created|stopped_at|detached_at)$")
 # Facts only a running Azure resource has (azure_facts): a policy on one of these is decided once the resource exists.
 AZURE_RUNNING = re.compile(r"^(age_days|power_state|deallocated_days|stopped_days|unattached_days|apps|apps_running|apps_stopped|cost_30d|has_lifecycle_policy|owner|environment)$"
                            r"|_age_days$|_(average|maximum|minimum|total)_\d{1,2}d$")
@@ -403,7 +423,7 @@ def terraform(files: dict[str, str]) -> tuple[list[dict], list[str]]:
         text = files[path]
         if not path.endswith(".tf") or not isinstance(text, str) or len(text) > MAX_FILE_CHARS:
             continue
-        folder = folders.setdefault(path.rsplit("/", 1)[0] if "/" in path else "", {"blocks": [], "var": {}, "local": {}, "providers": [], "modules": 0})
+        folder = folders.setdefault(path.rsplit("/", 1)[0] if "/" in path else "", {"blocks": [], "var": {}, "local": {}, "providers": [], "modules": 0, "google": {}})
         end = 0
         for m in TOP.finditer(text):
             if m.start() < end:  # inside another block: a script or a nested block, not a block of its own
@@ -419,6 +439,8 @@ def terraform(files: dict[str, str]) -> tuple[list[dict], list[str]]:
                 folder["local"].update(attrs)
             elif m[1] == "provider" and labels == ["aws"]:
                 folder["providers"].append((attrs, blocks))
+            elif m[1] == "provider" and labels == ["google"] and "alias" not in attrs:
+                folder["google"] = attrs
             elif m[1] == "module":
                 folder["modules"] += 1
     rows, notes, modules = [], [], 0
@@ -443,7 +465,7 @@ def _terraform_folder(folder: dict, scope: dict) -> list[dict]:
         region = found if isinstance(found, str) and code_prices.REGION.fullmatch(found) else region
         for inner, _ in blocks.get("default_tags", []):
             default_tags = _settle(inner.get("tags", UNKNOWN), scope, set(), budget)
-    mentions = [(kind, set(re.findall(r"(?<![A-Za-z0-9_.\"])((?:aws|azurerm)_[a-z0-9_]+\.[A-Za-z0-9_-]+)", raw)), attrs, blocks) for kind, _, attrs, blocks, _, _, raw in folder["blocks"]]
+    mentions = [(kind, set(re.findall(r"(?<![A-Za-z0-9_.\"])((?:aws|azurerm|google)_[a-z0-9_]+\.[A-Za-z0-9_-]+)", raw)), attrs, blocks) for kind, _, attrs, blocks, _, _, raw in folder["blocks"]]
 
     def mentioned_by(me: str, kinds=None):
         return [(attrs, blocks) for kind, names, attrs, blocks in mentions if me in names and (kinds is None or kind in kinds)]
@@ -451,6 +473,9 @@ def _terraform_folder(folder: dict, scope: dict) -> list[dict]:
     for kind, name, attrs, blocks, path, line, _ in folder["blocks"]:
         if kind in AZURERM:
             rows += _azurerm(kind, name, attrs, blocks, path, line, scope, budget, mentioned_by)
+            continue
+        if kind in GOOGLE:
+            rows += _google(kind, name, attrs, blocks, path, line, scope, budget, mentioned_by, folder.get("google") or {})
             continue
         if kind not in TERRAFORM:
             continue
@@ -605,6 +630,96 @@ def _azurerm(kind, name, attrs, blocks, path, line, scope, budget, mentioned_by)
     return [row]
 
 
+def _google(kind, name, attrs, blocks, path, line, scope, budget, mentioned_by, provider) -> list[dict]:
+    """One google resource as the facts Google's resource list would give it (gcp_policy.facts), so the Google Cloud workspace's policies check it."""
+    service, renames, defaults = GOOGLE[kind]
+    used, known = set(), {}
+    for key, value in attrs.items():
+        mine: set = set()
+        known[key] = _settle(value, scope, mine, budget)
+        if _counts(known[key]):
+            used |= mine
+    count = known.get("count", 1)
+    if count == 0 and "count" in attrs:
+        return []
+    me = f"{kind}.{name}"
+    row = {"account": None, "file": path, "line": line, "source": "Terraform", "cloud": "gcp", "service": service, "resource_id": me, "tags_read": True,
+           "quantity": count if isinstance(count, int) and not isinstance(count, bool) and 0 < count <= 1000 else 1}
+    if "for_each" in attrs or ("count" in attrs and not isinstance(count, int)):
+        row["many"] = True
+    settle = lambda v: _settle(v, scope, set(), budget)  # noqa: E731
+    zone, region = known.get("zone"), known.get("region")
+    if not isinstance(zone, str) and not isinstance(region, str) and service in ("compute_instance", "compute_disk"):
+        zone = settle(provider.get("zone")) if "zone" in provider else None
+    if not isinstance(region, str) and not isinstance(zone, str) and "region" in provider:
+        region = settle(provider.get("region"))
+    if isinstance(zone, str) and re.fullmatch(r"[a-z]+-[a-z]+\d{1,2}-[a-z]", zone):
+        row["location"], row["region"] = zone, zone.rsplit("-", 1)[0]
+    elif isinstance(region, str) and re.fullmatch(r"[a-z]+-[a-z]+\d{1,2}", region):
+        row["location"] = row["region"] = region
+    elif isinstance(known.get("location"), str) and re.fullmatch(r"[A-Za-z0-9-]{2,40}", known["location"]):
+        row["location"] = known["location"].lower()
+    elif kind == "google_compute_global_address":
+        row["location"] = "global"
+    for key, value in known.items():
+        if key in ("count", "for_each", "labels", "provider", "depends_on", "lifecycle", "zone", "region", "location", "project") or SECRET.search(key):
+            continue
+        if _plain(value):
+            row[key] = value
+        elif isinstance(value, list) and value:
+            row[key + "_count"] = len(value)
+    for old, new in renames.items():
+        if old in row:
+            row[new] = row.pop(old)
+    if isinstance(row.get("size_gb"), (int, float)) and not isinstance(row["size_gb"], bool):
+        row["size_gb"] = str(int(row["size_gb"]))  # the resource list gives sizes as text
+    for key, value in defaults.items():
+        if key not in row and not any(old in attrs for old, new in renames.items() if new == key) and key not in attrs:
+            row[key] = value
+    labels = known.get("labels")
+    if isinstance(labels, dict):
+        lower = {}
+        for key, value in labels.items():
+            if _plain(value):
+                row["tag_" + re.sub(r"[^a-z0-9]+", "_", re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(key)).lower()).strip("_")[:64]] = str(value)
+                lower[str(key).lower()] = str(value)
+        row["label_count"] = len(labels)
+        owner = next((lower[k] for k in ("owner", "createdby", "created_by", "team", "contact") if lower.get(k)), "")
+        row.update(owner=owner, has_owner=bool(owner))
+    elif "labels" in attrs:
+        row["tags_read"] = False  # labels from a variable or a function: not known
+    else:
+        row.update(label_count=0, owner="", has_owner=False)
+    inner = lambda block: {k: _settle(v, scope, used, budget) for k, v in block[0].items()}  # noqa: E731
+    if service == "compute_instance":
+        for disk in blocks.get("boot_disk", []):
+            for params in disk[1].get("initialize_params", []):
+                found = inner(params)
+                if isinstance(found.get("type"), str):
+                    row["boot_disk_type"] = found["type"]
+                if isinstance(found.get("size"), int):
+                    row["boot_disk_gb"] = found["size"]
+        for policy in blocks.get("scheduling", []):
+            found = inner(policy)
+            if isinstance(found.get("provisioning_model"), str):
+                row["provisioning_model"] = found["provisioning_model"]
+            if isinstance(found.get("preemptible"), bool):
+                row["preemptible"] = found["preemptible"]
+        row["has_external_ip"] = any(n[1].get("access_config") for n in blocks.get("network_interface", []))
+        if known.get("desired_status") == "TERMINATED":
+            row["state"] = "TERMINATED"
+    elif service == "compute_disk":
+        attached = mentioned_by(me, {"google_compute_attached_disk", "google_compute_instance"})
+        row["attached"] = bool(attached)
+    elif service == "compute_address":
+        row["status"] = "IN_USE" if mentioned_by(me) else "RESERVED"
+    elif service == "storage_bucket":
+        row["has_lifecycle_policy"] = bool(blocks.get("lifecycle_rule"))
+    if used:
+        row["assumed"] = sorted(used)
+    return [row]
+
+
 def _template(text: str):
     """A CloudFormation template as plain data, or None. The short forms (!Ref, !Sub, !If) are kept as what they are, not worked out."""
     try:
@@ -747,6 +862,8 @@ def _parts(row: dict, home: str):
     hours = code_prices.HOURS_PER_MONTH
     if row.get("cloud") == "azure":  # first: Azure shares some kind names with AWS (public_ip, nat_gateway)
         return _azure_parts(row, hours)
+    if row.get("cloud") == "gcp":
+        return _gcp_parts(row, hours)
     number = lambda value: value if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0 else None
     if kind == "ec2" and isinstance(row.get("instance_type"), str):
         return [({"what": "ec2", "region": region, "size": row["instance_type"]}, hours)], "Linux, on demand; disks and data transfer are extra"
@@ -795,6 +912,31 @@ def _azure_parts(row: dict, hours: int):
     return [], ""
 
 
+def _gcp_parts(row: dict, hours: int):
+    """A Google Cloud resource's monthly list price in US dollars, from Google's public price catalogue (gcp_prices)."""
+    kind, region = row["service"], row.get("region")
+    if not region:
+        return [], ""
+    number = lambda v: int(v) if isinstance(v, int) and not isinstance(v, bool) and v > 0 else int(v) if isinstance(v, str) and v.isdigit() and int(v) > 0 else None  # noqa: E731
+    if kind == "compute_instance" and isinstance(row.get("machine_type"), str):
+        if row.get("state") == "TERMINATED":
+            parts, note = [], "stopped: only its disks are billed"
+        elif row.get("preemptible") is True or str(row.get("provisioning_model") or "").upper() == "SPOT":
+            return [], ""  # Spot prices change: not priced
+        else:
+            parts, note = [({"what": "gcp_vm", "region": region, "size": row["machine_type"]}, hours)], "on demand, before sustained use and committed use discounts"
+        boot = row.get("boot_disk_gb") or 10
+        parts.append(({"what": "gcp_disk", "region": region, "size": str(row.get("boot_disk_type") or "pd-standard")}, boot))
+        return parts, note + "; the boot disk is included"
+    if kind == "compute_disk" and number(row.get("size_gb")):
+        return [({"what": "gcp_disk", "region": region, "size": str(row.get("disk_type") or "pd-standard")}, number(row["size_gb"]))], "storage only"
+    if kind == "compute_address" and str(row.get("address_type") or "EXTERNAL").upper() == "EXTERNAL":
+        return [({"what": "gcp_ip", "region": region}, hours)], "the price of an address that is not in use; in use it may cost less"
+    if kind in ("storage_bucket", "run_service", "cloudfunctions_function", "compute_snapshot"):
+        return None
+    return [], ""
+
+
 def _key(ask: dict) -> tuple:
     return tuple(sorted(ask.items()))
 
@@ -830,16 +972,16 @@ def evaluate(rows: list[dict], rules: list[dict], prices: dict | None, home: str
     for rule in rules:
         spec = rule["spec"]
         fields = sorted({a[k] for group in spec["any_of"] for a in group for k in ("field", "other_field") if k in a})
-        azure = rule["key"].startswith("az1:")
-        later = [f for f in fields if (AZURE_RUNNING.search(f) if azure else RUNNING.search(f) or policy_usage.wanted(spec["service"], [f]))]
+        azure, google = rule["key"].startswith("az1:"), rule["key"].startswith("gcp1:")
+        later = [f for f in fields if (AZURE_RUNNING.search(f) if azure else GOOGLE_RUNNING.search(f) if google else RUNNING.search(f) or policy_usage.wanted(spec["service"], [f]))]
         policies.append({"key": rule["key"], "text": rule["text"], "kind": spec["service"], "fields": fields, "later": bool(later), "breaches": 0, "passes": 0, "unknown": 0})
     for row in rows:
         kind, breaches, unknown, later, passed = row["service"], [], [], [], 0
         for rule, policy in zip(rules, policies):
-            azure_rule = rule["key"].startswith("az1:")
-            if azure_rule != (row.get("cloud") == "azure"):
-                continue  # an AWS policy never checks Azure code, nor an Azure policy AWS code
-            if policy["kind"] != kind and not (azure_rule and policy["kind"] == "any_resource"):
+            azure_rule, google_rule = rule["key"].startswith("az1:"), rule["key"].startswith("gcp1:")
+            if (("azure" if azure_rule else "gcp" if google_rule else "aws") != row.get("cloud", "aws")):
+                continue  # a policy checks only code for its own cloud
+            if policy["kind"] != kind and not ((azure_rule or google_rule) and policy["kind"] == "any_resource"):
                 continue
             outcome = policy_language.matches(row, rule["spec"])
             if outcome is True:
@@ -983,6 +1125,7 @@ def pull_request(base_rows: list[dict], head_rows: list[dict], rules: list[dict]
     sign = "+" if delta > 0 else "-" if delta < 0 else ""
     return {"result": result, "new_breaches": added, "fixed": fixed, "standing": standing, "unknown": unknown, "resources": after["totals"]["resources"],
             "azure": any(i.get("cloud") == "azure" for i in before["resources"] + after["resources"]),
+            "gcp": any(i.get("cloud") == "gcp" for i in before["resources"] + after["resources"]),
             "later": sum(1 for p in after["policies"] if p["later"]), "priced": prices is not None,
             "head_costs": {"|".join(place): item["monthly_nanos"] for place, item in new.items()},
             "head_breaches": sorted("|".join(place) + "|" + b["key"] for place, item in new.items() for b in item["breaches"]),
@@ -1005,9 +1148,10 @@ def comment(found: dict, credit: dict | None = None) -> str:
     count = lambda n, one, many: f"{n} {one if n == 1 else many}"
     lines = [MARK, "### CostLens code check: " + {"pass": "passed", "warn": "warning", "fail": "failed"}[found["result"]], ""]
     first = f"This change adds {count(len(added), 'policy breach', 'policy breaches')}." if added else "This change adds no policy breach."
-    listed = "list prices (AWS and Azure, in US dollars)" if found.get("azure") else "AWS list price"
+    others = [c for c, on in (("Azure", found.get("azure")), ("Google Cloud", found.get("gcp"))) if on]
+    listed = f"list prices (AWS and {' and '.join(others)}, in US dollars)" if others else "AWS list price"
     if not found["priced"]:
-        second = ("The price lists could not be read" if found.get("azure") else "The AWS price list could not be read") + ", so the cost is not estimated."
+        second = ("The price lists could not be read" if others else "The AWS price list could not be read") + ", so the cost is not estimated."
     elif cost["nanos"] > 0:
         second = f"It adds about **{cost['display'].lstrip('+')} a month** at {listed}."
     elif cost["nanos"] < 0:
@@ -1036,7 +1180,8 @@ def comment(found: dict, credit: dict | None = None) -> str:
         lines += ["#### Not known from the code", "", "These are not counted as passing.", ""]
         lines += [f"- {_code(u['id'])}, {_code(u['file'])} line {u['line']}: {_words(u['text'])}" + (f" (the code does not give {', '.join(_code(m) for m in u['missing'])})" if u["missing"] else "") for u in found["unknown"][:MAX_LISTED]] + [""]
     notes = ["The cost is the AWS on-demand list price for a full month, before discounts, Savings Plans and the free tier."
-             + (" Azure resources are priced at the Azure retail pay-as-you-go price, in US dollars, before reservations and savings plans." if found.get("azure") else "")]
+             + (" Azure resources are priced at the Azure retail pay-as-you-go price, in US dollars, before reservations and savings plans." if found.get("azure") else "")
+             + (" Google Cloud resources are priced at Google's on-demand list price, in US dollars, before sustained use and committed use discounts." if found.get("gcp") else "")]
     if cost["by_use"]:
         notes.append(f"{count(cost['by_use'], 'new resource is', 'new resources are')} billed by use and not priced.")
     if cost["unpriced"]:

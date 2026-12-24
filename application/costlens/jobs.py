@@ -384,8 +384,8 @@ def run(db: str) -> dict:
                      ("azure_govern", azure_govern), ("azure_actions", azure_actions), ("azure_budgets", azure_budgets), ("azure_architecture", azure_architecture), ("azure_anomalies", azure_anomalies), ("azure_decisions", azure_decisions)]  # one failing never stops the others
     from .ingest import gcp_export
     if gcp_export.enabled():  # copies the Google Cloud billing export, resources and recommendations; nothing is written to Google
-        from .ingest import gcp_resources
-        steps[:0] = [("gcp", gcp_export.run), ("gcp_resources", gcp_resources.run), ("gcp_architecture", gcp_architecture), ("gcp_actions", gcp_actions), ("gcp_budgets", gcp_budgets), ("gcp_anomalies", gcp_anomalies), ("gcp_decisions", gcp_decisions)]
+        from .ingest import gcp_prices, gcp_resources
+        steps[:0] = [("gcp", gcp_export.run), ("gcp_resources", gcp_resources.run), ("gcp_prices", gcp_prices.run), ("gcp_architecture", gcp_architecture), ("gcp_actions", gcp_actions), ("gcp_budgets", gcp_budgets), ("gcp_anomalies", gcp_anomalies), ("gcp_decisions", gcp_decisions)]
     for name, step in steps:
         try:
             done[name] = step()

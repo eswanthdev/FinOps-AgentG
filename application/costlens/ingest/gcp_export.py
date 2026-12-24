@@ -29,7 +29,8 @@ from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
 TOKEN_URI = "https://oauth2.googleapis.com/token"
 SCOPE = "https://www.googleapis.com/auth/cloud-platform"  # what the account may do is set by its read-only roles, not the scope
 HOSTS = ("oauth2.googleapis.com", "sts.googleapis.com", "iamcredentials.googleapis.com", "bigquery.googleapis.com", "cloudasset.googleapis.com", "recommender.googleapis.com",
-         "compute.googleapis.com", "monitoring.googleapis.com", "logging.googleapis.com", "cloudresourcemanager.googleapis.com")
+         "compute.googleapis.com", "monitoring.googleapis.com", "logging.googleapis.com", "cloudresourcemanager.googleapis.com",
+         "cloudbilling.googleapis.com")
 BQ = "https://bigquery.googleapis.com/bigquery/v2"
 COLUMNS = ("day", "billing_period", "billing_account_id", "project_id", "project_name", "location", "service", "sku",
            "resource_id", "resource_name", "cost_type", "cost", "credits", "credit_commitment", "credit_sustained",

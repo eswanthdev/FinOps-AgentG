@@ -436,7 +436,7 @@
       return;
     }
     page.appendChild(el("div", { class: "gov-overview", "aria-label": "Governance status" }, costMetric, brokenMetric, unknownMetric, savedMetric));
-    const tabs = [["policies", "Policies"], ["ledger", "Ledger"]].concat(gcp() ? [] : [["code", "Code"]]).concat(azure() ? [] : [
+    const tabs = [["policies", "Policies"], ["ledger", "Ledger"], ["code", "Code"]].concat(azure() ? [] : [
       ["violations", "Violations (" + s.violations.length + ")"], ["guardrails", "Guardrail drafts (" + s.guardrails.length + ")"],
       ["catalogue", "Catalogue rules"]]);
     const nav = el("div", { class: "gov-tabs", role: "tablist", "aria-label": "Governance views" });
