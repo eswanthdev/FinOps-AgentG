@@ -7,8 +7,12 @@ table `gcp_cost` reads it through Athena like every other source.
 
 Nothing is written to Google Cloud: a query job is the only thing created there, and it only reads. Amounts are summed in
 BigQuery as NUMERIC and copied as exact decimal text in the billing currency, with credits kept apart from cost so the
-net (cost + credits) and the gross are both known. Configured by COSTLENS_GCP (JSON, no secrets) and COSTLENS_GCP_SECRET
-(the name of the AWS Secrets Manager secret holding the service account's JSON key).
+net (cost + credits) and the gross are both known. Configured by COSTLENS_GCP (JSON, no secrets).
+
+Sign-in has no stored key (Workload Identity Federation): Google trusts the jobs function's own AWS role. The function signs an
+AWS GetCallerIdentity request with its short-lived AWS credentials, Google's Security Token Service checks it with AWS and gives
+a short-lived token, and that token acts as the read-only service account costlens-reader. COSTLENS_GCP names the provider
+("audience"). A service account key in Secrets Manager (COSTLENS_GCP_SECRET) is still accepted where an organization allows keys.
 """
 from __future__ import annotations
 
@@ -24,7 +28,7 @@ from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
 
 TOKEN_URI = "https://oauth2.googleapis.com/token"
 SCOPE = "https://www.googleapis.com/auth/cloud-platform"  # what the account may do is set by its read-only roles, not the scope
-HOSTS = ("oauth2.googleapis.com", "bigquery.googleapis.com", "cloudasset.googleapis.com", "recommender.googleapis.com",
+HOSTS = ("oauth2.googleapis.com", "sts.googleapis.com", "iamcredentials.googleapis.com", "bigquery.googleapis.com", "cloudasset.googleapis.com", "recommender.googleapis.com",
          "compute.googleapis.com", "monitoring.googleapis.com", "logging.googleapis.com", "cloudresourcemanager.googleapis.com")
 BQ = "https://bigquery.googleapis.com/bigquery/v2"
 COLUMNS = ("day", "billing_period", "billing_account_id", "project_id", "project_name", "location", "service", "sku",
@@ -39,6 +43,9 @@ _DATASET = re.compile(r"[A-Za-z0-9_]{1,300}")
 _TABLE = re.compile(r"gcp_billing_export_(?:resource_)?v1_[A-Za-z0-9_]{1,100}")
 _EMAIL = re.compile(r"[a-z0-9-]{6,30}@[a-z0-9-]{6,30}\.iam\.gserviceaccount\.com")
 _MONTH = re.compile(r"\d{6}")
+_AUDIENCE = re.compile(r"//iam\.googleapis\.com/projects/\d{6,20}/locations/global/workloadIdentityPools/[a-z0-9-]{4,32}/providers/[a-z0-9-]{4,32}")
+STS = "https://sts.googleapis.com/v1/token"
+IAM_CREDENTIALS = "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/{}:generateAccessToken"
 
 
 class GcpError(RuntimeError):
@@ -48,7 +55,7 @@ class GcpError(RuntimeError):
 def config(raw: str | None = None) -> dict:
     """The operator's settings, checked. The project and dataset are never taken from anywhere else."""
     found = json.loads(raw if raw is not None else os.environ.get("COSTLENS_GCP", "") or "{}")
-    if not isinstance(found, dict) or set(found) - {"project", "dataset", "bucket", "key_prefix"}:
+    if not isinstance(found, dict) or set(found) - {"project", "dataset", "bucket", "key_prefix", "audience"}:
         raise GcpError("COSTLENS_GCP has unknown settings")
     project, dataset = found.get("project", ""), found.get("dataset", "")
     bucket, key_prefix = found.get("bucket", ""), found.get("key_prefix", "gcp/cost").strip("/")
@@ -56,11 +63,14 @@ def config(raw: str | None = None) -> dict:
         raise GcpError("COSTLENS_GCP project or dataset is not valid")
     if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", bucket) or not re.fullmatch(r"[A-Za-z0-9_/-]{1,200}", key_prefix):
         raise GcpError("COSTLENS_GCP bucket or key prefix is not valid")
-    return {"project": project, "dataset": dataset, "bucket": bucket, "key_prefix": key_prefix}
+    audience = found.get("audience", "")
+    if audience and not _AUDIENCE.fullmatch(audience):
+        raise GcpError("COSTLENS_GCP audience is not a workload identity provider")
+    return {"project": project, "dataset": dataset, "bucket": bucket, "key_prefix": key_prefix, "audience": audience}
 
 
 def enabled() -> bool:
-    return bool(os.environ.get("COSTLENS_GCP", "").strip() and os.environ.get("COSTLENS_GCP_SECRET", "").strip())
+    return bool(os.environ.get("COSTLENS_GCP", "").strip())
 
 
 def _request(url, data=None, headers=None, timeout=60):
@@ -139,6 +149,74 @@ class Google:
     def get(self, url: str, **params) -> dict:
         query = urllib.parse.urlencode({k: v for k, v in params.items() if v not in (None, "")})
         return self.call(url + ("?" + query if query else ""))
+
+
+class Federated(Google):
+    """Google as costlens-reader with no stored key: the AWS role's own credentials are exchanged for a short-lived token."""
+
+    def __init__(self, audience: str, reader: str, http=_request, clock=time.time, credentials=None, region: str = "us-east-1"):
+        if not _AUDIENCE.fullmatch(audience or ""):
+            raise GcpError("the workload identity provider is not valid")
+        if not _EMAIL.fullmatch(reader or ""):
+            raise GcpError("the reader is not a service account address")
+        if not re.fullmatch(r"[a-z]{2}(-[a-z]+)+-\d", region):
+            raise GcpError("the AWS Region is not valid")
+        self.email, self.audience, self.region, self.credentials = reader, audience, region, credentials
+        self.http, self.clock, self._token, self._expires = http, clock, None, 0.0
+
+    def subject_token(self) -> str:
+        """A signed AWS GetCallerIdentity request, as Google's Security Token Service expects it. Google sends it to AWS."""
+        from botocore.auth import SigV4Auth
+        from botocore.awsrequest import AWSRequest
+        if self.credentials is None:
+            import boto3
+            self.credentials = boto3.Session().get_credentials()
+        frozen = self.credentials.get_frozen_credentials()
+        host = f"sts.{self.region}.amazonaws.com"
+        url = f"https://{host}?Action=GetCallerIdentity&Version=2011-06-15"
+        request = AWSRequest(method="POST", url=url, headers={"host": host, "x-goog-cloud-target-resource": self.audience})
+        SigV4Auth(frozen, "sts", self.region).add_auth(request)
+        headers = sorted(({"key": k if k == "Authorization" else k.lower(), "value": v} for k, v in request.headers.items()), key=lambda h: h["key"])
+        return urllib.parse.quote(json.dumps({"url": url, "method": "POST", "headers": headers}, separators=(",", ":"), sort_keys=True))
+
+    def _bearer(self) -> str:
+        now = self.clock()
+        if self._token is not None and now <= self._expires - 300:
+            return self._token
+        form = urllib.parse.urlencode({"audience": self.audience, "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+                                       "requested_token_type": "urn:ietf:params:oauth:token-type:access_token", "scope": SCOPE,
+                                       "subject_token_type": "urn:ietf:params:aws:token-type:aws4_request", "subject_token": self.subject_token()})
+        try:
+            federated = json.loads(self.http(STS, form.encode(), {"Content-Type": "application/x-www-form-urlencoded"}))["access_token"]
+        except urllib.error.HTTPError as exc:
+            reason = said(exc)
+            raise GcpError(f"Google did not accept the CostLens AWS role (HTTP {exc.code}){': ' + reason if reason else ''}") from None
+        except Exception:  # noqa: BLE001
+            raise GcpError("Google's token service could not be reached") from None
+        body = json.dumps({"scope": [SCOPE], "lifetime": "3600s"}).encode()
+        try:
+            answer = json.loads(self.http(IAM_CREDENTIALS.format(self.email), body,
+                                          {"Authorization": "Bearer " + federated, "Content-Type": "application/json"}))
+        except urllib.error.HTTPError as exc:
+            reason = said(exc)
+            raise GcpError(f"the CostLens AWS role may not act as {self.email} (HTTP {exc.code}); give it Workload Identity User on the "
+                           f"service account{': ' + reason if reason else ''}") from None
+        except Exception:  # noqa: BLE001
+            raise GcpError("Google's credentials service could not be reached") from None
+        self._token, self._expires = answer.get("accessToken"), now + 3600
+        if not self._token:
+            raise GcpError("Google gave no token for the reader")
+        return self._token
+
+
+def connect(settings: dict) -> Google:
+    """The reader, signed in without a key when a provider is configured, else with the key in Secrets Manager."""
+    if settings.get("audience"):
+        return Federated(settings["audience"], f"costlens-reader@{settings['project']}.iam.gserviceaccount.com",
+                         region=os.environ.get("AWS_REGION", "us-east-1"))
+    if not os.environ.get("COSTLENS_GCP_SECRET", "").strip():
+        raise GcpError("Google Cloud has no sign-in: set the workload identity provider (GcpAudience) on the stack")
+    return Google(secret())
 
 
 class GcpCallError(GcpError):
@@ -366,4 +444,4 @@ def run() -> dict:
     """The scheduled step: read the secret, copy what changed."""
     import boto3
     settings = config()
-    return sync(Google(secret()), boto3.client("s3"), settings, os.environ["COSTLENS_ACCOUNT"])
+    return sync(connect(settings), boto3.client("s3"), settings, os.environ["COSTLENS_ACCOUNT"])

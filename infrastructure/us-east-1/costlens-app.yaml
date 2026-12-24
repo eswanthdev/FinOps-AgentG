@@ -21,6 +21,7 @@ Parameters:
   AzureBuyerSecretName: {Type: String, Default: "", AllowedPattern: "^([A-Za-z0-9/_+=.@-]{1,200})?$", Description: "Secrets Manager secret of the Azure identity that may buy savings plans (tenant_id, client_id, client_secret). Empty: buying in Azure is not set up"}
   GcpProject: {Type: String, Default: "", AllowedPattern: "^([a-z][a-z0-9-]{4,28}[a-z0-9])?$", Description: "Google Cloud project that holds the billing export dataset and the costlens-reader service account. Empty turns GCP off"}
   GcpDataset: {Type: String, Default: "", AllowedPattern: "^[A-Za-z0-9_]{0,300}$", Description: BigQuery dataset of the Cloud Billing export}
+  GcpAudience: {Type: String, Default: "", AllowedPattern: "^(//iam\\.googleapis\\.com/projects/[0-9]{6,20}/locations/global/workloadIdentityPools/[a-z0-9-]{4,32}/providers/[a-z0-9-]{4,32})?$", Description: "Workload identity provider that trusts the jobs role, so CostLens signs in to Google with no key. Empty: the key in GcpSecretName is used"}
   GcpSecretName: {Type: String, Default: costlens/gcp-reader, AllowedPattern: "^[A-Za-z0-9/_+=.@-]{1,200}$", Description: "Secrets Manager secret holding the JSON key of the read-only costlens-reader service account"}
   CustomerAccountId: {Type: String, Default: "", AllowedPattern: "^([0-9]{12})?$", Description: "Only when this copy reads another company's account: that account. Empty means CostLens reads its own account"}
   CustomerLakePrefix: {Type: String, Default: costlens-lake, AllowedPattern: "^[a-z][a-z0-9-]{2,24}$", Description: Prefix parameter of customer-account.yaml in the customer's account}
@@ -256,7 +257,7 @@ Resources:
           COSTLENS_READ_ROLE: !If [HasCustomer, !Sub "${CustomerLakePrefix}-reader", CostLensReadOnly]  # a customer's role is named after its prefix
           COSTLENS_AZURE: !If [HasAzure, !Sub '{"storage_account": "${AzureStorageAccount}", "container": "${AzureContainer}", "prefix": "${AzurePrefix}", "bucket": "${LakePrefix}-azure-${AWS::AccountId}", "key_prefix": "azure/cost"}', ""]
           COSTLENS_AZURE_SECRET: !If [HasAzure, !Ref AzureSecretName, ""]
-          COSTLENS_GCP: !If [HasGcp, !Sub '{"project": "${GcpProject}", "dataset": "${GcpDataset}", "bucket": "${LakePrefix}-gcp-${AWS::AccountId}", "key_prefix": "gcp/cost"}', ""]
+          COSTLENS_GCP: !If [HasGcp, !Sub '{"project": "${GcpProject}", "dataset": "${GcpDataset}", "bucket": "${LakePrefix}-gcp-${AWS::AccountId}", "key_prefix": "gcp/cost", "audience": "${GcpAudience}"}', ""]
           COSTLENS_GCP_SECRET: !If [HasGcp, !Ref GcpSecretName, ""]
           COSTLENS_LOG_LEVEL: INFO
   AzureCopy:  # only with Azure turned on: read the one secret, write only the Azure copy, Advisor's recommendations and the resource list in the lake

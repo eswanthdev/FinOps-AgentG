@@ -216,3 +216,60 @@ def test_the_jobs_role_may_write_only_the_four_gcp_files_and_read_one_secret():
         assert key in policy
     assert "Condition: HasGcp" in policy and policy.count("s3:PutObject") == 1 and "/gcp/*" not in policy
     assert policy.count("secretsmanager:GetSecretValue") == 1 and "${GcpSecretName}-??????" in policy
+
+
+AUDIENCE = "//iam.googleapis.com/projects/720947642775/locations/global/workloadIdentityPools/costlens/providers/costlens-aws"
+READER = "costlens-reader@my-shop-123.iam.gserviceaccount.com"
+
+
+def test_keyless_sign_in_exchanges_a_signed_aws_request_for_the_readers_token():
+    from botocore.credentials import Credentials
+    calls = []
+
+    def http(url, data=None, headers=None, timeout=60):
+        calls.append((url, data, headers))
+        if url == gx.STS:
+            form = urllib.parse.parse_qs(data.decode())
+            assert form["audience"] == [AUDIENCE] and form["subject_token_type"] == ["urn:ietf:params:aws:token-type:aws4_request"]
+            token = json.loads(urllib.parse.unquote(form["subject_token"][0]))
+            assert token["url"] == "https://sts.us-east-1.amazonaws.com?Action=GetCallerIdentity&Version=2011-06-15" and token["method"] == "POST"
+            heads = {h["key"]: h["value"] for h in token["headers"]}
+            assert heads["x-goog-cloud-target-resource"] == AUDIENCE and heads["host"] == "sts.us-east-1.amazonaws.com"
+            assert "x-goog-cloud-target-resource" in heads["Authorization"] and heads["x-amz-security-token"] == "session"
+            assert "secret" not in json.dumps(token)  # the AWS secret key never leaves: only its signature does
+            return json.dumps({"access_token": "federated"}).encode()
+        if url == gx.IAM_CREDENTIALS.format(READER):
+            assert headers["Authorization"] == "Bearer federated" and json.loads(data)["scope"] == [gx.SCOPE]
+            return json.dumps({"accessToken": "reader-token", "expireTime": "2026-12-24T12:00:00Z"}).encode()
+        assert headers["Authorization"] == "Bearer reader-token"
+        return json.dumps({"location": "US"}).encode()
+
+    google = gx.Federated(AUDIENCE, READER, http=http, credentials=Credentials("AKIAEXAMPLE", "secret", "session"))
+    assert gx.dataset(google, SETTINGS) == {"location": "US"}
+    gx.dataset(google, SETTINGS)
+    assert [c[0] for c in calls].count(gx.STS) == 1  # one exchange, reused for an hour
+
+
+def test_keyless_sign_in_refused_says_what_to_grant():
+    from botocore.credentials import Credentials
+
+    def http(url, data=None, headers=None, timeout=60):
+        if url == gx.STS:
+            return json.dumps({"access_token": "federated"}).encode()
+        raise _error(403, "PERMISSION_DENIED", "Permission 'iam.serviceAccounts.getAccessToken' denied")
+    google = gx.Federated(AUDIENCE, READER, http=http, credentials=Credentials("AKIAEXAMPLE", "secret", "session"))
+    with pytest.raises(gx.GcpError, match="Workload Identity User"):
+        gx.dataset(google, SETTINGS)
+    with pytest.raises(gx.GcpError):
+        gx.Federated("//iam.googleapis.com/projects/1/elsewhere", READER)
+
+
+def test_settings_choose_keyless_sign_in(monkeypatch):
+    settings = gx.config(json.dumps({"project": "my-shop-123", "dataset": "billing_export", "bucket": "costlens-lake-gcp-1", "audience": AUDIENCE}))
+    found = gx.connect(settings)
+    assert isinstance(found, gx.Federated) and found.email == READER and found.audience == AUDIENCE
+    monkeypatch.delenv("COSTLENS_GCP_SECRET", raising=False)
+    with pytest.raises(gx.GcpError, match="no sign-in"):
+        gx.connect({**settings, "audience": ""})
+    with pytest.raises(gx.GcpError):
+        gx.config(json.dumps({"project": "my-shop-123", "dataset": "d", "bucket": "abc", "audience": "https://evil.example"}))

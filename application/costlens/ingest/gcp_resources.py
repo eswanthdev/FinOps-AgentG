@@ -17,7 +17,7 @@ import re
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from .gcp_export import GcpCallError, GcpError, Google, config, secret
+from .gcp_export import GcpCallError, GcpError, Google, config, connect
 
 INVENTORY_KEY = "gcp/resources/inventory.json"
 RECOMMENDATIONS_KEY = "gcp/recommender/recommendations.json"
@@ -148,7 +148,7 @@ def run() -> dict:
     """The scheduled step: read the inventory, commitments and recommendations, write two files."""
     import boto3
     settings = config()
-    google = Google(secret())
+    google = connect(settings)
     project = settings["project"]
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     errors = []
