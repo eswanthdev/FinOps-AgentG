@@ -92,8 +92,7 @@
     const chart = el("div", { class: "explorer-chart" });
     const table = el("div", { class: "explorer-table" });
     const note = el("p", { class: "explorer-note muted" });
-    const askBtn = cloud() === "gcp" ? null  // Ask is coming for Google Cloud
-      : el("button", { class: "btn-ghost", type: "button", text: "Ask about this", onclick: () => last && ask(question(), { query: last.query }) });
+    const askBtn = el("button", { class: "btn-ghost", type: "button", text: "Ask about this", onclick: () => last && ask(question(), { query: last.query }) });
     holder.replaceChildren(el("section", { class: "explorer", "aria-label": "Cost explorer" },
       el("div", { class: "explorer-head" }, controls, askBtn), chips, sums, chart, table, note));
     holder.hidden = false;

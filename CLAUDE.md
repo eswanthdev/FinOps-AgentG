@@ -55,6 +55,10 @@ Paths are inside `application/`.
 - Buying an Azure savings plan (owner's decision, 23 December 2026) has the same rails, in `costlens/workflow/azure_purchases.py` alone:
   its own Azure identity (`AzureBuyerSecretName`; the reader identity never buys), Azure's validate check first, an administrator, a
   typed confirmation, an operator limit, and a record before and after. It is never an agent tool. Reservations are bought in the portal.
+- Buying a Google Cloud committed use discount (owner's decision, 24 December 2026) has the same rails, in `costlens/workflow/gcp_purchases.py`
+  alone: its own Google identity (`costlens-buyer`, reached only from the web function's role; the reader never buys), an administrator, a
+  typed confirmation, an operator limit, and a record before and after. It is never an agent tool. Only resource-based Compute Engine
+  commitments are bought here; spend-based commitments are bought in the Google console.
 - Actions are standing clean-up rules (owner's decision, 21 December 2026), in `costlens/workflow/automations.py` alone. They may later change
   resources, but only with every rail: watch mode first, acting switched on by an administrator with a typed confirmation, a snapshot before any
   delete with an undo, scope by account, Region and tag, the `costlens:keep` tag always wins, a cap per run, a record of every run, and never an

@@ -707,6 +707,13 @@ def ask(conn,question,previous,user_id,conversation,past,on_event=None):
             known = architecture.brief(conn, "azure", lambda nanos: money(nanos, currency))
         except Exception:  # noqa: BLE001 - the question is answered without it
             known = ""
+    elif clouds.is_gcp():  # the GCP map, once Topology remembers one; never the AWS map
+        try:
+            from .query.azure_policy_costs import money
+            currency = gcp_currency() or "USD"
+            known = architecture.brief(conn, "gcp", lambda nanos: money(nanos, currency))
+        except Exception:  # noqa: BLE001 - the question is answered without it
+            known = ""
     else:
         known = architecture.brief(conn)
     found = ""
@@ -720,6 +727,8 @@ def ask(conn,question,previous,user_id,conversation,past,on_event=None):
         from .agent.coordinator import plan
         if clouds.is_azure():
             on_event({"type":"step","text":"Investigating the Azure cost export…"})
+        elif clouds.is_gcp():
+            on_event({"type":"step","text":"Investigating the Google Cloud billing export…"})
         else:
             names = ", ".join(agent.title() for agent in plan(question))
             on_event({"type":"step","text":f"Coordinator routed this to {names}. Investigating cloud evidence through AgentCore…"})

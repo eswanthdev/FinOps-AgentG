@@ -251,9 +251,9 @@
   const AZURE_VIEWS = ["chat", "explorer", "whatif", "aicost", "kpis", "virtual", "topology", "dashboards", "data", "conversations", "reports", "memory", "optimize", "decisions", "commitments", "govern", "anomalies", "actions", "budgets", "runs", "workflow"];
   const AZURE_SOON = {};  // every page works in the Azure workspace (23 December 2026)
   const AZURE_LABELS = { account: "Subscription", region: "Location", usage_type: "Meter", line_item_type: "Charge type", operation: "Meter subcategory", resource_group: "Resource group" };
-  // The Google Cloud workspace starts with its bill: the overview (in place of Ask), the cost explorer and the data page.
-  // Every other page says it is coming and shows nothing, so no AWS or Azure figure appears there.
-  const GCP_VIEWS = ["gcp", "explorer", "data"];
+  // The pages built for Google Cloud so far. Every other page says it is coming and shows nothing, so no AWS or Azure figure appears there.
+  // The GCP overview ("gcp") has no tab, as for Azure: Ask shows the month at a glance. It opens to say GCP is not connected yet.
+  const GCP_VIEWS = ["chat", "explorer", "dashboards", "data", "conversations", "reports", "memory", "virtual", "gcp"];
   const GCP_LABELS = { account: "Project", region: "Location", usage_type: "SKU", line_item_type: "Cost type", operation: "Pricing model" };
   const cloudName = () => ({ azure: "Azure", gcp: "Google Cloud" })[state.cloud] || "AWS";
   // AWS, Azure and GCP are separate workspaces: each has its own pages, and no AWS page opens while another cloud is chosen.
@@ -272,8 +272,7 @@
   }
   function showView(v, id) {
     const gcp = state.cloud === "gcp";
-    if (gcp && v === "chat") v = "gcp";  // Ask is coming for GCP; the overview is its first page
-    else if (!gcp && v === "gcp") v = "chat";
+    if (!gcp && v === "gcp") v = "chat";
     if (state.cloud === "azure" && !AZURE_VIEWS.includes(v) && !AZURE_SOON[v]) v = "chat";
     else if (state.cloud !== "azure" && v === "azure") v = "chat";
     if (state.cloud === "azure" && state.azureDown && v !== "azure") v = "azure";  // nothing to show until the Azure export is connected
@@ -284,9 +283,9 @@
     ["chat", "explorer", "whatif", "aicost", "kpis", "virtual", "topology", "dashboards", "data", "optimize", "commitments", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workqueue", "decisions", "workflow", "azure", "gcp"].forEach(x => { $("view-" + x).hidden = soon || x !== v; });
     $("view-soon").hidden = !soon;
     document.querySelectorAll(".nav-item[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === (VISUALIZE.includes(v) || v === "gcp" ? "chat" : v === "workqueue" || v === "decisions" ? "optimize" : v)));  // the work queue is part of Optimize
-    $("visualizeTabs").hidden = !VISUALIZE.includes(v) && v !== "gcp";
+    $("visualizeTabs").hidden = !VISUALIZE.includes(v);
     $("visualizeTabs").querySelectorAll("[data-tab]").forEach(b => {
-      b.classList.toggle("active", b.dataset.tab === (v === "gcp" ? "chat" : v));
+      b.classList.toggle("active", b.dataset.tab === v);
       if (b.dataset.tab === v) { b.setAttribute("aria-current", "page"); b.parentNode.scrollLeft = b.offsetLeft - b.parentNode.offsetLeft - 40; } else b.removeAttribute("aria-current");
     });
     $("topbarKicker").textContent = state.cloud === "azure" && state.azureDown ? "Azure" : gcp && state.gcpDown ? "Google Cloud" : v !== "chat" && VISUALIZE.includes(v) ? "Visualize" : "Workspace";
@@ -355,7 +354,17 @@
   ];
   const AZURE_STARTERS = ["Show cost by service for last month", "Cost by resource group last month", "Why did cost increase last month?",
                           "Daily cost by service for the last 30 days", "Top 10 resources by cost", "Which services went up compared to last month?"];
-  const roleQuestions = () => state.cloud === "azure" ? AZURE_ROLE_QUESTIONS : ROLE_QUESTIONS;
+  // ...and for a Google Cloud bill.
+  const GCP_ROLE_QUESTIONS = [
+    ["Executives", ["Top 10 projects by cost last month", "Which services went up compared to last month?", "Total spend month over month", "Cost by location last month", "Credits received last month", "Top 10 resources by cost last month"]],
+    ["Finance", ["Cost by project month over month", "Cost before and after credits last month", "Cost split by cost type last month", "Cost by pricing model last month", "Daily cost for the last 30 days"]],
+    ["Product owners", ["Cost by label team last month", "Cost by label env last month", "Cost by project last month", "Top 20 resources by cost", "Cost by service last month"]],
+    ["FinOps", ["Cost by SKU last month", "Cost by pricing model last month", "Top 10 resources by daily spend", "Cost by location last month", "Why did cost increase last month?"]],
+    ["Engineering", ["Compute Engine cost by SKU last month", "Cloud Storage cost by SKU last month", "Top 20 resources by cost", "Daily cost by service for the last 30 days", "Networking cost by location month over month"]],
+  ];
+  const GCP_STARTERS = ["Show cost by service for last month", "Cost by project last month", "Why did cost increase last month?",
+                        "Daily cost by service for the last 30 days", "Top 10 resources by cost", "Cost before and after credits last month"];
+  const roleQuestions = () => state.cloud === "azure" ? AZURE_ROLE_QUESTIONS : state.cloud === "gcp" ? GCP_ROLE_QUESTIONS : ROLE_QUESTIONS;
   const STARTERS = [
     "Show cost by service for last month",
     "What if I stop EC2 at night and on weekends?",
@@ -390,7 +399,7 @@
       fitPeriod(chosen[1]).slice(0, 5).forEach(q => box.appendChild(tile(q, () => ask(q))));
       return;
     }
-    const starters = state.cloud === "azure" ? AZURE_STARTERS : state.status && state.status.backend === "cloud" ? STARTERS.slice(0, 5).concat(["Show available storage metrics"]) : STARTERS.slice(0, 6);
+    const starters = state.cloud === "azure" ? AZURE_STARTERS : state.cloud === "gcp" ? GCP_STARTERS : state.status && state.status.backend === "cloud" ? STARTERS.slice(0, 5).concat(["Show available storage metrics"]) : STARTERS.slice(0, 6);
     fitPeriod(starters).forEach(q => box.appendChild(tile(q, () => ask(q))));
   }
   // A small picture of the kind of answer a question gives: [shape, x, y, width, height, colour].
@@ -674,9 +683,11 @@
   function groupOptions(includeNone) {
     const o = state.cloud === "azure"
       ? [["service", "Service"], ["account", "Subscription"], ["region", "Location"], ["resource_group", "Resource group"], ["usage_type", "Meter"], ["line_item_type", "Charge type"], ["operation", "Meter subcategory"], ["resource", "Resource"]]
+      : state.cloud === "gcp"
+      ? [["service", "Service"], ["account", "Project"], ["region", "Location"], ["usage_type", "SKU"], ["line_item_type", "Cost type"], ["operation", "Pricing model"], ["resource", "Resource"]]
       : [["service", "Service"], ["account", "Account"], ["region", "Region"], ["usage_type", "Usage type"], ["line_item_type", "Charge type"], ["instance_type", "Instance type"], ["model", "AI model"], ["caller", "AI caller"], ["operation", "Operation"], ["resource", "Resource"]];
     const tags = (state.dims && state.dims.tags) ? Object.keys(state.dims.tags) : [];
-    tags.forEach(t => o.push(["tag:" + t, "Tag: " + t.replace(/^user[:_]/, "")]));
+    tags.forEach(t => o.push(["tag:" + t, (state.cloud === "gcp" ? "Label: " : "Tag: ") + t.replace(/^user[:_]/, "")]));
     Object.keys((state.dims && state.dims.virtual) || {}).forEach(t => o.push(["vtag:" + t, "Business group: " + t.replace(/_/g, " ")]));
     if (includeNone) o.unshift(["none", "No grouping"]);
     return o;
@@ -688,7 +699,7 @@
     const names = {};
     if (state.status) state.status.accounts.forEach(a => { names[a.id] = a.name; });
     return h("div", { class: "filters-row" }, "Filters:", keys.flatMap(k => f[k].map(v => h("span", { class: "chip removable" },
-      `${state.cloud === "azure" && AZURE_LABELS[k] ? AZURE_LABELS[k].toLowerCase() : k.replace(/^v?tag:(user[:_])?/, "")}: ${k === "account" && names[v] ? names[v] : v}`,
+      `${state.cloud === "azure" && AZURE_LABELS[k] ? AZURE_LABELS[k].toLowerCase() : state.cloud === "gcp" && GCP_LABELS[k] ? GCP_LABELS[k].toLowerCase() : k.replace(/^v?tag:(user[:_])?/, "")}: ${k === "account" && names[v] ? names[v] : v}`,
       h("button", { type: "button", "aria-label": `Remove filter ${k} ${v}`, text: "×", onclick: () => {
         const q = JSON.parse(JSON.stringify(r.query));
         q.filters[k] = q.filters[k].filter(x => x !== v);
@@ -1088,13 +1099,9 @@
     window.CostLensDashboard.waiting($("glance"));
     await loadStatus();
     if (state.cloud === "azure" && state.azureDown) { $("app").dataset.azureDown = "1"; showView("azure"); return; }
-    if (state.cloud === "gcp") {  // the bill only for now: the overview, the explorer and the data page
-      if (state.gcpDown) $("app").dataset.gcpDown = "1";
-      else { window.CostCharts.setCurrency(state.status.currency || "USD"); await loadDims(); window.CostLensExplorer.refresh(); }
-      showView("gcp");
-      return;
-    }
+    if (state.cloud === "gcp" && state.gcpDown) { $("app").dataset.gcpDown = "1"; showView("gcp"); return; }
     if (state.cloud === "azure") window.CostCharts.setCurrency(state.status.currency || "INR");
+    if (state.cloud === "gcp") window.CostCharts.setCurrency(state.status.currency || "USD");
     window.CostLensWorkflow.setup();
     renderStarters();
     const linked = /^\?d=(\d{1,12})$/.exec(location.search);
@@ -1103,6 +1110,10 @@
     await loadDims();
     window.CostLensExplorer.refresh();
     refreshPinCount();
+    if (state.cloud === "gcp") {  // the counts below read modules not built for GCP yet
+      if (state.view === "chat") $("question").focus();
+      return;
+    }
     if (state.cloud === "azure") {  // of the counts below, only Optimize has an Azure source so far
       window.CostLensOptimize.refreshCount();
       if (state.view === "chat") $("question").focus();

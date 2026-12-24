@@ -98,7 +98,7 @@ def test_every_tool_but_the_bill_is_refused_and_the_data_page_says_gcp(gcp):
     from costlens.query import cloud_dashboard
     b = backend()
     for name, arguments in (("list_opportunities", {"account": ""}), ("dashboard_optimization", {"view": "overview"}), ("dashboard_azure", {"period": "mtd"}),
-                            ("query_costs", {"kind": "explore"}), ("dashboard_kpis", {})):
+                            ("dashboard_topology", {}), ("dashboard_kpis", {})):
         with pytest.raises(PermissionError, match="not available for Google Cloud"):
             dispatch(b, name, arguments)
     status = cloud_dashboard.status(b)
@@ -155,7 +155,7 @@ def test_the_server_refuses_every_page_not_built_for_gcp(tmp_path):
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     try:
         port, gcp_header = httpd.server_address[1], {"X-CostLens-Cloud": "gcp"}
-        for path in ("/api/optimize", "/api/kpis", "/api/conversations", "/api/budgets", "/api/govern", "/api/azure?period=mtd"):
+        for path in ("/api/optimize", "/api/kpis", "/api/budgets", "/api/govern", "/api/azure?period=mtd", "/api/topology"):
             status, body, _ = call(port, "GET", path, headers=gcp_header)
             assert status == 404 and "not available for Google Cloud" in body["error"], path
         status, body, _ = call(port, "GET", "/api/gcp?period=mtd", headers=gcp_header)
@@ -185,3 +185,36 @@ def test_saved_items_belong_to_their_own_cloud(tmp_path):
         finally:
             clouds.CLOUD.reset(token)
     assert seen == {"aws": [1], "azure": [2], "gcp": [3]}
+
+
+def test_the_gcp_agent_reads_only_the_gcp_bill_in_googles_words(gcp, monkeypatch):
+    from costlens.agent import cloud_runtime
+    from costlens.agent.cloud_tools import dispatch, gcp_specs
+    specs = {s["name"]: s for s in gcp_specs()}
+    assert set(specs) == {"query_costs", "data_coverage"} and "project" in specs["query_costs"]["description"]
+    assert "resource_group" not in specs["query_costs"]["input_schema"]["properties"]["group_by"]["enum"]
+    prompt = cloud_runtime.gcp_prompt(cloud_runtime.GCP)
+    assert "Google Cloud, never AWS or Azure" in prompt and "FinOps tool for AWS" not in prompt
+    b = backend()
+    found = dispatch(b, "query_costs", {"kind": "explore", "start": "2026-12-01", "end": "2026-12-24", "metric": "unblended", "granularity": "total",
+                                        "group_by": "account", "filters": [], "top_n": 8, "compare_start": "", "compare_end": "", "credits": "exclude"})
+    assert found["status"] == "ok" and '"gcp_cost"' in b.athena.sql[-1]
+    seen = {}
+
+    def investigate(conn, client, question, previous, **kw):
+        seen.update(specs=[s["name"] for s in kw["tool_specs"]], prompt=kw["system_prompt"])
+        return {"status": "ok", "answer": "x", "trace": [], "tokens": 0, "input_tokens": 0, "output_tokens": 0, "turns": 1}
+    monkeypatch.setattr(cloud_runtime, "investigate", investigate)
+    result = cloud_runtime._invoke({"operation": "ask", "question": "Cost by project last month"}, tools=type("T", (), {"initialize": lambda self: None})(), client=type("C", (), {"model": "m"})())
+    assert seen["specs"] == ["query_costs", "data_coverage"] and "Google Cloud specialist" in seen["prompt"]
+    assert "Google Cloud" in result["mode"]["label"]
+
+
+def test_dashboards_and_groups_use_googles_words(gcp):
+    from costlens.agent import boards, dashboard_plan
+    from costlens.query import virtual_tags
+    assert virtual_tags.fields()["account"] == "Project ID" and "resource_group" not in virtual_tags.fields()
+    assert [b["id"] for b in boards.listing("gcp")] == list(boards.GCP_BOARDS) and "project" in boards.listing("gcp")[1]["text"]
+    assert dashboard_plan._dimensions("cost by project last month", dashboard_plan.Vocabulary([], {}, [], [], {}), []) == ["account"]
+    assert dashboard_plan._dimensions("cost by sku last month", dashboard_plan.Vocabulary([], {}, [], [], {}), []) == ["usage_type"]
+    assert "GCP" not in (dashboard_plan._other_cloud("aws cost last month") or "") and "AWS button" in dashboard_plan._other_cloud("aws cost last month")

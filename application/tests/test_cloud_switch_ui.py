@@ -823,7 +823,8 @@ def test_the_gcp_workspace_shows_its_bill_after_credits_and_says_which_pages_are
         seen.append((path, request.headers.get("x-costlens-cloud")))
         if request.headers.get("x-costlens-cloud") != "gcp":
             return route.continue_()
-        body = {"api/status": GCP_STATUS, "api/dimensions": {"service": [], "account": [], "region": [], "usage_type": [], "line_item_type": [], "operation": [], "tags": {}}}.get(path)
+        body = {"api/status": GCP_STATUS, "api/dimensions": {"service": [], "account": [], "region": [], "usage_type": [], "line_item_type": [], "operation": [], "tags": {}},
+                "api/dashboards": {"dashboards": [], "boards": []}, "api/conversations": {"conversations": []}}.get(path)
         if path == "api/gcp":
             body = gcp_costs.report(facts, "mtd", TODAY)
         if body is None:
@@ -833,6 +834,11 @@ def test_the_gcp_workspace_shows_its_bill_after_credits_and_says_which_pages_are
     page.goto(app_url)
     page.wait_for_load_state("networkidle")
     page.locator("#cloudSwitch").get_by_role("button", name="GCP").click()
+    page.wait_for_load_state("networkidle")
+    assert page.locator("#view-chat").is_visible() and page.locator("#question").get_attribute("placeholder") == "Ask about your Google Cloud costs…"
+    assert page.locator("#starterSuggestions").get_by_text("Cost by project this month").is_visible()  # the data starts this month
+    assert {"Project", "Location", "SKU"} <= set(page.evaluate("window.CostLensUI.groupOptions(false).map(o => o[1])"))
+    page.evaluate("window.CostLens.showView('gcp')")
     gcp = page.locator("#gcpPage")
     gcp.get_by_text("Credits", exact=True).first.wait_for()
     text = gcp.inner_text()
@@ -843,7 +849,8 @@ def test_the_gcp_workspace_shows_its_bill_after_credits_and_says_which_pages_are
     page.locator("#soonPage", has_text="Coming for Google Cloud").wait_for()
     assert page.locator("#view-optimize").is_hidden()
     called = {p for p, cloud in seen if cloud == "gcp"}
-    assert called <= {"api/status", "api/dimensions", "api/gcp", "api/audit", "api/query", "api/users"}, called  # nothing else is asked for (users: who signs in, refused for now)
+    from costlens.server import gcp_path
+    assert all(gcp_path("/" + p) for p in called), called  # only the pages built for GCP are asked for
     for width in (1440, 390):
         page.set_viewport_size({"width": width, "height": 900})
         page.evaluate("window.CostLens.showView('gcp')")

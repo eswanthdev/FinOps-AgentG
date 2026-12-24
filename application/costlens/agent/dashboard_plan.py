@@ -127,6 +127,16 @@ _AZURE_FAMILIES = {
     "Security": r"Key Vault|Defender|Sentinel|Firewall|DDoS|Security Center",
     "Monitoring": r"Log Analytics|Azure Monitor|Application Insights|Insight and Analytics|Monitor",
 }
+# ...and on a Google Cloud bill (service.description).
+_GCP_FAMILIES = {
+    "AI and machine learning": r"Vertex AI|Gemini|Generative|AI Platform|Document AI|Vision|Speech|Translat|Natural Language|Dialogflow|Contact Center AI",
+    "Compute": r"Compute Engine|Kubernetes Engine|Cloud Run|Cloud Functions|App Engine|Batch|VMware",
+    "Databases": r"Cloud SQL|Spanner|Bigtable|Firestore|Datastore|Memorystore|AlloyDB|BigQuery",
+    "Storage": r"Cloud Storage|Filestore|Persistent Disk|Backup|Artifact Registry|Container Registry",
+    "Networking": r"Networking|Cloud CDN|Cloud DNS|Load Balanc|Cloud NAT|Interconnect|VPN|Network",
+    "Security": r"Security Command|Secret Manager|Cloud KMS|Key Management|Cloud Armor|reCAPTCHA|Identity",
+    "Monitoring": r"Cloud Monitoring|Cloud Logging|Stackdriver|Cloud Trace|Operations",
+}
 _RESOURCE = (r"resources?|resource ids?|buckets?|tables?|functions?|clusters?|volumes?(?! type)|volume details|snapshots?|instances?|db instances?|"
              r"load balancers?|streams?|domains?|work ?spaces?")
 _PLURAL_RESOURCE = r"\b(?:buckets|tables|functions|clusters|volumes|streams|domains|instances|snapshots)\b|resource view"
@@ -141,6 +151,8 @@ _DIMS = [
 # The same splits in Azure words, read only in the Azure workspace (account is the subscription, region the location).
 _AZURE_DIMS = [("resource_group", r"resource ?groups?"), ("account", r"subscriptions?(?: names?)?"), ("region", r"(?:azure )?locations?"),
                ("operation", r"meter sub ?categor(?:y|ies)"), ("service", r"meter categor(?:y|ies)"), ("usage_type", r"meters?(?: names?)?")]
+_GCP_DIMS = [("account", r"(?:gcp |google cloud )?projects?(?: names?| ids?)?"), ("region", r"(?:gcp )?locations?|zones?"),
+             ("usage_type", r"skus?(?: names?)?"), ("line_item_type", r"cost types?"), ("operation", r"pricing models?")]
 _TAGS = [(r"environments?|envs?", ("env", "environment", "stage"), "environment"), (r"teams?|owners?|business owners?", ("team", "owner"), "team or owner"),
          (r"products?", ("product", "app", "application"), "product"), (r"projects?", ("project",), "project"),
          (r"applications?|apps?", ("app", "application"), "application"),
@@ -184,7 +196,8 @@ def _topic(text: str, vocab: Vocabulary) -> tuple[str, dict, bool] | None:
     from ..clouds import is_azure
     for pattern, label, values in _FAMILIES:
         if _has(pattern, text):
-            found = _values(vocab, "service", _AZURE_FAMILIES.get(label, "(?!)") if is_azure() else values)
+            from ..clouds import is_gcp
+            found = _values(vocab, "service", _AZURE_FAMILIES.get(label, "(?!)") if is_azure() else _GCP_FAMILIES.get(label, "(?!)") if is_gcp() else values)
             return label, ({"service": found} if found else {}), bool(found)
     return None
 
@@ -196,9 +209,9 @@ def _tag_key(vocab: Vocabulary, names: tuple[str, ...]) -> str | None:
 
 
 def _dimensions(text: str, vocab: Vocabulary, notes: list[str]) -> list[str]:
-    from ..clouds import is_azure
+    from ..clouds import is_azure, is_gcp
     found = []
-    for dimension, words in (_AZURE_DIMS + _DIMS if is_azure() else _DIMS):
+    for dimension, words in (_AZURE_DIMS + _DIMS if is_azure() else _GCP_DIMS + _DIMS if is_gcp() else _DIMS):
         m = re.search((_PER + _SPLIT_COST).format(words), text)
         if m:
             found.append((m.start(), dimension))
@@ -210,7 +223,7 @@ def _dimensions(text: str, vocab: Vocabulary, notes: list[str]) -> list[str]:
         found.append((0, "region"))
     if re.search(r"\busage types?\b", text):
         found.append((len(text), "usage_type"))
-    for words, names, label in _TAGS:
+    for words, names, label in ([t for t in _TAGS if t[2] != "project"] if is_gcp() else _TAGS):  # a GCP project is the account
         m = re.search(_PER.format(words), text)
         if m:
             key = _tag_key(vocab, names)
@@ -378,6 +391,9 @@ def _ideas(days: tuple[date, date] | None, today: date, *questions: str) -> list
     from ..clouds import is_azure
     ready = days is None or days[0] < _month_start(today)
     found = [q if ready else q.replace("last month", "this month") for q in questions]
+    from ..clouds import is_gcp
+    if is_gcp():
+        return [q.replace("by account", "by project").replace("EC2 cost", "Compute Engine cost") for q in found]
     return [q.replace("by account", "by subscription").replace("EC2 cost", "App Service cost") for q in found] if is_azure() else found
 
 
@@ -385,16 +401,20 @@ def _ideas(days: tuple[date, date] | None, today: date, *questions: str) -> list
 _AZURE_FIX = {"Carbon emissions": "Connect the Azure carbon optimization data.", "AWS Health events": "Connect Azure Service Health.",
               "AWS Config compliance results": "Connect Azure Policy compliance.", "Kubernetes pod and namespace cost": "Turn on AKS cost analysis for the clusters."}
 _AZURE_WHAT = {"AWS Health events": "Azure Service Health events", "AWS Config compliance results": "Azure Policy compliance results"}
+_GCP_FIX = {"Carbon emissions": "Connect Google Cloud Carbon Footprint.", "AWS Health events": "Connect Google Cloud Service Health.",
+            "AWS Config compliance results": "Connect Security Command Center.", "Kubernetes pod and namespace cost": "Turn on GKE cost allocation for the clusters."}
+_GCP_WHAT = {"AWS Health events": "Google Cloud Service Health events", "AWS Config compliance results": "Security Command Center findings"}
 
 
 def _other_cloud(text: str) -> str | None:
     """A question about a cloud this workspace does not hold: AWS and Azure are separate workspaces."""
-    from ..clouds import is_azure, name
-    pattern = r"\baws\b|amazon web services|\bgcp\b|google cloud" if is_azure() else r"\bazure\b|\bgcp\b|google cloud"
-    if not _has(pattern, text):
+    from ..clouds import current, name
+    words = {"aws": r"\baws\b|amazon web services", "azure": r"\bazure\b", "gcp": r"\bgcp\b|google cloud"}
+    others = [c for c in words if c != current() and _has(words[c], text)]
+    if not others:
         return None
-    other = "Google Cloud" if _has(r"\bgcp\b|google cloud", text) else "AWS" if is_azure() else "Azure"
-    switch = " Switch to it with the AWS and Azure buttons at the top." if other != "Google Cloud" else " CostLens does not read Google Cloud yet."
+    other = {"aws": "AWS", "azure": "Azure", "gcp": "GCP"}[others[0]]
+    switch = f" Switch to it with the {other} button at the top."
     return f"This workspace holds your {name()} bill only, so I did not answer from other numbers.{switch}"
 
 
@@ -441,6 +461,8 @@ def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | No
         if _has(pattern, text):
             if _cloud() == "Azure":
                 what, fix = _AZURE_WHAT.get(what, what), _AZURE_FIX.get(what, fix)
+            elif _cloud() == "Google Cloud":
+                what, fix = _GCP_WHAT.get(what, what), _GCP_FIX.get(what, fix)
             return _nothing("unavailable", f"{what}: this data is not available in CostLens yet, so I did not build a dashboard from other numbers. {fix}",
                             suggestions=_ideas(days, today, "Show cost by service for last month", "Show cost by account for last month"))
 
@@ -556,7 +578,7 @@ def plan(question: str, vocab: Vocabulary, today: date, previous: CostQuery | No
         dims = dims or [previous.group_by or "service"]
         understood.insert(0, "follow-up to the previous dashboard")
     elif not (topic or charge or dims or untagged or cost_words or filters):
-        return _nothing("clarify", f"I could not match that to an {_cloud()} cost question. Name a service, {'a subscription' if _cloud() == 'Azure' else 'an account'}, a split or a period.",
+        return _nothing("clarify", f"I could not match that to an {_cloud()} cost question. Name a service, {'a subscription' if _cloud() == 'Azure' else 'a project' if _cloud() == 'Google Cloud' else 'an account'}, a split or a period.",
                         suggestions=_ideas(days, today, "Show cost by service for last month", "EC2 cost by account for the last 30 days"))
 
     if window is None:

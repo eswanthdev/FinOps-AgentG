@@ -35,13 +35,26 @@ AZURE_BOARDS = {
 }
 
 
+# ...and for a Google Cloud bill: account is the project, usage_type the SKU, region the location, operation the pricing model.
+GCP_AI = r"Vertex AI|Gemini|Generative|AI Platform|Document AI|Vision|Speech|Translat|Natural Language|Dialogflow"
+GCP_BOARDS = {
+    "executive": ("Executive overview", "Executives", "Where the month is heading, what changed and who spends it", None, ("service", TEAM, "account", "region"), {"ranked": "treemap"}),
+    "finance": ("Finance view", "Finance and procurement", "Cost by project and cost type, with the month-end figure", None, ("account", "line_item_type", "operation", "service"), {"change": "waterfall"}),
+    "product": ("Product and team view", "Business and product owners", "Cost per team, application, environment and project", None, (TEAM, APP, ENV, "account"), {}),
+    "finops": ("FinOps working view", "FinOps practitioners", "Daily pattern per service, what moved, and the split behind it", None, ("service", "usage_type", "account", TEAM, "region"),
+               {"trend": "heatmap", "change": "waterfall"}),
+    "engineering": ("Engineering view", "Engineering, DevOps and platform", "The last 14 days by SKU, project and resource", 14, ("usage_type", "account", "resource", "region"), {"trend": "heatmap"}),
+    "ai": ("AI services", "Everybody who pays for AI", "Vertex AI, Gemini and other Google AI cost by SKU and resource", None, ("service", "usage_type", "resource", "account"), {}),
+}
+
+
 def _boards():
-    from ..clouds import is_azure
-    return AZURE_BOARDS if is_azure() else BOARDS
+    from ..clouds import current
+    return {"azure": AZURE_BOARDS, "gcp": GCP_BOARDS}.get(current(), BOARDS)
 
 
 def listing(cloud: str = "aws") -> list[dict]:
-    boards = AZURE_BOARDS if cloud == "azure" else BOARDS
+    boards = {"azure": AZURE_BOARDS, "gcp": GCP_BOARDS}.get(cloud, BOARDS)
     return [{"id": key, "title": b[0], "for": b[1], "text": b[2]} for key, b in boards.items()]
 
 
@@ -61,7 +74,8 @@ def board(key: str, vocab: Vocabulary, today: date) -> dict:
         elif not found:
             notes.append(f"There is no {split[0]} group yet. Make a business group called {split[0].capitalize()} and it appears here.")
     if key == "ai":
-        services = dashboard_plan._values(vocab, "service", AZURE_AI if is_azure() else AI)
+        from ..clouds import is_gcp
+        services = dashboard_plan._values(vocab, "service", AZURE_AI if is_azure() else GCP_AI if is_gcp() else AI)
         if not services:
             return dashboard_plan._nothing("not_in_bill", "I found no AI service charges in your recent bills, so there is nothing to chart.")
         filters = {"service": services}

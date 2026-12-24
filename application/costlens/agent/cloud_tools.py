@@ -123,7 +123,7 @@ AZURE_TOOLS = frozenset({"query_costs", "data_coverage", "dashboard_query", "das
 
 
 # Google Cloud starts with its bill only: the overview, the cost explorer and the data page. Every other tool reads AWS and is refused.
-GCP_TOOLS = frozenset({"dashboard_query", "dashboard_dimensions", "dashboard_status", "dashboard_gcp"})
+GCP_TOOLS = frozenset({"query_costs", "data_coverage", "dashboard_query", "dashboard_dimensions", "dashboard_status", "dashboard_gcp", "dashboard_virtual"})
 
 
 def azure_specs() -> list[dict]:
@@ -141,6 +141,27 @@ def azure_specs() -> list[dict]:
                                                                  "resource", "operation", "tag:team", "tag:env", "tag:app", ""],
                                       "description": "account is the subscription, region the location, usage_type the meter. The zero-length string means no grouping."}
             properties["credits"] = {"type": "string", "enum": ["exclude", "include"], "description": "Azure's export has no credit lines; both give the same amount."}
+        made.append(spec)
+    return made
+
+
+def gcp_specs() -> list[dict]:
+    """query_costs and data_coverage as the Google Cloud specialist sees them: the same fields, described in Google's words."""
+    made = []
+    for spec in copy.deepcopy([s for s in MODEL_SPECS if s["name"] in ("query_costs", "data_coverage")]):
+        if spec["name"] == "query_costs":
+            spec["description"] = ("Cost data from the Google Cloud billing export: cost per day in the billing currency, with Google's credits on each line. "
+                                   "kind=explore shows cost in a date range. kind=variance explains the change between the main range and the compare range. "
+                                   "Use an empty string for unused text fields. Fields keep their AWS names: account is the project, region the location, "
+                                   "usage_type the SKU, line_item_type the cost type (regular, tax, adjustment) and operation the pricing model "
+                                   "(OnDemand, Spot, Commitment).")
+            properties = spec["input_schema"]["properties"]
+            properties["metric"] = {"type": "string", "enum": ["unblended"], "description": "Cost. Google's export has no amortized view; commitment fees arrive daily."}
+            properties["group_by"] = {"type": "string", "enum": ["service", "account", "region", "usage_type", "line_item_type", "resource", "operation",
+                                                                 "tag:team", "tag:env", "tag:app", ""],
+                                      "description": "account is the project, region the location, usage_type the SKU, operation the pricing model. tag: is a Google label. The zero-length string means no grouping."}
+            properties["credits"] = {"type": "string", "enum": ["exclude", "include"],
+                                     "description": "exclude: cost before Google's credits (free trial, free tier, sustained and committed use). include: cost after credits, what is paid."}
         made.append(spec)
     return made
 INVESTIGATION_NAMES = frozenset(spec["name"] for spec in INVESTIGATION_SPECS)

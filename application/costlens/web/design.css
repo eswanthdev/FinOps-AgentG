@@ -126,7 +126,6 @@ input, select, textarea { accent-color: var(--accent); }
 #app[data-cloud="azure"] #onboardingNav, #app[data-cloud="gcp"] #onboardingNav { display: none; }  /* AWS account setup; Azure and GCP are set up outside CostLens */
 #app[data-azure-down] :is(.aws-nav, #historyWrap, #dataCard, #newChat, #visualizeTabs) { display: none; }
 #app[data-gcp-down] :is(.aws-nav, #historyWrap, #dataCard, #newChat, #visualizeTabs) { display: none; }
-#app[data-cloud="gcp"] :is(#historyWrap, #newChat) { display: none; }  /* conversations come with Ask for Google Cloud */
 .azure-empty { max-width: 620px; padding: 28px 0; border-top: 1px solid var(--line); }
 .azure-empty .azure-state { font-size: 26px; font-weight: 650; letter-spacing: -.5px; color: var(--ink); margin: 0 0 8px; }
 .azure-empty p { color: var(--ink-2); font-size: 14px; line-height: 1.6; margin: 0 0 18px; }

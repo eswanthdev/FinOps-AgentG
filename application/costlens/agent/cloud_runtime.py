@@ -13,7 +13,7 @@ from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from ..store import connect
-from .cloud_tools import MODEL_SPECS as SPECS, azure_specs
+from .cloud_tools import MODEL_SPECS as SPECS, azure_specs, gcp_specs
 from .coordinator import CONTRACTS, AgentContract, ScopedTools, assigned_question, coordinate, explicit_bill_query, plan
 from .orchestrator import AuditLog
 from .investigator import SYSTEM_PROMPT, investigate, make_client
@@ -262,11 +262,11 @@ def _invoke(payload: dict, *, tools=None, client=None):
     ARCHITECTURE.set(payload.get("architecture",""))
     ANOMALIES.set(payload.get("anomalies",""))
     from .. import clouds
-    azure = clouds.is_azure()
-    if azure and role == "coordinator":
-        raise PermissionError("Azure questions are answered by the local runtime; the remote specialists read AWS only.")
+    azure, gcp = clouds.is_azure(), clouds.is_gcp()
+    if (azure or gcp) and role == "coordinator":
+        raise PermissionError(f"{clouds.name()} questions are answered by the local runtime; the remote specialists read AWS only.")
     from . import cloud_governance
-    if not azure and cloud_governance.REQUEST.search(question) and (role == "operate" or plan(question) == ("operate",)):
+    if not azure and not gcp and cloud_governance.REQUEST.search(question) and (role == "operate" or plan(question) == ("operate",)):
         if role == "coordinator":
             result = remote.direct("governance", {"operation": "governance"})["result"]
         elif role in {"operate", "combined"}:
@@ -291,7 +291,7 @@ def _invoke(payload: dict, *, tools=None, client=None):
         deadline = time.monotonic() + (90 if role in CONTRACTS else 150)
         def execute(contract):
             assigned = question if role in CONTRACTS else assigned_question(question, contract.name)
-            query = explicit_bill_query(assigned) if contract.name == "visualize" and not azure else None
+            query = explicit_bill_query(assigned) if contract.name == "visualize" and not azure and not gcp else None
             if query:
                 result = ScopedTools(tools, contract, assigned).call("query_costs", **query)
                 AuditLog(conn).record("tool.call", {"worker": "visualize", "tool": "query_costs", "status": result.get("status")})
@@ -312,6 +312,13 @@ def _invoke(payload: dict, *, tools=None, client=None):
                 return {**base, "status": "ok", "answer": answer,
                         "evidence_queries": [{"title": "Verified bill", "query": evidence_query}]}
             def attempt(model_client):
+                if gcp:  # the Google Cloud specialist: the GCP bill only, described in Google's words
+                    return investigate(conn, model_client, assigned, payload.get("previous"),
+                                       tool_backend=ScopedTools(tools, contract, assigned), history=history, notes=notes,
+                                       tool_specs=[{**spec, "strict": True} for spec in gcp_specs()],
+                                       max_seconds=max(0, deadline-time.monotonic()), initial_tools=None,
+                                       reference_date=date.fromisoformat(os.environ.get("COSTLENS_REFERENCE_DATE") or date.today().isoformat()),
+                                       system_prompt=gcp_prompt(contract))
                 if azure:  # the Azure specialist: the Azure bill only, described in Azure words
                     return investigate(conn, model_client, assigned, payload.get("previous"),
                                        tool_backend=ScopedTools(tools, contract, assigned), history=history, notes=notes,
@@ -351,6 +358,9 @@ def _invoke(payload: dict, *, tools=None, client=None):
                           model_usage=[{"model": model, "tier": "configured", "status": result.get("status"),
                                         **{k: result.get(k, 0) for k in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")}}])
             return result
+        if gcp:
+            result = coordinate(question, lambda _contract: execute(GCP), agents=("visualize",))
+            return {**result, "mode": {"mode": "model", "label": "AI-assisted mode · Google Cloud", "detail": "Google Cloud specialist with scoped Athena tools over the billing export"}}
         if azure:
             result = coordinate(question, lambda _contract: execute(AZURE), agents=("visualize",))
             return {**result, "mode": {"mode": "model", "label": "AI-assisted mode · Azure", "detail": "Azure specialist with scoped Athena tools over the Azure cost export"}}
@@ -380,6 +390,31 @@ anomaly unless the block lists it, and say so when the block lists none.
 - Dates use an inclusive start and EXCLUSIVE end. A full month ends on the first day of the next month. For total bills call query_costs with \
 granularity total and group_by service, then copy total_display. top_n must be between 1 and 20; use 8 for total bills. For explore set \
 compare_start and compare_end to empty strings. If a tool rejects your input, correct it and retry."""
+
+
+GCP = AgentContract("visualize", frozenset({"query_costs", "data_coverage"}),
+    "Analyze Google Cloud spend and coverage. Return evidence-backed explanations.")
+GCP_PROMPT = """
+
+This workspace is Google Cloud, never AWS or Azure. The data is the Cloud Billing export: cost per day in {currency}, with Google's credits \
+(free trial, free tier, sustained use and committed use discounts) on each line. Days are counted in Pacific time, as on Google's reports.
+- Copy amounts exactly as tools give them, with the same symbol and digit grouping (for rupees, like ₹1,23,456.78).
+- In query_costs, account is the project, region the location, usage_type the SKU, line_item_type the cost type and operation the pricing \
+model. tag: names a Google label. In the answer, use Google's words: project, location, SKU, label.
+- Use credits=exclude (cost before credits) unless the user asks what is paid or for the invoice; say before or after credits every time. \
+When credits cover most of the cost, give both amounts.
+- The export has no amortized cost. Do not mention AWS, CUR, Savings Plans, Reserved Instances or Azure unless the user asks.
+- Cost anomalies: when an anomalies block is given, use it first for unusual or unexpected cost and say these are CostLens's findings; \
+never call a rise an anomaly unless the block lists it.
+- Dates use an inclusive start and EXCLUSIVE end. A full month ends on the first day of the next month. For total bills call query_costs with \
+granularity total and group_by service, then copy total_display. top_n must be between 1 and 20; use 8 for total bills. For explore set \
+compare_start and compare_end to empty strings. If a tool rejects your input, correct it and retry."""
+
+
+def gcp_prompt(contract) -> str:
+    from ..clouds import CURRENCY
+    return (SYSTEM_PROMPT.replace("a FinOps tool for AWS", "a FinOps tool; here you answer about Google Cloud")
+            + "\nYou are the Google Cloud specialist. " + contract.instruction + GCP_PROMPT.format(currency=CURRENCY.get()))
 
 
 def azure_prompt(contract) -> str:

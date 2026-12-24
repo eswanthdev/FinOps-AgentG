@@ -19,8 +19,12 @@ _SUBSCRIPTION = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 
 
 def cloud_of(account: str) -> str:
-    """Maps of AWS accounts and Azure subscriptions are kept side by side; the ID says which (an Azure subscription ID is a GUID)."""
-    return "azure" if _SUBSCRIPTION.fullmatch(str(account or "")) else "aws"
+    """Maps of AWS accounts, Azure subscriptions and GCP projects are kept side by side; the ID says which
+    (an Azure subscription ID is a GUID, a Google project ID starts with a letter, an AWS account is 12 digits)."""
+    text = str(account or "")
+    if _SUBSCRIPTION.fullmatch(text):
+        return "azure"
+    return "gcp" if re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", text) else "aws"
 
 
 def _current() -> str:
@@ -138,7 +142,7 @@ def brief(conn, cloud: str = "aws", money=None) -> str:
         if cloud_of(account) != cloud:
             continue
         data = json.loads(data)
-        what = "Subscription" if cloud == "azure" else "Account"
+        what = {"azure": "Subscription", "gcp": "Project"}.get(cloud, "Account")
         parts.append(f"{what} {account}, mapped {at[:16].replace('T', ' ')} UTC: {len(data.get('topologies', []))} applications"
                      + (" (one for each resource group)." if cloud == "azure" else "."))
         for t in data.get("topologies", [])[:15]:

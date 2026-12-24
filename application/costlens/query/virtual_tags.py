@@ -22,12 +22,15 @@ FIELDS = {"account": "Account ID", "service": "Service code", "region": "Region"
 # The same fields in an Azure bill (they keep their query names: account is the subscription, region the location).
 AZURE_FIELDS = {"account": "Subscription ID", "service": "Service", "region": "Location", "resource_group": "Resource group",
                 "usage_type": "Meter", "operation": "Meter subcategory", "line_item_type": "Charge type", "resource": "Resource ID"}
+# ...and in a Google Cloud bill (account is the project, usage_type the SKU, operation the pricing model).
+GCP_FIELDS = {"account": "Project ID", "service": "Service", "region": "Location", "usage_type": "SKU", "operation": "Pricing model",
+              "line_item_type": "Cost type", "resource": "Resource ID"}
 OPERATORS = {"is": "is", "starts": "starts with", "ends": "ends with", "contains": "contains", "empty": "is empty"}
 
 
 def fields() -> dict:
-    from ..clouds import is_azure
-    return AZURE_FIELDS if is_azure() else FIELDS
+    from ..clouds import current
+    return {"azure": AZURE_FIELDS, "gcp": GCP_FIELDS}.get(current(), FIELDS)
 
 
 def literal(text: str) -> str:

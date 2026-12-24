@@ -91,8 +91,15 @@ def may_buy() -> bool:
     return context is not None and "owner" in workflow_access.ROLES[context.role]
 
 
-# The GCP workspace starts with its bill: the overview, the cost explorer and the data page. Every other API reads AWS and is refused.
-GCP_PATHS = frozenset({"/api/status", "/api/gcp", "/api/query", "/api/dimensions"})
+# The pages built for Google Cloud. Every other API reads AWS and is refused in the GCP workspace, so no AWS figure is shown there.
+GCP_PATHS = frozenset({"/api/status", "/api/gcp", "/api/query", "/api/dimensions", "/api/ask", "/api/ask/stream", "/api/dashboard/plan",
+                       "/api/virtual-tags", "/api/virtual-tags/preview", "/api/virtual-tags/together", "/api/virtual-tags/suggest",
+                       "/api/audit", "/api/users"})
+GCP_PREFIXES = ("/api/conversations", "/api/reports", "/api/memories", "/api/dashboards", "/api/virtual-tags/", "/api/users/")
+
+
+def gcp_path(path: str) -> bool:
+    return path in GCP_PATHS or path.startswith(GCP_PREFIXES)
 
 
 class ApiError(Exception):
@@ -619,7 +626,7 @@ def make_handler(db_path: str, source_label: str):
                     raise ApiError(400, str(exc)) from exc
                 if clouds.is_azure() and path.startswith("/api/") and not cloud_app.enabled() and path != "/api/azure":
                     raise cloud_app.CloudUnavailable("Azure is not connected to this CostLens server. It needs the cloud backend.")
-                if clouds.is_gcp() and path.startswith("/api/") and path not in GCP_PATHS:  # fail closed: a page not built for GCP never shows AWS figures
+                if clouds.is_gcp() and path.startswith("/api/") and not gcp_path(path):  # fail closed: a page not built for GCP never shows AWS figures
                     raise ApiError(404, "This is not available for Google Cloud yet. Nothing from AWS or Azure is shown in the GCP workspace.")
                 if clouds.is_gcp() and path.startswith("/api/") and not cloud_app.enabled() and path != "/api/gcp":
                     raise cloud_app.CloudUnavailable("Google Cloud is not connected to this CostLens server. It needs the cloud backend.")
