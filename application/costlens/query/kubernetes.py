@@ -1,0 +1,250 @@
+"""Kubernetes cost from the bill alone (phase 1): clusters, namespaces, workloads and idle capacity. Read only.
+
+Each cloud puts a different amount of Kubernetes in its bill:
+
+- AWS: with split cost allocation data, CUR 2.0 has one row per pod, CPU or memory, and hour. Its cost is split_line_item_split_cost,
+  and the share of the node that no pod requested is split_line_item_unused_cost. The tags aws:eks:cluster-name, aws:eks:namespace,
+  aws:eks:workload-name and aws:eks:workload-type name the pod (CUR 2.0 writes them aws_eks_...). The node itself stays one EC2 row, so
+  nothing is counted twice: pods are read from the split columns, everything else from the line item cost. The control plane is the
+  AmazonEKS line of each cluster.
+- Google Cloud: with GKE cost allocation, the detailed export labels each VM and disk line with goog-k8s-cluster-name, k8s-namespace,
+  k8s-workload-name and k8s-workload-type. kube:unallocated is capacity no pod requested, kube:system-overhead is what Kubernetes keeps
+  for itself, and goog-k8s-unknown or goog-k8s-unsupported-sku could not be split.
+- Azure: the cost export names the cluster (the aks-managed-cluster-name tag, or the MC_ node resource group) and the node pool, but not
+  namespaces: those come only from the collector (phase 2), or are shown in the Azure portal.
+
+Amounts are in the bill's currency, in nano-units, before credits.
+"""
+from __future__ import annotations
+
+import re
+from datetime import date, timedelta
+
+from .athena import _literal
+from .model import CostQuery
+from .money_text import money
+
+PERIODS = (7, 30, 90)
+MAX_NAMESPACES, MAX_WORKLOADS = 200, 200
+IDLE, OVERHEAD, UNSPLIT = "(idle)", "(system overhead)", "(not split)"
+GKE_IDLE, GKE_OVERHEAD = "kube:unallocated", "kube:system-overhead"
+GKE_UNSPLIT = ("goog-k8s-unknown", "goog-k8s-unsupported-sku")
+USED = ("Usage", "DiscountedUsage", "SavingsPlanCoveredUsage")
+
+
+def check_days(value) -> int:
+    if isinstance(value, bool) or value not in PERIODS:
+        raise ValueError("Choose 7, 30 or 90 days.")
+    return value
+
+
+def _query(days: int, today: date) -> CostQuery:
+    return CostQuery.from_dict({"start": (today - timedelta(days=days)).isoformat(), "end": (today + timedelta(days=1)).isoformat(),
+                                "group_by": None, "credits": "exclude"})
+
+
+def _tag(backend, key: str) -> str:
+    """One CUR 2.0 tag, by its written name (aws:eks:cluster-name is aws_eks_cluster_name)."""
+    if backend._describe("cur")[0].get("resource_tags", "string").startswith("map"):
+        return f"nullif(element_at(resource_tags, {_literal(key)}), '')"
+    return f"nullif(element_at(try_cast(json_parse(resource_tags) AS map(varchar,varchar)), {_literal(key)}), '')"
+
+
+# One shape for every cloud: part, cluster, account, region, namespace, workload, kind, n (cost), m (the unused share, AWS only)
+COLUMNS = ("part", "cluster", "account", "region", "namespace", "workload", "kind", "n", "m")
+
+
+def aws_sql(backend, days: int, today: date) -> tuple[str, list]:
+    where, params = backend._where(_query(days, today))
+    columns = backend._describe("cur")[0]
+    split = "split_line_item_parent_resource_id" in columns
+    cluster = f"coalesce({_tag(backend, 'aws_eks_cluster_name')}, {_tag(backend, 'user_eks_cluster_name')}, {_tag(backend, 'user_alpha_eksctl_io_cluster_name')})"
+    money_ = backend._nanos(f"coalesce({backend._workflow_amortized()}, 0)")
+    used = f"line_item_line_item_type IN ({','.join(map(_literal, USED))})"
+    region = "coalesce(product_region_code, '')" if "product_region_code" in columns else "''"
+    control = (f"SELECT 'control' AS part, regexp_extract(coalesce(line_item_resource_id, ''), 'cluster/([^/]+)', 1) AS cluster, line_item_usage_account_id AS account, "
+               f"{region} AS region, '' AS namespace, '' AS workload, coalesce(line_item_usage_type, '') AS kind, CAST(SUM({money_}) AS VARCHAR) AS n, '0' AS m "
+               f"FROM {backend._table('cur')} WHERE {where} AND {used} AND line_item_product_code = 'AmazonEKS' "
+               f"AND regexp_like(coalesce(line_item_resource_id, ''), 'cluster/') {'AND split_line_item_parent_resource_id IS NULL' if split else ''} GROUP BY 2, 3, 4, 7")
+    if not split:  # split cost allocation data is off: clusters, their control plane and tagged nodes only
+        nodes = (f"SELECT 'node', {cluster}, line_item_usage_account_id, {region}, '', '', '', CAST(SUM({money_}) AS VARCHAR), '0' "
+                 f"FROM {backend._table('cur')} WHERE {where} AND {used} AND {cluster} IS NOT NULL AND line_item_product_code <> 'AmazonEKS' GROUP BY 2, 3, 4")
+        return f"{control} UNION ALL {nodes}", params + params
+    pod = lambda column: backend._nanos(f"coalesce({column}, 0)")  # noqa: E731
+    pods = (f"WITH p AS (SELECT {cluster} AS cluster, line_item_usage_account_id AS account, {region} AS region, coalesce({_tag(backend, 'aws_eks_namespace')}, '') AS namespace, "
+            f"coalesce({_tag(backend, 'aws_eks_workload_name')}, {_tag(backend, 'aws_eks_deployment')}, '') AS workload, coalesce({_tag(backend, 'aws_eks_workload_type')}, '') AS kind, "
+            f"split_line_item_parent_resource_id AS parent, {pod('split_line_item_split_cost')} AS n, {pod('split_line_item_unused_cost')} AS m "
+            f"FROM {backend._table('cur')} WHERE {where} AND split_line_item_parent_resource_id IS NOT NULL AND {cluster} IS NOT NULL), "
+            "parents AS (SELECT DISTINCT parent, cluster FROM p), "
+            f"infra AS (SELECT coalesce(parents.cluster, {cluster}) AS cluster, line_item_usage_account_id AS account, {region} AS region, {money_} AS n "
+            f"FROM {backend._table('cur')} LEFT JOIN parents ON line_item_resource_id = parents.parent WHERE {where} AND {used} "
+            f"AND split_line_item_parent_resource_id IS NULL AND line_item_product_code <> 'AmazonEKS' AND (parents.parent IS NOT NULL OR {cluster} IS NOT NULL)) "
+            "SELECT 'pod' AS part, cluster, account, region, namespace, workload, kind, CAST(SUM(n) AS VARCHAR) AS n, CAST(SUM(m) AS VARCHAR) AS m FROM p GROUP BY 2, 3, 4, 5, 6, 7 "
+            "UNION ALL SELECT 'node', cluster, account, region, '', '', '', CAST(SUM(n) AS VARCHAR), '0' FROM infra GROUP BY 2, 3, 4 "
+            f"UNION ALL {control}")
+    return pods, params + params + params
+
+
+def gcp_sql(backend, days: int, today: date) -> tuple[str, list]:
+    from .gcp_backend import PROJECT
+    where, params = backend._where(_query(days, today))
+    label = lambda key: f"nullif(json_extract_scalar(coalesce(labels, '{{}}'), {_literal('$[\"' + key + '\"]')}), '')"  # noqa: E731
+    cluster, namespace = label("goog-k8s-cluster-name"), label("k8s-namespace")
+    gke = "regexp_like(coalesce(service, ''), '(?i)^kubernetes engine$')"
+    name = f"coalesce({cluster}, nullif(resource_name, ''), nullif(regexp_extract(coalesce(resource_id, ''), 'clusters/([^/]+)', 1), ''))"
+    sql = (f"SELECT CASE WHEN {gke} THEN 'control' WHEN {namespace} IS NULL THEN 'node' ELSE 'pod' END AS part, "
+           f"CASE WHEN {gke} THEN {name} ELSE {cluster} END AS cluster, {PROJECT} AS account, coalesce(location, '') AS region, "
+           f"coalesce({namespace}, '') AS namespace, coalesce({label('k8s-workload-name')}, '') AS workload, coalesce({label('k8s-workload-type')}, '') AS kind, "
+           f"CAST(SUM({backend._nanos('cost')}) AS VARCHAR) AS n, '0' AS m FROM {backend._table('gcp')} "
+           f"WHERE {where} AND currency = {_literal(backend.currency)} AND ({cluster} IS NOT NULL OR {gke}) GROUP BY 1, 2, 3, 4, 5, 6, 7")
+    return sql, params
+
+
+def azure_sql(backend, days: int, today: date) -> tuple[str, list]:
+    where, params = backend._where(_query(days, today))
+    tag = lambda key: f"nullif(json_extract_scalar(coalesce(tags, '{{}}'), {_literal('$[\"' + key + '\"]')}), '')"  # noqa: E731
+    group = "lower(coalesce(resource_group, ''))"
+    from_group = f"nullif(regexp_extract({group}, '^mc_(.+)_([^_]+)_([a-z0-9]+)$', 2), '')"  # MC_<group>_<cluster>_<region>, when the cluster tag is missing
+    control = "regexp_like(lower(coalesce(resource_id, '')), '/providers/microsoft.containerservice/managedclusters/[^/]+$')"
+    cluster = (f"CASE WHEN {control} THEN regexp_extract(lower(resource_id), 'managedclusters/([^/]+)$', 1) "
+               f"ELSE coalesce(lower({tag('aks-managed-cluster-name')}), {from_group}) END")
+    sql = (f"SELECT CASE WHEN {control} THEN 'control' ELSE 'node' END AS part, {cluster} AS cluster, coalesce(subscription_id, '') AS account, "
+           f"lower(coalesce(location, '')) AS region, '' AS namespace, coalesce({tag('aks-managed-poolName')}, '') AS workload, '' AS kind, "
+           f"CAST(SUM({backend._nanos('cost')}) AS VARCHAR) AS n, '0' AS m FROM {backend._table('azure')} "
+           f"WHERE {where} AND currency = {_literal(backend.currency)} AND ({control} OR {tag('aks-managed-cluster-name')} IS NOT NULL OR regexp_like({group}, '^mc_')) "
+           "GROUP BY 1, 2, 3, 4, 6")
+    return sql, params
+
+
+def athena_facts(backend, days: int, today: date) -> dict:
+    cloud = getattr(backend, "source", "cur")
+    cloud = "aws" if cloud == "cur" else cloud
+    days = check_days(days)
+    sql, params = {"aws": aws_sql, "gcp": gcp_sql, "azure": azure_sql}[cloud](backend, days, today)
+    rows, evidence = backend._execute({"aws": "cur", "gcp": "gcp", "azure": "azure"}[cloud], sql, params)
+    split = cloud == "aws" and "split_line_item_parent_resource_id" in backend._describe("cur")[0]
+    return {"cloud": cloud, "days": days, "start": (today - timedelta(days=days)).isoformat(), "end": today.isoformat(),
+            "currency": getattr(backend, "currency", "USD"), "split_columns": split if cloud == "aws" else None,
+            "rows": [_row(r) for r in rows if r.get("cluster")], "evidence": [evidence]}
+
+
+def _row(r: dict) -> dict:
+    whole = lambda text: int(str(text or "0").split(".")[0] or 0)  # noqa: E731
+    return {k: (whole(r.get(k)) if k in ("n", "m") else str(r.get(k) or "")) for k in COLUMNS}
+
+
+def local_facts(conn, days: int, today: date) -> dict:
+    """The local engine has no split rows or labels: Kubernetes needs the cloud backend."""
+    days = check_days(days)
+    return {"cloud": "aws", "days": days, "start": (today - timedelta(days=days)).isoformat(), "end": today.isoformat(), "currency": "USD",
+            "split_columns": False, "rows": [], "evidence": [], "local": True}
+
+
+def _namespace(cloud: str, name: str) -> str:
+    if cloud == "gcp":
+        return IDLE if name == GKE_IDLE else OVERHEAD if name == GKE_OVERHEAD else UNSPLIT if name in GKE_UNSPLIT else name
+    return name or UNSPLIT
+
+
+def report(facts: dict) -> dict:
+    """The page: every amount comes from facts; nothing is estimated."""
+    cloud, rows = facts["cloud"], facts["rows"]
+    window = {"days": facts["days"], "start": facts["start"], "end": facts["end"], "periods": list(PERIODS)}
+    if facts.get("local"):
+        return {"status": "no_data", "cloud": cloud, "window": window, "reason": "Kubernetes costs are read from the cloud bill, which this local copy does not have."}
+    clusters: dict = {}
+    for r in rows:
+        c = clusters.setdefault((r["cluster"], r["account"]), {"name": r["cluster"], "account": r["account"], "regions": set(), "control": 0, "nodes": 0,
+                                                            "allocated": 0, "idle": 0, "overhead": 0, "unsplit": 0, "pools": {}})
+        if r["region"]:
+            c["regions"].add(r["region"])
+        if r["part"] == "control":
+            c["control"] += r["n"]
+        elif r["part"] == "node":
+            c["nodes"] += r["n"]
+            if r["workload"]:  # Azure: the node pool
+                c["pools"][r["workload"]] = c["pools"].get(r["workload"], 0) + r["n"]
+        else:
+            name = _namespace(cloud, r["namespace"])
+            if cloud == "aws":
+                c["allocated"] += r["n"]
+                c["idle"] += r["m"]
+            elif name == IDLE:
+                c["idle"] += r["n"]
+            elif name == OVERHEAD:
+                c["overhead"] += r["n"]
+            elif name == UNSPLIT:
+                c["unsplit"] += r["n"]
+            else:
+                c["allocated"] += r["n"]
+    if not clusters:
+        return {"status": "no_clusters", "cloud": cloud, "window": window, "notes": _notes(cloud, facts, False),
+                "reason": f"No Kubernetes clusters are in the last {facts['days']} days of the bill."}
+    out = []
+    for c in clusters.values():
+        split = c["allocated"] + c["idle"] + c["overhead"] + c["unsplit"]
+        # AWS: the node's EC2 rows already hold what the pods split; Google Cloud: the pod lines are the node lines
+        total = c["control"] + c["nodes"] + (0 if cloud == "aws" else split)
+        out.append({"name": c["name"], "account": c["account"], "regions": sorted(c["regions"]), "total_nanos": total, "total": money(total),
+                    "control": money(c["control"]), "nodes": money(c["nodes"] if cloud == "aws" else c["nodes"] + split),
+                    "allocated_nanos": c["allocated"], "allocated": money(c["allocated"]), "idle_nanos": c["idle"], "idle": money(c["idle"]),
+                    "overhead": money(c["overhead"]), "unsplit": money(c["unsplit"]), "split": split > 0,
+                    "idle_share": _share(c["idle"], split), "pools": [{"name": k, "cost": money(v)} for k, v in sorted(c["pools"].items(), key=lambda kv: -kv[1])]})
+    out.sort(key=lambda c: -c["total_nanos"])
+    namespaces, workloads = _breakdown(cloud, rows)
+    total = sum(c["total_nanos"] for c in out)
+    idle = sum(c["idle_nanos"] for c in out)
+    return {"status": "ok", "cloud": cloud, "window": window, "currency": facts.get("currency", "USD"),
+            "totals": {"clusters": len(out), "cost_nanos": total, "cost": money(total), "idle_nanos": idle, "idle": money(idle),
+                       "allocated": money(sum(c["allocated_nanos"] for c in out)), "split": any(c["split"] for c in out)},
+            "clusters": out, "namespaces": namespaces, "workloads": workloads, "notes": _notes(cloud, facts, any(c["split"] for c in out)),
+            "evidence": facts.get("evidence", [])}
+
+
+def _share(part: int, whole: int) -> str | None:
+    return f"{round(100 * part / whole)}%" if whole > 0 else None
+
+
+def _breakdown(cloud: str, rows: list[dict]) -> tuple[list, list]:
+    by_ns: dict = {}
+    by_workload: dict = {}
+    per_cluster: dict = {}
+    for r in rows:
+        if r["part"] != "pod":
+            continue
+        name = _namespace(cloud, r["namespace"])
+        cost = r["n"]
+        key = (r["cluster"], name)
+        ns = by_ns.setdefault(key, {"cluster": r["cluster"], "namespace": name, "nanos": 0, "idle_nanos": 0, "workloads": set()})
+        ns["nanos"] += cost
+        ns["idle_nanos"] += r["m"]
+        per_cluster[r["cluster"]] = per_cluster.get(r["cluster"], 0) + cost + r["m"]
+        if r["workload"] and name not in (IDLE, OVERHEAD, UNSPLIT):
+            ns["workloads"].add(r["workload"])
+            w = by_workload.setdefault((r["cluster"], name, r["workload"]), {"cluster": r["cluster"], "namespace": name, "workload": r["workload"],
+                                                                               "kind": _kind(r["kind"]), "nanos": 0})
+            w["nanos"] += cost
+    namespaces = sorted(by_ns.values(), key=lambda x: -x["nanos"])[:MAX_NAMESPACES]
+    shown = [{"cluster": n["cluster"], "namespace": n["namespace"], "cost": money(n["nanos"]), "nanos": n["nanos"],
+              "idle": money(n["idle_nanos"]) if n["idle_nanos"] else None, "share": _share(n["nanos"], per_cluster.get(n["cluster"], 0)),
+              "workloads": len(n["workloads"]), "special": n["namespace"] in (IDLE, OVERHEAD, UNSPLIT)} for n in namespaces]
+    top = sorted(by_workload.values(), key=lambda x: -x["nanos"])[:MAX_WORKLOADS]
+    return shown, [{**w, "cost": money(w["nanos"])} for w in top]
+
+
+def _kind(text: str) -> str:
+    """apps/v1-Deployment, ReplicaSet, batch/v1-Job -> Deployment, ReplicaSet, Job."""
+    return re.sub(r"^.*[-/]", "", text or "")
+
+
+def _notes(cloud: str, facts: dict, split: bool) -> list[str]:
+    if cloud == "aws":
+        if not facts.get("split_columns"):
+            return ["The bill export does not include split cost allocation data, so EKS costs stop at the cluster: turn it on in Cost Management "
+                    "preferences and in the export, and pods appear the next day."]
+        return [] if split else ["No pod rows yet. AWS adds them about a day after split cost allocation data is turned on for EKS in Cost Management preferences."]
+    if cloud == "gcp":
+        return [] if split else ["No namespace labels yet. Turn on GKE cost allocation for each cluster; Google adds the labels to the detailed export "
+                                 "within three days and does not fill in earlier days."]
+    return ["The Azure cost export names clusters and node pools, not namespaces. Namespaces need the CostLens collector, "
+            "or the AKS cost analysis add-on in the Azure portal."]

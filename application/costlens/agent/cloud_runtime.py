@@ -136,7 +136,7 @@ def _invoke(payload: dict, *, tools=None, client=None):
         raise ValueError("invocation must be an object")
     operation = payload.get("operation","ask")
     allowed = {"ask":{"question","previous","operation","history","notes","architecture","anomalies"},"health":{"operation"},
-               "query":{"operation","query","virtual"},"virtual":{"operation","definition"},"sections":{"operation","account"},"stopped":{"operation"},"whatif":{"operation","filters","words","topic","section","kind","find","page","virtual"},"prices":{"operation","wanted"},"checks":{"operation","items","action","off","zone","lines","trails"},"names":{"operation","places"},"whatif_ask":{"operation","question","context","history"},"audit_ask":{"operation","question","context","history"},"audit":{"operation","filters"},"aicost":{"operation","days","virtual"},"azure":{"operation","period"},"gcp":{"operation","period"},"dimensions":{"operation"},"status":{"operation"},"kpis":{"operation","virtual","group","goals"},"optimization":{"operation","view","virtual","value"},"safety":{"operation","ids"},"governance":{"operation"},"opportunities":{"operation","account"}}
+               "query":{"operation","query","virtual"},"virtual":{"operation","definition"},"sections":{"operation","account"},"stopped":{"operation"},"whatif":{"operation","filters","words","topic","section","kind","find","page","virtual"},"prices":{"operation","wanted"},"checks":{"operation","items","action","off","zone","lines","trails"},"names":{"operation","places"},"whatif_ask":{"operation","question","context","history"},"audit_ask":{"operation","question","context","history"},"audit":{"operation","filters"},"aicost":{"operation","days","virtual"},"kubernetes":{"operation","days"},"azure":{"operation","period"},"gcp":{"operation","period"},"dimensions":{"operation"},"status":{"operation"},"kpis":{"operation","virtual","group","goals"},"optimization":{"operation","view","virtual","value"},"safety":{"operation","ids"},"governance":{"operation"},"opportunities":{"operation","account"}}
     allowed["compile_policy"] = {"operation", "instruction"}
     allowed["resource_costs"] = {"operation", "resources", "virtual", "daily"}
     allowed["code_prices"] = {"operation", "asks"}
@@ -161,7 +161,7 @@ def _invoke(payload: dict, *, tools=None, client=None):
         if operation != "ask":
             return remote.direct(operation, payload)
     if role in CONTRACTS:
-        direct = {"visualize": {"compile_goal", "suggest_groups", "belonging", "topology", "query", "dimensions", "status", "kpis", "virtual", "sections", "stopped", "whatif", "prices", "checks", "names", "whatif_ask", "audit", "audit_ask", "aicost", "azure", "gcp"}, "optimize": {"opportunities", "investigate_recommendation", "recommendation_ask"}, "operate": {"optimization", "safety", "resource_costs", "code_prices", "governance", "compile_policy", "commitments"}}
+        direct = {"visualize": {"compile_goal", "suggest_groups", "belonging", "topology", "query", "dimensions", "status", "kpis", "virtual", "sections", "stopped", "whatif", "prices", "checks", "names", "whatif_ask", "audit", "audit_ask", "aicost", "kubernetes", "azure", "gcp"}, "optimize": {"opportunities", "investigate_recommendation", "recommendation_ask"}, "operate": {"optimization", "safety", "resource_costs", "code_prices", "governance", "compile_policy", "commitments"}}
         if operation == "workflow":
             from ..workflow.tools import OWNERS
             if OWNERS.get(payload.get("tool")) != role:
@@ -243,7 +243,7 @@ def _invoke(payload: dict, *, tools=None, client=None):
                                   prompt=GCP_WHAT_IF_PROMPT if is_gcp() else AZURE_WHAT_IF_PROMPT, backend=ScreenTools, live=False)
         answer = answer_what_if if operation == "whatif_ask" else answer_activity
         return answer(payload.get("question"), payload.get("context"), payload.get("history") or [], tools, client)
-    if operation in ("sections", "stopped", "whatif", "prices", "checks", "names", "audit", "aicost", "kpis", "azure", "gcp", "resource_costs", "code_prices"):
+    if operation in ("sections", "stopped", "whatif", "prices", "checks", "names", "audit", "aicost", "kubernetes", "kpis", "azure", "gcp", "resource_costs", "code_prices"):
         return {"status": "ok", "result": tools.call("dashboard_" + operation, **{k: payload.get(k) for k in allowed[operation] - {"operation"} if k in payload})}
     if operation in ("query","dimensions","status","virtual","opportunities","optimization","governance"):
         name = {"query":"dashboard_query","dimensions":"dashboard_dimensions","status":"dashboard_status","virtual":"dashboard_virtual","optimization":"dashboard_optimization","governance":"dashboard_governance","opportunities":"list_opportunities"}[operation]

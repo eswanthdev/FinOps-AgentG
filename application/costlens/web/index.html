@@ -18,6 +18,7 @@
 <script src="/static/whatif.js" defer></script>
 <script src="/static/activity.js" defer></script>
 <script src="/static/aicost.js" defer></script>
+<script src="/static/kubernetes.js" defer></script>
 <script src="/static/virtual.js" defer></script>
 <script src="/static/topology.js" defer></script>
 <script src="/static/features.js" defer></script>
@@ -99,6 +100,7 @@
         <button class="section-tab" data-tab="explorer" type="button">Cost explorer</button>
         <button class="section-tab" data-tab="whatif" type="button">What-if</button>
         <button class="section-tab" data-tab="aicost" type="button">AI costs</button>
+        <button class="section-tab" data-tab="kubernetes" type="button">Kubernetes</button>
         <button class="section-tab" data-tab="kpis" type="button">KPI dashboard</button>
         <button class="section-tab" data-tab="virtual" data-azure type="button">Business groups</button>
         <button class="section-tab" data-tab="topology" type="button">Topology</button>
@@ -149,6 +151,9 @@
     </section>
     <section class="view view-kpis" id="view-aicost" hidden>
       <div class="page" id="aicostPage"></div>
+    </section>
+    <section class="view view-kpis" id="view-kubernetes" hidden>
+      <div class="page" id="kubernetesPage"></div>
     </section>
 
     <section class="view view-kpis" id="view-kpis" hidden>

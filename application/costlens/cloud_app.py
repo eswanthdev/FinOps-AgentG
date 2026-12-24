@@ -512,6 +512,13 @@ def kpi_facts(group="", goals=()):
     return result["facts"], result["tracker"]
 
 
+def kubernetes_facts(days):
+    result = Client().invoke("kubernetes", days=days)
+    if result.get("status") != "ok":
+        raise CloudUnavailable("Kubernetes costs could not be read from the bill")
+    return result["facts"]
+
+
 def ai_cost_facts(days):
     from .query import aicost, kpis, virtual_tags
     known = virtual_tags.CURRENT.get()
