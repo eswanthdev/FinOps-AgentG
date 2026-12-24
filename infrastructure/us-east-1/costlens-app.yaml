@@ -277,7 +277,7 @@ Resources:
                                                                 !Sub "arn:aws:s3:::${LakePrefix}-azure-${AWS::AccountId}/azure/advisor/recommendations.json",
                                                                 !Sub "arn:aws:s3:::${LakePrefix}-azure-${AWS::AccountId}/azure/resources/inventory.json",
                                                                 !Sub "arn:aws:s3:::${LakePrefix}-azure-${AWS::AccountId}/azure/resources/facts.json"]}
-  GcpCopy:  # only with GCP turned on: read the one key, write only the billing copy, the resource list and the recommendations in the lake
+  GcpCopy:  # only with GCP turned on: read the one key, write only the billing copy, the resource list, the recommendations and the list prices in the lake
     Type: AWS::IAM::Policy
     Condition: HasGcp
     Properties:
@@ -289,7 +289,8 @@ Resources:
           - {Effect: Allow, Action: "secretsmanager:GetSecretValue", Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${GcpSecretName}-??????"}
           - {Effect: Allow, Action: "s3:PutObject", Resource: [!Sub "arn:aws:s3:::${LakePrefix}-gcp-${AWS::AccountId}/gcp/cost/*", !Sub "arn:aws:s3:::${LakePrefix}-gcp-${AWS::AccountId}/gcp/state.json",
                                                                 !Sub "arn:aws:s3:::${LakePrefix}-gcp-${AWS::AccountId}/gcp/resources/inventory.json",
-                                                                !Sub "arn:aws:s3:::${LakePrefix}-gcp-${AWS::AccountId}/gcp/recommender/recommendations.json"]}
+                                                                !Sub "arn:aws:s3:::${LakePrefix}-gcp-${AWS::AccountId}/gcp/recommender/recommendations.json",
+                                                                !Sub "arn:aws:s3:::${LakePrefix}-gcp-${AWS::AccountId}/gcp/prices/compute.json"]}
   AzureBuy:  # only with an Azure buying identity: the web function may read that one secret, to buy a savings plan an administrator confirmed
     Type: AWS::IAM::Policy
     Condition: HasAzureBuyer
