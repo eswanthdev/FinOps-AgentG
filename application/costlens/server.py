@@ -100,7 +100,9 @@ GCP_PATHS = frozenset({"/api/status", "/api/gcp", "/api/ai-costs", "/api/topolog
                        "/api/automations", "/api/automations/delete", "/api/automations/preview", "/api/automations/check",
                        "/api/anomalies", "/api/anomalies/feedback", "/api/anomalies/alerts", "/api/anomalies/alerts/remove",
                        "/api/budgets", "/api/cost-budgets", "/api/cost-budgets/suggest", "/api/cost-budgets/delete", "/api/forecast", "/api/forecast/accuracy", "/api/gcp/sources", "/api/agent/runs",
-                       "/api/decisions", "/api/decisions/options", "/api/decisions/approve", "/api/decisions/done", "/api/decisions/clear", "/api/decisions/ask-owner"})
+                       "/api/decisions", "/api/decisions/options", "/api/decisions/approve", "/api/decisions/done", "/api/decisions/clear", "/api/decisions/ask-owner",
+                       "/api/govern", "/api/govern/suggestions", "/api/govern/ledger", "/api/govern/costs", "/api/govern/ask", "/api/govern/rules",
+                       "/api/govern/rules/exception", "/api/govern/rules/exception/end", "/api/govern/rules/remove"})
 GCP_PREFIXES = ("/api/kpis", "/api/conversations", "/api/reports", "/api/memories", "/api/dashboards", "/api/virtual-tags/", "/api/users/")
 
 
@@ -409,6 +411,106 @@ def make_handler(db_path: str, source_label: str):
             if path == "/api/govern/rules/remove":
                 key = data.get("rule_key")
                 if not isinstance(key, str) or not key.startswith(azure_policy.PREFIX) or len(key) > 20000 or not authored_rules.remove(conn, key):
+                    raise ApiError(400, "This policy no longer exists.")
+                orch.audit.record("govern.rule_removed", {"user": user, "rule_key": key[:300]})
+                return self._json(200, {"authored_rules": rules()})
+            raise ApiError(404, "Not found")
+
+        def _gcp_govern(self, conn, path: str, data: dict | None = None, user: str | None = None, orch=None):
+            """Govern in the Google Cloud workspace: written policies over Google's hourly resource list, their exceptions, costs and ledger.
+            Only gcp1: policies are read or changed here; nothing is changed in Google Cloud."""
+            from .agent import gcp_policy
+            from .query import policy_costs
+            from .query.azure_policy_costs import money as shown
+            if not cloud_app.enabled():
+                raise ApiError(501, "Google Cloud is read through the cloud data lake, which is not connected here.")
+            try:
+                backend = cloud_app.gcp_backend()
+                currency = backend.currency
+            except cloud_app.CloudUnavailable:  # no billing rows yet: policies still check the resources, without cost
+                backend, currency = None, "INR"
+            doc, why = gcp_policy.load(backend)
+            money = lambda n: shown(n, currency)  # noqa: E731
+            today = date.fromisoformat(backend.scope.reference_date) if backend else reference_day(conn)
+            context = workflow_access.CURRENT.get()
+            whole = context is None or (context.unrestricted and not context.teams)
+            by_id = {r["id"]: r for r in (doc or {}).get("resources") or []}
+
+            def priced_rules():
+                found = gcp_policy.results(conn, doc, detail=True, why=why)
+                asked = list({(i["kind"], i["account"], i["id"]): {"kind": i["kind"], "account": i["account"], "id": i["id"]}
+                              for rule in found for i in rule.get("resources", [])}.values())
+                costs = [{"nanos": by_id[a["id"]]["cost_nanos"], "groups": {"": by_id[a["id"]]["cost_nanos"]}}
+                         if a["id"] in by_id and by_id[a["id"]]["cost_nanos"] is not None else None for a in asked]
+                return found, policy_costs.priced(found, asked, {"costs": costs, "left_out": 0}, False, money=money)
+
+            def rules(detail=False):
+                found, priced = priced_rules()
+                if whole and doc is not None:
+                    try:
+                        policy_ledger.record(conn, found, priced, cloud="gcp")
+                    except Exception:  # noqa: BLE001 - the ledger must never keep the policies from being shown
+                        log.error("GCP ledger not written: %s", traceback.format_exc(limit=3))
+                if not detail:
+                    for rule in found:
+                        rule.pop("resources", None)
+                return found
+
+            if data is None:
+                self._user()
+                if path == "/api/govern":
+                    return self._json(200, {"state": "ok" if doc else "unavailable", "reason": why, "cloud": "gcp", "authored_rules": rules(),
+                                            "policies": [], "violations": [], "guardrails": [], "window": None, "as_of": (doc or {}).get("read_at"),
+                                            "totals": {"open_count": 0, "excepted_count": 0, "spend_display": money(0)},
+                                            "policy_origin": "Written policies are checked against every Google Cloud resource of their kind, from Cloud Asset Inventory and Compute Engine, read every hour.",
+                                            "method": {"Resources": "Cloud Asset Inventory and Compute Engine: every resource, its labels and details, read hourly",
+                                                       "Cost": "The Cloud Billing export, last 30 days, after discounts, in the bill's currency"}})
+                if path == "/api/govern/suggestions":
+                    return self._json(200, {"state": "ok", "suggestions": [], "read": [], "notes": [],
+                                            "rule": "Suggestions from the resources' own habits come to Google Cloud later. Write a policy above."})
+                if path == "/api/govern/ledger":
+                    return self._json(200, policy_ledger.view(conn, {}, today, money, cloud="gcp"))
+                if path == "/api/govern/costs":
+                    if doc is None:
+                        return self._json(200, {"state": "unavailable", "reason": why})
+                    found, priced = priced_rules()
+                    for rule in priced["rules"].values():
+                        rule.pop("item_nanos", None)
+                    return self._json(200, {"state": "ok", "window": {"start": (today - timedelta(days=29)).isoformat(), "end": today.isoformat()}, "group": "", "groups": [], **priced})
+                raise ApiError(404, "Not found")
+            if path == "/api/govern/ask":
+                return self._json(200, gcp_policy.ask(data.get("question"), conn, doc, money))
+            if path == "/api/govern/rules":
+                instruction = data.get("instruction")
+                if not isinstance(instruction, str) or not 0 < len(instruction.strip()) <= 1200:
+                    raise ApiError(400, "Enter a policy of up to 1200 characters.")
+                try:
+                    key = gcp_policy.key_for(cloud_app.compile_policy(instruction))
+                except ValueError as exc:
+                    raise ApiError(400, str(exc)) from exc
+                authored_rules.save(conn, instruction, key)
+                orch.audit.record("govern.rule_saved", {"user": user, "rule_key": key[:300], "cloud": "gcp"})
+                return self._json(200, {"authored_rules": rules()})
+            if path in ("/api/govern/rules/exception", "/api/govern/rules/exception/end"):
+                if path.endswith("/end"):
+                    mine = {r["id"] for r in conn.execute("SELECT id FROM gov_rule_exceptions WHERE rule_key LIKE 'gcp1:%' AND ended_at IS NULL")}
+                    if type(data.get("id")) is not int or data["id"] not in mine or not authored_rules.end_exception(conn, data["id"]):
+                        raise ApiError(400, "This exception has already ended.")
+                    orch.audit.record("govern.rule_exception_ended", {"user": user, "id": data["id"]})
+                else:
+                    key, place = data.get("rule_key"), {k: data.get(k) for k in ("id", "account", "region")}
+                    rule = next((r for r in gcp_policy.results(conn, doc) if r["rule_key"] == key), None) if isinstance(key, str) else None
+                    if rule is None or not any({k: str(i[k]) for k in place} == place for i in rule["failed_items"]):
+                        raise ApiError(400, "This resource is no longer non-compliant with this policy.")
+                    try:
+                        until = authored_rules.add_exception(conn, key, place, data.get("owner"), data.get("reason"), data.get("expires_on"), user, today)
+                    except ValueError as exc:
+                        raise ApiError(400, str(exc)) from exc
+                    orch.audit.record("govern.rule_exception", {"user": user, "rule_key": key[:300], "resource": str(place["id"])[:300], "account": place["account"], "expires_on": until})
+                return self._json(200, {"authored_rules": rules()})
+            if path == "/api/govern/rules/remove":
+                key = data.get("rule_key")
+                if not isinstance(key, str) or not key.startswith(gcp_policy.PREFIX) or len(key) > 20000 or not authored_rules.remove(conn, key):
                     raise ApiError(400, "This policy no longer exists.")
                 orch.audit.record("govern.rule_removed", {"user": user, "rule_key": key[:300]})
                 return self._json(200, {"authored_rules": rules()})
@@ -796,6 +898,8 @@ def make_handler(db_path: str, source_label: str):
                     return self._json(200, cloud_app.optimization(views[0]))
                 if clouds.is_azure() and path.startswith("/api/govern") and not path.startswith("/api/govern/code"):
                     return self._azure_govern(conn, path)
+                if clouds.is_gcp() and path.startswith("/api/govern") and not path.startswith("/api/govern/code"):
+                    return self._gcp_govern(conn, path)
                 if (clouds.is_azure() or clouds.is_gcp()) and path.startswith("/api/anomalies"):
                     return self._azure_anomalies(conn, path)
                 if path == "/api/gcp/sources":  # Workspace tools for Google Cloud: what is read from Google, and how each hourly step went
@@ -1208,6 +1312,8 @@ def make_handler(db_path: str, source_label: str):
                 user = self._user()
                 if clouds.is_azure() and path.startswith("/api/govern") and not path.startswith("/api/govern/code"):
                     return self._azure_govern(conn, path, data, user, orch)
+                if clouds.is_gcp() and path.startswith("/api/govern") and not path.startswith("/api/govern/code"):
+                    return self._gcp_govern(conn, path, data, user, orch)
                 if (clouds.is_azure() or clouds.is_gcp()) and path.startswith("/api/anomalies"):
                     return self._azure_anomalies(conn, path, data, user, orch)
                 if clouds.is_azure() and path.startswith("/api/budgets"):

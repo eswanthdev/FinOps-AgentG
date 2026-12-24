@@ -11,6 +11,7 @@ MAX_LISTED = 500  # compliant resources named in one answer; the count is always
 MAX_EXCEPTION_DAYS = 365
 OUTCOME = {True: "non_compliant", False: "compliant", None: "unknown"}
 AZURE = "az1:"  # the key of a policy written in the Azure workspace
+GCP = "gcp1:"  # the key of a policy written in the Google Cloud workspace (gcp_policy)
 
 
 def compile_rule(text, compiler=None):
@@ -108,7 +109,7 @@ def results(conn, report, detail=False, today=None):
     rules = []
     for saved in conn.execute("SELECT * FROM gov_authored_rules ORDER BY created_at, rule_key"):
         key = saved["rule_key"]
-        if key.startswith(AZURE):
+        if key.startswith((AZURE, GCP)):
             continue  # an Azure policy: checked in the Azure workspace only (azure_policy)
         if key.startswith("v1:"):
             spec = policy_language.validate(json.loads(key[3:]))

@@ -845,9 +845,9 @@ def test_the_gcp_workspace_shows_its_bill_after_credits_and_says_which_pages_are
     assert "₹800.00" in text and "₹200.00" in text and "Free trial and free tier" in text and "after credits" in text
     assert "web-1" in text and "My Shop" in text
     assert "Projects" in page.locator("#dataCard").inner_text() and "Billing export" in page.locator("#dataCard").inner_text()
-    page.evaluate("window.CostLens.showView('govern')")
+    page.evaluate("window.CostLens.showView('workqueue')")  # every Azure page is built for Google Cloud; this AWS one is not
     page.locator("#soonPage", has_text="Coming for Google Cloud").wait_for()
-    assert page.locator("#view-govern").is_hidden()
+    assert page.locator("#view-workqueue").is_hidden()
     called = {p for p, cloud in seen if cloud == "gcp"}
     from costlens.server import gcp_path
     assert all(gcp_path("/" + p) for p in called), called  # only the pages built for GCP are asked for

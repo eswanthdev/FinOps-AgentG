@@ -189,6 +189,10 @@ def _invoke(payload: dict, *, tools=None, client=None):
                 from . import azure_policy
                 doc, _ = azure_policy.load()
                 result = {"policy": azure_policy.translate(instruction, client or make_client(), doc)}
+            elif clouds.is_gcp():  # told the kinds and facts of the Google Cloud resources that really exist (gcp_policy)
+                from . import gcp_policy
+                doc, _ = gcp_policy.load()
+                result = {"policy": gcp_policy.translate(instruction, client or make_client(), doc)}
             else:
                 result = {"policy": translate(instruction, client or make_client())}
         except ValueError as exc:

@@ -22,11 +22,14 @@ from datetime import date, datetime, timedelta, timezone
 
 ALL = "*"  # the row of a day that counts each non-compliant resource once, across all policies
 ALL_AZURE = "az1:*"  # the same row for the Azure workspace's policies (keys az1:...)
+ALL_GCP = "gcp1:*"  # and for the Google Cloud workspace's (keys gcp1:...)
 
 
 def _cloud(cloud: str) -> tuple[str, str]:
     """The SQL condition on rule_key that keeps one workspace's lines, and the key of its daily total."""
-    return ("rule_key LIKE 'az1:%'", ALL_AZURE) if cloud == "azure" else ("rule_key NOT LIKE 'az1:%'", ALL)
+    if cloud == "gcp":
+        return "rule_key LIKE 'gcp1:%'", ALL_GCP
+    return ("rule_key LIKE 'az1:%'", ALL_AZURE) if cloud == "azure" else ("rule_key NOT LIKE 'az1:%' AND rule_key NOT LIKE 'gcp1:%'", ALL)
 MIN_DAYS_AFTER, WINDOW_DAYS, MEASURED_DAYS, MAX_MEASURED, MAX_LINES, MAX_DAYS = 3, 30, 60, 100, 500, 400
 DECIDED = ("non_compliant", "compliant", "excepted")
 

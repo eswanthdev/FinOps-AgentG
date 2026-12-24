@@ -6,7 +6,8 @@
   const STARTERS = ["Which spend has no owner?", "Draft a guardrail for GPUs in sandbox", "Show policy violations"];
   const AZURE_STARTERS = ["Which resources have no owner?", "Which resources break a policy?", "What do non-compliant resources cost?"];
   // The Azure workspace: written policies over Azure's own facts; no AWS violations, drafts or catalogue rules
-  const azure = () => !!(window.CostLensCloud && window.CostLensCloud.get() === "azure");
+  const azure = () => !!(window.CostLensCloud && ["azure", "gcp"].includes(window.CostLensCloud.get()));  // Azure and Google Cloud: written policies over their own facts
+  const gcp = () => !!(window.CostLensCloud && window.CostLensCloud.get() === "gcp");
   const MOVE_TEXT = { in_review: "Send for review", approved: "Record approval", rejected: "Reject", draft: "Back to draft" };
   const RESULT_TEXT = { compliant: "Compliant", violations: "Violations", off: "Off" };
 
@@ -153,7 +154,7 @@
 
   function ruleEditor(rules, onSaved) {
     const input = el("textarea", { rows: 3, maxlength: 1200, required: true,
-      "aria-label": "Guardrail in plain English", placeholder: azure() ? "Mark storage accounts without a lifecycle policy as non-compliant" : "Mark all gp2 volumes as non-compliant" });
+      "aria-label": "Guardrail in plain English", placeholder: gcp() ? "Mark VMs without an owner label as non-compliant" : azure() ? "Mark storage accounts without a lifecycle policy as non-compliant" : "Mark all gp2 volumes as non-compliant" });
     const submit = el("button", { class: "btn primary", type: "submit", text: "Save guardrail" });
     const feedback = el("p", { role: "status" });
     const list = el("div", { class: "gov-rule-list" });
@@ -435,7 +436,7 @@
       return;
     }
     page.appendChild(el("div", { class: "gov-overview", "aria-label": "Governance status" }, costMetric, brokenMetric, unknownMetric, savedMetric));
-    const tabs = [["policies", "Policies"], ["ledger", "Ledger"], ["code", "Code"]].concat(azure() ? [] : [
+    const tabs = [["policies", "Policies"], ["ledger", "Ledger"]].concat(gcp() ? [] : [["code", "Code"]]).concat(azure() ? [] : [
       ["violations", "Violations (" + s.violations.length + ")"], ["guardrails", "Guardrail drafts (" + s.guardrails.length + ")"],
       ["catalogue", "Catalogue rules"]]);
     const nav = el("div", { class: "gov-tabs", role: "tablist", "aria-label": "Governance views" });

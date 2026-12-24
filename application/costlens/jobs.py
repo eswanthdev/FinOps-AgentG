@@ -268,7 +268,10 @@ def run(db: str) -> dict:
         conn = connect(db)
         try:
             now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-            first = cloud_app.topology(None)
+            try:
+                first = cloud_app.topology(None)
+            except cloud_app.CloudUnavailable as exc:  # no billing rows yet: nothing to map, not a failure
+                return {"waiting": str(exc)[:200]}
             projects = [a["id"] for a in first.get("accounts") or [{"id": first["account"]}]]
             mapped = []
             for project in arch.due(conn, projects, now)[:5]:
@@ -344,7 +347,10 @@ def run(db: str) -> dict:
         token = clouds.CLOUD.set("gcp")
         conn = connect(db)
         try:
-            backend = cloud_app.gcp_backend()
+            try:
+                backend = cloud_app.gcp_backend()
+            except cloud_app.CloudUnavailable:  # no billing rows yet: changes are still confirmed from the resource list
+                return gd.check_all(conn, doc, None, date.today(), datetime.now(timezone.utc))
             return gd.check_all(conn, doc, lambda resources, start, end: gd.athena_costs(backend, resources, start, end),
                                 date.fromisoformat(backend.scope.reference_date), datetime.now(timezone.utc))
         finally:
@@ -360,7 +366,10 @@ def run(db: str) -> dict:
         token = clouds.CLOUD.set("gcp")
         conn = connect(db)
         try:
-            backend = cloud_app.gcp_backend()
+            try:
+                backend = cloud_app.gcp_backend()
+            except cloud_app.CloudUnavailable as exc:  # no billing rows yet: nothing to judge, not a failure
+                return {"waiting": str(exc)[:200]}
             now = datetime.now(timezone.utc)
             with anomalies.using("gcp"):
                 return anomalies.run(conn, backend, now.date(), now, None, mail_ses.send if mail_ses.sender() else None, site)

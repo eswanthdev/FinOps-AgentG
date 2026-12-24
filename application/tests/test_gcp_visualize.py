@@ -147,7 +147,7 @@ def test_the_server_offers_what_if_in_gcp_and_the_screen_lists_it():
     app = (Path(server.__file__).parent / "web" / "app.js").read_text()
     views = app.split("const GCP_VIEWS = [", 1)[1].split("]", 1)[0]
     assert all(f'"{v}"' in views for v in ("whatif", "kpis", "aicost", "topology"))
-    assert '"govern"' not in views
+    assert '"azure"' not in views
 
 
 def test_topology_groups_a_project_by_label_and_prices_by_name():
