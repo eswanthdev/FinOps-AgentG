@@ -344,7 +344,7 @@ def test_azure_recommendations_get_azure_choices_and_their_own_logbook():
     assert saved["account"] == AZ_VM["account_id"] and saved["status"] == "approved" and saved["family_label"] == "Virtual machines"
     assert [d["recommendation_id"] for d in made.listing(conn, TODAY, "azure")] == [AZ_VM["id"]]
     assert [d["recommendation_id"] for d in made.listing(conn, TODAY)] == [EC2["id"]]
-    assert set(made.families("azure")) == {k for k in made.FAMILIES if k.startswith("az_")} and "ec2" in made.families()
+    assert set(made.families("azure")) == {k for k in made.FAMILIES if k.startswith(("az_", "k8s_"))} and "ec2" in made.families()
 
 
 def test_azure_decisions_are_never_measured_with_the_aws_bill():

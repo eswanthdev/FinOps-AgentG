@@ -96,6 +96,90 @@
       fold(wl, "workloads"));
   }
 
+  // What to change: CostLens's checks on what the collector measured. Each card has its evidence, the change, what it saves (one card per
+  // cluster carries the money; the workload cards say what they free) and the Optimize decision form. Nothing is changed in a cluster.
+  const SEVERITY = { high: "Act first", medium: "Worth doing", low: "When there is time" };
+  let changeWord = "";
+
+  function container(c) {
+    if (c.oom_kills != null) return el("tr", {}, el("td", { text: c.container }), el("td", { class: "ai-num", text: `${c.memory_limit} → ${c.memory_limit_proposed}` }),
+      el("td", { class: "ai-num", text: `${c.memory_request} → ${c.memory_proposed}` }), el("td", { class: "ai-num muted", text: `highest ${c.memory_max}` }),
+      el("td", { class: "ai-num muted", text: `${c.oom_kills} killed, ${c.hours} h` }));
+    return el("tr", {}, el("td", { text: c.container }),
+      el("td", { class: "ai-num", text: `${c.cpu_request} → ${c.cpu_proposed}` }), el("td", { class: "ai-num", text: `${c.memory_request} → ${c.memory_proposed}` }),
+      el("td", { class: "ai-num muted", text: `CPU p95 ${c.cpu_p95}, highest ${c.cpu_max}` }), el("td", { class: "ai-num muted", text: `memory highest ${c.memory_max}, ${c.hours} h` }));
+  }
+
+  function card(c, reload) {
+    const form = el("div", { class: "k8s-form", hidden: true });
+    const money = c.monthly_savings ? `${c.monthly_savings} a month` : c.frees ? `Frees ${c.frees.cpu} and ${c.frees.memory}` : "Not priced";
+    const decided = c.decision ? window.CostLensDecisions.statusText(c.decision.status) : null;
+    const copy = el("button", { class: "btn-ghost", type: "button", text: "Copy the change", onclick: async () => {
+      try { await navigator.clipboard.writeText(c.change); U().toast("Copied"); } catch (_) { U().toast("The browser did not allow copying."); } } });
+    const open = el("button", { class: "btn" + (c.decision ? "" : " primary"), type: "button", text: c.decision ? "See the decision" : "Decide", "aria-expanded": "false",
+      onclick: () => {
+        const show = form.hidden;
+        form.hidden = !show;
+        open.setAttribute("aria-expanded", String(show));
+        if (show && !form.childElementCount) window.CostLensDecisions.form(form, c, null, reload);
+      } });
+    const where = c.kind === "Cluster" ? [c.cluster, c.region] : [c.kind, c.namespace, c.cluster];
+    return el("article", { class: "k8s-card", "data-rule": c.rule_id, "data-id": c.id },
+      el("div", { class: "k8s-head" },
+        el("div", {}, el("h4", { text: c.title }), el("small", { text: [c.kind === "Cluster" ? "" : c.workload, ...where].filter(Boolean).join(" · ") })),
+        el("div", { class: "k8s-money" }, el("strong", { text: money }), el("small", { text: decided || SEVERITY[c.severity] }))),
+      el("p", { class: "k8s-action", text: c.action }),
+      c.containers.length ? el("table", { class: "tbl ai-table k8s-table" }, el("thead", {}, el("tr", {}, el("th", { text: "Container" }),
+        el("th", { class: "ai-num", text: c.rule_id === "k8s-oom" ? "Memory limit" : "CPU asked" }), el("th", { class: "ai-num", text: "Memory asked" }),
+        el("th", { class: "ai-num", text: "Used" }), el("th", { class: "ai-num", text: "" }))), el("tbody", {}, c.containers.map(container))) : null,
+      c.nodes ? el("p", { class: "ai-sub", text: `${c.nodes.now} ${c.nodes.instance_type} nodes now; requests after the changes: ${c.nodes.cpu_requested}, ${c.nodes.memory_requested}.` }) : null,
+      c.volume ? el("p", { class: "ai-sub", text: `${c.volume.size}, storage class ${c.volume.storage_class || "default"}.` }) : null,
+      el("pre", { class: "k8s-change", text: c.change }),
+      el("div", { class: "k8s-tools" }, open, copy, el("a", { class: "btn-ghost", href: c.learn, target: "_blank", rel: "noopener", text: "Read about it" })),
+      U().how("Why this card", c.why, c.saving_basis, `Confidence ${c.confidence}, risk ${c.risk}, effort ${c.effort.toLowerCase()}.`,
+        "Make the lasting change where the workload is defined (its manifest, Helm values or GitOps repository); the kubectl line is for a quick check. The collector shows CostLens when it is made."),
+      form);
+  }
+
+  function changes(r, reload) {
+    if (!r.collector) return section("changes", "What to change", "Install the CostLens collector to get changes for each workload.",
+      el("p", { class: "ai-sub", text: "The checks read what each container asks for against what it used; the bill alone cannot say that." }));
+    const t = r.totals;
+    const head = t.cards ? (t.monthly_savings ? `${t.monthly_savings} a month to save, on ${t.cards} change${t.cards === 1 ? "" : "s"}` : `${t.cards} change${t.cards === 1 ? "" : "s"}, none priced yet`)
+      : r.waiting.length ? "Measuring: the checks need a full day of data" : "Nothing to change";
+    const find = el("input", { type: "search", placeholder: "Find a change", "aria-label": "Find a change by workload, namespace or cluster", class: "gov-code-find", value: changeWord,
+      oninput: e => { changeWord = e.target.value.trim().toLowerCase(); draw(); } });
+    const body = el("div", { class: "k8s-cards" });
+    function draw() {
+      const shown = r.cards.filter(c => !changeWord || [c.workload, c.namespace, c.cluster, c.title].some(x => (x || "").toLowerCase().includes(changeWord)));
+      const items = shown.map(c => card(c, reload));
+      body.replaceChildren(...(items.length ? items : [el("p", { class: "ai-sub", text: changeWord ? "Nothing matches." : "Nothing to change in what was measured." })]),
+        fold(items, "changes") || "");
+    }
+    draw();
+    return section("changes", "What to change", head,
+      r.waiting.length ? el("ul", { class: "azure-notes" }, r.waiting.map(w => el("li", { text: w.text }))) : null,
+      r.cards.length > FEW ? el("div", { class: "ai-tools" }, find) : null,
+      r.cards.length ? body : null,
+      (r.notes || []).length ? el("ul", { class: "azure-notes" }, r.notes.map(n => el("li", { text: n }))) : null,
+      U().how("How the changes are worked out",
+        `A check fires only on a container measured for ${r.min_hours} hours or more. CPU is proposed at the p95 of the hourly p95s plus a quarter; memory at the highest use seen plus 15%.`,
+        "Lower requests save money only when the cluster then runs on fewer nodes, so the money sits on the cluster's card, priced from the last 30 days of its node cost on the bill. The workload cards say how much they free.",
+        "Workloads in kube-system and the cloud's own add-on namespaces are left out: their requests are set by the cloud or the add-on."));
+  }
+
+  async function changesInto(slot) {
+    const token = slot._k = {};
+    slot.replaceChildren(waiting("Checking what to change…"));
+    try {
+      const r = await U().api("/api/kubernetes/changes");
+      if (slot._k === token) slot.replaceChildren(changes(r, () => changesInto(slot)));
+    } catch (e) {
+      if (slot._k === token) slot.replaceChildren(el("div", { class: "notice error" }, el("div", { text: e.message }),
+        el("button", { class: "btn-ghost", type: "button", text: "Retry", onclick: () => changesInto(slot) })));
+    }
+  }
+
   async function page() {
     const holder = document.getElementById("kubernetesPage");
     const token = holder._k = {};
@@ -111,13 +195,16 @@
     const periods = el("div", { class: "ai-periods", role: "group", "aria-label": "Period" }, r.window.periods.map(d =>
       el("button", { class: "ai-period" + (d === days ? " active" : ""), type: "button", "aria-pressed": String(d === days), text: `${d} days`, onclick: () => { days = d; page(); } })));
     const notes = (r.notes || []).length ? el("ul", { class: "azure-notes" }, r.notes.map(n => el("li", { text: n }))) : null;
-    if (r.status !== "ok") { holder.replaceChildren(periods, el("div", { class: "notice neutral", text: r.reason }), notes, r.usage ? usage(r.usage) : null); return; }
+    const slot = el("div", { class: "k8s-slot" });
+    changesInto(slot);
+    if (r.status !== "ok") { holder.replaceChildren(periods, el("div", { class: "notice neutral", text: r.reason }), slot, notes, r.usage ? usage(r.usage) : null); return; }
     const t = r.totals;
     holder.replaceChildren(periods,
       el("div", { class: "kpis azure-kpis" },
         U().kpi("Kubernetes cost", t.cost, `${t.clusters} cluster${t.clusters === 1 ? "" : "s"}, last ${r.window.days} days`),
         t.split ? U().kpi("Used by pods", t.allocated, "What workloads asked for") : U().kpi("Used by pods", "—", "Not split by namespace yet"),
         t.split ? U().kpi("Idle capacity", t.idle, "Paid for, asked for by no pod") : null),
+      slot,
       clusters(r),
       t.split ? split(r) : null,
       usage(r.usage),

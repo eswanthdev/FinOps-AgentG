@@ -386,3 +386,18 @@
 .tp-connect input { font: inherit; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); width: 300px; max-width: 100%; box-sizing: border-box; }
 .tp-connect input#tpFolder { width: 190px; }
 .tp-connect small { flex-basis: 100%; }
+
+/* Kubernetes: what to change (24 December 2026) */
+.k8s-cards { display: grid; gap: 14px; }
+.k8s-card { border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; display: grid; gap: 10px; background: var(--surface); }
+.k8s-head { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; }
+.k8s-head h4 { margin: 0; font-size: 15px; font-weight: 600; }
+.k8s-head small, .k8s-money small { display: block; color: var(--ink-3); font-size: 12.5px; margin-top: 2px; }
+.k8s-money { text-align: right; flex: none; }
+.k8s-money strong { font-size: 15px; font-weight: 600; }
+.k8s-action { margin: 0; color: var(--ink-2); }
+.k8s-table td, .k8s-table th { font-size: 12.5px; }
+.k8s-change { margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; font-size: 12px; white-space: pre-wrap; word-break: break-all; overflow-x: auto; }
+.k8s-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.k8s-form:not([hidden]) { border-top: 1px solid var(--line); padding-top: 12px; }
+@media (max-width: 560px) { .k8s-head { flex-direction: column; gap: 6px; } .k8s-money { text-align: left; } .k8s-card { padding: 14px; } .k8s-table { display: block; overflow-x: auto; } }

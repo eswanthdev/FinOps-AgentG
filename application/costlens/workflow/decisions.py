@@ -36,17 +36,24 @@ FAMILIES = {"ec2": "EC2 instances", "ebs": "EBS volumes", "snapshot": "EBS snaps
             "az_plan": "App Service plans", "az_sql": "SQL databases", "az_storage": "Storage accounts", "az_other": "Other Azure resources",
             # Google Cloud: a recommendation's resource is a Google resource path (gcp_optimize). Kept apart by the gcp_ prefix.
             "gcp_vm": "VMs", "gcp_disk": "Persistent disks", "gcp_snapshot": "Disk snapshots", "gcp_ip": "Static IP addresses",
-            "gcp_sql": "Cloud SQL instances", "gcp_other": "Other Google Cloud resources"}
+            "gcp_sql": "Cloud SQL instances", "gcp_other": "Other Google Cloud resources",
+            # Kubernetes, in every cloud: CostLens's own checks on what its collector measured (query/kubernetes_rules). The k8s_ prefix keeps
+            # them apart; the decision keeps the cloud it was made in.
+            "k8s_workload": "Kubernetes workloads", "k8s_volume": "Kubernetes volumes", "k8s_cluster": "Kubernetes clusters"}
 ONE = {"ec2": "EC2 instance", "ebs": "EBS volume", "snapshot": "EBS snapshot", "public_ip": "Elastic IP address", "rds": "RDS database",
        "s3": "S3 bucket", "other": "resource", "az_vm": "virtual machine", "az_disk": "managed disk", "az_snapshot": "disk snapshot",
        "az_ip": "public IP address", "az_plan": "App Service plan", "az_sql": "SQL database", "az_storage": "storage account", "az_other": "Azure resource",
        "gcp_vm": "VM", "gcp_disk": "persistent disk", "gcp_snapshot": "disk snapshot", "gcp_ip": "static IP address", "gcp_sql": "Cloud SQL instance",
-       "gcp_other": "Google Cloud resource"}
+       "gcp_other": "Google Cloud resource", "k8s_workload": "Kubernetes workload", "k8s_volume": "Kubernetes volume", "k8s_cluster": "Kubernetes cluster"}
 AZURE_MARKS = [("az_vm", "/providers/microsoft.compute/virtualmachines/"), ("az_disk", "/providers/microsoft.compute/disks/"),
                ("az_snapshot", "/providers/microsoft.compute/snapshots/"), ("az_ip", "/providers/microsoft.network/publicipaddresses/"),
                ("az_plan", "/providers/microsoft.web/serverfarms/"), ("az_sql", "/providers/microsoft.sql/"), ("az_storage", "/providers/microsoft.storage/")]
 AZURE_IDS = ("advisor-", "azrule-")  # the ids azure_optimize gives Azure recommendations
 GCP_IDS = ("gcprec-", "gcprule-")  # the ids gcp_optimize gives Google Cloud recommendations
+K8S_IDS = ("k8srule-",)  # the ids kubernetes_rules gives its cards
+K8S_FAMILY = {"k8s-rightsize": "k8s_workload", "k8s-requests-unset": "k8s_workload", "k8s-oom": "k8s_workload",
+              "k8s-volume-unused": "k8s_volume", "k8s-fewer-nodes": "k8s_cluster"}
+CLOUDS = ("aws", "azure", "gcp")
 GCP_MARKS = [("gcp_vm", "/instances/"), ("gcp_disk", "/disks/"), ("gcp_snapshot", "/snapshots/"), ("gcp_ip", "/addresses/"), ("gcp_sql", "sqladmin.googleapis.com/")]
 _MARKS = [("ec2", re.compile(r"(^|[/:])i-[0-9a-f]{8,17}$")), ("ebs", re.compile(r"(^|[/:])vol-[0-9a-f]{8,17}$")),
           ("snapshot", re.compile(r"(^|[/:])snap-[0-9a-f]{8,17}$")), ("public_ip", re.compile(r"(^|[/:])eipalloc-[0-9a-f]{8,17}$")),
@@ -210,6 +217,23 @@ CHOICES = {
     "gcp_other": [
         _c("recommended", "Make the recommended change", "Do what the recommendation says.", "Depends on the change.", saving="recommended", words=("",)),
     ],
+    # Kubernetes: the change is made where the workload is defined; the collector shows it was made (workflow/kube_decisions)
+    "k8s_workload": [
+        _c("rightsize", "Lower the requests", "Set the proposed requests in the workload's manifest, Helm values or GitOps repository.",
+           "Set the old requests back.", words=("k8s-rightsize",), check="requests"),
+        _c("set_requests", "Set the requests", "Add the proposed requests to the containers that have none.", "Remove them.",
+           words=("k8s-requests-unset",), check="requests"),
+        _c("raise_memory", "Raise the memory limit", "Raise the memory limit and request to the proposed values.", "Set the old values back.",
+           words=("k8s-oom",), check="memory"),
+    ],
+    "k8s_volume": [
+        _c("snapshot_delete", "Snapshot, then delete", "Take a snapshot of the disk, then delete the claim.", "Create a claim from the snapshot.",
+           risky=True, words=("k8s-volume-unused",), check="gone", note="With the Delete reclaim policy, deleting the claim deletes the disk."),
+    ],
+    "k8s_cluster": [
+        _c("fewer_nodes", "Run on fewer nodes", "After the workload changes, let the autoscaler remove nodes, or lower the node pool's size.",
+           "Raise the size again.", risky=True, saving="recommended", words=("k8s-fewer-nodes",), check="nodes"),
+    ],
 }
 ENDS = {"keep": "kept", "snooze": "snoozed", "hand_off": "handed_off", "wrong": "wrong"}
 STATES = ("waiting_owner", "awaiting_approval", "approved", "done", "confirmed", "measured") + tuple(ENDS.values())
@@ -225,8 +249,14 @@ def is_gcp(rec: dict) -> bool:
     return str(rec.get("id") or rec.get("recommendation_id") or "").startswith(GCP_IDS)
 
 
+def is_k8s(rec: dict) -> bool:
+    return str(rec.get("id") or rec.get("recommendation_id") or "").startswith(K8S_IDS)
+
+
 def family(rec: dict) -> str:
     """Which kind of resource a recommendation is about, from its ARN or id, else its service."""
+    if is_k8s(rec):
+        return K8S_FAMILY.get(str(rec.get("rule_id") or ""), "k8s_workload")
     if is_gcp(rec):
         path = str(rec.get("resource_arn") or "").lower()
         if "cloudsql" in str(rec.get("type_id") or ""):
@@ -246,6 +276,8 @@ def family(rec: dict) -> str:
 def resource_id(rec: dict) -> str:
     """The id AWS lists the resource by: the end of an ARN or a "account:region:id" key."""
     raw = str(rec.get("resource_id") or rec.get("resource_arn") or "")
+    if is_k8s(rec):
+        return raw[:300]
     return re.split(r"[/:]", raw)[-1] if family(rec) != "s3" else raw.split(":::")[-1]
 
 
@@ -269,7 +301,8 @@ def options(rec: dict) -> dict:
     primary = _primary(rec, fam)
     recommended, cost = _nanos(rec.get("monthly_savings_usd")), _nanos(rec.get("current_monthly_cost_usd"))
     out = []
-    for choice in CHOICES[fam] + COMMON:
+    own = [c for c in CHOICES[fam] if not is_k8s(rec) or c["key"] == primary]  # a Kubernetes card offers its own change only
+    for choice in own + COMMON:
         saving, basis = None, "Not estimated"
         if choice["saving"] == "recommended":
             if choice["key"] == primary and recommended is not None:
@@ -283,7 +316,7 @@ def options(rec: dict) -> dict:
         out.append({k: choice[k] for k in ("key", "label", "does", "undo", "risky", "note")} | {"saving_nanos": saving, "basis": basis, "primary": choice["key"] == primary})
     out.sort(key=lambda c: (not c["primary"], c["key"] in ENDS))
     return {"family": fam, "family_label": FAMILIES[fam], "family_one": ONE[fam], "choices": out, "recommended_choice": primary,
-            "cloud": cloud_of({"family": fam})}
+            "cloud": (rec.get("cloud") if rec.get("cloud") in CLOUDS else "aws") if is_k8s(rec) else cloud_of({"family": fam})}
 
 
 def _text(value, limit, what):
@@ -346,7 +379,7 @@ def decide(conn, rec: dict, data: dict, user: str, may_approve: bool, today: dat
     if key == "hand_off" and not owner:
         raise ValueError("Name the owner who should decide, by email address.")
     if choice["risky"] and not note:
-        raise ValueError("This change cannot be undone. Say why it is safe.")
+        raise ValueError("This change cannot be undone or puts the service at risk. Say why it is safe.")
     review_on = _day(data.get("review_on"), "The review date", after=today) if key == "keep" else None
     if key == "keep" and not review_on:
         review_on = (today + timedelta(days=90)).isoformat()
@@ -376,6 +409,10 @@ def decide(conn, rec: dict, data: dict, user: str, may_approve: bool, today: dat
          "ask_owner": ask_owner, "owner_state": "to_ask" if ask_owner else None, "owner_asked_at": None, "owner_asked_by": None, "owner_reminders": 0,
          "owner_answer_at": None, "owner_note": "", "owner_token_hash": None, "owner_token_expires": None, "approver_needed": bool(choice["risky"] and not may_approve),
          "history": (old or {}).get("history", []), "updated_at": now}
+    if is_k8s(rec):  # the cloud of the workspace it was decided in, and what the change is, for the collector to confirm it
+        d["cloud"] = rec.get("cloud") if rec.get("cloud") in CLOUDS else "aws"
+        d["k8s"] = {"cluster": str(rec.get("cluster") or "")[:100], "namespace": str(rec.get("namespace") or "")[:100], "kind": str(rec.get("kind") or "")[:40],
+                    "workload": str(rec.get("workload") or "")[:253], "containers": rec.get("containers") or [], "nodes": rec.get("nodes"), "change": str(rec.get("change") or "")[:4000]}
     _event(d, f"decided: {choice['label']}" + (" (asks the owner first)" if ask_owner else " (needs approval)" if status == "awaiting_approval" else ""), user, now)
     return _put(conn, d)
 
@@ -523,6 +560,8 @@ def attention(d: dict, today: date) -> list[str]:
 
 
 def cloud_of(d: dict) -> str:
+    if d.get("cloud") in CLOUDS:
+        return d["cloud"]
     fam = str(d.get("family") or "")
     return "azure" if fam.startswith("az_") else "gcp" if fam.startswith("gcp_") else "aws"
 
@@ -534,7 +573,7 @@ def listing(conn, today: date, cloud: str = "aws") -> list[dict]:
 
 
 def families(cloud: str = "aws") -> dict:
-    return {k: v for k, v in FAMILIES.items() if cloud_of({"family": k}) == cloud}
+    return {k: v for k, v in FAMILIES.items() if k.startswith("k8s_") or cloud_of({"family": k}) == cloud}
 
 
 def as_outcome(d: dict | None) -> dict | None:

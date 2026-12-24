@@ -186,6 +186,7 @@ def report(facts: dict) -> dict:
         # AWS: the node's EC2 rows already hold what the pods split; Google Cloud: the pod lines are the node lines
         total = c["control"] + c["nodes"] + (0 if cloud == "aws" else split)
         out.append({"name": c["name"], "account": c["account"], "regions": sorted(c["regions"]), "total_nanos": total, "total": money(total),
+                    "nodes_nanos": c["nodes"] if cloud == "aws" else c["nodes"] + split,
                     "control": money(c["control"]), "nodes": money(c["nodes"] if cloud == "aws" else c["nodes"] + split),
                     "allocated_nanos": c["allocated"], "allocated": money(c["allocated"]), "idle_nanos": c["idle"], "idle": money(c["idle"]),
                     "overhead": money(c["overhead"]), "unsplit": money(c["unsplit"]), "split": split > 0,

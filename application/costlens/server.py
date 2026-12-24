@@ -92,7 +92,7 @@ def may_buy() -> bool:
 
 
 # The pages built for Google Cloud. Every other API reads AWS and is refused in the GCP workspace, so no AWS figure is shown there.
-GCP_PATHS = frozenset({"/api/status", "/api/gcp", "/api/ai-costs", "/api/kubernetes", "/api/topology", "/api/query", "/api/dimensions", "/api/ask", "/api/ask/stream", "/api/dashboard/plan",
+GCP_PATHS = frozenset({"/api/status", "/api/gcp", "/api/ai-costs", "/api/kubernetes", "/api/kubernetes/changes", "/api/topology", "/api/query", "/api/dimensions", "/api/ask", "/api/ask/stream", "/api/dashboard/plan",
                        "/api/virtual-tags", "/api/virtual-tags/preview", "/api/virtual-tags/together", "/api/virtual-tags/suggest",
                        "/api/audit", "/api/users", "/api/whatif", "/api/whatif/sections", "/api/whatif/stopped", "/api/whatif/check", "/api/whatif/ask",
                        "/api/optimize", "/api/recommendations/reviews", "/api/recommendations/safety",
@@ -108,6 +108,60 @@ GCP_PREFIXES = ("/api/kpis", "/api/conversations", "/api/reports", "/api/memorie
 
 
 ACCOUNT_FORMS = {"azure": r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "gcp": r"[a-z][a-z0-9-]{4,28}[a-z0-9]", "aws": r"\d{12}"}
+
+
+_KUBE_BILL: dict = {}
+KUBE_BILL_SECONDS = 300
+
+
+def kubernetes_bill(conn, days: int) -> dict:
+    """The Kubernetes part of the bill for the cloud in use, read again after five minutes. A bill that waits or fails is said so; the
+    collector's part still shows."""
+    import time
+    from . import clouds
+    from .query import kubernetes
+    context = workflow_access.CURRENT.get()  # a person limited to some accounts never sees another person's cached bill
+    key = (clouds.current(), days, cloud_app.enabled(), json.dumps(context.to_dict(), sort_keys=True, default=str) if context else "")
+    hit = _KUBE_BILL.get(key)
+    if hit and time.monotonic() - hit[0] < KUBE_BILL_SECONDS:
+        return json.loads(hit[1])
+    try:
+        facts = cloud_app.kubernetes_facts(days) if cloud_app.enabled() else kubernetes.local_facts(conn, days, reference_day(conn))
+        with clouds.bill(facts.get("currency")):
+            found = kubernetes.report(facts)
+    except cloud_app.CloudUnavailable as exc:
+        waiting = "no cost has been copied" in str(exc)
+        if not waiting:
+            log.warning("kubernetes bill could not be read: %s", str(exc)[:200])
+        return {"status": "no_data" if waiting else "unavailable", "cloud": clouds.current(), "window": {"days": days, "periods": list(kubernetes.PERIODS)},
+                "reason": str(exc) if waiting else "Kubernetes costs could not be read from the bill just now. What the collector measured is below."}
+    _KUBE_BILL[key] = (time.monotonic(), json.dumps(found))
+    return found
+
+
+def kubernetes_summaries(db_path) -> list[dict]:
+    """The collector's 30-day summaries of the clusters in the cloud in use."""
+    from . import clouds
+    from .workflow import kube_reports
+    provider = {"aws": "aws", "gcp": "gce", "azure": "azure"}.get(clouds.current())
+    return [s for s in kube_reports.summaries(kube_reports.Storage.default(db_path)) if (s.get("provider") or provider) == provider]
+
+
+def kubernetes_changes(conn, db_path) -> dict:
+    """The Kubernetes cards of the cloud in use: the collector's last 30 days, priced on the last 30 days of the bill."""
+    from . import clouds
+    from .query import kubernetes_rules
+    bill = kubernetes_bill(conn, 30)
+    try:
+        summaries = kubernetes_summaries(db_path)
+    except Exception:  # noqa: BLE001
+        log.warning("kubernetes summaries could not be read: %s", traceback.format_exc(limit=2))
+        summaries = []
+    with clouds.bill(bill.get("currency")):
+        found = kubernetes_rules.check(summaries, bill, clouds.current())
+    found["collector"] = bool(summaries)
+    found["bill"] = {"status": bill.get("status"), "reason": bill.get("reason")}
+    return found
 
 
 def kpi_kit():
@@ -1349,24 +1403,19 @@ def make_handler(db_path: str, source_label: str):
                         days = kubernetes.check_days(int(parse_qs(urlparse(self.path).query).get("days", ["30"])[0]))
                     except ValueError as exc:
                         raise ApiError(400, "Choose 7, 30 or 90 days.") from exc
-                    from .workflow import kube_reports
-                    try:
-                        facts = cloud_app.kubernetes_facts(days) if cloud_app.enabled() else kubernetes.local_facts(conn, days, reference_day(conn))
-                        with clouds.bill(facts.get("currency")):
-                            found = kubernetes.report(facts)
-                    except cloud_app.CloudUnavailable as exc:  # the bill part waits or failed; what the collector measured still shows
-                        waiting = "no cost has been copied" in str(exc)
-                        if not waiting:
-                            log.warning("kubernetes bill could not be read: %s", str(exc)[:200])
-                        found = {"status": "no_data" if waiting else "unavailable", "cloud": clouds.current(), "window": {"days": days, "periods": list(kubernetes.PERIODS)},
-                                 "reason": str(exc) if waiting else "Kubernetes costs could not be read from the bill just now. What the collector measured is below."}
-                    provider = {"aws": "aws", "gcp": "gce", "azure": "azure"}.get(clouds.current())
+                    found = kubernetes_bill(conn, days)
                     try:  # what the CostLens collector measured in this cloud's clusters, kept in the state bucket
-                        found["usage"] = kubernetes.usage([s for s in kube_reports.summaries(kube_reports.Storage.default(db_path))
-                                                           if (s.get("provider") or provider) == provider])
+                        found["usage"] = kubernetes.usage(kubernetes_summaries(db_path))
                     except Exception:  # noqa: BLE001 - the bill part still shows
                         log.warning("kubernetes usage could not be read: %s", traceback.format_exc(limit=2))
                         found["usage"] = None
+                    return self._json(200, found)
+                if path == "/api/kubernetes/changes":  # what to change, from the collector, priced only from the bill's node cost; with each card's decision
+                    self._user()
+                    from .workflow import decisions
+                    found = kubernetes_changes(conn, db_path)
+                    for card in found["cards"]:
+                        card["decision"] = decisions.get(conn, card["id"])
                     return self._json(200, found)
                 if path == "/api/ai-costs":
                     user = self._user()
@@ -1453,7 +1502,9 @@ def make_handler(db_path: str, source_label: str):
                     elif path in ("/api/decisions/options", "/api/decisions"):
                         if not isinstance(service, str) or not decisions.SERVICE.fullmatch(service):
                             raise ApiError(400, "Choose a service.")
-                        if cloud_app.enabled():  # the recommendation as the current report has it, never as the page sent it
+                        if decisions.is_k8s({"id": rec_id}):  # a Kubernetes card, as the checks make it now, never as the page sent it
+                            rec = next((c for c in kubernetes_changes(conn, db_path)["cards"] if c["id"] == rec_id), None)
+                        elif cloud_app.enabled():  # the recommendation as the current report has it, never as the page sent it
                             found = cloud_app.optimization("service:" + service)
                             rec = next((r for r in found.get("recommendations", []) if r.get("id") == rec_id), None)
                         else:

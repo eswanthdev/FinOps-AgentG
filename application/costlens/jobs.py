@@ -224,8 +224,16 @@ def run(db: str) -> dict:
             clouds.CLOUD.reset(token)
     def kubernetes():
         """Roll the last 30 days of each cluster's collector reports into one summary. Reads and writes only CostLens's own state bucket."""
-        from .workflow import kube_reports
-        return kube_reports.rollup_all(kube_reports.Storage.default(db))
+        from datetime import datetime, timezone
+        from .workflow import kube_decisions, kube_reports
+        storage = kube_reports.Storage.default(db)
+        done = kube_reports.rollup_all(storage)
+        conn = connect(db)
+        try:  # Kubernetes decisions confirmed from the summaries just made; nothing in a cluster is changed
+            done["decisions"] = kube_decisions.check_all(conn, kube_reports.summaries(storage), datetime.now(timezone.utc))
+        finally:
+            conn.close()
+        return done
 
     def gcp_actions():
         """Once an hour every Google Cloud Actions rule is checked in watch mode against the resource list just read. Nothing in Google Cloud is changed."""

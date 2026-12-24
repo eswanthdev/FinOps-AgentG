@@ -23,7 +23,7 @@ def test_gcp_choices_and_the_logbook_are_their_own():
     vm = d.options(rec("gcprec-1", VM, "web-1", rule="", title="VM larger than its load"))
     assert vm["family"] == "gcp_vm" and vm["recommended_choice"] == "rightsize"
     assert d.options({"id": "gcprec-2", "service": "cloud_sql", "type_id": "google.cloudsql.instance.IdleRecommender", "title": "Idle Cloud SQL instance"})["family"] == "gcp_sql"
-    assert set(d.families("gcp")) == {"gcp_vm", "gcp_disk", "gcp_snapshot", "gcp_ip", "gcp_sql", "gcp_other"} and "az_vm" not in d.families("gcp")
+    assert set(d.families("gcp")) == {"gcp_vm", "gcp_disk", "gcp_snapshot", "gcp_ip", "gcp_sql", "gcp_other", "k8s_workload", "k8s_volume", "k8s_cluster"} and "az_vm" not in d.families("gcp")
 
 
 def test_a_done_delete_is_confirmed_when_google_no_longer_lists_it_and_measured_after_30_days():
