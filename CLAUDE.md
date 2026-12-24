@@ -57,7 +57,8 @@ Paths are inside `application/`.
   typed confirmation, an operator limit, and a record before and after. It is never an agent tool. Reservations are bought in the portal.
 - Buying a Google Cloud committed use discount (owner's decision, 24 December 2026) has the same rails, in `costlens/workflow/gcp_purchases.py`
   alone: its own Google identity (`costlens-buyer`, reached only from the web function's role; the reader never buys), an administrator, a
-  typed confirmation, an operator limit, and a record before and after. It is never an agent tool. Only resource-based Compute Engine
+  typed confirmation (the number of vCPUs), and a record before and after. The owner set no amount limit for Google Cloud (24 December
+  2026); an operator may still set one with `COSTLENS_BUY_GCP_MAX_VCPU`. It is never an agent tool. Only resource-based Compute Engine
   commitments are bought here; spend-based commitments are bought in the Google console.
 - Actions are standing clean-up rules (owner's decision, 21 December 2026), in `costlens/workflow/automations.py` alone. They may later change
   resources, but only with every rail: watch mode first, acting switched on by an administrator with a typed confirmation, a snapshot before any

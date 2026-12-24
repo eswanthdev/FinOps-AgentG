@@ -123,7 +123,7 @@ AZURE_TOOLS = frozenset({"query_costs", "data_coverage", "dashboard_query", "das
 
 
 # Google Cloud starts with its bill only: the overview, the cost explorer and the data page. Every other tool reads AWS and is refused.
-GCP_TOOLS = frozenset({"dashboard_optimization", "dashboard_safety", "dashboard_sections", "dashboard_whatif", "query_costs", "data_coverage", "dashboard_query", "dashboard_dimensions", "dashboard_status", "dashboard_gcp", "dashboard_virtual",
+GCP_TOOLS = frozenset({"dashboard_commitments", "dashboard_optimization", "dashboard_safety", "dashboard_sections", "dashboard_whatif", "query_costs", "data_coverage", "dashboard_query", "dashboard_dimensions", "dashboard_status", "dashboard_gcp", "dashboard_virtual",
                        "dashboard_kpis", "dashboard_aicost", "dashboard_topology"})
 
 
@@ -799,6 +799,9 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             if getattr(backend, "source", "cur") == "azure":  # Azure's reservations, savings plans and recommendations; nothing is bought
                 from ..query import azure_commitments
                 return azure_commitments.dashboard(backend, arguments.get("page"), arguments.get("params") or {})
+            if getattr(backend, "source", "cur") == "gcp":  # Google's committed use discounts and recommendations; nothing is bought here
+                from ..query import gcp_commitments
+                return gcp_commitments.dashboard(backend, arguments.get("page"), arguments.get("params") or {})
             from ..query import commitments_console
             return commitments_console.dashboard(backend, arguments.get("page"), arguments.get("params") or {})
         if name == "dashboard_query":

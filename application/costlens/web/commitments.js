@@ -644,6 +644,7 @@
   }
 
   // the Azure Commitments screen (azure-commitments.js) draws with the same parts
-  window.CostLensCommitments = { render: () => (window.CostLensCloud && window.CostLensCloud.get() === "azure" && window.CostLensAzureCommitments ? window.CostLensAzureCommitments.render() : render()),
+  window.CostLensCommitments = { render: () => (window.CostLensCloud && window.CostLensCloud.get() === "azure" && window.CostLensAzureCommitments ? window.CostLensAzureCommitments.render()
+    : window.CostLensCloud && window.CostLensCloud.get() === "gcp" && window.CostLensGcpCommitments ? window.CostLensGcpCommitments.render() : render()),
     kit: { table, bars, card, kpis, empty, statusPill, pct, num, day } };
 })();

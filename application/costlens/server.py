@@ -40,7 +40,7 @@ from .workflow import purchases, repositories
 
 WEB_DIR = Path(__file__).parent / "web"
 STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "explorer.js": "text/javascript", "topology.js": "text/javascript", "kpis.js": "text/javascript", "virtual.js": "text/javascript", "whatif.js": "text/javascript", "activity.js": "text/javascript", "aicost.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
-          "optimize.js": "text/javascript", "commitments.js": "text/javascript", "azure-commitments.js": "text/javascript", "govern.js": "text/javascript", "aws-anomalies.js": "text/javascript", "azure-anomalies.js": "text/javascript", "aws-budgets.js": "text/javascript", "budget-settings.js": "text/javascript",
+          "optimize.js": "text/javascript", "commitments.js": "text/javascript", "azure-commitments.js": "text/javascript", "gcp-commitments.js": "text/javascript", "govern.js": "text/javascript", "aws-anomalies.js": "text/javascript", "azure-anomalies.js": "text/javascript", "aws-budgets.js": "text/javascript", "budget-settings.js": "text/javascript",
           "investigate.js": "text/javascript", "azure.js": "text/javascript", "gcp.js": "text/javascript", "agent.js": "text/javascript", "workflow.js": "text/javascript",
           "onboarding.js": "text/javascript", "onboarding.css": "text/css", "users.js": "text/javascript", "actions.js": "text/javascript", "decisions.js": "text/javascript", "owner.css": "text/css",
           "shell.js": "text/javascript", "design.css": "text/css", "module-design.css": "text/css", "visualize.css": "text/css", "onest.woff2": "font/woff2",
@@ -95,7 +95,8 @@ def may_buy() -> bool:
 GCP_PATHS = frozenset({"/api/status", "/api/gcp", "/api/ai-costs", "/api/topology", "/api/query", "/api/dimensions", "/api/ask", "/api/ask/stream", "/api/dashboard/plan",
                        "/api/virtual-tags", "/api/virtual-tags/preview", "/api/virtual-tags/together", "/api/virtual-tags/suggest",
                        "/api/audit", "/api/users", "/api/whatif", "/api/whatif/sections", "/api/whatif/stopped", "/api/whatif/check", "/api/whatif/ask",
-                       "/api/optimize", "/api/recommendations/reviews", "/api/recommendations/safety"})
+                       "/api/optimize", "/api/recommendations/reviews", "/api/recommendations/safety",
+                       "/api/commitments", "/api/commitments/purchases", "/api/commitments/quote", "/api/commitments/buy"})
 GCP_PREFIXES = ("/api/kpis", "/api/conversations", "/api/reports", "/api/memories", "/api/dashboards", "/api/virtual-tags/", "/api/users/")
 
 
@@ -944,6 +945,14 @@ def make_handler(db_path: str, source_label: str):
                     return self._json(200, {"enabled": azure_purchases.enabled() and cloud_app.enabled(), "configured": azure_purchases.configured(),
                                             "setup": azure_purchases.SETUP, "can_buy": may_buy(), "currency": cloud_app.azure_currency(),
                                             "limit": str(azure_purchases.limit(cloud_app.azure_currency() or "") or ""), "purchases": azure_purchases.listing(conn)})
+                if path == "/api/commitments/purchases" and clouds.is_gcp():  # Google committed use discounts ordered through CostLens
+                    self._user()
+                    from .workflow import gcp_purchases
+                    backend = cloud_app.gcp_backend() if cloud_app.enabled() else None
+                    return self._json(200, {"enabled": gcp_purchases.enabled() and cloud_app.enabled(), "configured": gcp_purchases.configured(),
+                                            "setup": gcp_purchases.SETUP, "can_buy": may_buy(), "limit_vcpu": gcp_purchases.limit(),
+                                            "projects": [p for p in (backend.scope.accounts if backend else ()) if p != "(no project)"],
+                                            "plans": gcp_purchases.PLANS, "types": gcp_purchases.TYPES, "purchases": gcp_purchases.listing(conn)})
                 if path == "/api/commitments/purchases":  # what was ordered through CostLens, and whether this person may buy
                     self._user()
                     return self._json(200, {"enabled": purchases.enabled() and cloud_app.enabled(), "can_buy": may_buy(), "limit_usd": str(purchases.limit()), "purchases": purchases.listing(conn)})
@@ -1437,6 +1446,27 @@ def make_handler(db_path: str, source_label: str):
                         raise
                     orch.audit.record("commitments.azure_purchase.bought", {"user": user, "token": data.get("token"), "order_id": bought["order_id"], "status": bought["status"],
                                                                            "order": bought["order"], "total": bought["totals"]["total"], "currency": bought["totals"]["currency"]})
+                    return self._json(200, bought)
+                if path in ("/api/commitments/quote", "/api/commitments/buy") and clouds.is_gcp():  # a Google commitment: the same rails as on AWS and Azure
+                    from .workflow import gcp_purchases
+                    if not cloud_app.enabled() or not gcp_purchases.enabled():
+                        raise ApiError(403, "Buying is switched off in CostLens.")
+                    if not may_buy():
+                        raise ApiError(403, "Only an administrator can buy a committed use discount.")
+                    projects = list(cloud_app.gcp_backend().scope.accounts)
+                    try:
+                        buyer = gcp_purchases.buyer()
+                        if path == "/api/commitments/quote":
+                            return self._json(200, gcp_purchases.quote(buyer, data.get("order"), projects))
+                        orch.audit.record("commitments.gcp_purchase.asked", {"user": user, "order": data.get("order") if isinstance(data.get("order"), dict) else None, "token": str(data.get("token"))[:36]})
+                        bought = gcp_purchases.buy(conn, buyer, user, data.get("order"), data.get("token"), data.get("confirm"), projects, datetime.now(timezone.utc).isoformat(timespec="seconds"))
+                    except gcp_purchases.NotAllowed as exc:
+                        raise ApiError(403, str(exc)) from exc
+                    except ValueError as exc:
+                        if path == "/api/commitments/buy":
+                            orch.audit.record("commitments.gcp_purchase.not_bought", {"user": user, "token": str(data.get("token"))[:36], "reason": str(exc)[:300]})
+                        raise
+                    orch.audit.record("commitments.gcp_purchase.bought", {"user": user, "token": data.get("token"), "commitment": bought["commitment"], "status": bought["status"], "order": bought["order"]})
                     return self._json(200, bought)
                 if path in ("/api/commitments/quote", "/api/commitments/buy"):  # buying a Savings Plan: an administrator, a typed confirmation, a limit
                     if not cloud_app.enabled() or not purchases.enabled():

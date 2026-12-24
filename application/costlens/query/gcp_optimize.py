@@ -105,6 +105,23 @@ def name_key(resource_id: str, name: str = "") -> tuple[str, str]:
     return collection(resource_id), (name or (resource_id or "").rstrip("/").rsplit("/", 1)[-1]).lower()
 
 
+def monthly_saving(a: dict, currency: str) -> tuple[float | None, str]:
+    """(Google's saving over 30 days in the bill's currency, or None; the note that says where it came from)."""
+    try:
+        amount = Decimal(str(a.get("savings"))) if a.get("savings") is not None else None
+    except Exception:  # noqa: BLE001
+        amount = None
+    if amount is None or not amount.is_finite():
+        return None, "Google gave no saving for this recommendation."
+    seconds = re.fullmatch(r"(\d+)(?:\.\d+)?s", str(a.get("period") or ""))
+    monthly = amount * Decimal(2_592_000) / Decimal(seconds.group(1)) if seconds and int(seconds.group(1)) > 0 else amount
+    code = a.get("currency")
+    basis = "Google's estimate of the saving over 30 days" + (f" (scaled from {int(seconds.group(1)) // 86400} days)." if seconds and seconds.group(1) != "2592000" else ".")
+    if code and code != currency:
+        return None, f"Google estimates {monthly.quantize(Decimal('0.01'))} {code} a month. The bill is in {currency}, so it is not counted."
+    return float(monthly.quantize(Decimal("0.01"), ROUND_HALF_EVEN)), basis
+
+
 # ------------------------------------------------------------------ reading Google's recommendations from the lake
 _DOC = {}
 DOC_SECONDS = 300
@@ -194,20 +211,7 @@ class Report:
                 if len(rows_seen.get(k, ())) == 1}
 
     def _savings(self, a):
-        """(monthly amount in the bill's currency, or None; the note that says where it came from)."""
-        try:
-            amount = Decimal(str(a.get("savings"))) if a.get("savings") is not None else None
-        except Exception:  # noqa: BLE001
-            amount = None
-        if amount is None or not amount.is_finite():
-            return None, "Google gave no saving for this recommendation."
-        seconds = re.fullmatch(r"(\d+)(?:\.\d+)?s", str(a.get("period") or ""))
-        monthly = amount * Decimal(2_592_000) / Decimal(seconds.group(1)) if seconds and int(seconds.group(1)) > 0 else amount
-        code = a.get("currency")
-        basis = "Google's estimate of the saving over 30 days" + (f" (scaled from {int(seconds.group(1)) // 86400} days)." if seconds and seconds.group(1) != "2592000" else ".")
-        if code and code != self.currency:
-            return None, f"Google estimates {monthly.quantize(Decimal('0.01'))} {code} a month. The bill is in {self.currency}, so it is not counted."
-        return float(monthly.quantize(Decimal("0.01"), ROUND_HALF_EVEN)), basis
+        return monthly_saving(a, self.currency)
 
     def recommendations(self, window, names):
         doc = self.recommender or {}

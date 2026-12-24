@@ -22,6 +22,7 @@ Parameters:
   GcpProject: {Type: String, Default: "", AllowedPattern: "^([a-z][a-z0-9-]{4,28}[a-z0-9])?$", Description: "Google Cloud project that holds the billing export dataset and the costlens-reader service account. Empty turns GCP off"}
   GcpDataset: {Type: String, Default: "", AllowedPattern: "^[A-Za-z0-9_]{0,300}$", Description: BigQuery dataset of the Cloud Billing export}
   GcpAudience: {Type: String, Default: "", AllowedPattern: "^(//iam\\.googleapis\\.com/projects/[0-9]{6,20}/locations/global/workloadIdentityPools/[a-z0-9-]{4,32}/providers/[a-z0-9-]{4,32})?$", Description: "Workload identity provider that trusts the jobs role, so CostLens signs in to Google with no key. Empty: the key in GcpSecretName is used"}
+  GcpBuyer: {Type: String, Default: "", AllowedPattern: "^(costlens-buyer@[a-z][a-z0-9-]{4,28}[a-z0-9]\\.iam\\.gserviceaccount\\.com)?$", Description: "Service account that may only create Compute Engine commitments, reached with no key from the web function's role. Empty: buying in Google Cloud is not set up"}
   GcpSecretName: {Type: String, Default: costlens/gcp-reader, AllowedPattern: "^[A-Za-z0-9/_+=.@-]{1,200}$", Description: "Secrets Manager secret holding the JSON key of the read-only costlens-reader service account"}
   CustomerAccountId: {Type: String, Default: "", AllowedPattern: "^([0-9]{12})?$", Description: "Only when this copy reads another company's account: that account. Empty means CostLens reads its own account"}
   CustomerLakePrefix: {Type: String, Default: costlens-lake, AllowedPattern: "^[a-z][a-z0-9-]{2,24}$", Description: Prefix parameter of customer-account.yaml in the customer's account}
@@ -33,6 +34,7 @@ Conditions:
   HasGcp: !Not [!Equals [!Ref GcpProject, ""]]
   HasCustomer: !Not [!Equals [!Ref CustomerAccountId, ""]]
   HasAzureBuyer: !And [!Condition HasAzure, !Not [!Equals [!Ref AzureBuyerSecretName, ""]]]
+  HasGcpBuyer: !And [!Condition HasGcp, !Not [!Equals [!Ref GcpBuyer, ""]], !Not [!Equals [!Ref GcpAudience, ""]]]
   SecondFactorOn: !Equals [!Ref SecondFactor, "ON"]
   HasMail: !Not [!Equals [!Ref MailFrom, ""]]
   HasDomain: !Not [!Equals [!Ref DomainName, ""]]
@@ -204,6 +206,7 @@ Resources:
           COSTLENS_WORKFLOW_SNAPSHOT_URI: !Sub "s3://${LakePrefix}-athena-${AWS::AccountId}/costlens/workflow/current.json"
           COSTLENS_COLLECTOR_CONFIG: !If [HasCustomer, !Sub '{"accounts":["${CustomerAccountId}"],"regions":["${AWS::Region}"],"roles":{"${CustomerAccountId}":"arn:aws:iam::${CustomerAccountId}:role/${CustomerLakePrefix}-reader"}}', !Sub '{"accounts":["${AWS::AccountId}"],"regions":["${AWS::Region}"]}']
           COSTLENS_AZURE_BUYER_SECRET: !If [HasAzureBuyer, !Ref AzureBuyerSecretName, ""]  # only an administrator's savings plan purchase reads it
+          COSTLENS_GCP_BUY: !If [HasGcpBuyer, !Sub '{"project": "${GcpProject}", "audience": "${GcpAudience}", "buyer": "${GcpBuyer}"}', ""]  # only an administrator's commitment purchase uses it
           COSTLENS_CE_CACHE_DIR: /tmp/ce-cache
           COSTLENS_CE_MONTHLY_USD: "5"
           COSTLENS_NATIVE_PRICING: "true"
