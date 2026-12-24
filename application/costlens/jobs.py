@@ -333,6 +333,23 @@ def run(db: str) -> dict:
         finally:
             conn.close()
             clouds.CLOUD.reset(token)
+    def gcp_decisions():
+        """Google Cloud decisions confirmed from the resource list just read, and measured on the billing export. Reads only."""
+        from datetime import date, datetime, timezone
+        from . import cloud_app, clouds
+        from .query import gcp_topology
+        from .workflow import gcp_decisions as gd
+        gcp_topology.forget()
+        doc, _ = gcp_topology.load()
+        token = clouds.CLOUD.set("gcp")
+        conn = connect(db)
+        try:
+            backend = cloud_app.gcp_backend()
+            return gd.check_all(conn, doc, lambda resources, start, end: gd.athena_costs(backend, resources, start, end),
+                                date.fromisoformat(backend.scope.reference_date), datetime.now(timezone.utc))
+        finally:
+            conn.close()
+            clouds.CLOUD.reset(token)
     def gcp_anomalies():
         """Unusual daily rises in the Google Cloud billing export, by the same method as Azure, with Google Cloud's own minimum (10 rupees a day,
         owner's decision of 24 December 2026); each alert is emailed its new ones. Nothing is changed in Google Cloud."""
@@ -359,7 +376,7 @@ def run(db: str) -> dict:
     from .ingest import gcp_export
     if gcp_export.enabled():  # copies the Google Cloud billing export, resources and recommendations; nothing is written to Google
         from .ingest import gcp_resources
-        steps[:0] = [("gcp", gcp_export.run), ("gcp_resources", gcp_resources.run), ("gcp_architecture", gcp_architecture), ("gcp_actions", gcp_actions), ("gcp_budgets", gcp_budgets), ("gcp_anomalies", gcp_anomalies)]
+        steps[:0] = [("gcp", gcp_export.run), ("gcp_resources", gcp_resources.run), ("gcp_architecture", gcp_architecture), ("gcp_actions", gcp_actions), ("gcp_budgets", gcp_budgets), ("gcp_anomalies", gcp_anomalies), ("gcp_decisions", gcp_decisions)]
     for name, step in steps:
         try:
             done[name] = step()

@@ -33,14 +33,21 @@ FAMILIES = {"ec2": "EC2 instances", "ebs": "EBS volumes", "snapshot": "EBS snaps
             "rds": "RDS databases", "s3": "S3 buckets", "other": "Other resources",
             # Azure: an Azure recommendation's resource is a full resource ID (azure_optimize). Kept apart from AWS by the az_ prefix.
             "az_vm": "Virtual machines", "az_disk": "Managed disks", "az_snapshot": "Disk snapshots", "az_ip": "Public IP addresses",
-            "az_plan": "App Service plans", "az_sql": "SQL databases", "az_storage": "Storage accounts", "az_other": "Other Azure resources"}
+            "az_plan": "App Service plans", "az_sql": "SQL databases", "az_storage": "Storage accounts", "az_other": "Other Azure resources",
+            # Google Cloud: a recommendation's resource is a Google resource path (gcp_optimize). Kept apart by the gcp_ prefix.
+            "gcp_vm": "VMs", "gcp_disk": "Persistent disks", "gcp_snapshot": "Disk snapshots", "gcp_ip": "Static IP addresses",
+            "gcp_sql": "Cloud SQL instances", "gcp_other": "Other Google Cloud resources"}
 ONE = {"ec2": "EC2 instance", "ebs": "EBS volume", "snapshot": "EBS snapshot", "public_ip": "Elastic IP address", "rds": "RDS database",
        "s3": "S3 bucket", "other": "resource", "az_vm": "virtual machine", "az_disk": "managed disk", "az_snapshot": "disk snapshot",
-       "az_ip": "public IP address", "az_plan": "App Service plan", "az_sql": "SQL database", "az_storage": "storage account", "az_other": "Azure resource"}
+       "az_ip": "public IP address", "az_plan": "App Service plan", "az_sql": "SQL database", "az_storage": "storage account", "az_other": "Azure resource",
+       "gcp_vm": "VM", "gcp_disk": "persistent disk", "gcp_snapshot": "disk snapshot", "gcp_ip": "static IP address", "gcp_sql": "Cloud SQL instance",
+       "gcp_other": "Google Cloud resource"}
 AZURE_MARKS = [("az_vm", "/providers/microsoft.compute/virtualmachines/"), ("az_disk", "/providers/microsoft.compute/disks/"),
                ("az_snapshot", "/providers/microsoft.compute/snapshots/"), ("az_ip", "/providers/microsoft.network/publicipaddresses/"),
                ("az_plan", "/providers/microsoft.web/serverfarms/"), ("az_sql", "/providers/microsoft.sql/"), ("az_storage", "/providers/microsoft.storage/")]
 AZURE_IDS = ("advisor-", "azrule-")  # the ids azure_optimize gives Azure recommendations
+GCP_IDS = ("gcprec-", "gcprule-")  # the ids gcp_optimize gives Google Cloud recommendations
+GCP_MARKS = [("gcp_vm", "/instances/"), ("gcp_disk", "/disks/"), ("gcp_snapshot", "/snapshots/"), ("gcp_ip", "/addresses/"), ("gcp_sql", "sqladmin.googleapis.com/")]
 _MARKS = [("ec2", re.compile(r"(^|[/:])i-[0-9a-f]{8,17}$")), ("ebs", re.compile(r"(^|[/:])vol-[0-9a-f]{8,17}$")),
           ("snapshot", re.compile(r"(^|[/:])snap-[0-9a-f]{8,17}$")), ("public_ip", re.compile(r"(^|[/:])eipalloc-[0-9a-f]{8,17}$")),
           ("rds", re.compile(r":rds:[^:]+:\d{12}:db:"))]
@@ -173,6 +180,36 @@ CHOICES = {
     "az_other": [
         _c("recommended", "Make the recommended change", "Do what the recommendation says.", "Depends on the change.", saving="recommended", words=("",)),
     ],
+    "gcp_vm": [
+        _c("rightsize", "Change the machine type", "Stop the VM, change it to the suggested machine type, and start it.", "Change the type back.", saving="recommended",
+           words=("larger than its load", "machine type", "resize", "smaller")),
+        _c("schedule", "Stop outside working hours", "Attach an instance schedule that stops the VM in the evening and starts it in the morning.", "Remove the schedule.",
+           saving=NIGHTS, words=("non-production", "all week", "schedule"), note="The figure is the share of the week the VM would be stopped. Its disks are still billed."),
+        _c("stop", "Stop", "Stop the VM, so its processor and memory are no longer billed. Its disks and static addresses stay and are still billed.",
+           "Start it again.", saving="recommended", words=("idle vm", "stop")),
+        _c("delete", "Delete with its disks", "Take a snapshot of the disks if the data may be needed, then delete the VM and its disks.",
+           "Cannot be undone; create a new VM from the snapshots.", risky=True, saving=Decimal(1), words=("delete", "paying for its disks")),
+        _c("commitment", "Cover with a committed use discount", "Keep it and cover it with a commitment. Decided in Commitments.", "", words=("commitment",)),
+    ],
+    "gcp_disk": [
+        _c("snapshot_delete", "Snapshot, then delete", "Take a snapshot, then delete the disk.", "Create a disk from the snapshot.", saving=Decimal(1),
+           words=("attached to no vm", "idle persistent disk", "delete"), note="The snapshot that is kept costs a little."),
+        _c("delete", "Delete without a snapshot", "Delete the disk and its data.", "Cannot be undone.", risky=True, saving=Decimal(1)),
+    ],
+    "gcp_snapshot": [
+        _c("delete", "Delete", "Delete the snapshot.", "Cannot be undone.", risky=True, saving=Decimal(1), words=("snapshot", "delete", "old")),
+    ],
+    "gcp_ip": [
+        _c("release", "Release", "Release the static address.", "Cannot be had back; a new address is a different one.", risky=True, saving=Decimal(1),
+           words=("no one uses", "idle ip", "release", "unused")),
+    ],
+    "gcp_sql": [
+        _c("rightsize", "Change the machine type", "Change the instance to the suggested machine type.", "Change it back.", saving="recommended", words=("larger than its load", "machine type")),
+        _c("stop", "Stop", "Stop the instance. Its storage is still billed.", "Start it again.", saving="recommended", words=("idle", "stop")),
+    ],
+    "gcp_other": [
+        _c("recommended", "Make the recommended change", "Do what the recommendation says.", "Depends on the change.", saving="recommended", words=("",)),
+    ],
 }
 ENDS = {"keep": "kept", "snooze": "snoozed", "hand_off": "handed_off", "wrong": "wrong"}
 STATES = ("waiting_owner", "awaiting_approval", "approved", "done", "confirmed", "measured") + tuple(ENDS.values())
@@ -184,8 +221,17 @@ def is_azure(rec: dict) -> bool:
     return str(rec.get("id") or rec.get("recommendation_id") or "").startswith(AZURE_IDS)
 
 
+def is_gcp(rec: dict) -> bool:
+    return str(rec.get("id") or rec.get("recommendation_id") or "").startswith(GCP_IDS)
+
+
 def family(rec: dict) -> str:
     """Which kind of resource a recommendation is about, from its ARN or id, else its service."""
+    if is_gcp(rec):
+        path = str(rec.get("resource_arn") or "").lower()
+        if "cloudsql" in str(rec.get("type_id") or ""):
+            return "gcp_sql"
+        return next((name for name, mark in GCP_MARKS if mark in path), "gcp_other")
     if is_azure(rec):
         path = str(rec.get("resource_arn") or "").lower()
         return next((name for name, mark in AZURE_MARKS if mark in path), "az_other")
@@ -208,7 +254,7 @@ def _primary(rec: dict, fam: str) -> str | None:
     for choice in CHOICES[fam]:
         if any(w and w in text for w in choice["words"]):
             return choice["key"]
-    return CHOICES[fam][0]["key"] if fam in ("other", "az_other") else None
+    return CHOICES[fam][0]["key"] if fam in ("other", "az_other", "gcp_other") else None
 
 
 def _nanos(usd) -> int | None:
@@ -237,7 +283,7 @@ def options(rec: dict) -> dict:
         out.append({k: choice[k] for k in ("key", "label", "does", "undo", "risky", "note")} | {"saving_nanos": saving, "basis": basis, "primary": choice["key"] == primary})
     out.sort(key=lambda c: (not c["primary"], c["key"] in ENDS))
     return {"family": fam, "family_label": FAMILIES[fam], "family_one": ONE[fam], "choices": out, "recommended_choice": primary,
-            "cloud": "azure" if fam.startswith("az_") else "aws"}
+            "cloud": cloud_of({"family": fam})}
 
 
 def _text(value, limit, what):
@@ -477,7 +523,8 @@ def attention(d: dict, today: date) -> list[str]:
 
 
 def cloud_of(d: dict) -> str:
-    return "azure" if str(d.get("family") or "").startswith("az_") else "aws"
+    fam = str(d.get("family") or "")
+    return "azure" if fam.startswith("az_") else "gcp" if fam.startswith("gcp_") else "aws"
 
 
 def listing(conn, today: date, cloud: str = "aws") -> list[dict]:
@@ -487,7 +534,7 @@ def listing(conn, today: date, cloud: str = "aws") -> list[dict]:
 
 
 def families(cloud: str = "aws") -> dict:
-    return {k: v for k, v in FAMILIES.items() if k.startswith("az_") == (cloud == "azure")}
+    return {k: v for k, v in FAMILIES.items() if cloud_of({"family": k}) == cloud}
 
 
 def as_outcome(d: dict | None) -> dict | None:

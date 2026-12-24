@@ -253,7 +253,7 @@
   const AZURE_LABELS = { account: "Subscription", region: "Location", usage_type: "Meter", line_item_type: "Charge type", operation: "Meter subcategory", resource_group: "Resource group" };
   // The pages built for Google Cloud so far. Every other page says it is coming and shows nothing, so no AWS or Azure figure appears there.
   // The GCP overview ("gcp") has no tab, as for Azure: Ask shows the month at a glance. It opens to say GCP is not connected yet.
-  const GCP_VIEWS = ["chat", "explorer", "whatif", "aicost", "kpis", "virtual", "topology", "dashboards", "data", "conversations", "reports", "memory", "gcp", "optimize", "commitments", "actions", "anomalies", "budgets"];
+  const GCP_VIEWS = ["chat", "explorer", "whatif", "aicost", "kpis", "virtual", "topology", "dashboards", "data", "conversations", "reports", "memory", "gcp", "optimize", "decisions", "commitments", "actions", "anomalies", "budgets", "runs", "workflow"];
   const GCP_LABELS = { account: "Project", region: "Location", usage_type: "SKU", line_item_type: "Cost type", operation: "Pricing model" };
   const cloudName = () => ({ azure: "Azure", gcp: "Google Cloud" })[state.cloud] || "AWS";
   // AWS, Azure and GCP are separate workspaces: each has its own pages, and no AWS page opens while another cloud is chosen.
@@ -975,7 +975,7 @@
         panel("Audit log (latest 100)", audit.length ? h("div", { class: "tbl-wrap" }, h("table", { class: "tbl" },
           h("thead", {}, h("tr", {}, ["Time", "Event", "Detail"].map(t => h("th", { text: t })))),
           h("tbody", {}, audit.map(a => h("tr", {}, h("td", { text: fmtTs(a.ts) }), h("td", { text: a.event_type }), h("td", { class: "audit-detail", text: a.detail })))))) : h("p", { text: "No audit events yet." }))));
-    if (state.cloud === "azure") page.querySelector(".page-head").append(h("button", { class: "btn", type: "button", text: "Sources and jobs", onclick: () => window.CostLensWorkflow.open("azure_sources") }));
+    if (state.cloud === "azure" || state.cloud === "gcp") page.querySelector(".page-head").append(h("button", { class: "btn", type: "button", text: "Sources and jobs", onclick: () => window.CostLensWorkflow.open("azure_sources") }));
   }
   function panel(title, ...kids) { return h("div", { class: "panel" }, h("h3", { text: title }), kids); }
 

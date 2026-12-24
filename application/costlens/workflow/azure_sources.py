@@ -17,6 +17,11 @@ AZURE_STEPS = {
     "azure_actions": "Check the Actions rules", "azure_budgets": "Measure the budgets", "azure_architecture": "Remember the map of each subscription",
     "azure_anomalies": "Look for cost anomalies", "azure_decisions": "Confirm and measure decided changes",
 }
+GCP_STEPS = {
+    "gcp": "Copy the billing export into the lake", "gcp_resources": "Read the resource list, VM, disk and address details, commitments and Google's recommendations",
+    "gcp_architecture": "Remember the map of each project", "gcp_actions": "Check the Actions rules", "gcp_budgets": "Measure the budgets",
+    "gcp_anomalies": "Look for cost anomalies", "gcp_decisions": "Confirm and measure decided changes",
+}
 MOST_TEXT = 300
 
 
@@ -31,11 +36,11 @@ def remember_run(conn, done: dict, failed: dict, now: str) -> None:
     conn.execute("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (META_KEY, json.dumps(kept, sort_keys=True)))
 
 
-def steps(conn) -> list[dict]:
+def steps(conn, named: dict = AZURE_STEPS) -> list[dict]:
     row = conn.execute("SELECT value FROM meta WHERE key = ?", (META_KEY,)).fetchone()
     kept = json.loads(row["value"]) if row else {}
     out = []
-    for name, what in AZURE_STEPS.items():
+    for name, what in named.items():
         k = kept.get(name) or {}
         failing = bool(k.get("failed_at")) and k.get("failed_at", "") > k.get("ok_at", "")
         out.append({"step": name, "what": what, "ok_at": k.get("ok_at"), "failed_at": k.get("failed_at"), "error": k.get("error") if failing else None,
@@ -90,3 +95,39 @@ def sources(s3=None) -> list[dict]:
 
 def summary(conn, s3=None) -> dict:
     return {"cloud": "azure", "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "sources": sources(s3), "steps": steps(conn)}
+
+
+def gcp_sources(s3=None) -> list[dict]:
+    """Each file CostLens keeps from Google Cloud: when it was written, what it holds and what could not be read."""
+    from ..ingest import gcp_resources
+    from ..query.gcp_topology import bucket
+    name = bucket()
+    if name is None:
+        return []
+    if s3 is None:
+        import boto3
+        s3 = boto3.client("s3")
+    out = []
+    state, written, why = _object(s3, name, "gcp/state.json")
+    months = sorted(((state or {}).get("months") or {}).items())
+    about = (state or {}).get("about") or {}
+    out.append({"source": "Billing export copy", "written_at": written, "problem": why,
+                "holds": "; ".join(f"{m}: {v.get('rows', v.get('lines', '?'))} lines" if isinstance(v, dict) else f"{m}" for m, v in months[-3:])
+                         or ("No month copied yet: Google has not put any rows in the export table" + (f" {about.get('table')}" if about.get("table") else "") + " yet."),
+                "errors": []})
+    doc, written, why = _object(s3, name, gcp_resources.INVENTORY_KEY)
+    if doc is not None:
+        detailed = sum(1 for r in doc.get("resources") or [] if r.get("facts") is not None)
+        out.append({"source": "Resource list", "written_at": written, "problem": None,
+                    "holds": f"{len(doc.get('resources') or [])} resources in project {doc.get('project')}; {detailed} with VM, disk or address details; "
+                             f"{len(doc.get('commitments') or [])} commitments", "errors": [str(e)[:MOST_TEXT] for e in (doc.get("errors") or [])][:5]})
+    else:
+        out.append({"source": "Resource list", "written_at": None, "problem": why, "holds": "", "errors": []})
+    doc, written, why = _object(s3, name, gcp_resources.RECOMMENDATIONS_KEY)
+    out.append({"source": "Google's recommendations", "written_at": written, "problem": why,
+                "holds": f"{len(doc.get('recommendations') or [])} recommendations" if doc else "", "errors": [str(e)[:MOST_TEXT] for e in ((doc or {}).get("errors") or [])][:5]})
+    return out
+
+
+def gcp_summary(conn, s3=None) -> dict:
+    return {"cloud": "gcp", "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "sources": gcp_sources(s3), "steps": steps(conn, GCP_STEPS)}

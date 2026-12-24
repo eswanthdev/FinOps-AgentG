@@ -53,7 +53,7 @@
         d.approved_by ? `Approved by ${d.approved_by}${d.approval_note === "Needs no approval" ? " (needs no approval)" : ""}.` : null,
         d.planned_on ? `Planned for ${U().fmtDate(d.planned_on)}.` : null, d.done_on ? `Done on ${U().fmtDate(d.done_on)}${d.done_by ? " by " + d.done_by : ""}.` : null,
         d.owner ? `Owner: ${d.owner}${d.team ? ", " + d.team : ""}.` : null, d.review_on && d.status === "kept" ? `Look again on ${U().fmtDate(d.review_on)}.` : null,
-        d.snooze_until && d.status === "snoozed" ? `Snoozed until ${U().fmtDate(d.snooze_until)}.` : null, d.came_back_at ? `The change has come back in ${state.cloud === "azure" ? "Azure" : "the account"}.` : null,
+        d.snooze_until && d.status === "snoozed" ? `Snoozed until ${U().fmtDate(d.snooze_until)}.` : null, d.came_back_at ? `The change has come back in ${state.cloud === "azure" ? "Azure" : state.cloud === "gcp" ? "Google Cloud" : "the account"}.` : null,
         d.owner_state === "asked" ? `Asked ${d.owner} on ${U().fmtTs(d.owner_asked_at)}${d.owner_reminders ? `, reminded ${d.owner_reminders} time${d.owner_reminders === 1 ? "" : "s"}` : ""}; no answer yet.` : null,
         d.owner_state === "to_ask" ? `The email to ${d.owner} was not sent yet.` : null,
         d.owner_state === "confirmed" ? `The owner, ${d.owner}, confirmed on ${U().fmtTs(d.owner_answer_at)}${d.owner_note ? ": " + d.owner_note : "."}` : null].filter(Boolean);
@@ -69,7 +69,8 @@
             title: "Emails a one-time link; until the owner answers, the change waits", onclick: e => call("/api/decisions/ask-owner", {}, e.target) }) : null,
           h("button", { class: "btn-ghost", type: "button", text: "Change decision", onclick: () => { changing = true; draw(); } }),
           h("button", { class: "btn-ghost", type: "button", text: "Clear", onclick: e => { if (window.confirm("Clear this decision and its history?")) call("/api/decisions/clear", {}, e.target); } })].filter(Boolean)),
-        h("p", { class: "muted", text: found.cloud === "azure" ? "Kept in CostLens only. Nothing changes in Azure. Once marked done, CostLens looks for the change in Azure's resource list every hour and, after 30 days, measures it on the bill."
+        h("p", { class: "muted", text: found.cloud === "gcp" ? "Kept in CostLens only. Nothing changes in Google Cloud. Once marked done, it is measured on the bill after 30 days."
+          : found.cloud === "azure" ? "Kept in CostLens only. Nothing changes in Azure. Once marked done, CostLens looks for the change in Azure's resource list every hour and, after 30 days, measures it on the bill."
           : "Kept in CostLens only. Nothing changes in AWS. Once marked done, CostLens checks the account and, after 30 days, the bill." }));
     }
 
@@ -124,7 +125,7 @@
         h("p", { class: "muted", text: `Choices for this ${found.family_one}, the recommended one first. Each shows its own saving.` }),
         h("fieldset", { class: "dec-choices" }, h("legend", { class: "sr-only", text: "Decision" }), ...rows), extra, said,
         h("div", { class: "inv-actions" }, save, found.decision ? h("button", { class: "btn-ghost", type: "button", text: "Cancel", onclick: () => { changing = false; draw(); } }) : null,
-          h("span", { class: "muted", text: `Kept in CostLens only. Nothing changes in ${found.cloud === "azure" ? "Azure" : "AWS"}.` })));
+          h("span", { class: "muted", text: `Kept in CostLens only. Nothing changes in ${found.cloud === "azure" ? "Azure" : found.cloud === "gcp" ? "Google Cloud" : "AWS"}.` })));
     }
     function draw() { box.replaceChildren(found.decision && !changing ? current(found.decision) : chooser()); }
     draw();
@@ -201,7 +202,7 @@
       h("div", { class: "kpis" },
         U().kpi("Decided changes", String(active.length), expected ? `${usd(expected)} a month expected` : "Nothing priced yet"),
         U().kpi("Waiting for approval", String(all.filter(d => d.status === "awaiting_approval").length), "Changes that cannot be undone"),
-        U().kpi(state.cloud === "azure" ? "Confirmed in Azure" : "Confirmed in the account", String(all.filter(d => ["confirmed", "measured"].includes(d.status)).length), "Seen by CostLens, not just marked done"),
+        U().kpi(state.cloud === "azure" ? "Confirmed in Azure" : state.cloud === "gcp" ? "Confirmed in Google Cloud" : "Confirmed in the account", String(all.filter(d => ["confirmed", "measured"].includes(d.status)).length), "Seen by CostLens, not just marked done"),
         U().kpi("Saving measured", measured.length ? usd(measured.reduce((a, d) => a + d.measured_nanos, 0)) : "–", measured.length ? `A month, from the bill, ${plural(measured.length, "change")}` : `After ${state.measure_days} days on the bill`)),
       Object.keys(FLAGS).some(count) ? h("div", { class: "dec-attn", role: "group", "aria-label": "Needs attention" }, h("b", { text: "Needs attention" }),
         ...Object.keys(FLAGS).filter(count).map(f => h("button", { type: "button", class: "btn small" + (view.flag === f ? " primary" : ""), "aria-pressed": String(view.flag === f),
@@ -228,14 +229,16 @@
       }),
       state.wrong_by_rule.length ? h("details", { class: "card dec-wrong" }, h("summary", { text: `Findings marked wrong · ${state.wrong_by_rule.reduce((a, w) => a + w.times, 0)}` }),
         h("ul", {}, state.wrong_by_rule.map(w => h("li", {}, h("b", { text: `${w.check} · ${plural(w.times, "time")}` }), h("small", { text: w.reasons.join(" · ") }))))) : null,
-      U().how("How the savings logbook works", state.cloud === "azure" ? "Each recommendation in Optimize offers choices that fit the resource: a virtual machine can be resized, deallocated, shut down at night or deleted; a disk can be snapshotted and deleted or changed to a cheaper type. Each choice shows its own saving."
+      U().how("How the savings logbook works", state.cloud === "gcp" ? "Each recommendation in Optimize offers choices that fit the resource: a VM can change machine type, stop outside working hours, stop or be deleted; a disk can be snapshotted and deleted; a static address released. Each choice shows its own saving."
+        : state.cloud === "azure" ? "Each recommendation in Optimize offers choices that fit the resource: a virtual machine can be resized, deallocated, shut down at night or deleted; a disk can be snapshotted and deleted or changed to a cheaper type. Each choice shows its own saving."
         : "Each recommendation in Optimize offers choices that fit the resource: a server can be rightsized, shut down at night, stopped or terminated; a disk can be snapshotted and deleted or moved to gp3. Each choice shows its own saving.",
         "A change that cannot be undone, such as terminate or delete without a snapshot, waits for an approver or an administrator. Other changes are approved when decided.",
         "You can ask the owner first. CostLens emails them a one-time link with the change; until they answer yes, the change waits. If they say keep, it is kept with their reason. Unanswered owners are reminded after 3 and 7 days.",
-        state.cloud === "azure" ? "Mark a change done once it is made. CostLens then reads Azure's resource list every hour, marks the change confirmed when the list shows it, and flags it if it comes back. A deleted resource counts only when the whole list was read. A shutdown schedule does not show in the list, so it is not confirmed, but it is still measured. After " + state.measure_days + " days on the bill, the saving is measured from what the resource costs on the Azure cost export then."
+        state.cloud === "gcp" ? "Mark a change done once it is made. After " + state.measure_days + " days on the bill, the saving is measured from what the resource costs on the Cloud Billing export then."
+        : state.cloud === "azure" ? "Mark a change done once it is made. CostLens then reads Azure's resource list every hour, marks the change confirmed when the list shows it, and flags it if it comes back. A deleted resource counts only when the whole list was read. A shutdown schedule does not show in the list, so it is not confirmed, but it is still measured. After " + state.measure_days + " days on the bill, the saving is measured from what the resource costs on the Azure cost export then."
         : "Mark a change done once it is made. CostLens then checks the account every hour and marks it confirmed when it sees the change, and flags it if it comes back. After " + state.measure_days + " days on the bill, the saving is measured from what the resource costs then.",
         `A change approved but not done within ${state.overdue_days} days, or past its planned date, is flagged. Kept resources come back on their review date. ` + (state.emails_ready ? "Owners get one email a week when something needs them." : "Weekly owner emails are not switched on for this site."),
-        state.cloud === "azure" ? "Nothing here changes Azure." : "Nothing here changes AWS. Recurring clean-up rules are in Actions.")].filter(Boolean));
+        state.cloud === "azure" ? "Nothing here changes Azure." : state.cloud === "gcp" ? "Nothing here changes Google Cloud. Recurring clean-up rules are in Actions." : "Nothing here changes AWS. Recurring clean-up rules are in Actions.")].filter(Boolean));
   }
 
   async function load() { state = await U().api("/api/decisions"); draw(); }

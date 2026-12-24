@@ -99,7 +99,8 @@ GCP_PATHS = frozenset({"/api/status", "/api/gcp", "/api/ai-costs", "/api/topolog
                        "/api/commitments", "/api/commitments/purchases", "/api/commitments/quote", "/api/commitments/buy",
                        "/api/automations", "/api/automations/delete", "/api/automations/preview", "/api/automations/check",
                        "/api/anomalies", "/api/anomalies/feedback", "/api/anomalies/alerts", "/api/anomalies/alerts/remove",
-                       "/api/budgets", "/api/cost-budgets", "/api/cost-budgets/suggest", "/api/cost-budgets/delete", "/api/forecast", "/api/forecast/accuracy"})
+                       "/api/budgets", "/api/cost-budgets", "/api/cost-budgets/suggest", "/api/cost-budgets/delete", "/api/forecast", "/api/forecast/accuracy", "/api/gcp/sources", "/api/agent/runs",
+                       "/api/decisions", "/api/decisions/options", "/api/decisions/approve", "/api/decisions/done", "/api/decisions/clear", "/api/decisions/ask-owner"})
 GCP_PREFIXES = ("/api/kpis", "/api/conversations", "/api/reports", "/api/memories", "/api/dashboards", "/api/virtual-tags/", "/api/users/")
 
 
@@ -797,6 +798,14 @@ def make_handler(db_path: str, source_label: str):
                     return self._azure_govern(conn, path)
                 if (clouds.is_azure() or clouds.is_gcp()) and path.startswith("/api/anomalies"):
                     return self._azure_anomalies(conn, path)
+                if path == "/api/gcp/sources":  # Workspace tools for Google Cloud: what is read from Google, and how each hourly step went
+                    self._user()
+                    if not clouds.is_gcp():
+                        raise ApiError(404, "Not found")
+                    if not cloud_app.enabled():
+                        raise ApiError(400, "Google Cloud is read through the cloud data lake, which is not connected here.")
+                    from .workflow import azure_sources
+                    return self._json(200, azure_sources.gcp_summary(conn))
                 if path == "/api/azure/sources":  # Workspace tools for Azure: what is read from Azure, and how each hourly step went
                     self._user()
                     if not clouds.is_azure():

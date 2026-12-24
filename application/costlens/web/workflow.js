@@ -101,11 +101,12 @@
     } catch(e){page.append(h("div",{class:"notice error",text:e.message}));}
   }
   // Azure: the sources CostLens keeps from Azure and the hourly steps that read them. The other tools here read AWS.
-  const azure=()=>(U().state.cloud||"aws")==="azure";
+  const azure=()=>["azure","gcp"].includes(U().state.cloud||"aws");  // a cloud whose sources are its own files in the lake
+  const other=()=>(U().state.cloud==="gcp"?{name:"Google Cloud",path:"/api/gcp/sources"}:{name:"Azure",path:"/api/azure/sources"});
   const when=t=>t?U().fmtTs(t):"Never";
   async function openAzure(page){
-    page.replaceChildren(heading("Sources and jobs","What CostLens reads from Azure, when it last read it, and how each hourly step went. Nothing in Azure is changed."));
-    let d;try{d=await U().api("/api/azure/sources");}catch(e){page.append(h("div",{class:"notice error",text:e.message}));return;}
+    page.replaceChildren(heading("Sources and jobs",`What CostLens reads from ${other().name}, when it last read it, and how each hourly step went. Nothing in ${other().name} is changed.`));
+    let d;try{d=await U().api(other().path);}catch(e){page.append(h("div",{class:"notice error",text:e.message}));return;}
     const failing=d.steps.filter(x=>x.state==="failing");
     page.append(h("div",{class:"wf-kpis"},...[["Sources",String(d.sources.length)],["Hourly steps",String(d.steps.length)],["Failing now",String(failing.length)]].map(([k,v])=>h("div",{class:"panel wf-kpi"},h("span",{text:k}),h("strong",{text:v})))),
       panel("Sources",table(["Source","Written","What it holds","Could not be read"],d.sources.map(x=>[x.source,x.written_at?when(x.written_at):x.problem||"Not written yet",x.holds||"",x.errors.join(" ")||"Nothing"]))),
@@ -115,7 +116,7 @@
   async function open(mode) {
     U().showView("workflow");const page=document.getElementById("workflowPage");
     if(mode==="azure_sources"){await openAzure(page);return;}
-    if(azure()){page.replaceChildren(heading("Workspace tools","This tool reads AWS sources. In the Azure workspace, Sources and jobs shows what is read from Azure."),button("Sources and jobs",()=>open("azure_sources")));return;}
+    if(azure()){page.replaceChildren(heading("Workspace tools",`This tool reads AWS sources. In the ${other().name} workspace, Sources and jobs shows what is read from ${other().name}.`),button("Sources and jobs",()=>open("azure_sources")));return;}
     const titles={sources:"Source deliveries and jobs",policies:"Continuous governance",previews:"Change previews",efficiency:"Agent efficiency"};
     page.replaceChildren(heading(titles[mode],"Scoped evidence and reviewable decisions inside CostLens."));
     try {
