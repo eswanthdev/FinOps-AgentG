@@ -9,6 +9,19 @@ Parameters:
   SubnetIds:
     Type: List<AWS::EC2::Subnet::Id>
     Description: Two or more public subnets in different Availability Zones (the default VPC's are fine; not us-east-1e)
+  InstallerAccess:
+    Type: String
+    Default: "off"
+    AllowedValues: ["on", "off"]
+    Description: >-
+      "on" gives the collector installer cluster admin on this cluster; set it back to "off" once the collector is installed
+  CollectorKeySecret:
+    Type: String
+    Default: costlens/k8s-collector-key
+    AllowedPattern: "^[A-Za-z0-9/_+=.@-]{1,200}$"
+    Description: Secrets Manager secret that holds the CostLens pipeline key for this cluster (the value is set by a person, never here)
+Conditions:
+  Install: !Equals [!Ref InstallerAccess, "on"]
 Resources:
   ClusterRole:
     Type: AWS::IAM::Role
@@ -67,6 +80,84 @@ Resources:
     Type: AWS::EKS::Addon
     DependsOn: Nodes
     Properties: {ClusterName: !Ref Cluster, AddonName: cert-manager, ResolveConflicts: OVERWRITE}
+  # The collector installer (24 December 2026): a CodeBuild job that installs the CostLens collector with Helm. It reads the pipeline key
+  # from Secrets Manager, so the key never passes through a chat or a command line. Cluster admin only while InstallerAccess is "on".
+  InstallerLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: !Sub "/costlens/${AWS::StackName}-installer", RetentionInDays: 7}
+  InstallerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{Effect: Allow, Principal: {Service: codebuild.amazonaws.com}, Action: "sts:AssumeRole",
+                     Condition: {StringEquals: {"aws:SourceAccount": !Ref AWS::AccountId}}}]
+      Policies:
+        - PolicyName: install-collector
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - {Effect: Allow, Action: "eks:DescribeCluster", Resource: !GetAtt Cluster.Arn}
+              - {Effect: Allow, Action: "secretsmanager:GetSecretValue", Resource: !Sub "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${CollectorKeySecret}-*"}
+              - {Effect: Allow, Action: ["logs:CreateLogStream", "logs:PutLogEvents"], Resource: !GetAtt InstallerLogs.Arn}
+  Installer:
+    Type: AWS::CodeBuild::Project
+    Properties:
+      Name: !Sub "${AWS::StackName}-collector-install"
+      Description: Installs or upgrades the CostLens collector on the test cluster with Helm
+      ServiceRole: !GetAtt InstallerRole.Arn
+      TimeoutInMinutes: 15
+      Artifacts: {Type: NO_ARTIFACTS}
+      LogsConfig: {CloudWatchLogs: {Status: ENABLED, GroupName: !Ref InstallerLogs}}
+      Environment:
+        Type: LINUX_CONTAINER
+        ComputeType: BUILD_GENERAL1_SMALL
+        Image: aws/codebuild/amazonlinux-x86_64-standard:5.0
+        EnvironmentVariables:
+          - {Name: CLUSTER, Value: !Ref Cluster}
+          - {Name: COMMIT, Value: feature/azure}
+          - {Name: COSTLENS_URL, Value: https://costlens.cloudaip.com/pipeline/kubernetes}
+          - {Name: REPORT_SECONDS, Value: "3600"}
+      Source:
+        Type: NO_SOURCE
+        BuildSpec: !Sub |
+          version: 0.2
+          env:
+            shell: bash
+            secrets-manager:
+              COSTLENS_KEY: ${CollectorKeySecret}
+          phases:
+            install:
+              commands:
+                - set -euo pipefail
+                - K=$(curl -fsSL https://dl.k8s.io/release/stable-1.37.txt)
+                - curl -fsSLo kubectl "https://dl.k8s.io/release/$K/bin/linux/amd64/kubectl"
+                - echo "$(curl -fsSL "https://dl.k8s.io/release/$K/bin/linux/amd64/kubectl.sha256")  kubectl" | sha256sum -c -
+                - curl -fsSLo helm.tgz https://get.helm.sh/helm-v3.19.0-linux-amd64.tar.gz
+                - echo "$(curl -fsSL https://get.helm.sh/helm-v3.19.0-linux-amd64.tar.gz.sha256sum | cut -d' ' -f1)  helm.tgz" | sha256sum -c -
+                - tar -xzf helm.tgz && install -m 0755 kubectl linux-amd64/helm /usr/local/bin/
+            build:
+              commands:
+                - set -euo pipefail
+                - test "$(printf %s "$COSTLENS_KEY" | cut -c1-4)" = clk_ && test ${!#COSTLENS_KEY} -ge 44
+                - git clone --quiet https://github.com/eswanthdev/FinOps-AgentG.git f && git -C f checkout --quiet "$COMMIT"
+                - git -C f log -1 --format='chart from %h %s'
+                - aws eks update-kubeconfig --name "$CLUSTER" --region ${AWS::Region}
+                - kubectl create namespace costlens --dry-run=client -o yaml | kubectl apply -f -
+                - kubectl -n costlens create secret generic costlens-collector-key --from-literal=key="$COSTLENS_KEY" --dry-run=client -o yaml | kubectl apply -f -
+                - >-
+                  helm upgrade --install costlens-collector f/application/kubernetes-collector/chart -n costlens
+                  --set clusterName="$CLUSTER" --set costlens.url="$COSTLENS_URL" --set costlens.existingSecret=costlens-collector-key
+                  --set reportSeconds="$REPORT_SECONDS" --wait --timeout 5m
+                - kubectl -n costlens rollout restart deploy/costlens-collector && kubectl -n costlens rollout status deploy/costlens-collector --timeout 3m
+                - kubectl -n costlens get pods -o wide
+  InstallerAdmin:
+    Type: AWS::EKS::AccessEntry
+    Condition: Install
+    Properties:
+      ClusterName: !Ref Cluster
+      PrincipalArn: !GetAtt InstallerRole.Arn
+      AccessPolicies: [{PolicyArn: arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy, AccessScope: {Type: cluster}}]
 Outputs:
   ClusterName: {Value: !Ref Cluster}
   ClusterArn: {Value: !GetAtt Cluster.Arn}
