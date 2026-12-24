@@ -91,6 +91,12 @@ CATALOG = [
      "pricingInfo": [{"pricingExpression": {"usageUnit": "GiBy.mo", "tieredRates": [{"unitPrice": {"units": "0", "nanos": 48_000_000}}]}}]},
     {"description": "Static Ip Charge in Mumbai", "category": {"usageType": "OnDemand"}, "serviceRegions": ["asia-south1"],
      "pricingInfo": [{"pricingExpression": {"usageUnit": "h", "tieredRates": [{"unitPrice": {"units": "0", "nanos": 0}}, {"startUsageAmount": 0, "unitPrice": {"units": "0", "nanos": 10_000_000}}]}}]},
+    {"description": "Storage PD Capacity", "category": {"usageType": "OnDemand"}, "serviceRegions": ["us-central1"],
+     "pricingInfo": [{"pricingExpression": {"usageUnit": "GiBy.mo", "tieredRates": [{"unitPrice": {"units": "0", "nanos": 40_000_000}}]}}]},
+    {"description": "Static Ip Charge", "category": {"usageType": "OnDemand"}, "serviceRegions": ["us-central1"],
+     "pricingInfo": [{"pricingExpression": {"usageUnit": "h", "tieredRates": [{"unitPrice": {"units": "0", "nanos": 10_000_000}}]}}]},
+    {"description": "Regional Storage PD Capacity", "category": {"usageType": "OnDemand"}, "serviceRegions": ["us-central1"],
+     "pricingInfo": [{"pricingExpression": {"usageUnit": "GiBy.mo", "tieredRates": [{"unitPrice": {"units": "0", "nanos": 80_000_000}}]}}]},
     {"description": "E2 Instance Core running in Frankfurt", "category": {"usageType": "OnDemand"}, "serviceRegions": ["europe-west3"],
      "pricingInfo": [{"pricingExpression": {"usageUnit": "h", "tieredRates": [{"unitPrice": {"units": "0", "nanos": 30_000_000}}]}}]},
 ]
@@ -136,6 +142,7 @@ def test_the_catalogue_is_picked_for_on_demand_prices_and_machine_shapes():
     assert gcp_prices.shape("e2-standard-4") == ("E2", Decimal(4), Decimal(16)) and gcp_prices.shape("e2-micro")[1:] == (Decimal("0.25"), Decimal(1))
     assert gcp_prices.shape("n1-highmem-2") == ("N1", Decimal(2), Decimal("13.0")) and gcp_prices.shape("n2-custom-4-16384") == ("N2", Decimal(4), Decimal(16))
     assert gcp_prices.shape("a2-ultragpu-1g") is None
+    assert gcp_prices.pick(CATALOG, {"us-central1"})["us-central1"] == {"core": {}, "ram": {}, "disk": {"pd-standard": "0.04"}, "address": "0.01"}  # names without "in <city>"
     doc = {"regions": found}
     assert gcp_prices.prices([{"what": "gcp_vm", "region": "asia-south1", "size": "e2-standard-4"}, {"what": "gcp_vm", "region": "asia-south1", "size": "n2-standard-2"},
                               {"what": "gcp_ip", "region": "asia-south1"}, {"what": "gcp_disk", "region": "us-east1", "size": "pd-ssd"}], doc) == ["0.148", None, "0.01", None]
@@ -169,7 +176,8 @@ def test_the_daily_step_reads_the_catalogue_once_a_day_and_keeps_only_prices(mon
     class S3:
         def get_object(self, Bucket, Key, ExpectedBucketOwner):
             if Key == gcp_prices.KEY and Key in written:
-                return {"LastModified": datetime.now(timezone.utc), "Body": None}
+                from io import BytesIO
+                return {"LastModified": datetime.now(timezone.utc), "Body": BytesIO(json.dumps(written[Key]).encode())}
             if Key == "gcp/resources/inventory.json":
                 from io import BytesIO
                 return {"Body": BytesIO(json.dumps({"resources": [{"location": "europe-west3-b"}]}).encode())}
@@ -191,3 +199,6 @@ def test_the_daily_step_reads_the_catalogue_once_a_day_and_keeps_only_prices(mon
     kept = written[gcp_prices.KEY]["regions"]
     assert kept["europe-west3"]["core"] == {"E2": "0.03"} and kept["asia-south1"]["address"] == "0.01"
     assert gcp_prices.run(s3=S3(), google=google) == {"skipped": "read less than a day ago"} and len(google.calls) == 2
+    written[gcp_prices.KEY]["version"] = 1  # a file of an older format is read again
+    gcp_prices.run(s3=S3(), google=google)
+    assert len(google.calls) == 4

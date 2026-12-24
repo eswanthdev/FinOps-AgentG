@@ -18,13 +18,14 @@ from .gcp_export import config, connect
 KEY = "gcp/prices/compute.json"
 CATALOG = "https://cloudbilling.googleapis.com/v1/services/6F81-5844-456A/skus"  # Compute Engine
 COMMON = ("us-central1", "us-east1", "europe-west1", "asia-south1", "asia-southeast1")
-MAX_PAGES, REFRESH_SECONDS = 60, 23 * 3600
+MAX_PAGES, REFRESH_SECONDS, VERSION = 60, 23 * 3600, 2  # a new VERSION reads the catalogue again at the next run
 # what a SKU is, from its description: (kind, series or disk type), on demand only
 CORE = re.compile(r"^(?P<series>[A-Z][0-9A-Z]*) (?:Predefined |AMD |Arm |Intel )?Instance Core running in ", re.I)
 RAM = re.compile(r"^(?P<series>[A-Z][0-9A-Z]*) (?:Predefined |AMD |Arm |Intel )?Instance Ram running in ", re.I)
-DISKS = (("pd-balanced", re.compile(r"^Balanced PD Capacity in ", re.I)), ("pd-ssd", re.compile(r"^SSD backed PD Capacity in ", re.I)),
-         ("pd-standard", re.compile(r"^Storage PD Capacity in ", re.I)))
-ADDRESS = re.compile(r"^Static Ip Charge in ", re.I)
+# some regions' SKUs end "in <city>", others (us-central1) end with the name alone
+DISKS = (("pd-balanced", re.compile(r"^Balanced PD Capacity( in |$)", re.I)), ("pd-ssd", re.compile(r"^SSD backed PD Capacity( in |$)", re.I)),
+         ("pd-standard", re.compile(r"^Storage PD Capacity( in |$)", re.I)))
+ADDRESS = re.compile(r"^Static Ip Charge( in |$)", re.I)
 
 
 def _unit_price(sku: dict) -> Decimal | None:
@@ -80,7 +81,7 @@ def run(s3=None, google=None, now=time.time) -> dict:
     owner = os.environ["COSTLENS_ACCOUNT"]
     try:
         held = s3.get_object(Bucket=settings["bucket"], Key=KEY, ExpectedBucketOwner=owner)
-        if now() - held["LastModified"].timestamp() < REFRESH_SECONDS:
+        if now() - held["LastModified"].timestamp() < REFRESH_SECONDS and json.loads(held["Body"].read()).get("version") == VERSION:
             return {"skipped": "read less than a day ago"}
     except Exception:  # noqa: BLE001 - not there yet
         pass
@@ -103,7 +104,7 @@ def run(s3=None, google=None, now=time.time) -> dict:
         if not token:
             break
     s3.put_object(Bucket=settings["bucket"], Key=KEY, ExpectedBucketOwner=owner, ContentType="application/json", ServerSideEncryption="AES256",
-                  Body=json.dumps({"read_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now())), "currency": "USD", "regions": found}, sort_keys=True).encode())
+                  Body=json.dumps({"version": VERSION, "read_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now())), "currency": "USD", "regions": found}, sort_keys=True).encode())
     return {"skus": read, "regions": sorted(found)}
 
 
