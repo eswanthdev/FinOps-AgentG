@@ -19,7 +19,7 @@ Parameters:
     Type: String
     Default: costlens/k8s-collector-key
     AllowedPattern: "^[A-Za-z0-9/_+=.@-]{1,200}$"
-    Description: Secrets Manager secret that holds the CostLens pipeline key for this cluster (the value is set by a person, never here)
+    Description: Secrets Manager secret whose "key" entry holds the CostLens pipeline key for this cluster (the value is set by a person, never here)
 Conditions:
   Install: !Equals [!Ref InstallerAccess, "on"]
 Resources:
@@ -125,7 +125,7 @@ Resources:
           env:
             shell: bash
             secrets-manager:
-              COSTLENS_KEY: ${CollectorKeySecret}
+              COSTLENS_KEY: ${CollectorKeySecret}:key
           phases:
             install:
               commands:
