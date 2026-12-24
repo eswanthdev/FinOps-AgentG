@@ -62,6 +62,7 @@ SPECS += [
     {"name":"dashboard_status","description":"Live source coverage for the application.","input_schema":{"type":"object","additionalProperties":False,"properties":{},"required":[]}},
     {"name":"dashboard_kpis","description":"Billing sums behind the KPI dashboard: the AWS KPI list by month, the goals people wrote, and daily sums.","input_schema":{"type":"object","additionalProperties":False,"properties":{"group":{"type":"string","description":"Empty, or the dimension to show the KPIs for"},"virtual":{"type":"object","description":"The virtual tag that names an owner"},"goals":{"type":"array","description":"Saved goals people wrote, each {id, spec}"}},"required":[]}},
     {"name":"dashboard_azure","description":"Sums behind the Azure page from the Azure cost export in the lake: total, previous period, daily cost by service, breakdowns and top resources. Azure only; never AWS.","input_schema":{"type":"object","additionalProperties":False,"properties":{"period":{"type":"string","description":"mtd, last_month, 30d or 90d"}},"required":["period"]}},
+    {"name":"dashboard_gcp","description":"Sums behind the Google Cloud page from the GCP billing export in the lake: total after credits, previous period, credits, daily cost by service, breakdowns and top resources. GCP only; never AWS or Azure.","input_schema":{"type":"object","additionalProperties":False,"properties":{"period":{"type":"string","description":"mtd, last_month, 30d or 90d"}},"required":["period"]}},
     {"name":"dashboard_aicost","description":"Sums behind the AI costs page: each AI charge per day, agent runtimes on days without a model call, prompt cache use, callers and owners.","input_schema":{"type":"object","additionalProperties":False,"properties":{"days":{"type":"integer","description":"30, 60 or 90"},"virtual":{"type":"object","description":"Virtual tags that name an owner or an app"}},"required":["days"]}},
     {"name":"dashboard_commitments","description":"Commitments console (read-only, payer level): Savings Plans and Reservations overview, inventory, recommendations, utilization and coverage from AWS Cost Explorer, cached and capped.","input_schema":{"type":"object","additionalProperties":False,"properties":{
         "page":{"type":"string","description":"sp_overview | sp_inventory | sp_recs | sp_util | sp_cov | ri_overview | ri_inventory | ri_util | ri_cov | ri_recs | sp_analyze (Purchase Analyzer: start an analysis of one planned Savings Plan) | sp_analysis (its result, by id)"},
@@ -119,6 +120,10 @@ NAMES = frozenset(spec["name"] for spec in SPECS)
 AZURE_TOOLS = frozenset({"query_costs", "data_coverage", "dashboard_query", "dashboard_dimensions", "dashboard_status", "dashboard_virtual", "dashboard_azure",
                          "dashboard_optimization", "dashboard_sections", "dashboard_whatif", "dashboard_aicost", "dashboard_kpis",
                          "dashboard_group_clues", "dashboard_topology", "recommendation_detail", "azure_resource_facts", "azure_resource_usage", "dashboard_safety", "dashboard_commitments"})
+
+
+# Google Cloud starts with its bill only: the overview, the cost explorer and the data page. Every other tool reads AWS and is refused.
+GCP_TOOLS = frozenset({"dashboard_query", "dashboard_dimensions", "dashboard_status", "dashboard_gcp"})
 
 
 def azure_specs() -> list[dict]:
@@ -647,6 +652,8 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
     arguments = dict(arguments)
     if getattr(backend, "source", "cur") == "azure" and name not in AZURE_TOOLS:
         raise PermissionError("This is not available for Azure yet.")
+    if getattr(backend, "source", "cur") == "gcp" and name not in GCP_TOOLS:
+        raise PermissionError("This is not available for Google Cloud yet.")
     access = arguments.pop("_access_context", None)
     context = workflow_tools.from_wire(access, backend.scope.workspace_id, backend.scope.accounts) if access else None
     if os.environ.get("COSTLENS_REQUIRE_ACCESS_CONTEXT") == "true" and context is None:
@@ -692,6 +699,10 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             from ..query import azure_costs
             period = azure_costs.check_period(arguments["period"])
             return _cached(backend, name + period, lambda: {"status": "ok", "facts": azure_costs.athena_facts(backend, period, date.fromisoformat(backend.scope.reference_date))})
+        if name == "dashboard_gcp":
+            from ..query import gcp_costs
+            period = gcp_costs.check_period(arguments["period"])
+            return _cached(backend, name + period, lambda: {"status": "ok", "facts": gcp_costs.athena_facts(backend, period, date.fromisoformat(backend.scope.reference_date))})
         if name == "dashboard_aicost":
             from ..query import aicost
             if getattr(backend, "source", "cur") == "azure":  # the AI lines of the Azure export

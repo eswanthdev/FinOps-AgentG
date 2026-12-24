@@ -1,7 +1,7 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
   CostLens data lake for real billing data: one private bucket each for CUR 2.0, Cost Optimization Hub, Compute Optimizer,
-  S3 Storage Lens and the Azure cost export, one for Athena results, the AWS exports that fill them, a Glue database, a limited Athena workgroup, a
+  S3 Storage Lens, the Azure cost export and the Google Cloud billing export, one for Athena results, the AWS exports that fill them, a Glue database, a limited Athena workgroup, a
   read-only role and one daily job. Deploy in us-east-1 (AWS only offers Data Exports there), after turning on Compute
   Optimizer and Cost Optimization Hub for the account and creating the service-linked role for bcm-data-exports.amazonaws.com.
 Metadata:
@@ -175,6 +175,62 @@ Resources:
             - {Name: tags, Type: string}
             - {Name: pricing_model, Type: string}
             - {Name: payg_cost, Type: string}
+  GcpBucket:  # the Google Cloud billing export (from BigQuery), resources and recommendations, copied here by the CostLens jobs function
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub "${Prefix}-gcp-${AWS::AccountId}"
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      BucketEncryption: {ServerSideEncryptionConfiguration: [{ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}}]}
+      VersioningConfiguration: {Status: Enabled}
+      LifecycleConfiguration: {Rules: [{Id: old-versions, Status: Enabled, NoncurrentVersionExpiration: {NoncurrentDays: 14}, AbortIncompleteMultipartUpload: {DaysAfterInitiation: 7}}]}
+  GcpPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref GcpBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Sid: HttpsOnly, Effect: Deny, Principal: "*", Action: "s3:*", Resource: [!GetAtt GcpBucket.Arn, !Sub "${GcpBucket.Arn}/*"], Condition: {Bool: {"aws:SecureTransport": "false"}}}
+  GcpTable:  # the columns CostLens writes (all text; amounts as exact decimals in the billing currency; credits are negative)
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref GlueDatabase
+      TableInput:
+        Name: gcp_cost
+        TableType: EXTERNAL_TABLE
+        Parameters: {classification: parquet, costlens.source: gcp}
+        StorageDescriptor:
+          Location: !Sub "s3://${GcpBucket}/gcp/cost/"
+          InputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat
+          SerdeInfo: {SerializationLibrary: org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe}
+          Columns:
+            - {Name: day, Type: string}
+            - {Name: billing_period, Type: string}
+            - {Name: billing_account_id, Type: string}
+            - {Name: project_id, Type: string}
+            - {Name: project_name, Type: string}
+            - {Name: location, Type: string}
+            - {Name: service, Type: string}
+            - {Name: sku, Type: string}
+            - {Name: resource_id, Type: string}
+            - {Name: resource_name, Type: string}
+            - {Name: cost_type, Type: string}
+            - {Name: cost, Type: string}
+            - {Name: credits, Type: string}
+            - {Name: credit_commitment, Type: string}
+            - {Name: credit_sustained, Type: string}
+            - {Name: credit_promotion, Type: string}
+            - {Name: credit_other, Type: string}
+            - {Name: currency, Type: string}
+            - {Name: quantity, Type: string}
+            - {Name: unit, Type: string}
+            - {Name: labels, Type: string}
+            - {Name: list_cost, Type: string}
+            - {Name: pricing_model, Type: string}
   AthenaPolicy:
     Type: AWS::S3::BucketPolicy
     Properties:
@@ -294,8 +350,8 @@ Resources:
             Statement:
               - {Effect: Allow, Action: ["athena:StartQueryExecution", "athena:StopQueryExecution", "athena:GetQueryExecution", "athena:GetQueryResults", "athena:GetWorkGroup"], Resource: !Sub "arn:${AWS::Partition}:athena:${AWS::Region}:${AWS::AccountId}:workgroup/${Workgroup}"}
               - {Effect: Allow, Action: ["glue:GetDatabase", "glue:GetTable", "glue:GetTables", "glue:GetPartition", "glue:GetPartitions", "glue:BatchGetPartition"], Resource: [!Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:catalog", !Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:database/${Database}", !Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:table/${Database}/*"]}
-              - {Effect: Allow, Action: ["s3:ListBucket", "s3:GetBucketLocation"], Resource: [!GetAtt CurBucket.Arn, !GetAtt CohBucket.Arn, !GetAtt ComputeOptimizerBucket.Arn, !GetAtt StorageLensBucket.Arn, !GetAtt AzureBucket.Arn, !GetAtt AthenaBucket.Arn]}
-              - {Effect: Allow, Action: "s3:GetObject", Resource: [!Sub "${CurBucket.Arn}/*", !Sub "${CohBucket.Arn}/*", !Sub "${ComputeOptimizerBucket.Arn}/*", !Sub "${StorageLensBucket.Arn}/*", !Sub "${AzureBucket.Arn}/azure/cost/*"]}
+              - {Effect: Allow, Action: ["s3:ListBucket", "s3:GetBucketLocation"], Resource: [!GetAtt CurBucket.Arn, !GetAtt CohBucket.Arn, !GetAtt ComputeOptimizerBucket.Arn, !GetAtt StorageLensBucket.Arn, !GetAtt AzureBucket.Arn, !GetAtt GcpBucket.Arn, !GetAtt AthenaBucket.Arn]}
+              - {Effect: Allow, Action: "s3:GetObject", Resource: [!Sub "${CurBucket.Arn}/*", !Sub "${CohBucket.Arn}/*", !Sub "${ComputeOptimizerBucket.Arn}/*", !Sub "${StorageLensBucket.Arn}/*", !Sub "${AzureBucket.Arn}/azure/cost/*", !Sub "${GcpBucket.Arn}/gcp/cost/*"]}
               - {Effect: Allow, Action: ["s3:GetObject", "s3:PutObject", "s3:AbortMultipartUpload"], Resource: !Sub "${AthenaBucket.Arn}/costlens/*"}
   RefreshRole:
     Type: AWS::IAM::Role
@@ -448,3 +504,4 @@ Outputs:
   CurExportArn: {Description: CUR 2.0 export, Value: !GetAtt CurExport.ExportArn}
   CohExportArn: {Description: Cost Optimization Hub export, Value: !GetAtt CohExport.ExportArn}
   AzureBucketName: {Description: Where the jobs function copies the Azure cost export, Value: !Ref AzureBucket}
+  GcpBucketName: {Description: Where the jobs function copies the Google Cloud billing export, Value: !Ref GcpBucket}

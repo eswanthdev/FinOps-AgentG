@@ -173,7 +173,9 @@ def status(backend):
               "savings-plans": ("savings_plans", "Savings Plans", "Commitment recommendations"),
               "opportunities": ("opportunities", "Common opportunities", "Deduplicated opportunity table"),
               "azure": ("azure_cost", "Azure cost export", "Daily actual cost and usage from Azure Cost Management" if backend.source == "azure"
-                        else "Azure billing, shown only in the Azure workspace")}
+                        else "Azure billing, shown only in the Azure workspace"),
+              "gcp": ("gcp_cost", "Google Cloud billing export", "Daily cost and credits from the Cloud Billing export in BigQuery" if backend.source == "gcp"
+                      else "Google Cloud billing, shown only in the GCP workspace")}
     for source in backend.scope.tables:
         if source.startswith("compute-optimizer-"):
             kind = source.rsplit("-", 1)[1]
@@ -185,9 +187,12 @@ def status(backend):
     if backend.source == "azure":
         permissions = {"azure_access": "scoped_read", "detail": "CostLens copies the Azure cost export into its data lake with a read-only Azure identity. "
                                                                "Charts and the agent read that copy through the scoped Athena workgroup. Nothing is written to Azure."}
+    elif backend.source == "gcp":
+        permissions = {"gcp_access": "scoped_read", "detail": "CostLens copies the Cloud Billing export from BigQuery into its data lake with a read-only "
+                                                             "Google service account. Charts read that copy through the scoped Athena workgroup. Nothing is written to Google Cloud."}
     else:
         permissions = {"aws_access":"scoped_read","detail":"Charts and the agent query S3 only through the scoped Athena workgroup and registered Glue tables. The app cannot write source buckets."}
     return {"backend":"cloud","data_mode":"cloud",
             "reference_date":ref.isoformat(),"data_from":days[0] if days else None,"data_through":cov["data_through"],"lag_days":(ref-date.fromisoformat(cov["data_through"])).days if days else None,
             "freshness":"snapshot","accounts":[{"id":key,"name":value} for key,value in names.items()],"coverage":cov,"sources":sources,
-            "deliveries":deliveries,"delivery_issues":[],"permissions":permissions,"cloud":"azure" if backend.source == "azure" else "aws","currency":backend.currency}
+            "deliveries":deliveries,"delivery_issues":[],"permissions":permissions,"cloud":{"azure":"azure","gcp":"gcp"}.get(backend.source,"aws"),"currency":backend.currency}

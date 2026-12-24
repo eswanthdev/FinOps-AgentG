@@ -283,11 +283,15 @@ def run(db: str) -> dict:
         from .ingest import azure_advisor, azure_resources
         steps[:0] = [("azure", azure_export.run), ("azure_advisor", azure_advisor.run), ("azure_resources", lambda: azure_resources.run(facts=azure_facts_inputs)),
                      ("azure_govern", azure_govern), ("azure_actions", azure_actions), ("azure_budgets", azure_budgets), ("azure_architecture", azure_architecture), ("azure_anomalies", azure_anomalies), ("azure_decisions", azure_decisions)]  # one failing never stops the others
+    from .ingest import gcp_export
+    if gcp_export.enabled():  # copies the Google Cloud billing export, resources and recommendations; nothing is written to Google
+        from .ingest import gcp_resources
+        steps[:0] = [("gcp", gcp_export.run), ("gcp_resources", gcp_resources.run)]
     for name, step in steps:
         try:
             done[name] = step()
         except Exception as exc:  # noqa: BLE001 - one broken step must not stop the others
-            safe = str(exc)[:300] if isinstance(exc, azure_export.AzureExportError) else ""  # its messages hold no secret or data
+            safe = str(exc)[:300] if isinstance(exc, (azure_export.AzureExportError, gcp_export.GcpError)) else ""  # its messages hold no secret or data
             log.error("job %s failed: %s %s", name, type(exc).__name__, safe)
             failed[name] = (type(exc).__name__ + ": " + safe) if safe else type(exc).__name__
     print(json.dumps({"event": "jobs", "done": done, "failed": failed}, default=str), flush=True)

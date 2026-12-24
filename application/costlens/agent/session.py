@@ -277,8 +277,8 @@ def runs_summary(conn, limit: int = 50) -> dict:
     """Operator view for the Agent runs page, for the workspace being used: a run belongs to the cloud of its conversation.
     It holds no answers from other users. The monthly token cap is one limit for the whole site."""
     from .. import clouds
-    azure, wanted = clouds.azure_ids(conn, "conversation"), clouds.is_azure()
-    mine = lambda r: (str(r["conversation_id"]) in azure if r["conversation_id"] else False) == wanted  # noqa: E731 - a run with no conversation is AWS's
+    made, wanted = clouds.owners(conn, "conversation"), clouds.current()
+    mine = lambda r: (made.get(str(r["conversation_id"]), "aws") if r["conversation_id"] else "aws") == wanted  # noqa: E731 - a run with no conversation is AWS's
     since = (datetime.now(timezone.utc) - timedelta(days=30)).replace(microsecond=0).isoformat()
     window = [r for r in conn.execute("SELECT conversation_id, status, repaired, input_tokens, output_tokens, rating, duration_ms FROM agent_runs WHERE started_at >= ?", (since,)) if mine(r)]
     t = {"runs": len(window), "ok": sum(r["status"] == "ok" for r in window), "repaired": sum(r["repaired"] or 0 for r in window),

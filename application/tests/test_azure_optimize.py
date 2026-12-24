@@ -255,7 +255,7 @@ def test_the_azure_workspace_gets_optimize_views_and_not_the_aws_modules(monkeyp
 def test_the_jobs_role_may_write_only_advisors_one_file():
     import pathlib
     text = (pathlib.Path(__file__).resolve().parents[2] / "infrastructure/us-east-1/costlens-app.yaml").read_text()
-    policy = text.split("  AzureCopy:")[1].split("  ScheduleRole:")[0]
+    policy = text.split("  AzureCopy:")[1].split("  ScheduleRole:")[0].split("  GcpCopy:")[0]
     assert "/azure/advisor/recommendations.json" in policy and "/azure/advisor/*" not in policy and policy.count("s3:PutObject") == 1
 
 

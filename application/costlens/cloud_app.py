@@ -151,10 +151,39 @@ def azure_currency() -> str | None:
         return None
 
 
+_GCP = {}
+
+
+def gcp_backend():
+    """The Google Cloud workspace over the same scoped Athena: projects, currency and label keys come from the copied export."""
+    from datetime import date
+    from .query.gcp_backend import GcpBackend
+    aws = local_backend()
+    with _BACKEND_LOCK:
+        hit = _GCP.get("value")
+        if hit is not None and _GCP.get("aws") is aws and _GCP.get("until", 0) > time.monotonic():
+            return hit
+    try:
+        made = GcpBackend.from_aws(aws, date.fromisoformat(aws.scope.reference_date))
+    except LookupError as exc:
+        raise CloudUnavailable(str(exc)) from exc
+    with _BACKEND_LOCK:
+        _GCP.update(value=made, aws=aws, until=time.monotonic() + AZURE_SECONDS)
+    return made
+
+
+def gcp_currency() -> str | None:
+    """The Google Cloud bill's currency, or None while GCP cannot be read."""
+    try:
+        return gcp_backend().currency
+    except CloudUnavailable:
+        return None
+
+
 def backend():
     """The scoped backend of the cloud this request is about."""
     from . import clouds
-    return azure_backend() if clouds.is_azure() else local_backend()
+    return azure_backend() if clouds.is_azure() else gcp_backend() if clouds.is_gcp() else local_backend()
 
 
 # Operations whose whole response (status, trace, usage) is returned, including a finished but failed agent run.
@@ -194,8 +223,8 @@ class Client:
             if context is not None:
                 arguments["_access_context"] = context.to_dict()
             from . import clouds
-            if clouds.is_azure() and not self.local:
-                raise CloudUnavailable("Azure needs the in-process runtime (COSTLENS_RUNTIME=local).")
+            if (clouds.is_azure() or clouds.is_gcp()) and not self.local:
+                raise CloudUnavailable(f"{clouds.name()} needs the in-process runtime (COSTLENS_RUNTIME=local).")
             if self.local:
                 from .agent.cloud_runtime import invoke
                 made = backend()
@@ -224,7 +253,7 @@ class Client:
             raise
         except PermissionError as exc:
             from . import clouds
-            if clouds.is_azure():  # "not available for Azure yet" is the whole answer, not an outage
+            if clouds.is_azure() or clouds.is_gcp():  # "not available for Azure yet" is the whole answer, not an outage
                 raise CloudUnavailable(str(exc)) from exc
             _log.warning("runtime %s failed: %s: %s", operation, type(exc).__name__, str(exc)[:300])
             raise CloudUnavailable("Cloud backend is unavailable. No local data was substituted.") from exc
@@ -492,6 +521,13 @@ def ai_cost_facts(days):
         raise CloudUnavailable("AI costs could not be read from the bill")
     return result["facts"]
 
+
+
+def gcp_facts(period):
+    result = Client().invoke("gcp", period=period)
+    if result.get("status") != "ok":
+        raise CloudUnavailable("Google Cloud costs could not be read from the data lake")
+    return result["facts"]
 
 
 def azure_facts(period):

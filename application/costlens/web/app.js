@@ -213,12 +213,12 @@
     card.textContent = "";
     if (!s) { card.appendChild(h("div", { class: "muted", text: "Data status unavailable." })); return; }
     const head = h("div", { class: "dc-head" }, "Data");
-    const azure = state.cloud === "azure", cur = s.sources.find(x => x.key === (azure ? "azure_cost" : "cur2"));
+    const azure = state.cloud === "azure", gcp = state.cloud === "gcp", cur = s.sources.find(x => x.key === (azure ? "azure_cost" : gcp ? "gcp_cost" : "cur2"));
     const missing = s.coverage.periods.filter(p => p.status === "missing").map(p => p.period);
     card.append(...[head,
       h("div", { class: "row" }, "Data through", h("b", { text: fmtDate(s.data_through) })),
-      h("div", { class: "row" }, azure ? "Subscriptions" : "Accounts", h("b", { text: String(s.accounts.length) })),
-      h("div", { class: "row" }, azure ? "Cost export" : "CUR 2.0", h("b", { text: cur && cur.state === "connected" ? "Loaded" : "No data" })),
+      h("div", { class: "row" }, azure ? "Subscriptions" : gcp ? "Projects" : "Accounts", h("b", { text: String(s.accounts.length) })),
+      h("div", { class: "row" }, azure ? "Cost export" : gcp ? "Billing export" : "CUR 2.0", h("b", { text: cur && cur.state === "connected" ? "Loaded" : "No data" })),
       h("div", { class: "row" }, "Other sources", h("b", { text: `${s.sources.filter(x => x.state === "not_connected").length} not connected` })),
       missing.length ? h("div", { class: "row" }, "Missing months", h("b", { class: "up", text: missing.join(", ") })) : null,
       s.delivery_issues.length ? h("div", { class: "row" }, "Rejected deliveries", h("b", { class: "up", text: String(s.delivery_issues.length) })) : null,
@@ -231,10 +231,11 @@
       : "Numbers are computed by code from CUR line items. No AI model is used in this mode.";
   }
   async function loadStatus() {
-    try { state.status = await api("/api/status"); state.azureDown = null; $("signOut").hidden = !state.status.sign_out; }
+    try { state.status = await api("/api/status"); state.azureDown = null; state.gcpDown = null; $("signOut").hidden = !state.status.sign_out; }
     catch (e) {
       state.status = null; $("dataCard").textContent = ""; $("dataCard").appendChild(h("div", { class: "notice error", text: e.message }));
       if (state.cloud === "azure") state.azureDown = e.message;  // the Azure workspace shows how to connect instead
+      if (state.cloud === "gcp") state.gcpDown = e.message;
       return;
     }
     renderDataCard();
@@ -250,9 +251,13 @@
   const AZURE_VIEWS = ["chat", "explorer", "whatif", "aicost", "kpis", "virtual", "topology", "dashboards", "data", "conversations", "reports", "memory", "optimize", "decisions", "commitments", "govern", "anomalies", "actions", "budgets", "runs", "workflow"];
   const AZURE_SOON = {};  // every page works in the Azure workspace (23 December 2026)
   const AZURE_LABELS = { account: "Subscription", region: "Location", usage_type: "Meter", line_item_type: "Charge type", operation: "Meter subcategory", resource_group: "Resource group" };
-  const cloudName = () => state.cloud === "azure" ? "Azure" : "AWS";
-  // AWS and Azure are separate workspaces: Azure has its own pages, and no AWS page opens while Azure is chosen.
-  const CLOUDS = ["aws", "azure"];
+  // The Google Cloud workspace starts with its bill: the overview (in place of Ask), the cost explorer and the data page.
+  // Every other page says it is coming and shows nothing, so no AWS or Azure figure appears there.
+  const GCP_VIEWS = ["gcp", "explorer", "data"];
+  const GCP_LABELS = { account: "Project", region: "Location", usage_type: "SKU", line_item_type: "Cost type", operation: "Pricing model" };
+  const cloudName = () => ({ azure: "Azure", gcp: "Google Cloud" })[state.cloud] || "AWS";
+  // AWS, Azure and GCP are separate workspaces: each has its own pages, and no AWS page opens while another cloud is chosen.
+  const CLOUDS = ["aws", "azure", "gcp"];
   function readCloud() { try { const c = localStorage.getItem("costlens-cloud"); return CLOUDS.includes(c) ? c : "aws"; } catch (e) { return "aws"; } }
   function setCloud(c, quiet) {
     if (!CLOUDS.includes(c)) return;
@@ -266,30 +271,35 @@
     if (!quiet) { try { sessionStorage.removeItem("costlens-thread"); } catch (e) { /* optional */ } location.replace(location.pathname); }
   }
   function showView(v, id) {
+    const gcp = state.cloud === "gcp";
+    if (gcp && v === "chat") v = "gcp";  // Ask is coming for GCP; the overview is its first page
+    else if (!gcp && v === "gcp") v = "chat";
     if (state.cloud === "azure" && !AZURE_VIEWS.includes(v) && !AZURE_SOON[v]) v = "chat";
     else if (state.cloud !== "azure" && v === "azure") v = "chat";
     if (state.cloud === "azure" && state.azureDown && v !== "azure") v = "azure";  // nothing to show until the Azure export is connected
+    if (gcp && state.gcpDown && v !== "gcp") v = "gcp";  // nothing to show until the billing export is connected
     if (v !== "chat") cancelVoice();
     state.view = v;
-    const soon = state.cloud === "azure" && AZURE_SOON[v];  // a module not built for Azure yet: say so, never show AWS figures
-    ["chat", "explorer", "whatif", "aicost", "kpis", "virtual", "topology", "dashboards", "data", "optimize", "commitments", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workqueue", "decisions", "workflow", "azure"].forEach(x => { $("view-" + x).hidden = soon || x !== v; });
+    const soon = (state.cloud === "azure" && AZURE_SOON[v]) || (gcp && !GCP_VIEWS.includes(v));  // a module not built for this cloud yet: say so, never show AWS figures
+    ["chat", "explorer", "whatif", "aicost", "kpis", "virtual", "topology", "dashboards", "data", "optimize", "commitments", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workqueue", "decisions", "workflow", "azure", "gcp"].forEach(x => { $("view-" + x).hidden = soon || x !== v; });
     $("view-soon").hidden = !soon;
-    document.querySelectorAll(".nav-item[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === (VISUALIZE.includes(v) ? "chat" : v === "workqueue" || v === "decisions" ? "optimize" : v)));  // the work queue is part of Optimize
-    $("visualizeTabs").hidden = !VISUALIZE.includes(v);
+    document.querySelectorAll(".nav-item[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === (VISUALIZE.includes(v) || v === "gcp" ? "chat" : v === "workqueue" || v === "decisions" ? "optimize" : v)));  // the work queue is part of Optimize
+    $("visualizeTabs").hidden = !VISUALIZE.includes(v) && v !== "gcp";
     $("visualizeTabs").querySelectorAll("[data-tab]").forEach(b => {
-      b.classList.toggle("active", b.dataset.tab === v);
+      b.classList.toggle("active", b.dataset.tab === (v === "gcp" ? "chat" : v));
       if (b.dataset.tab === v) { b.setAttribute("aria-current", "page"); b.parentNode.scrollLeft = b.offsetLeft - b.parentNode.offsetLeft - 40; } else b.removeAttribute("aria-current");
     });
-    $("topbarKicker").textContent = state.cloud === "azure" && state.azureDown ? "Azure" : v !== "chat" && VISUALIZE.includes(v) ? "Visualize" : "Workspace";
+    $("topbarKicker").textContent = state.cloud === "azure" && state.azureDown ? "Azure" : gcp && state.gcpDown ? "Google Cloud" : v !== "chat" && VISUALIZE.includes(v) ? "Visualize" : "Workspace";
     $("topbarTitle").textContent = { chat: "Visualize", explorer: "Cost explorer", whatif: "What-if", aicost: "AI costs", kpis: "KPI dashboard", virtual: "Business groups", topology: "Topology", dashboards: "Saved dashboards", data: "Data & coverage",
                                      conversations: "Conversations", reports: "Reports", memory: "Memory", runs: "Agent runs", actions:"Actions",workqueue:"Work queue",decisions:"Savings logbook",workflow:"Workspace tools",
-                                     azure: "Overview", optimize: "Optimize", commitments: "Commitments", govern: "Govern", anomalies: "Anomalies", budgets: "Budgets & forecasting" }[v];
+                                     azure: "Overview", gcp: "Overview", optimize: "Optimize", commitments: "Commitments", govern: "Govern", anomalies: "Anomalies", budgets: "Budgets & forecasting" }[v];
     $("app").classList.remove("nav-open");
     C.hideTip();
     if (v === "dashboards") { if (id === "board") setLink(null); else if (id) openDashboard(id); else renderDashboards(); } else setLink(null);
-    window.CostCharts.setCurrency(state.cloud === "azure" ? (state.status && state.status.currency) || "INR" : "USD");
+    window.CostCharts.setCurrency(state.cloud === "azure" ? (state.status && state.status.currency) || "INR" : gcp ? (state.status && state.status.currency) || "USD" : "USD");
     if (soon) { renderSoon(v); return; }
     if (v === "azure") { window.CostLensAzure.render(); return; }
+    if (v === "gcp") { window.CostLensGcp.render(); return; }
     if (v === "explorer") window.CostLensExplorer.page(ask);
     if (v === "whatif") window.CostLensWhatIf.page();
     if (v === "aicost") window.CostLensAiCost.page();
@@ -317,11 +327,12 @@
     page.textContent = "";
     page.append(h("div", { class: "page-head" }, h("h2", { text: $("topbarTitle").textContent })),
       h("div", { class: "azure-empty" },
-        h("p", { class: "azure-state", text: "Coming for Azure" }),
-        h("p", { text: AZURE_SOON[v] }),
-        h("p", { class: "muted", text: "Until then this page stays empty here, so no AWS figure is ever shown in the Azure workspace." }),
+        h("p", { class: "azure-state", text: "Coming for " + cloudName() }),
+        state.cloud === "azure" ? h("p", { text: AZURE_SOON[v] }) : h("p", { text: "This page is being built for Google Cloud next. The overview and the cost explorer already read your GCP bill." }),
+        h("p", { class: "muted", text: `Until then this page stays empty here, so no AWS figure is ever shown in the ${cloudName()} workspace.` }),
         h("div", { class: "azure-actions" },
-          h("button", { class: "btn-secondary", type: "button", text: "Ask about Azure costs", onclick: () => showView("chat") }),
+          state.cloud === "gcp" ? h("button", { class: "btn-secondary", type: "button", text: "Open the overview", onclick: () => showView("gcp") })
+            : h("button", { class: "btn-secondary", type: "button", text: "Ask about Azure costs", onclick: () => showView("chat") }),
           h("button", { class: "btn-ghost", type: "button", text: "Switch to AWS", onclick: () => setCloud("aws") }))));
   }
 
@@ -1077,6 +1088,12 @@
     window.CostLensDashboard.waiting($("glance"));
     await loadStatus();
     if (state.cloud === "azure" && state.azureDown) { $("app").dataset.azureDown = "1"; showView("azure"); return; }
+    if (state.cloud === "gcp") {  // the bill only for now: the overview, the explorer and the data page
+      if (state.gcpDown) $("app").dataset.gcpDown = "1";
+      else { window.CostCharts.setCurrency(state.status.currency || "USD"); await loadDims(); window.CostLensExplorer.refresh(); }
+      showView("gcp");
+      return;
+    }
     if (state.cloud === "azure") window.CostCharts.setCurrency(state.status.currency || "INR");
     window.CostLensWorkflow.setup();
     renderStarters();
@@ -1115,7 +1132,7 @@
 
   document.addEventListener("DOMContentLoaded", boot);
   window.CostLens = { ask, showView };
-  window.CostLensCloud = { get: () => state.cloud, set: setCloud, name: cloudName, label: (dim, fallback) => state.cloud === "azure" && AZURE_LABELS[dim] || fallback };
+  window.CostLensCloud = { get: () => state.cloud, set: setCloud, name: cloudName, label: (dim, fallback) => state.cloud === "azure" && AZURE_LABELS[dim] || state.cloud === "gcp" && GCP_LABELS[dim] || fallback };
   window.CostLensUI = { datePair, presets, groupOptions, downloadCsv, pin, saveDashboard, observeResize, h, api, toast, kpi, statusPill, fmtDate, fmtTs, localTimes, addDays, mountCard, showView, ask, openQuery, openConversation,
                         state, icon, how, loadStatus, loadDims };
 })();

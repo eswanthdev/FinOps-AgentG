@@ -52,7 +52,7 @@ CO_COLUMNS = {
                 "recommendationoptions_1_estimatedmonthlysavingsvalue", "recommendationoptions_1_estimatedmonthlysavingscurrency",
                 "lastrefreshtimestamp_utc"),
 }
-OPTIONAL_SOURCES = {"azure", "cost-optimization-hub", "trusted-advisor", "savings-plans", "storage-lens", "opportunities",
+OPTIONAL_SOURCES = {"azure", "gcp", "cost-optimization-hub", "trusted-advisor", "savings-plans", "storage-lens", "opportunities",
                     *("compute-optimizer-" + kind for kind in CO_TYPES)}
 SOURCES = {"cur"} | OPTIONAL_SOURCES
 STORAGE_METRICS = ("StorageBytes", "ObjectCount", "IncompleteMultipartUploadStorageBytes", "NonCurrentVersionStorageBytes")

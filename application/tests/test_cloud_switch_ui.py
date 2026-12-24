@@ -784,3 +784,68 @@ def test_azure_budgets_and_forecast_in_rupees_without_aws_budgets(page, app_url,
     assert any(p == "/api/forecast" and b["metric"] == "unblended" for p, b in posted)
     if os.environ.get("SHOTS"):
         box.screenshot(path=f"{os.environ['SHOTS']}/azure-forecast.png")
+
+
+def test_without_a_billing_export_the_gcp_workspace_says_how_to_connect_and_opens_no_aws_page(page, app_url):  # noqa: F811
+    page.goto(app_url)
+    page.wait_for_load_state("networkidle")
+    page.locator("#cloudSwitch").get_by_role("button", name="GCP").click()
+    page.locator("#gcpPage", has_text="Not connected yet").wait_for()
+    assert "needs the cloud backend" in page.locator("#gcpPage").inner_text()
+    assert page.locator("#view-chat").is_hidden() and page.locator(".aws-nav").is_hidden() and page.locator("#dataCard").is_hidden()
+    assert page.locator("#topbarKicker").inner_text() == "Google Cloud"
+    for view in ("optimize", "chat", "kpis"):  # no AWS page opens in the GCP workspace
+        page.evaluate(f"window.CostLens.showView('{view}')")
+        assert page.locator(f"#view-{view}").is_hidden() and page.locator("#view-gcp").is_visible()
+    for width in (1440, 390):
+        page.set_viewport_size({"width": width, "height": 900})
+        page.wait_for_timeout(400)
+        assert page.evaluate("document.querySelector('.topbar').scrollWidth <= document.querySelector('.topbar').clientWidth + 1")
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.get_by_role("button", name="Back to AWS").click()
+    page.locator("#view-chat").wait_for()
+
+
+GCP_STATUS = {**AZURE_STATUS, "cloud": "gcp", "currency": "INR", "accounts": [{"id": "my-shop-123", "name": "My Shop"}],
+              "sources": [{"key": "gcp_cost", "name": "Google Cloud billing export", "purpose": "Daily cost and credits", "state": "connected", "detail": "Registered Athena source: gcp_cost"}],
+              "permissions": {"gcp_access": "scoped_read", "detail": "Nothing is written to Google Cloud."}}
+
+
+def test_the_gcp_workspace_shows_its_bill_after_credits_and_says_which_pages_are_coming(page, app_url):  # noqa: F811
+    from costlens.query import gcp_costs
+    from tests.test_gcp_workspace import TODAY, FakeBackend
+    facts = gcp_costs.athena_facts(FakeBackend({"gcp": "gcp_cost"}), "mtd", TODAY)
+    seen = []
+
+    def answer(route):
+        request = route.request
+        path = request.url.split("://", 1)[1].split("/", 1)[1].split("?")[0]
+        seen.append((path, request.headers.get("x-costlens-cloud")))
+        if request.headers.get("x-costlens-cloud") != "gcp":
+            return route.continue_()
+        body = {"api/status": GCP_STATUS, "api/dimensions": {"service": [], "account": [], "region": [], "usage_type": [], "line_item_type": [], "operation": [], "tags": {}}}.get(path)
+        if path == "api/gcp":
+            body = gcp_costs.report(facts, "mtd", TODAY)
+        if body is None:
+            return route.fulfill(status=404, content_type="application/json", body=json.dumps({"error": "This is not available for Google Cloud yet."}))
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+    page.route("**/api/**", answer)
+    page.goto(app_url)
+    page.wait_for_load_state("networkidle")
+    page.locator("#cloudSwitch").get_by_role("button", name="GCP").click()
+    gcp = page.locator("#gcpPage")
+    gcp.get_by_text("Credits", exact=True).first.wait_for()
+    text = gcp.inner_text()
+    assert "₹800.00" in text and "₹200.00" in text and "Free trial and free tier" in text and "after credits" in text
+    assert "web-1" in text and "My Shop" in text
+    assert "Projects" in page.locator("#dataCard").inner_text() and "Billing export" in page.locator("#dataCard").inner_text()
+    page.evaluate("window.CostLens.showView('optimize')")
+    page.locator("#soonPage", has_text="Coming for Google Cloud").wait_for()
+    assert page.locator("#view-optimize").is_hidden()
+    called = {p for p, cloud in seen if cloud == "gcp"}
+    assert called <= {"api/status", "api/dimensions", "api/gcp", "api/audit", "api/query", "api/users"}, called  # nothing else is asked for (users: who signs in, refused for now)
+    for width in (1440, 390):
+        page.set_viewport_size({"width": width, "height": 900})
+        page.evaluate("window.CostLens.showView('gcp')")
+        gcp.get_by_text("Credits", exact=True).first.wait_for()
+        page.screenshot(path=f"/tmp/gcp-{width}.png", full_page=False)

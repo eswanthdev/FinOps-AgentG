@@ -168,7 +168,7 @@ def save(conn, user: str, name: str, raw, now: str, replace: bool) -> dict:
     key, definition = key_for(name), validate(raw)
     row = conn.execute("SELECT version FROM virtual_tags WHERE key=?", (key,)).fetchone()
     if row and owner(conn, "vtag", key) != current():
-        other = "AWS" if current() == "azure" else "Azure"
+        other = {"aws": "AWS", "azure": "Azure", "gcp": "Google Cloud"}[owner(conn, "vtag", key)]
         raise QueryError(f"The {other} workspace already has a business group called {key}. Choose another name.")
     if row and not replace:
         raise QueryError(f"There is already a business group called {key}. Open it to change it, or choose another name.")

@@ -28,7 +28,7 @@ from . import anomalies, budgets, dashboards, hosting, login, notify, cloud_app,
 from .agent import govern, optimize, session, verify
 from .agent.orchestrator import ACTIVE_WORKERS, Orchestrator, PLANNED_WORKERS, model_mode
 from .agent import boards
-from .query import aicost, answers, azure_costs, azure_kpi_tracker, custom_goals, engine, kpi_tracker, kpis, virtual_tags
+from .query import aicost, answers, azure_costs, azure_kpi_tracker, gcp_costs, custom_goals, engine, kpi_tracker, kpis, virtual_tags
 from .query.athena import display
 from .query.model import CostQuery, QueryError
 from .status import data_status
@@ -41,7 +41,7 @@ from .workflow import purchases, repositories
 WEB_DIR = Path(__file__).parent / "web"
 STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "explorer.js": "text/javascript", "topology.js": "text/javascript", "kpis.js": "text/javascript", "virtual.js": "text/javascript", "whatif.js": "text/javascript", "activity.js": "text/javascript", "aicost.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
           "optimize.js": "text/javascript", "commitments.js": "text/javascript", "azure-commitments.js": "text/javascript", "govern.js": "text/javascript", "aws-anomalies.js": "text/javascript", "azure-anomalies.js": "text/javascript", "aws-budgets.js": "text/javascript", "budget-settings.js": "text/javascript",
-          "investigate.js": "text/javascript", "azure.js": "text/javascript", "agent.js": "text/javascript", "workflow.js": "text/javascript",
+          "investigate.js": "text/javascript", "azure.js": "text/javascript", "gcp.js": "text/javascript", "agent.js": "text/javascript", "workflow.js": "text/javascript",
           "onboarding.js": "text/javascript", "onboarding.css": "text/css", "users.js": "text/javascript", "actions.js": "text/javascript", "decisions.js": "text/javascript", "owner.css": "text/css",
           "shell.js": "text/javascript", "design.css": "text/css", "module-design.css": "text/css", "visualize.css": "text/css", "onest.woff2": "font/woff2",
           "gradientm.png": "image/png", "gradientm-dark.png": "image/png"}
@@ -89,6 +89,10 @@ def may_buy() -> bool:
     """Buying stays with the administrator alone, whatever else a role may manage."""
     context = workflow_access.CURRENT.get()
     return context is not None and "owner" in workflow_access.ROLES[context.role]
+
+
+# The GCP workspace starts with its bill: the overview, the cost explorer and the data page. Every other API reads AWS and is refused.
+GCP_PATHS = frozenset({"/api/status", "/api/gcp", "/api/query", "/api/dimensions"})
 
 
 class ApiError(Exception):
@@ -615,7 +619,12 @@ def make_handler(db_path: str, source_label: str):
                     raise ApiError(400, str(exc)) from exc
                 if clouds.is_azure() and path.startswith("/api/") and not cloud_app.enabled() and path != "/api/azure":
                     raise cloud_app.CloudUnavailable("Azure is not connected to this CostLens server. It needs the cloud backend.")
-                money = clouds.bill(cloud_app.azure_currency() if clouds.is_azure() and path.startswith("/api/") else None)  # every amount in the Azure bill's currency
+                if clouds.is_gcp() and path.startswith("/api/") and path not in GCP_PATHS:  # fail closed: a page not built for GCP never shows AWS figures
+                    raise ApiError(404, "This is not available for Google Cloud yet. Nothing from AWS or Azure is shown in the GCP workspace.")
+                if clouds.is_gcp() and path.startswith("/api/") and not cloud_app.enabled() and path != "/api/gcp":
+                    raise cloud_app.CloudUnavailable("Google Cloud is not connected to this CostLens server. It needs the cloud backend.")
+                money = clouds.bill(cloud_app.azure_currency() if clouds.is_azure() and path.startswith("/api/")
+                                    else cloud_app.gcp_currency() if clouds.is_gcp() and path.startswith("/api/") and cloud_app.enabled() else None)  # every amount in that bill's currency
                 money.__enter__()
                 if login.enabled() and login.claims(self.headers) is None:
                     raise ApiError(401, "Your session ended. Sign in again.")
@@ -1088,6 +1097,20 @@ def make_handler(db_path: str, source_label: str):
                         raise ApiError(400, "Choose this month, last month, 30 days or 90 days.") from exc
                     facts = cloud_app.azure_facts(period) if cloud_app.enabled() else azure_costs.local_facts()
                     return self._json(200, azure_costs.report(facts, period, date.today()))
+                if path == "/api/gcp":
+                    self._user()
+                    try:
+                        period = gcp_costs.check_period(parse_qs(urlparse(self.path).query).get("period", ["mtd"])[0])
+                    except ValueError as exc:
+                        raise ApiError(400, "Choose this month, last month, 30 days or 90 days.") from exc
+                    try:
+                        facts = cloud_app.gcp_facts(period) if cloud_app.enabled() else gcp_costs.local_facts()
+                    except cloud_app.CloudUnavailable as exc:
+                        if "not connected" in str(exc) or "no cost has been copied" in str(exc):
+                            facts = {"connected": False}
+                        else:
+                            raise
+                    return self._json(200, gcp_costs.report(facts, period, date.today()))
                 if path == "/api/ai-costs":
                     user = self._user()
                     try:

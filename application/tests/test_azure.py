@@ -542,7 +542,9 @@ def test_the_server_reads_the_cloud_from_each_request(tmp_path):
         assert call(port, "GET", "/api/status")[0] == 200
         status, body, _ = call(port, "GET", "/api/status", headers={"X-CostLens-Cloud": "azure"})
         assert status == 503 and "needs the cloud backend" in body["error"]  # never AWS data in the Azure workspace
-        assert call(port, "GET", "/api/status", headers={"X-CostLens-Cloud": "gcp"})[0] == 400
+        status, body, _ = call(port, "GET", "/api/status", headers={"X-CostLens-Cloud": "gcp"})
+        assert status == 503 and "needs the cloud backend" in body["error"]  # never AWS data in the GCP workspace either
+        assert call(port, "GET", "/api/status", headers={"X-CostLens-Cloud": "oracle"})[0] == 400
     finally:
         httpd.shutdown()
         httpd.server_close()

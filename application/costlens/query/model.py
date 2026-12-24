@@ -46,6 +46,9 @@ DIMENSION_LABELS = {
 AZURE_LABELS = {"account": "Subscription", "region": "Location", "usage_type": "Meter", "line_item_type": "Charge type",
                 "operation": "Meter subcategory", "service": "Service", "resource": "Resource", "resource_group": "Resource group"}
 AZURE_ONLY = {"resource_group"}
+# ...and in a Google Cloud bill.
+GCP_LABELS = {"account": "Project", "region": "Location", "usage_type": "SKU", "line_item_type": "Cost type",
+              "operation": "Pricing model", "service": "Service", "resource": "Resource"}
 METRICS = ("unblended", "amortized")
 CREDITS = ("include", "exclude")  # exclude: cost before AWS credits are deducted
 GRANULARITIES = ("daily", "monthly", "total")
@@ -79,9 +82,11 @@ def dimension_label(name: str) -> str:
         return name[5:].replace("_", " ").capitalize()
     if name.startswith("tag:"):
         return f"Tag {re.sub('^user[:_]', '', name[4:])}"
-    from ..clouds import is_azure
+    from ..clouds import is_azure, is_gcp
     if is_azure() and name in AZURE_LABELS:
         return AZURE_LABELS[name]
+    if is_gcp() and name in GCP_LABELS:
+        return GCP_LABELS[name]
     return DIMENSION_LABELS.get(name, name)
 
 
@@ -141,9 +146,11 @@ class CostQuery:
 
     @property
     def metric_label(self) -> str:
-        from ..clouds import is_azure
+        from ..clouds import is_azure, is_gcp
         if is_azure():  # the Azure cost export is actual cost, with no amortized view and no credit lines
             return "Actual cost"
+        if is_gcp():  # Google's export has credits on each line; commitment fees are already spread by day
+            return "Cost before credits" if self.credits == "exclude" else "Cost after credits"
         return ("Amortized cost" if self.metric == "amortized" else "Unblended cost") + (" before credits" if self.credits == "exclude" else "")
 
     def to_dict(self) -> dict:

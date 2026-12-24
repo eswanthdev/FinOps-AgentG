@@ -212,7 +212,7 @@ def test_topology_in_azure_says_when_the_resource_list_is_not_read_yet(monkeypat
 def test_the_jobs_role_may_write_only_the_three_azure_files():
     import pathlib
     text = (pathlib.Path(__file__).resolve().parents[2] / "infrastructure/us-east-1/costlens-app.yaml").read_text()
-    policy = text.split("  AzureCopy:")[1].split("  ScheduleRole:")[0]
+    policy = text.split("  AzureCopy:")[1].split("  ScheduleRole:")[0].split("  GcpCopy:")[0]
     for key in ("/azure/cost/*", "/azure/state.json", "/azure/advisor/recommendations.json", "/azure/resources/inventory.json"):
         assert key in policy
     assert "/azure/resources/*" not in policy and policy.count("s3:PutObject") == 1

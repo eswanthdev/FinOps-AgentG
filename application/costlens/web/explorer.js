@@ -8,8 +8,9 @@
   const U = () => window.CostLensUI;
   const C = () => window.CostCharts;
   const el = (...a) => U().h(...a);
-  const azure = () => (U().state.cloud || "aws") === "azure";
-  const KEY = () => azure() ? "costlens-explorer-azure" : "costlens-explorer";  // each cloud keeps its own choices
+  const cloud = () => U().state.cloud || "aws";
+  const azure = () => cloud() === "azure";
+  const KEY = () => ({ azure: "costlens-explorer-azure", gcp: "costlens-explorer-gcp" })[cloud()] || "costlens-explorer";  // each cloud keeps its own choices
   const RANGES = [["mtd", "Month to date"], ["last7", "Last 7 days"], ["last30", "Last 30 days"], ["3m", "Last 3 months"], ["6m", "Last 6 months"], ["12m", "Last 12 months"], ["custom", "Custom dates"]];
   const AWS = {
     groups: [["service", "Service"], ["account", "Account"], ["region", "Region"], ["usage_type", "Usage type"], ["line_item_type", "Charge type"], ["", "No grouping"]],
@@ -25,7 +26,15 @@
     next: { service: "usage_type", account: "service", region: "service", resource_group: "service", usage_type: "resource_group", line_item_type: "service" },
     unset: "(not set)",
   };
-  const W = () => azure() ? AZURE : AWS;
+  // Google Cloud: credits sit on each line, so cost after credits is the default; no amortized view.
+  const GCP = {
+    groups: [["service", "Service"], ["account", "Project"], ["region", "Location"], ["usage_type", "SKU"], ["line_item_type", "Cost type"], ["operation", "Pricing model"], ["", "No grouping"]],
+    filters: [["service", "Service"], ["account", "Project"], ["region", "Location"], ["usage_type", "SKU"], ["line_item_type", "Cost type"], ["operation", "Pricing model"]],
+    costs: [["unblended", "After credits"], ["before", "Before credits"]],
+    next: { service: "usage_type", account: "service", region: "service", usage_type: "account", line_item_type: "service", operation: "service" },
+    unset: "(not set)",
+  };
+  const W = () => ({ azure: AZURE, gcp: GCP })[cloud()] || AWS;
   const ROWS = 5;
   const DEFAULTS = { range: "6m", granularity: "monthly", group: "service", cost: "unblended", filters: {} };
 
@@ -83,7 +92,8 @@
     const chart = el("div", { class: "explorer-chart" });
     const table = el("div", { class: "explorer-table" });
     const note = el("p", { class: "explorer-note muted" });
-    const askBtn = el("button", { class: "btn-ghost", type: "button", text: "Ask about this", onclick: () => last && ask(question(), { query: last.query }) });
+    const askBtn = cloud() === "gcp" ? null  // Ask is coming for Google Cloud
+      : el("button", { class: "btn-ghost", type: "button", text: "Ask about this", onclick: () => last && ask(question(), { query: last.query }) });
     holder.replaceChildren(el("section", { class: "explorer", "aria-label": "Cost explorer" },
       el("div", { class: "explorer-head" }, controls, askBtn), chips, sums, chart, table, note));
     holder.hidden = false;
@@ -92,7 +102,7 @@
       const by = v.group ? ` by ${label(v.group).toLowerCase()}` : "";
       const what = Object.entries(v.filters).map(([d, vals]) => vals.map(x => valueName(d, x)).join(", ")).join(", ");
       const when = v.range === "custom" && v.start && v.end ? `${U().fmtDate(v.start)} to ${U().fmtDate(v.end)}` : (RANGES.find(([k]) => k === v.range) || ["", ""])[1].toLowerCase();
-      return `${what || (azure() ? "Azure" : "AWS")} cost${by}, ${when}`;
+      return `${what || ({ azure: "Azure", gcp: "Google Cloud" })[cloud()] || "AWS"} cost${by}, ${when}`;
     }
     function set(patch) { v = Object.assign({}, v, patch); save(v); draw(); }
 

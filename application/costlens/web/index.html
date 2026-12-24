@@ -31,6 +31,7 @@
 <script src="/static/govern.js" defer></script>
 <script src="/static/investigate.js" defer></script>
 <script src="/static/azure.js" defer></script>
+<script src="/static/gcp.js" defer></script>
 <script src="/static/agent.js" defer></script>
 <script src="/static/workflow.js" defer></script>
 <script src="/static/actions.js" defer></script>
@@ -106,6 +107,7 @@
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 15.5h8.5a3.5 3.5 0 0 0 .4-7A5 5 0 0 0 5.3 8.2 3.7 3.7 0 0 0 6 15.5Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
           <button type="button" data-cloud="aws" aria-pressed="true">AWS</button>
           <button type="button" data-cloud="azure" aria-pressed="false">Azure</button>
+          <button type="button" data-cloud="gcp" aria-pressed="false">GCP</button>
         </div>
         <span class="mode-pill" id="modePill" tabindex="0">Deterministic mode</span>
         <a class="btn" id="signOut" href="/oauth2/logout" hidden>Sign out</a>
@@ -190,6 +192,7 @@
     </section>
 
     <section class="view" id="view-azure" hidden><div class="page" id="azurePage"></div></section>
+    <section class="view" id="view-gcp" hidden><div class="page" id="gcpPage"></div></section>
     <section class="view" id="view-soon" hidden><div class="page" id="soonPage"></div></section>
     <section class="view" id="view-actions" hidden><div class="page" id="actionsPage"></div></section>
     <section class="view" id="view-workqueue" hidden><div class="page" id="workPage"></div></section>

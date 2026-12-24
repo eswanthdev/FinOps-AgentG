@@ -19,6 +19,9 @@ Parameters:
   AzurePrefix: {Type: String, Default: "", AllowedPattern: "^[A-Za-z0-9_.=/-]{0,200}$", Description: "Folder of the export inside the container, for example costlensstrg/CUR-costlens"}
   AzureSecretName: {Type: String, Default: costlens/azure-reader, AllowedPattern: "^[A-Za-z0-9/_+=.@-]{1,200}$", Description: "Secrets Manager secret with tenant_id, client_id and client_secret of the read-only Azure identity"}
   AzureBuyerSecretName: {Type: String, Default: "", AllowedPattern: "^([A-Za-z0-9/_+=.@-]{1,200})?$", Description: "Secrets Manager secret of the Azure identity that may buy savings plans (tenant_id, client_id, client_secret). Empty: buying in Azure is not set up"}
+  GcpProject: {Type: String, Default: "", AllowedPattern: "^([a-z][a-z0-9-]{4,28}[a-z0-9])?$", Description: "Google Cloud project that holds the billing export dataset and the costlens-reader service account. Empty turns GCP off"}
+  GcpDataset: {Type: String, Default: "", AllowedPattern: "^[A-Za-z0-9_]{0,300}$", Description: BigQuery dataset of the Cloud Billing export}
+  GcpSecretName: {Type: String, Default: costlens/gcp-reader, AllowedPattern: "^[A-Za-z0-9/_+=.@-]{1,200}$", Description: "Secrets Manager secret holding the JSON key of the read-only costlens-reader service account"}
   CustomerAccountId: {Type: String, Default: "", AllowedPattern: "^([0-9]{12})?$", Description: "Only when this copy reads another company's account: that account. Empty means CostLens reads its own account"}
   CustomerLakePrefix: {Type: String, Default: costlens-lake, AllowedPattern: "^[a-z][a-z0-9-]{2,24}$", Description: Prefix parameter of customer-account.yaml in the customer's account}
   ExternalId: {Type: String, Default: "", AllowedPattern: "^([A-Za-z0-9-]{16,64})?$", Description: "The value the customer's read-only role opens with. Not a password, but unique per customer"}
@@ -26,6 +29,7 @@ Parameters:
   SecondFactor: {Type: String, Default: "OFF", AllowedValues: ["OFF", "ON"], Description: "ON asks every user for a code from an authenticator app at sign-in"}
 Conditions:
   HasAzure: !Not [!Equals [!Ref AzureStorageAccount, ""]]
+  HasGcp: !Not [!Equals [!Ref GcpProject, ""]]
   HasCustomer: !Not [!Equals [!Ref CustomerAccountId, ""]]
   HasAzureBuyer: !And [!Condition HasAzure, !Not [!Equals [!Ref AzureBuyerSecretName, ""]]]
   SecondFactorOn: !Equals [!Ref SecondFactor, "ON"]
@@ -252,6 +256,8 @@ Resources:
           COSTLENS_READ_ROLE: !If [HasCustomer, !Sub "${CustomerLakePrefix}-reader", CostLensReadOnly]  # a customer's role is named after its prefix
           COSTLENS_AZURE: !If [HasAzure, !Sub '{"storage_account": "${AzureStorageAccount}", "container": "${AzureContainer}", "prefix": "${AzurePrefix}", "bucket": "${LakePrefix}-azure-${AWS::AccountId}", "key_prefix": "azure/cost"}', ""]
           COSTLENS_AZURE_SECRET: !If [HasAzure, !Ref AzureSecretName, ""]
+          COSTLENS_GCP: !If [HasGcp, !Sub '{"project": "${GcpProject}", "dataset": "${GcpDataset}", "bucket": "${LakePrefix}-gcp-${AWS::AccountId}", "key_prefix": "gcp/cost"}', ""]
+          COSTLENS_GCP_SECRET: !If [HasGcp, !Ref GcpSecretName, ""]
           COSTLENS_LOG_LEVEL: INFO
   AzureCopy:  # only with Azure turned on: read the one secret, write only the Azure copy, Advisor's recommendations and the resource list in the lake
     Type: AWS::IAM::Policy
@@ -267,6 +273,19 @@ Resources:
                                                                 !Sub "arn:aws:s3:::${LakePrefix}-azure-${AWS::AccountId}/azure/advisor/recommendations.json",
                                                                 !Sub "arn:aws:s3:::${LakePrefix}-azure-${AWS::AccountId}/azure/resources/inventory.json",
                                                                 !Sub "arn:aws:s3:::${LakePrefix}-azure-${AWS::AccountId}/azure/resources/facts.json"]}
+  GcpCopy:  # only with GCP turned on: read the one key, write only the billing copy, the resource list and the recommendations in the lake
+    Type: AWS::IAM::Policy
+    Condition: HasGcp
+    Properties:
+      PolicyName: gcp-copy
+      Roles: [!Ref JobsRole]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Effect: Allow, Action: "secretsmanager:GetSecretValue", Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${GcpSecretName}-??????"}
+          - {Effect: Allow, Action: "s3:PutObject", Resource: [!Sub "arn:aws:s3:::${LakePrefix}-gcp-${AWS::AccountId}/gcp/cost/*", !Sub "arn:aws:s3:::${LakePrefix}-gcp-${AWS::AccountId}/gcp/state.json",
+                                                                !Sub "arn:aws:s3:::${LakePrefix}-gcp-${AWS::AccountId}/gcp/resources/inventory.json",
+                                                                !Sub "arn:aws:s3:::${LakePrefix}-gcp-${AWS::AccountId}/gcp/recommender/recommendations.json"]}
   AzureBuy:  # only with an Azure buying identity: the web function may read that one secret, to buy a savings plan an administrator confirmed
     Type: AWS::IAM::Policy
     Condition: HasAzureBuyer
