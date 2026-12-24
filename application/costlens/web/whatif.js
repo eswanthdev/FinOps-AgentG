@@ -1,5 +1,5 @@
 /* What-if: the monthly cost of anything in the bill, now and after a change. The server does all the arithmetic; this file shows it
-   and sends back the chosen change. All text is inserted with textContent. Nothing is changed in AWS or Azure.
+   and sends back the chosen change. All text is inserted with textContent. Nothing is changed in AWS, Azure or Google Cloud.
    In the Azure workspace the figures come from the Azure cost export, in its currency, and "What we found" and the stopped machines
    come from Azure's own records (the hourly resource list, Azure Monitor and the Activity Log). */
 (function () {
@@ -8,6 +8,8 @@
   const el = (...a) => U().h(...a);
   const ROWS = 12;
   const azure = () => (U().state.cloud || "aws") === "azure";
+  const gcp = () => (U().state.cloud || "aws") === "gcp";  // Google Cloud: the billing export after credits, and Google's hourly resource list
+  const daily = () => azure() || gcp();
   // Azure's bill writes billing locations (IN Central, kept as incentral) and its resource list writes regions (centralindia): both as Azure names them.
   const AZ_PLACES = { incentral: "Central India", centralindia: "Central India", insouth: "South India", southindia: "South India", inwest: "West India", westindia: "West India",
     useast: "East US", eastus: "East US", useast2: "East US 2", eastus2: "East US 2", uswest: "West US", westus: "West US", uswest2: "West US 2", westus2: "West US 2",
@@ -18,7 +20,7 @@
     aueast: "Australia East", australiaeast: "Australia East", ausoutheast: "Australia Southeast", australiasoutheast: "Australia Southeast", cacentral: "Canada Central", canadacentral: "Canada Central",
     brsouth: "Brazil South", brazilsouth: "Brazil South", krcentral: "Korea Central", koreacentral: "Korea Central", aenorth: "UAE North", uaenorth: "UAE North", global: "Global", zone1: "Zone 1", intercontinental: "" };
   const place = code => azure() && code ? (AZ_PLACES[String(code).toLowerCase()] ?? code) : code;
-  const cloud = () => azure() ? "Azure" : "AWS";
+  const cloud = () => azure() ? "Azure" : gcp() ? "Google Cloud" : "AWS";
   // Questions to start from, for what is ticked (or, with nothing ticked, what is on screen). The person can write anything else.
   function kindOf(i) {
     const k = i.kind || "", sv = i.service || "";
@@ -46,6 +48,10 @@
   function azureKind(i) {
     return { "Virtual machine": "vm", "Disk": "disk", "Disk snapshot": "snap", "App Service plan": "plan", "Public IP address": "ip", "Database": "db", "Kubernetes cluster": "vm" }[i.kind] || "other";
   }
+  // Google Cloud: by the kind the server names (whatif.GCP_KINDS). Size and location switches are not priced for Google Cloud yet.
+  function gcpKind(i) {
+    return { "VM": "vm", "Disk": "disk", "Disk snapshot": "snap", "IP address": "ip", "Database": "db", "Kubernetes cluster": "plan" }[i.kind] || "other";
+  }
   const AZURE_IDEAS = {
     vm: x => [`Is it safe to stop ${x}?`, `Is it safe to switch ${x} off at night and on weekends?`, `What if I delete ${x}?`],
     disk: x => [`Is it safe to delete ${x}?`, `Is it safe to take a snapshot of ${x} and delete it?`],
@@ -56,7 +62,7 @@
     other: x => [`Is it safe to delete ${x}?`, `Is anything still using ${x}?`]
   };
   function ideas(items) {
-    const groups = new Map(), sort = azure() ? azureKind : kindOf, book = azure() ? AZURE_IDEAS : IDEAS;
+    const groups = new Map(), sort = azure() ? azureKind : gcp() ? gcpKind : kindOf, book = daily() ? AZURE_IDEAS : IDEAS;
     items.forEach(i => { const k = sort(i); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(i); }); // the most expensive kind first: items come sorted by cost
     const out = [];
     groups.forEach((list, k) => out.push(...book[k](list.length === 1 ? list[0].name : "them")));
@@ -141,7 +147,8 @@
       const bar = (label, value, share, cls) => { const fill = el("span", { class: "whatif-fill " + cls }); fill.style.width = Math.max(share, share ? 0.5 : 0) + "%";
         return el("div", { class: "whatif-bar" }, el("span", { text: label }), el("span", { class: "whatif-track" }, fill), el("b", { text: value })); };
       const bars = answered && r.count ? el("div", { class: "whatif-bars", role: "img", "aria-label": `Now ${t.now} a month, after ${t.after} a month` }, bar("Now", t.now, t.now_share, "now"), bar("After", t.after, t.after_share, "after")) : null;
-      const basis = azure() ? "Estimate from the last 30 days of the Azure cost export, actual cost. CostLens." : "Estimate from the last 30 days of the AWS bill, before credits and tax. CostLens.";
+      const basis = azure() ? "Estimate from the last 30 days of the Azure cost export, actual cost. CostLens." :
+        gcp() ? "Estimate from the last 30 days of the Google Cloud billing export, after credits. CostLens." : "Estimate from the last 30 days of the AWS bill, before credits and tax. CostLens.";
       const copy = () => navigator.clipboard.writeText([r.title, "", r.lead, ...r.notes.map(n => "- " + n), ...r.checks.map(c => `- ${c.name}: ${c.text}`), "", basis].join("\n"))
         .then(() => U().toast("Copied"), () => U().toast("The browser did not allow copying."));
       const card = el("section", { class: "card dash whatif", "data-state": r.state, "aria-label": r.title },
@@ -156,6 +163,7 @@
         r.ended && r.ended.length ? el("details", { class: "whatif-ended" }, el("summary", { text: `Already stopped: ${r.ended_count}` }), el("ul", {}, r.ended.map(e => el("li", { text: `${e.name} (${e.service}), last charged ${e.last}, ${e.cost} in the last 30 days` }))),
           r.ended_count > r.ended.length ? el("p", { class: "muted", text: `And ${r.ended_count - r.ended.length} more.` }) : null) : null,
 azure() ? el("div", { class: "dash-foot" }, "An estimate from the last 30 days of the Azure cost export", r.data_through ? ` (up to ${U().fmtDate(r.data_through.slice(0, 10))})` : "", ", actual cost. Nothing changes in Azure.")
+          : gcp() ? el("div", { class: "dash-foot" }, "An estimate from the last 30 days of the Google Cloud billing export", r.data_through ? ` (up to ${U().fmtDate(r.data_through.slice(0, 10))})` : "", ", after credits. Nothing changes in Google Cloud.")
           : el("div", { class: "dash-foot" }, "An estimate from the last 30 days", r.data_through ? ` (up to ${U().fmtDate(r.data_through)}, ${r.data_through.slice(11, 13)}:00 UTC)` : "", ", before credits and tax. Nothing changes in AWS."));
       holder.replaceChildren(card);
       inspect(r, card);
@@ -167,7 +175,8 @@ azure() ? el("div", { class: "dash-foot" }, "An estimate from the last 30 days o
       const safe = card.querySelector(".whatif-safe"), talk = card.querySelector(".whatif-talk");
       if (r.state === "no_data" || r.state === "ended") { safe.hidden = talk.hidden = true; return; }
       if (r.state === "choose" || r.state === "misfit") { safe.hidden = true; chat(r, talk, old); return; } // nothing to check live: the agent answers about what is listed
-      safe.append(el("h4", { text: `What we found in ${cloud()}` }), waiting(azure() ? "Looking in Azure's records at what uses these, their load and who changed them…" : "Looking in AWS at what these are attached to and who uses them…"));
+      safe.append(el("h4", { text: `What we found in ${cloud()}` }), waiting(azure() ? "Looking in Azure's records at what uses these, their load and who changed them…" :
+        gcp() ? "Looking in Google Cloud's resource list at what uses these…" : "Looking in AWS at what these are attached to and who uses them…"));
       let c;
       try { c = await U().api("/api/whatif/check", { method: "POST", body: { scenario: clean(r.scenario) } }); }
       catch (e) { c = { checks: [], summary: "The live check did not finish: " + e.message }; }
@@ -200,7 +209,7 @@ azure() ? el("div", { class: "dash-foot" }, "An estimate from the last 30 days o
       talk.append(el("h4", { text: "Ask about it" }));
       if (!live) {
         if (q0) talk.append(el("p", { class: "whatif-q", text: q0 }));
-        talk.append(el("p", { class: "muted", text: azure() ? "Questions are answered by the AI model, which is not connected here. The figures above come from the Azure bill."
+        talk.append(el("p", { class: "muted", text: daily() ? `Questions are answered by the AI model, which is not connected here. The figures above come from the ${cloud()} bill.`
           : "Questions are answered by the AI model, which is not connected here. The figures and checks above come from the bill and AWS." }));
         return;
       }
@@ -213,7 +222,7 @@ azure() ? el("div", { class: "dash-foot" }, "An estimate from the last 30 days o
         if (!question || send.disabled) return;
         field.value = "";
         send.disabled = true;
-        const spot = el("div", { class: "whatif-answer" }, el("p", { class: "whatif-q", text: question }), waiting(azure() ? "Reading the Azure bill…" : "Checking the bill and AWS…"));
+        const spot = el("div", { class: "whatif-answer" }, el("p", { class: "whatif-q", text: question }), waiting(daily() ? `Reading the ${cloud()} bill…` : "Checking the bill and AWS…"));
         log.append(spot);
         let text;
         try {
@@ -232,6 +241,7 @@ azure() ? el("div", { class: "dash-foot" }, "An estimate from the last 30 days o
       field.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(field.value.trim()); } });
       talk.append(log, chips, el("form", { class: "whatif-chat", onsubmit: e => { e.preventDefault(); ask(field.value.trim()); } }, field, send),
         el("p", { class: "muted", text: azure() ? "Answered by AI from the Azure bill and Azure's own records. It cannot change anything."
+          : gcp() ? "Answered by AI from the Google Cloud bill on this screen. It cannot change anything."
           : "Answered by AI from the bill and the live check in AWS. It cannot change anything." }));
       if (q0) ask(q0);
     }
@@ -292,13 +302,14 @@ azure() ? el("div", { class: "dash-foot" }, "An estimate from the last 30 days o
         note.replaceChildren(); head("");
         render(holder, { action: "delete", items: s.parts.map(p => p.item), words: s.parts.slice(0, 8).map(p => p.id), label: `what is left of ${s.name}` }, { onScenario: keep });
       };
-      const thing = azure() ? "machine" : "server";
+      const thing = azure() ? "machine" : gcp() ? "VM" : "server";
       return el("details", Object.assign({ class: "whatif-off" }, rows.length < 6 ? { open: "" } : {}), el("summary", {}, el("b", { text: `${many(rows.length)} stopped ${thing}${rows.length === 1 ? "" : "s"} still cost${rows.length === 1 ? "s" : ""} money` }),
         el("span", { class: "muted", text: account ? "" : `${off.total} a month` })),
         el("p", { class: "muted", text: azure() ? "A deallocated machine is free, but its disks and public IP addresses are not. These costs are already counted under Storage and Network."
+          : gcp() ? "A stopped VM pays nothing for its processor and memory, but its disks and static IP addresses still cost money. These costs are already counted under Storage and Network."
           : "A stopped server is free, but its disks and fixed IP addresses are not. These costs are already counted under Storage and Network." }),
         el("div", { class: "tbl-wrap" }, el("table", { class: "tbl" }, el("tbody", {}, rows.map(s => el("tr", {}, el("td", {}, el("b", { text: s.name }),
-          el("small", { text: [s.type, s.since ? "stopped since " + U().fmtDate(s.since) : "", `${s.disks} disk${s.disks === 1 ? "" : "s"}`, s.addresses ? `${s.addresses} ${azure() ? "public IP" : "fixed IP"}` : "", place(s.region), map.accounts.length > 1 ? s.account : ""].filter(Boolean).join(" · ") })),
+          el("small", { text: [s.type, s.since ? "stopped since " + U().fmtDate(s.since) : "", `${s.disks} disk${s.disks === 1 ? "" : "s"}`, s.addresses ? `${s.addresses} ${azure() ? "public IP" : gcp() ? "static IP" : "fixed IP"}` : "", place(s.region), map.accounts.length > 1 ? s.account : ""].filter(Boolean).join(" · ") })),
           el("td", { class: "num", text: s.now }), el("td", {}, s.parts.length ? el("button", { class: "btn-ghost", type: "button", text: "What if I delete it?", "aria-label": `What if I delete ${s.name}?`, onclick: () => remove(s) }) : null)))))));
     }
 

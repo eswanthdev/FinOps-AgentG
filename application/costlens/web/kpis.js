@@ -9,6 +9,8 @@
   const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const monthName = m => MONTHS[+m.slice(5) - 1];
   const azure = r => r && r.cloud === "azure";
+  const gcp = r => r && r.cloud === "gcp";
+  const other = r => azure(r) || gcp(r);  // Azure and GCP: the bill's own currency, their own KPI list, no goals in words yet
   const STATUS = { met: ["On target", "st-on_track"], missed: ["Off target", "st-failed"], no_target: ["", ""], no_data: ["Not enough data", "st-dismissed"] };
 
   function trend(k) {
@@ -30,7 +32,7 @@
       if (k.better && r.can_edit) goal.appendChild(el("button", { class: "kc-edit", type: "button", text: k.target_display ? "Change" : "Set target", "aria-label": `${k.target_display ? "Change" : "Set"} the target for ${k.title}`, onclick: edit }));
     }
     function edit() {
-      const cash = azure(r) ? ["the bill's currency", "₹"] : ["US dollars", "USD"];
+      const cash = other(r) ? ["the bill's currency", "₹"] : ["US dollars", "USD"];
       const field = el("input", { type: "text", inputmode: "decimal", value: k.target || "", "aria-label": `Target for ${k.title} in ${k.unit === "usd" ? cash[0] : "percent"}`, placeholder: k.unit === "usd" ? cash[1] : "%" });
       goal.replaceChildren(el("form", { onsubmit: async e => {
         e.preventDefault();
@@ -47,7 +49,7 @@
       el("div", { class: "kc-value" + (k.display ? "" : " none"), text: k.display || "—" }),
       k.reason ? el("p", { class: "kc-note", text: k.reason }) : null,
       goal, k.display ? trend(k) : null,
-      el("div", { class: "kc-foot" }, U().how("How", k.formula, `From your ${azure(r) ? "Azure cost export" : "AWS bill"}, ${U().fmtDate(r.start)} to ${U().fmtDate(r.data_through)}.`),
+      el("div", { class: "kc-foot" }, U().how("How", k.formula, `From your ${azure(r) ? "Azure cost export" : gcp(r) ? "Google Cloud billing export" : "AWS bill"}, ${U().fmtDate(r.start)} to ${U().fmtDate(r.data_through)}.`),
       k.display ? el("button", { class: "followup", type: "button", text: k.id === "ai_cost" ? "Open AI costs" : "See why", onclick: k.id === "ai_cost" ? () => U().showView("aicost") : behind }) : null));
   }
 
@@ -62,14 +64,14 @@
 
   function behind(s, r) {
     const last = r.tracker.months[r.tracker.months.length - 1].month;
-    return window.CostLens.ask(s.name + ": what is behind it", { query: { start: last + "-01", end: U().addDays(r.data_through, 1), metric: azure(r) ? "unblended" : "amortized", granularity: "daily",
+    return window.CostLens.ask(s.name + ": what is behind it", { query: { start: last + "-01", end: U().addDays(r.data_through, 1), metric: other(r) ? "unblended" : "amortized", granularity: "daily",
       group_by: s.behind.group_by, filters: s.behind.filters, top_n: 8, credits: "exclude" } });
   }
 
   function trackerTable(g, r) {
     const t = r.tracker, body = el("tbody", null, el("tr", { class: "kt-spend" }, el("th", { scope: "row", text: "Spend" }), el("td"), g.spend.map(x => el("td", { text: x }))));
     for (const group of [...new Set(t.specs.map(s => s.group))]) {
-      body.append(el("tr", { class: "kt-group" }, el("th", { colspan: t.months.length + 3, scope: "colgroup", text: group === "Commitments" ? `Commitments: share still at ${azure(r) ? "pay-as-you-go" : "on-demand"} prices` : group })));
+      body.append(el("tr", { class: "kt-group" }, el("th", { colspan: t.months.length + 3, scope: "colgroup", text: group === "Commitments" ? `Commitments: share still at ${azure(r) ? "pay-as-you-go" : gcp(r) ? "on-demand (no commitment)" : "on-demand"} prices` : group })));
       for (const s of t.specs.filter(x => x.group === group)) {
         const cells = g.kpis.find(k => k.id === s.id).cells;
         const more = el("tr", { class: "kt-more", hidden: "" }, el("td", { colspan: t.months.length + 3 }, el("p", { text: s.formula }), s.saving ? el("p", { text: "Saving rate: " + s.saving }) : null, s.missing ? el("p", { text: s.missing }) : null,
@@ -93,7 +95,7 @@
   }
 
   function groupPicker(r) {
-    const options = [["", "Whole bill"], ["account", azure(r) ? "Subscription" : "Account"], ...U().groupOptions(false).filter(([v]) => v.startsWith("tag:") || v.startsWith("vtag:"))];
+    const options = [["", "Whole bill"], ["account", azure(r) ? "Subscription" : gcp(r) ? "Project" : "Account"], ...U().groupOptions(false).filter(([v]) => v.startsWith("tag:") || v.startsWith("vtag:"))];
     const pick = el("select", { "aria-label": "Group by", onchange: () => load(pick.value) }, options.map(([v, text]) => el("option", { value: v, text })));
     pick.value = r.group || "";
     return el("label", { class: "kt-pick" }, "Group by ", pick);
@@ -149,7 +151,7 @@
       const save = g => [el("h3", { class: "kc-group", text: "Extra savings if the goals are met" }), savingsTable(g, r)];
       if (!r.group) out.push(trackerTable(t.groups[0], r), ...save(t.groups[0]));
       else t.groups.forEach((g, i) => { const d = el("details", { class: "kt-one" }, el("summary", null, el("b", { text: g.name }), el("span", { class: "muted", text: `${g.spend[g.spend.length - 1]} in ${t.months.length} months, ${g.savings[g.savings.length - 1]} less if the goals were met` })), trackerTable(g, r), ...save(g)); d.open = i === 0; out.push(d); });
-      out.push(U().how("How to read this table", `A tick means the goal is met. A dash means not used, or less than 1 cent. Select a KPI for its formula. Spend is ${azure(r) ? "the actual cost in the Azure export" : "before credits"}.`,
+      out.push(U().how("How to read this table", `A tick means the goal is met. A dash means not used, or less than 1 cent. Select a KPI for its formula. Spend is ${azure(r) ? "the actual cost in the Azure export" : gcp(r) ? "Google's price before credits" : "before credits"}.`,
         t.source, "Several KPIs look at the same cost, so the total takes the largest one of each."));
     }
     return out;
@@ -184,12 +186,12 @@
         slide || el("span"), el("span", { class: "kg-box" }, dollars ? "$" : null, box, dollars ? null : "%"), state,
         el("small", { class: "kg-how", text: mine ? s.formula : `${s.formula} Saving rate: ${s.saving}` }));
     };
-    const reset = el("button", { class: "btn-ghost", type: "button", text: azure(r) ? "Back to the defaults" : "Back to AWS defaults", onclick: async () => {
+    const reset = el("button", { class: "btn-ghost", type: "button", text: other(r) ? "Back to the defaults" : "Back to AWS defaults", onclick: async () => {
       if (reset.dataset.sure !== "1") { reset.dataset.sure = "1"; reset.textContent = "Reset all goals for everybody?"; return; }
-      try { await U().api("/api/kpis", { method: "POST", body: { reset: true } }); U().toast(azure(r) ? "All goals are back to the defaults" : "All goals are back to the AWS defaults"); await load(r.group); } catch (x) { U().toast(x.message); }
+      try { await U().api("/api/kpis", { method: "POST", body: { reset: true } }); U().toast(other(r) ? "All goals are back to the defaults" : "All goals are back to the AWS defaults"); await load(r.group); } catch (x) { U().toast(x.message); }
     } });
-    return [azure(r) ? null : written(r), el("div", { class: "kc-summary" }, el("span", { text: r.can_edit ? "Move a slider or type a number. Goals are saved at once, for everybody." : "Only an operator or an administrator can change goals." }), r.can_edit ? reset : null),
-      ...[["Optimization", "Optimization KPIs"], ["Commitments", `Commitments: how much may stay at ${azure(r) ? "pay-as-you-go" : "on-demand"} prices`]].map(([g, title]) => el("section", { class: "card kg" }, el("h3", { text: title }), t.specs.filter(s => s.group === g || g === "Optimization" && s.custom).map(row)))].filter(Boolean);
+    return [other(r) ? null : written(r), el("div", { class: "kc-summary" }, el("span", { text: r.can_edit ? "Move a slider or type a number. Goals are saved at once, for everybody." : "Only an operator or an administrator can change goals." }), r.can_edit ? reset : null),
+      ...[["Optimization", "Optimization KPIs"], ["Commitments", `Commitments: how much may stay at ${azure(r) ? "pay-as-you-go" : gcp(r) ? "on-demand (no commitment)" : "on-demand"} prices`]].map(([g, title]) => el("section", { class: "card kg" }, el("h3", { text: title }), t.specs.filter(s => s.group === g || g === "Optimization" && s.custom).map(row)))].filter(Boolean);
   }
 
   // Goals people write in their own words. The AI turns the words into a goal measured on the bill; the person sees exactly

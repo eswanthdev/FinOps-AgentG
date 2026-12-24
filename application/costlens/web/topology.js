@@ -30,7 +30,9 @@
     // Azure kinds (query/azure_topology.py)
     "web app": GLOBE, "app plan": SERVER, "AI service": "M6 8h12v10H6z M12 4v4 M9.5 12.5h.01 M14.5 12.5h.01 M10 15.5h4", "storage account": "M4.5 6.5h15l-2 12.5h-11z M4.5 6.5c1.5 2 13.5 2 15 0",
     "backup vault": "M12 4l8 4-8 4-8-4z M4 12l8 4 8-4 M4 16l8 4 8-4" };
-  const azure = () => !!window.CostLensCloud && window.CostLensCloud.get() === "azure";
+  const cloud = () => (window.CostLensCloud && window.CostLensCloud.get()) || "aws";
+  const azure = () => cloud() === "azure" || cloud() === "gcp";  // Azure and GCP: read hourly by the jobs function, no Terraform reader
+  const gcp = () => cloud() === "gcp";
   const icon = (kind, x, y) => svg("g", { class: "tp-icon", transform: `translate(${x} ${y})`, "data-icon": ICONS[kind] ? kind : "other" }, svg("rect", { x: 0, y: 0, width: 34, height: 34, rx: 8 }),
     svg("path", { d: ICONS[kind] || "M7 7h10v10H7z", transform: "translate(5 5)" }));
   let state = { account: "", data: null, code: null, open: "aws:0", all: false, loading: false, adding: false };
@@ -89,15 +91,20 @@
     const name = (d.accounts.find(a => a.id === d.account) || {}).name || d.account;
     const shown = state.all ? d.topologies : d.topologies.slice(0, 5);
     page().replaceChildren(...[
-      el("div", { class: "vt-owned" }, el("strong", { text: String(d.topologies.length) }), el("span", { text: azure() ? `application${d.topologies.length === 1 ? "" : "s"} found in ${name}: one for each resource group, read from Azure within the last hour`
+      el("div", { class: "vt-owned" }, el("strong", { text: String(d.topologies.length) }), el("span", { text: gcp() ? `application${d.topologies.length === 1 ? "" : "s"} found in ${name}: one for each application label, read from Google Cloud within the last hour`
+        : azure() ? `application${d.topologies.length === 1 ? "" : "s"} found in ${name}: one for each resource group, read from Azure within the last hour`
         : `application${d.topologies.length === 1 ? "" : "s"} in ${name}` })),
       memory(d),
       pick,
-      d.topologies.length ? null : el("div", { class: "notice neutral", text: azure() ? "No resources were found in this subscription yet." : "No CloudFormation stack and no attached resources were found in this account." }),
+      d.topologies.length ? null : el("div", { class: "notice neutral", text: gcp() ? "No resources were found in this project yet." : azure() ? "No resources were found in this subscription yet." : "No CloudFormation stack and no attached resources were found in this account." }),
       (d.notes || []).length ? el("p", { class: "muted", text: d.notes.join(" ") }) : null,
       ...shown.map((t, n) => card(t, "aws:" + n)),
       d.topologies.length > 5 && !state.all ? button(`Show all ${d.topologies.length}`, () => { state.all = true; render(); }, "kc-edit") : null,
       azure() ? null : code(),  // the Terraform reader looks for AWS resources
+      gcp() ? U().how("How this is read", "CostLens reads, without changing anything, every resource of the project from Google Cloud Asset Inventory, once an hour: its type, location, state and labels.",
+        "Resources with the same app, application, service or component label (or GKE cluster) are drawn as one application. Resources without such a label are drawn together per location. Service accounts, routes, templates and other glue are not drawn. The cost is the last 30 days of the Google Cloud billing export, before credits, matched to a resource by project, kind and name.",
+        "The map is remembered: each project is mapped every day, and each map is compared with the one before, so new resources and ones no longer seen are listed.",
+        d.unknown.length ? "Could not be read: " + d.unknown.join(" ") : null) :
       azure() ? U().how("How this is read", "CostLens reads, without changing anything, every resource of the subscription from Azure Resource Graph, once an hour: its resource group, and which other resources its settings name (a machine its disks and network card, a network card its network and public address, a web app its App Service plan). Only those names are kept, never the settings.",
         "Each resource group is drawn as one application. Network cards, identities, private endpoints and other glue are not drawn; what they connect is drawn as connected. More than three of one kind are drawn as one box. The cost is the last 30 days of the Azure cost export for the resources in the picture.",
         "The map is remembered: each subscription is mapped every day, and each map is compared with the one before, so new resources and ones no longer seen are listed. The Azure agent uses this memory to place a resource in its application when you ask about it.",
@@ -121,7 +128,7 @@
     const config = Object.entries(d.config || {}).filter(([, v]) => v !== "off" && v !== "unknown");
     return el("div", { class: "tp-memory" },
       el("p", {}, el("span", { text: `Remembered: ${plural(m.resources, "resource")} and ${plural(m.links, "link")}, mapped ${U().fmtTs(m.scanned_at)}. ` }),
-        el("span", { class: "muted", text: m.scans > 1 ? `Mapped ${m.scans} times since ${U().fmtTs(m.first_scanned_at)}; again every day.` : `First map of this ${azure() ? "subscription" : "account"}; it is mapped again every day.` })),
+        el("span", { class: "muted", text: m.scans > 1 ? `Mapped ${m.scans} times since ${U().fmtTs(m.first_scanned_at)}; again every day.` : `First map of this ${gcp() ? "project" : azure() ? "subscription" : "account"}; it is mapped again every day.` })),
       m.scans > 1 && !m.new_count && !m.gone_count ? el("p", { class: "muted", text: "Nothing new and nothing gone since the map before." }) : null,
       change(m.new, m.new_count, "New since the map before"), change(m.gone, m.gone_count, "No longer seen"),
       m.usage && m.usage.read ? el("p", { class: "muted", text: `Usage from CloudWatch, last 7 days: ${plural(m.usage.read, "resource")} read, ${m.usage.idle_count} with no use.` }) : null,
@@ -169,7 +176,7 @@
   async function load(account, again) {
     if (state.loading) return;
     state.loading = true;
-    page().replaceChildren(el("p", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), azure() ? "Reading the resource groups and what each resource uses in Azure…" : again ? "Mapping the account again from AWS…" : "Opening the remembered map…"));
+    page().replaceChildren(el("p", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), gcp() ? "Reading the resources of the project in Google Cloud…" : azure() ? "Reading the resource groups and what each resource uses in Azure…" : again ? "Mapping the account again from AWS…" : "Opening the remembered map…"));
     try {
       const q = [account ? "account=" + encodeURIComponent(account) : "", again ? "refresh=1" : ""].filter(Boolean).join("&");
       state.data = await U().api("/api/topology" + (q ? "?" + q : ""));

@@ -78,6 +78,66 @@ def assets(google: Google, project: str) -> list[dict]:
     return found
 
 
+def asset_id(link: str | None) -> str | None:
+    """A Compute Engine self link as the asset list names it: https://www.googleapis.com/compute/v1/projects/p/zones/z/disks/d
+    -> //compute.googleapis.com/projects/p/zones/z/disks/d."""
+    found = re.search(r"/compute/(?:v1|beta)/(projects/.+)$", str(link or ""))
+    return f"//compute.googleapis.com/{found.group(1)}" if found else None
+
+
+def _aggregated(google: Google, project: str, what: str) -> list[dict]:
+    items, token = [], None
+    for _ in range(20):
+        page = google.get(f"{COMPUTE}/projects/{project}/aggregated/{what}", maxResults=500, pageToken=token)
+        for scope in (page.get("items") or {}).values():
+            items += (scope or {}).get(what) or []
+        token = page.get("nextPageToken")
+        if not token:
+            break
+    return items
+
+
+def compute_facts(google: Google, project: str) -> dict:
+    """What the asset list does not say: for each VM its state, size, disks and addresses; for each disk who uses it and since when it is
+    free; for each address whether it is used; for each snapshot its age and size. Keyed by asset ID. Only names and states, never data."""
+    out = {}
+    for vm in _aggregated(google, project, "instances"):
+        key = asset_id(vm.get("selfLink"))
+        if not key:
+            continue
+        nets = [c for n in vm.get("networkInterfaces") or [] for c in n.get("accessConfigs") or []]
+        out[key] = {"facts": {"state": _text(vm.get("status"), 20), "machine_type": _short(vm.get("machineType")), "stopped_at": _text(vm.get("lastStopTimestamp"), 40),
+                              "started_at": _text(vm.get("lastStartTimestamp"), 40), "scheduling": "spot" if (vm.get("scheduling") or {}).get("provisioningModel") == "SPOT" else "standard",
+                              "external_ips": [c.get("natIP") for c in nets if c.get("natIP")][:4]},
+                    "refs": [x for x in (asset_id(d.get("source")) for d in vm.get("disks") or []) if x]}
+    for disk in _aggregated(google, project, "disks"):
+        key = asset_id(disk.get("selfLink"))
+        if key:
+            out[key] = {"facts": {"size_gb": _text(disk.get("sizeGb"), 12), "disk_type": _short(disk.get("type")), "status": _text(disk.get("status"), 20),
+                                  "users": len(disk.get("users") or []), "attached_at": _text(disk.get("lastAttachTimestamp"), 40),
+                                  "detached_at": _text(disk.get("lastDetachTimestamp"), 40), "created": _text(disk.get("creationTimestamp"), 40)},
+                        "refs": [x for x in (asset_id(u) for u in disk.get("users") or []) if x]}
+    for address in _aggregated(google, project, "addresses"):
+        key = asset_id(address.get("selfLink"))
+        if key:
+            out[key] = {"facts": {"status": _text(address.get("status"), 20), "address_type": _text(address.get("addressType"), 20),
+                                  "network_tier": _text(address.get("networkTier"), 20), "address": _text(address.get("address"), 60), "created": _text(address.get("creationTimestamp"), 40)},
+                        "refs": [x for x in (asset_id(u) for u in address.get("users") or []) if x]}
+    token = None
+    for _ in range(20):
+        page = google.get(f"{COMPUTE}/projects/{project}/global/snapshots", maxResults=500, pageToken=token)
+        for snap in page.get("items") or []:
+            key = asset_id(snap.get("selfLink"))
+            if key:
+                out[key] = {"facts": {"size_gb": _text(snap.get("storageBytes") and str(int(snap["storageBytes"]) // 1_073_741_824)), "disk_gb": _text(snap.get("diskSizeGb"), 12),
+                                      "created": _text(snap.get("creationTimestamp"), 40), "status": _text(snap.get("status"), 20)},
+                            "refs": [x for x in [asset_id(snap.get("sourceDisk"))] if x]}
+        token = page.get("nextPageToken")
+        if not token:
+            break
+    return out
+
+
 def commitments(google: Google, project: str) -> list[dict]:
     page = google.get(f"{COMPUTE}/projects/{project}/aggregated/commitments", maxResults=500)
     held = []
@@ -160,6 +220,14 @@ def run() -> dict:
         if exc.code == 403:
             raise GcpError(f"the reader may not list resources; give costlens-reader Cloud Asset Viewer ({exc.reason[:160]})") from None
         raise
+    try:
+        found = compute_facts(google, project)
+        for r in resources:
+            extra = found.get(r["id"] or "")
+            if extra:
+                r.update(extra)
+    except GcpCallError as exc:
+        errors.append("VM, disk and address details could not be read: " + ("the Compute Engine API is off" if exc.disabled else f"HTTP {exc.code}"))
     try:
         held = commitments(google, project)
     except GcpCallError as exc:

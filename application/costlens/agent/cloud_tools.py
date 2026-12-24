@@ -123,7 +123,8 @@ AZURE_TOOLS = frozenset({"query_costs", "data_coverage", "dashboard_query", "das
 
 
 # Google Cloud starts with its bill only: the overview, the cost explorer and the data page. Every other tool reads AWS and is refused.
-GCP_TOOLS = frozenset({"query_costs", "data_coverage", "dashboard_query", "dashboard_dimensions", "dashboard_status", "dashboard_gcp", "dashboard_virtual"})
+GCP_TOOLS = frozenset({"dashboard_sections", "dashboard_whatif", "query_costs", "data_coverage", "dashboard_query", "dashboard_dimensions", "dashboard_status", "dashboard_gcp", "dashboard_virtual",
+                       "dashboard_kpis", "dashboard_aicost", "dashboard_topology"})
 
 
 def azure_specs() -> list[dict]:
@@ -324,6 +325,20 @@ def _azure_topology(backend, subscription):
         notes.append(f"{backend.show(sum(r['nanos'] for r in gone))} in the last 30 days was for {many} resource{'s' if many != 1 else ''} that no longer "
                      f"exist{'s' if many == 1 else ''} in Azure, so {'it is' if many == 1 else 'they are'} in no application above.")
     return {**out, "topologies": azure_topology.build(subscription, inventory, cost), "unknown": list(inventory.get("errors") or []), "notes": notes}
+
+
+def _gcp_topology(backend, project):
+    """Google Cloud: each application label of one project as an application, from the asset list the jobs function reads hourly."""
+    from ..query import gcp_topology
+    names = dict(backend.scope.account_names or {})
+    out = {"account": project, "accounts": [{"id": a, "name": names.get(a, "")} for a in backend.scope.accounts if a != "(no project)"],
+           "others": 0, "topologies": [], "unknown": []}
+    inventory, why = gcp_topology.load()
+    if inventory is None:
+        return {**out, "unknown": [why]}
+    today = date.fromisoformat(backend.scope.reference_date)
+    cost = _cached(backend, "gcp_topology_cost", lambda: {"status": "ok", "bill": gcp_topology.bill(backend, today)})["bill"]
+    return {**out, "topologies": gcp_topology.build(project, inventory, cost), "unknown": list(inventory.get("errors") or [])}
 
 
 def _belonging(backend):
@@ -701,6 +716,11 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             if not isinstance(group, str) or group and group != "account" and not group.startswith(("tag:", "vtag:")):
                 raise ValueError("unknown group")
             tags = json.dumps(made.virtual, sort_keys=True)
+            if getattr(backend, "source", "cur") == "gcp":  # the own KPIs and the KPI list from the Google Cloud export
+                from ..query import gcp_kpi_tracker, gcp_kpis
+                own = _cached(backend, name + tags, lambda: {"status": "ok", "facts": gcp_kpis.athena_facts(made, today)})
+                tracker = _cached(backend, name + "tracker" + json.dumps(group) + tags, lambda: {"status": "ok", "facts": gcp_kpi_tracker.athena_facts(made, group, today)})
+                return {"status": "ok", "facts": own["facts"], "tracker": tracker["facts"]}
             if getattr(backend, "source", "cur") == "azure":  # the own KPIs from the Azure export; the AWS KPI list has no Azure version
                 from ..query import azure_kpi_tracker, azure_kpis
                 own = _cached(backend, name + tags, lambda: {"status": "ok", "facts": azure_kpis.athena_facts(made, today)})
@@ -728,6 +748,8 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             from ..query import aicost
             if getattr(backend, "source", "cur") == "azure":  # the AI lines of the Azure export
                 from ..query import azure_aicost as aicost
+            if getattr(backend, "source", "cur") == "gcp":  # the AI lines of the Google Cloud export
+                from ..query import gcp_aicost as aicost
             made = backend.with_virtual(arguments.get("virtual") or {})
             days = aicost.check_days(arguments["days"])
             return _cached(backend, name + json.dumps([days, made.virtual], sort_keys=True),
@@ -771,11 +793,13 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             today = date.fromisoformat(backend.scope.reference_date)
             return {"status": "ok", "preview": virtual_tags.athena_preview(backend, arguments["definition"], today - timedelta(days=30), today)}
         if name == "dashboard_topology":
-            account = arguments.get("account") or backend.scope.accounts[0]
+            account = arguments.get("account") or next((a for a in backend.scope.accounts if a != "(no project)"), backend.scope.accounts[0])
             if set(arguments) - {"account"} or not isinstance(account, str) or account not in backend.scope.accounts:
                 raise PermissionError("requested account is outside the configured CostLens scope")
             if getattr(backend, "source", "cur") == "azure":
                 return {"status": "ok", "found": _azure_topology(backend, account)}
+            if getattr(backend, "source", "cur") == "gcp":
+                return {"status": "ok", "found": _gcp_topology(backend, account)}
             return _cached(backend, f"{name}:{account}", lambda: {"status": "ok", "found": _topology(backend, account)})
         if name == "dashboard_belonging":
             return _cached(backend, name, lambda: {"status": "ok", "found": _belonging(backend)})
@@ -785,9 +809,11 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             return _cached(backend, name, lambda: {"status": "ok", "clues": group_clues.athena_clues(backend, today - timedelta(days=30), today)})
         if name == "dashboard_sections":
             from ..query import whatif
-            azure = getattr(backend, "source", "cur") == "azure"
-            if azure:  # the same answer from the Azure cost export
+            azure = getattr(backend, "source", "cur") in ("azure", "gcp")
+            if getattr(backend, "source", "cur") == "azure":  # the same answer from the Azure cost export
                 from ..query import azure_whatif as whatif
+            elif getattr(backend, "source", "cur") == "gcp":  # and from the Google Cloud billing export
+                from ..query import gcp_whatif as whatif
             account = arguments.get("account") or ""
             if account and account not in backend.scope.accounts:
                 raise PermissionError("requested account is outside this workspace")
@@ -811,6 +837,8 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             from ..query import whatif
             if getattr(backend, "source", "cur") == "azure":
                 from ..query import azure_whatif as whatif
+            elif getattr(backend, "source", "cur") == "gcp":
+                from ..query import gcp_whatif as whatif
             return _cached(backend, name + json.dumps(arguments, sort_keys=True),
                            lambda: {"status": "ok", "facts": whatif.athena_facts(backend.with_virtual(arguments.get("virtual") or {}), arguments["filters"], arguments["words"], arguments["topic"], date.fromisoformat(backend.scope.reference_date),
                                                                                  arguments.get("section") or "", arguments.get("kind") or "", arguments.get("find") or "", arguments.get("page") or 1)})

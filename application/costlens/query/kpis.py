@@ -126,6 +126,17 @@ AZURE_TEXT = {
     "tagged": ("Cost with an owner, from a business group such as Team or an Azure tag, ÷ all cost.",
                "No Azure tag such as team is on the bill yet. Make a business group called Team to fill this now."),
 }
+# Google Cloud (gcp_kpis.py): every KPI has a GCP measure. Cost is before Google's credits; billed is what is paid after them.
+GCP_TEXT = {
+    "month_cost": ("All charges this month in the Google Cloud billing export, before credits.", None),
+    "month_pace": ("Average cost per full day × days in the month, before credits. Yesterday is left out, because Google is still adding to it. Set your monthly budget as the target.", None),
+    "ai_cost": ("Vertex AI, Gemini and other Google AI services this month, before credits.", None),
+    "tagged": ("Cost with an owner, from a business group such as Team or a Google label, ÷ cost of all usage. Tax and adjustments are left out.",
+               "No Google label such as team is on the bill yet. Make a business group called Team to fill this now."),
+    "idle_ip": ("Charges this month for static external IP addresses reserved but not used.", None),
+    "savings_rate": ("1 − cost after credits ÷ the same usage at Google's list prices. Free tier, sustained use and committed use discounts all count.",
+                     "No usage with a list price: the export has no cost at list for these days."),
+}
 RATIOS = {"tagged": ("tagged", "used")}
 # What opens behind a KPI: grouping and filters of a normal dashboard.
 BEHIND = {
@@ -180,8 +191,8 @@ def _show(unit: str, value) -> str:
 
 def parse_target(kpi: str, raw) -> str | None:
     """A target as typed by a person: dollars or percent. None removes the target."""
-    from . import azure_kpi_tracker, kpi_tracker
-    if kpi in kpi_tracker.IDS or kpi in azure_kpi_tracker.IDS:
+    from . import azure_kpi_tracker, gcp_kpi_tracker, kpi_tracker
+    if kpi in kpi_tracker.IDS or kpi in azure_kpi_tracker.IDS or kpi in gcp_kpi_tracker.IDS:
         text = str(raw).strip().rstrip("%").strip() if isinstance(raw, (str, int)) and not isinstance(raw, bool) else ""
         if not re.fullmatch(r"\d{1,3}", text) or int(text) > 100:
             raise ValueError("Give the goal as a whole number from 0 to 100.")
@@ -210,12 +221,14 @@ def report(facts: dict, targets: dict[str, str | None], today: date) -> dict:
     if not names:
         return {"status": "no_data", "reason": "There are no billed days in the last four months.", "kpis": []}
     current = names[-1]
-    cards, azure = [], facts.get("cloud") == "azure"
+    cards, azure, gcp = [], facts.get("cloud") == "azure", facts.get("cloud") == "gcp"
     for kpi, title, group, unit, better, default, formula, missing in SPECS:
         if azure:
             if kpi in AZURE_HIDDEN:
                 continue
             formula, missing = AZURE_TEXT.get(kpi, (formula, None))[0], AZURE_TEXT.get(kpi, (None, None))[1] or missing
+        if gcp:
+            formula, missing = GCP_TEXT.get(kpi, (formula, None))[0], GCP_TEXT.get(kpi, (None, None))[1] or missing
         trend = []
         for name in names:
             days, (year, month) = months[name], map(int, name.split("-"))
@@ -231,6 +244,8 @@ def report(facts: dict, targets: dict[str, str | None], today: date) -> dict:
         top = max([abs(t["value"]) for t in trend if t["value"] is not None] or [0])
         key = facts["tag_key"]
         group_by, filters = (key if key.startswith("vtag:") else "tag:" + key, {}) if kpi == "tagged" and key else BEHIND.get(kpi, ("service", {}))
+        if gcp and kpi in ("ai_cost", "idle_ip", "savings_rate"):  # the AWS service codes behind these mean nothing on a Google bill
+            group_by, filters = {"ai_cost": "service", "idle_ip": "usage_type", "savings_rate": "operation"}[kpi], {}
         cards.append({"id": kpi, "title": title, "group": group, "unit": unit, "better": better, "status": status, "formula": formula,
                       "display": None if value is None else _show(unit, value), "reason": missing if value is None else None,
                       "target": target, "target_display": None if goal is None else _show(unit, int(goal) if unit == "usd" else goal),
@@ -240,7 +255,7 @@ def report(facts: dict, targets: dict[str, str | None], today: date) -> dict:
                       "behind": {"group_by": group_by, "filters": filters, "asked": "change" if kpi == "month_change" else None}})
     days, (year, month) = months[current], map(int, current.split("-"))
     cost, billed = sum(r["cost"] for r in days), sum(r["billed"] for r in days)
-    return {"status": "ok", "month": current, "start": days[0]["day"], "data_through": days[-1]["day"], "billed_days": len(days), "kpis": cards, "cloud": "azure" if azure else "aws",
+    return {"status": "ok", "month": current, "start": days[0]["day"], "data_through": days[-1]["day"], "billed_days": len(days), "kpis": cards, "cloud": facts.get("cloud") or "aws",
             "tag": tag_name(facts["tag_key"].removeprefix("vtag:")) if facts["tag_key"] else None, "bill": {"cost": _show("usd", cost), "credits": _show("usd", billed - cost), "billed": _show("usd", billed)}}
 
 

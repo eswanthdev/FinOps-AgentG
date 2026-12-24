@@ -18,17 +18,23 @@ from . import sections
 from .athena import _literal
 from .whatif import DAYS, ENDED, HOURS_IN_MONTH, PAGE, REST, WORD, _query
 
+# How one cloud's daily export is read: its table, the expression for each what-if column, the cost, and the columns a search looks in.
+# Google Cloud's (query/gcp_whatif) uses the same queries with its own.
+AZURE = {"table": "azure", "resource": "coalesce(resource_id, '')", "service": "coalesce(nullif(service, ''), '(no service)')", "usage_type": "coalesce(meter, '')",
+         "operation": "coalesce(service_detail, '')", "region": "lower(coalesce(location, ''))", "account": "subscription_id", "cost": "cost",
+         "find": ("coalesce(resource_id, '')", "coalesce(meter, '')", "coalesce(resource_group, '')"), "name": "Azure"}
 
-def _base(backend, filters: dict, today: date, narrow: str = "") -> tuple[str, list]:
+
+def _base(backend, filters: dict, today: date, narrow: str = "", shape: dict = AZURE) -> tuple[str, list]:
     """Common table expressions d (each line's cost per day), e (the latest complete day) and k (each line: cost, first and last day)."""
     where, params = backend._where(_query(filters, today))
     whole, whole_params = backend._where(_query({}, today))
-    n = backend._nanos("cost")
-    t = backend._table("azure")
+    n = backend._nanos(shape["cost"])
+    t = backend._table(shape["table"])
     currency = _literal(backend.currency)
     keys = "resource, service, usage_type, operation, region, account"
-    return (f"d AS (SELECT coalesce(resource_id, '') AS resource, coalesce(nullif(service, ''), '(no service)') AS service, coalesce(meter, '') AS usage_type, "
-            f"coalesce(service_detail, '') AS operation, lower(coalesce(location, '')) AS region, subscription_id AS account, substr(day, 1, 10) AS day, SUM({n}) AS n "
+    return (f"d AS (SELECT {shape['resource']} AS resource, {shape['service']} AS service, {shape['usage_type']} AS usage_type, "
+            f"{shape['operation']} AS operation, {shape['region']} AS region, {shape['account']} AS account, substr(day, 1, 10) AS day, SUM({n}) AS n "
             f"FROM {t} WHERE {where} AND currency = {currency}{narrow} GROUP BY 1, 2, 3, 4, 5, 6, 7), "
             f"e AS (SELECT CASE WHEN max(substr(day, 1, 10)) > min(substr(day, 1, 10)) THEN substr(CAST(date_add('day', -1, date(max(substr(day, 1, 10)))) AS VARCHAR), 1, 10) "
             f"ELSE max(substr(day, 1, 10)) END AS latest FROM {t} WHERE {whole} AND currency = {currency}), "
@@ -43,13 +49,12 @@ def _running() -> tuple[str, str]:
             f"CASE WHEN {steady} THEN {ran} * 24 ELSE greatest((date_diff('day', date(first), date(latest)) + 1) * 24, 24) END")
 
 
-def _narrow(section: str, part: str, find: str) -> str:
+def _narrow(section: str, part: str, find: str, shape: dict = AZURE) -> str:
     if not all(isinstance(v, str) for v in (section, part, find)) or section and section not in sections.SECTIONS or (part or find) and not section or find and not sections.FIND.fullmatch(find):
         raise ValueError("invalid section")
-    resource = "coalesce(resource_id, '')"
-    narrow = sections.narrow(section, part, sections.sql("coalesce(nullif(service, ''), '(no service)')", "coalesce(meter, '')", resource))
+    narrow = sections.narrow(section, part, sections.sql(shape["service"], shape["usage_type"], shape["resource"]))
     if find:
-        narrow += " AND (" + " OR ".join(f"strpos(lower({t}), {_literal(find)}) > 0" for t in (resource, "coalesce(meter, '')", "coalesce(resource_group, '')")) + ")"
+        narrow += " AND (" + " OR ".join(f"strpos(lower({t}), {_literal(find)}) > 0" for t in shape["find"]) + ")"
     return narrow
 
 
@@ -58,36 +63,37 @@ def _monthly(n: str) -> str:
     return f"CAST(round(CAST({n} AS DECIMAL(28,0)) * {HOURS_IN_MONTH} / {span}) AS DECIMAL(38,0))"
 
 
-def athena_sections(backend, today: date, account: str = "") -> dict:
+def athena_sections(backend, today: date, account: str = "", shape: dict = AZURE) -> dict:
     """What each group of each section costs a month if it goes on like this."""
-    base, params = _base(backend, {"account": [account]} if account else {}, today)
+    base, params = _base(backend, {"account": [account]} if account else {}, today, shape=shape)
     running, _ = _running()
     item = "concat(account, '|', service, '|', CASE WHEN resource = '' THEN concat('use:', usage_type) ELSE resource END)"
-    rows, evidence = backend._execute("azure", f"WITH {base}, l AS (SELECT {sections.sql('service', 'usage_type', 'resource')} AS place, {item} AS item, "
+    rows, evidence = backend._execute(shape["table"], f"WITH {base}, l AS (SELECT {sections.sql('service', 'usage_type', 'resource')} AS place, {item} AS item, "
                                       f"{_monthly('nanos')} AS monthly FROM k CROSS JOIN e WHERE {running}) "
                                       f"SELECT (SELECT latest FROM e) AS latest, place, count(DISTINCT item) AS items, CAST(SUM(monthly) AS VARCHAR) AS now "
                                       f"FROM l GROUP BY place ORDER BY SUM(monthly) DESC LIMIT {backend.scope.max_rows}", params)
-    latest = rows[0]["latest"] if rows else _latest(backend, today)
+    latest = rows[0]["latest"] if rows else _latest(backend, today, shape)
     return {"rows": [{"place": r["place"], "items": int(r["items"]), "now": int(Decimal(r["now"]))} for r in rows if r.get("place")],
             "latest": latest + " 23" if latest else None, "evidence": [evidence], "currency": backend.currency}
 
 
-def _latest(backend, today: date) -> str | None:
-    base, params = _base(backend, {}, today)
-    rows, _ = backend._execute("azure", f"WITH {base} SELECT latest FROM e", params)
+def _latest(backend, today: date, shape: dict = AZURE) -> str | None:
+    base, params = _base(backend, {}, today, shape=shape)
+    rows, _ = backend._execute(shape["table"], f"WITH {base} SELECT latest FROM e", params)
     return rows[0]["latest"] if rows else None
 
 
-def athena_facts(backend, filters: dict, words: list[str], topic: str, today: date, section: str = "", part: str = "", find: str = "", page: int = 1) -> dict:
+def athena_facts(backend, filters: dict, words: list[str], topic: str, today: date, section: str = "", part: str = "", find: str = "", page: int = 1,
+                 shape: dict = AZURE) -> dict:
     """Each line's cost, first and last day, and cost per day of the week. Running items first, page by page; items named in the
     question come first. The first page also has the rest of the running items added together, and the items that stopped last."""
     if not isinstance(words, list) or len(words) > 8 or not all(isinstance(w, str) and WORD.fullmatch(w) for w in words):
         raise ValueError("invalid names")
     if topic:
-        raise ValueError("Naming a kind of cost is not available for Azure yet. Open a section instead.")
+        raise ValueError(f"Naming a kind of cost is not available for {shape['name']} yet. Open a section instead.")
     if isinstance(page, bool) or not isinstance(page, int) or not 1 <= page <= 1000:
         raise ValueError("invalid page")
-    base, params = _base(backend, filters, today, _narrow(section, part, find))
+    base, params = _base(backend, filters, today, _narrow(section, part, find, shape), shape)
     running, _ = _running()
     keys = "resource, service, usage_type, operation, region, account"
     item = "account, service, CASE WHEN resource = '' THEN usage_type ELSE resource END"
@@ -111,7 +117,7 @@ def athena_facts(backend, filters: dict, words: list[str], topic: str, today: da
            f"CAST(NULL AS VARCHAR) AS monthly FROM u JOIN l ON " + " AND ".join(f"u.{k} = l.{k}" for k in keys.split(", ")) + f" WHERE {on_page} "
            f"UNION ALL SELECT {_literal(REST)}, c.service, '', '', '', c.account, '0', NULL, NULL, 0, NULL, c.monthly FROM c) "
            f"SELECT m.latest, m.seen, m.running_items, m.ended_items, o.* FROM m LEFT JOIN o ON true LIMIT {backend.scope.max_rows + 1}")
-    rows, evidence = backend._execute("azure", sql, params)
+    rows, evidence = backend._execute(shape["table"], sql, params)
     latest = rows[0]["latest"] if rows else None
     lines = []
     for r in rows:

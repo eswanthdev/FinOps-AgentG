@@ -89,9 +89,40 @@ def _azure_rules():
 AZURE_RULES = _azure_rules()
 
 
+# Google Cloud: the same, over "service|SKU|resource ID". The kind in the resource path names the group; otherwise the service.
+GCP_RULES = [
+    ("storage", "Disk snapshots", r"^Compute Engine\|[^|]*snapshot|/snapshots/"),
+    ("network", "IP addresses", r"^Compute Engine\|[^|]*(static ip|external ip|ip address)|/addresses/"),
+    ("storage", "Disks", r"^Compute Engine\|[^|]*(pd capacity|pd snapshot|balanced pd|ssd backed pd|hyperdisk|storage pd)|/disks/"),
+    ("compute", "VMs", r"^Compute Engine\|.*(/instances/|instance core|instance ram|predefined|custom|core running|ram running)"),
+    ("storage", "Images", r"/images/"),
+    ("network", "Data transfer", r"^(Compute Engine|Networking)\|[^|]*(egress|ingress|network inter|internet)"),
+    ("network", "Load balancers", r"^Networking\|[^|]*(load balanc|forwarding rule)"),
+    ("network", "NAT gateways", r"^Networking\|[^|]*nat"),
+    ("compute", "Kubernetes clusters", r"^(Kubernetes Engine|GKE)"),
+    ("compute", "Cloud Run services", r"^Cloud Run"),
+    ("compute", "Functions", r"^Cloud (Run )?Functions"),
+    ("compute", "App Engine apps", r"^App Engine"),
+    ("storage", "Cloud Storage buckets", r"^Cloud Storage"),
+    ("storage", "Container registries", r"^(Artifact Registry|Container Registry)"),
+    ("databases", "Cloud SQL instances", r"^Cloud SQL"),
+    ("databases", "Databases", r"^(AlloyDB|Cloud Spanner|Cloud Bigtable|Cloud Firestore|Firestore|Datastore)"),
+    ("databases", "Caches", r"^(Cloud )?Memorystore"),
+    ("databases", "BigQuery", r"^BigQuery"),
+    ("ai", "AI models", r"^(Vertex AI|Gemini|Generative AI|Cloud AI|Document AI|Cloud Vision|Speech|Cloud Natural Language|Translat)"),
+    ("monitoring", "Logs", r"^Cloud Logging"),
+    ("monitoring", "Monitoring", r"^(Cloud Monitoring|Cloud Trace|Stackdriver)"),
+    ("security", "Keys and secrets", r"^(Cloud Key Management|Secret Manager|Cloud KMS)"),
+    ("security", "Security services", r"^(Security Command Center|Cloud Armor|Identity)"),
+    ("network", "", r"^(Networking|Cloud DNS|Cloud CDN|Network)"),
+    ("compute", "", r"^Compute Engine"),
+    ("other", "", r""),
+]
+
+
 def _rules():
-    from ..clouds import is_azure
-    return AZURE_RULES if is_azure() else RULES
+    from ..clouds import is_azure, is_gcp
+    return AZURE_RULES if is_azure() else GCP_RULES if is_gcp() else RULES
 
 
 # Other words for a group in a question.
@@ -100,7 +131,9 @@ WORDS = {"Servers": r"servers?|instances?|machines?|vms?|ec2", "S3 buckets": r"(
          "Kubernetes clusters": r"(?:kubernetes |eks |aks )?clusters?|kubernetes|aks", "VPN and transit gateways": r"vpns?|transit gateways?",
          "Virtual machines": r"(?:virtual )?machines?|vms?|servers?", "App Service plans": r"(?:app service )?plans?", "Web apps and functions": r"(?:web )?apps?|functions?",
          "Storage accounts": r"storage accounts?", "Container registries": r"(?:container )?registr(?:y|ies)|acr", "AI search services": r"(?:ai |cognitive )?search(?: services?)?",
-         "Log Analytics workspaces": r"log analytics|workspaces?|logs?", "SQL databases": r"(?:sql )?databases?"}
+         "Log Analytics workspaces": r"log analytics|workspaces?|logs?", "SQL databases": r"(?:sql )?databases?",
+         "VMs": r"vms?|(?:virtual )?machines?|instances?|servers?|compute engine", "Cloud Storage buckets": r"(?:storage )?buckets?|gcs|cloud storage",
+         "Cloud SQL instances": r"cloud sql|(?:sql )?databases?", "Cloud Run services": r"cloud run|run services?", "IP addresses": r"(?:static |external )?ips?(?: address(?:es)?)?"}
 KIND = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,79}")
 FIND = re.compile(r"[a-z0-9][a-z0-9 _.:/@+=-]{0,79}")
 

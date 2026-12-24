@@ -8,7 +8,8 @@
   const ALL = [["bill", "What it pays for"], ["parts", "Agents"], ["idle", "Idle time"], ["answers", "Cost per answer"], ["cache", "Caching"], ["owners", "Owners"]];
   // Azure: agent runtimes, CostLens's own answers and prompt caching are read from AWS lines that an Azure bill does not have.
   let SECTIONS = ALL;
-  const azure = r => r.cloud === "azure";
+  const azure = r => r.cloud === "azure" || r.cloud === "gcp";  // Azure and GCP: no agent runtimes; the bill's resources are the callers
+  const gcp = r => r.cloud === "gcp";
   const STATE = { saving: ["Saving money", "st-on_track"], losing: ["Losing money", "st-failed"], even: ["No difference", "st-dismissed"], unknown: ["Not enough data", "st-dismissed"] };
   const waiting = text => el("div", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), text);
   const when = iso => new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -194,11 +195,12 @@
     return section("owners", "Who owns it?", `${o.unowned} (${o.unowned_share}) of AI cost has no owner.`,
       o.teams.length ? el("ul", { class: "ai-teams" }, o.teams.map(t => el("li", {}, el("b", { text: t.name }), el("span", { text: `${t.cost}, ${t.share}` })))) : null,
       o.unowned_share !== "0%" ? el("button", { class: "btn primary ai-fix", type: "button", text: "Give it an owner", onclick: () => U().showView("virtual") }) : null,
-      el("div", { class: "tbl-wrap" }, el("table", { class: "tbl ai-table" }, el("thead", {}, el("tr", {}, el("th", { text: azure(r) ? "Azure resource" : "Caller or agent" }), el("th", { text: "Owner" }), el("th", { class: "num", text: "Cost" }), el("th", { class: "num", text: "Share" }))),
+      el("div", { class: "tbl-wrap" }, el("table", { class: "tbl ai-table" }, el("thead", {}, el("tr", {}, el("th", { text: gcp(r) ? "Resource" : azure(r) ? "Azure resource" : "Caller or agent" }), el("th", { text: "Owner" }), el("th", { class: "num", text: "Cost" }), el("th", { class: "num", text: "Share" }))),
         el("tbody", {}, lines))),
       more,
       o.more ? el("p", { class: "ai-note", text: `And ${plural(o.more, azure(r) ? "smaller resource" : "smaller caller")}.` }) : null,
-      o.unowned_share !== "0%" ? how(azure(r) ? (o.tag ? `The owner comes from the ${o.tag}. Tag the AI resources in Azure, or use a business group with the field Resource name or Resource group.` : "Make a business group called Team, with the field Resource name or Resource group, to give each AI resource an owner.")
+      o.unowned_share !== "0%" ? how(gcp(r) ? (o.tag ? `The owner comes from the ${o.tag}. Label the AI resources in Google Cloud, or use a business group with the field Project ID or Resource ID.` : "Make a business group called Team, with the field Project ID or Resource ID, to give each AI resource an owner.")
+        : azure(r) ? (o.tag ? `The owner comes from the ${o.tag}. Tag the AI resources in Azure, or use a business group with the field Resource name or Resource group.` : "Make a business group called Team, with the field Resource name or Resource group, to give each AI resource an owner.")
         : o.tag ? `The owner comes from the ${o.tag}. Most AI charges carry no AWS tag, so use a business group with the field AI caller or Resource ID.` : "Make a business group called Team, with the field AI caller or Resource ID, to give each AI app an owner.") : null);
   }
 
@@ -238,8 +240,9 @@
         el("div", { class: "ai-tiles" }, r.tiles.map(t => el("div", { class: "ai-tile", "data-tile": t.id }, el("span", { text: t.label }), el("strong", { class: t.value ? "" : "none", text: t.value || "—" }), el("small", { text: t.note })))),
         topics, boxes,
         el("div", { class: "followups" }, opts.only ? el("button", { class: "followup", type: "button", text: "Open AI costs", onclick: () => U().showView("aicost") }) : null,
-          (azure(r) ? ["AI cost by meter", "AI cost by resource"] : ["What if Bedrock usage doubles?", "AI cost by model"]).map(q => el("button", { class: "followup", type: "button", text: q, onclick: () => window.CostLens.ask(q) }))),
-        el("p", { class: "dash-foot ai-foot", text: azure(r) ? `From your Azure cost export, ${U().fmtDate(r.start)} to ${U().fmtDate(r.data_through)}, actual cost.`
+          (gcp(r) ? ["AI cost by SKU", "AI cost by resource"] : azure(r) ? ["AI cost by meter", "AI cost by resource"] : ["What if Bedrock usage doubles?", "AI cost by model"]).map(q => el("button", { class: "followup", type: "button", text: q, onclick: () => window.CostLens.ask(q) }))),
+        el("p", { class: "dash-foot ai-foot", text: gcp(r) ? `From your Google Cloud billing export, ${U().fmtDate(r.start)} to ${U().fmtDate(r.data_through)}, before credits.`
+          : azure(r) ? `From your Azure cost export, ${U().fmtDate(r.start)} to ${U().fmtDate(r.data_through)}, actual cost.`
           : `From your AWS bill, ${U().fmtDate(r.start)} to ${U().fmtDate(r.data_through)}, before credits and tax.` })));
     }
   }

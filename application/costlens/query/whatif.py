@@ -74,6 +74,25 @@ AZURE_KINDS = [
     (r"/microsoft\.recoveryservices/vaults/", "Backup", "storage", "You can no longer restore from deleted backups. Check your retention rules."),
     (r"/microsoft\.storage/storageaccounts/.*", "Stored data", "use", "Whatever reads or writes this storage account stops working."),
 ]
+# Google Cloud: (pattern over "service|SKU|resource ID", name, how it behaves, what to check first). The first match counts.
+GCP_KINDS = [
+    (r"\|[^|]*snapshot[^|]*\||/snapshots/", "Disk snapshot", "storage", "You can no longer restore from a deleted snapshot."),
+    (r"\|[^|]*(static ip|external ip|ip address)[^|]*\||/addresses/", "IP address", "fixed",
+     "Whatever uses this address loses it. A static address you release cannot be got back. An address no VM uses is charged by the hour."),
+    (r"^Compute Engine\|[^|]*(pd capacity|ssd backed pd|balanced pd|hyperdisk|regional pd|storage pd)|/disks/", "Disk", "storage",
+     "Data on a deleted disk is gone. Take a snapshot first. A disk keeps costing money while its VM is stopped."),
+    (r"^Compute Engine\|[^|]*(instance core|instance ram|predefined|custom|core running|ram running|gpu|sole tenancy)|/instances/", "VM", "pause",
+     "Everything on the VM goes offline. A stopped VM costs nothing for its processor and memory, but its disks and static addresses keep costing money."),
+    (r"^(Kubernetes Engine|GKE)", "Kubernetes cluster", "fixed", "The cluster and everything on it goes away. A cluster's management fee is charged until it is deleted."),
+    (r"^Cloud SQL\|[^|]*(storage|backup)", "Database storage", "storage", "Data and backups are gone once deleted. Take an export first."),
+    (r"^(Cloud SQL|AlloyDB|Cloud Spanner|Cloud Bigtable)", "Database", "pause", "Applications lose the database. A stopped Cloud SQL instance still pays for its storage."),
+    (r"^(Cloud Memorystore|Memorystore)", "Cache", "fixed", "Applications lose the cache and the data in it. It cannot be paused, only deleted."),
+    (r"^Networking\|[^|]*(nat gateway|cloud nat)", "NAT gateway", "fixed", "Private VMs lose internet access. It cannot be paused, only deleted."),
+    (r"^Networking\|[^|]*(load balanc|forwarding rule)", "Load balancer", "fixed", "Everything behind it becomes unreachable. It cannot be paused, only deleted."),
+    (r"^(Cloud Storage)\|[^|]*storage", "Stored files", "storage", "Deleted files are gone unless object versioning or soft delete keeps a copy."),
+    (r"^BigQuery\|[^|]*storage", "Stored data", "storage", "Deleted tables are gone after the time-travel window. Check who still queries them."),
+    (r"^Cloud Logging\|[^|]*(storage|retention)", "Stored logs", "storage", "Deleted logs are gone. Check no audit needs them."),
+]
 AZURE_STORED = re.compile(r"(?i)\|[^|]*(data stored|capacity|stored)[^|]*\|")  # a storage account's stored data costs money until it is deleted
 # Services where switching off has an effect that people often miss, and why some of them cost nothing.
 SERVICES = [
@@ -318,7 +337,11 @@ def local_facts(conn, filters: dict, words: list[str], topic: str, today: date, 
 
 # ------------------------------------------------------------------ what each line is
 def kind(line: dict) -> dict:
-    from ..clouds import is_azure
+    from ..clouds import is_azure, is_gcp
+    if is_gcp():
+        text = f"{line['service']}|{line['usage_type']}|{line['resource']}"
+        name, behaves, check = next((k[1:] for k in GCP_KINDS if re.search(k[0], text, re.I)), USE)
+        return {"name": name, "behaves": behaves, "check": check}
     if is_azure():
         text = f"{line['service']}|{line['usage_type']}|{line['resource']}"
         name, behaves, check = next((k[1:] for k in AZURE_KINDS if re.search(k[0], text, re.I)), USE)
@@ -423,8 +446,9 @@ def _azure_size(line: dict, to: str) -> str | None:
 
 def _with_type(line: dict, to: str) -> str | None:
     """The usage type after the switch, or None when this line has no such switch."""
-    if _daily():  # the Azure export: sizes from its meters
-        return _azure_size(line, to)
+    if _daily():  # the Azure export: sizes from its meters; Google Cloud sizes are not priced yet
+        from ..clouds import is_azure
+        return _azure_size(line, to) if is_azure() else None
     usage = line["usage_type"]
     if to == "gp3":
         return usage[:-3] + "gp3" if usage.endswith("VolumeUsage.gp2") else None
@@ -603,8 +627,8 @@ def _money(nanos: int) -> str:
 
 
 def _daily() -> bool:
-    from ..clouds import is_azure
-    return is_azure()
+    from ..clouds import is_azure, is_gcp
+    return is_azure() or is_gcp()
 
 
 def _day(text: str) -> str:

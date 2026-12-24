@@ -177,6 +177,7 @@ class Orchestrator:
         from .. import cloud_app, clouds
         live = cloud_app.enabled()
         azure = clouds.is_azure()  # the activity log, AI costs and what-if read AWS sources only
+        gcp = clouds.is_gcp()  # AI costs and what-if have GCP versions; the activity log reads AWS (CloudTrail) only
         today = date.today() if live else engine.reference_date(self.conn)
         if data.get("query") is not None:
             plan = dashboard_plan.from_query(data["query"], str(data.get("title") or ""), data.get("asked"), str(data.get("subject") or ""), data.get("second"),
@@ -193,7 +194,7 @@ class Orchestrator:
                     previous = None
             question = str(data.get("question") or "")[:2000]
             seen = dashboard_plan.Seen.from_dict(data.get("seen"))
-            if live and not azure:
+            if live and not azure and not gcp:
                 from . import audit
                 known = audit.read(question, vocabulary, today, vocabulary.accounts, data.get("activity") if isinstance(data.get("activity"), dict) else None)
                 if known:
@@ -256,7 +257,9 @@ class Orchestrator:
         if scenario["action"] in ("type", "region") and live:
             picked = [x for x in facts["lines"] if scenario["items"] is None or whatif.item_id(x) in scenario["items"]]
             wanted = whatif.wanted_prices(picked, scenario)
-            if clouds.is_azure():  # Azure's public retail price list (query/azure_prices), sizes only
+            if clouds.is_gcp():  # Google's prices are not read yet: a new size or location is not priced, never priced from AWS
+                found = [{**w, "price": None} for w in wanted]
+            elif clouds.is_azure():  # Azure's public retail price list (query/azure_prices), sizes only
                 from ..query import azure_prices
                 asks = azure_prices.what_if_asks(wanted) if scenario["action"] == "type" else []
                 got = iter(azure_prices.prices([a for a in asks if a]))
@@ -268,6 +271,9 @@ class Orchestrator:
         accounts = {a["value"]: a["label"] for a in cloud_app.cached_dimensions().get("account", [])} if live else engine.account_names(self.conn)
         with _bill_currency(facts):
             result = whatif.assess(facts, scenario, now, prices, accounts)
+        if clouds.is_gcp() and scenario["action"] in ("region", "type") and result["state"] in ("ok", "misfit"):
+            result["lead"] = ("Another size or location cannot be priced for Google Cloud yet. Stopping, deleting, fewer hours and using less "
+                              "are worked out from the bill.")
         if clouds.is_azure() and scenario["action"] == "region" and result["state"] in ("ok", "misfit"):
             result["lead"] = ("Moving to another location cannot be priced for Azure yet. Stopping, deleting, fewer hours, using less and a size "
                               "one smaller or bigger can be worked out from the bill and Azure's retail prices.")
@@ -285,6 +291,8 @@ class Orchestrator:
         empty = {"status": "ok", "checks": [], "summary": "", "total": 0}
         if clouds.is_azure():  # Azure's own records: the hourly resource list, Azure Monitor and the Activity Log (query/azure_safety)
             return self._azure_what_if_checks(scenario, result, empty)
+        if clouds.is_gcp():  # Google's own records: the hourly resource list (query/gcp_safety); never AWS
+            return self._gcp_what_if_checks(scenario, result, empty)
         if not cloud_app.enabled():
             return {**empty, "status": "unavailable", "summary": "Live checks need a connected AWS account. This figure comes from the bill only."}
         if not result["items"] and scenario["topic"] == "CloudTrail":
@@ -474,6 +482,8 @@ class Orchestrator:
         from ..query import whatif
         if clouds.is_azure():  # Azure's hourly resource list: machines that are off, and their disks and addresses on the bill
             return self._azure_stopped_machines()
+        if clouds.is_gcp():  # Google's hourly resource list: VMs that are stopped, and their disks and addresses on the bill
+            return self._gcp_stopped_machines()
         found = cloud_app.stopped_servers() if cloud_app.enabled() else None
         if found is None:
             return {"status": "unavailable", "servers": []}
@@ -486,6 +496,39 @@ class Orchestrator:
         servers.sort(key=lambda s: (-s["nanos"], s["name"]))
         return {"status": "ok", "total": whatif._money(sum(s["nanos"] for s in servers)), "servers": [{**{k: v for k, v in s.items() if k != "nanos"}, "now": whatif._money(s["nanos"])} for s in servers],
                 "missed": len(found["missed"])}
+
+    @staticmethod
+    def _gcp_what_if_checks(scenario: dict, result: dict, empty: dict) -> dict:
+        """What the hourly Google resource list says about each item that would change: whether it still exists and is running."""
+        from ..query import gcp_safety, gcp_topology
+        changed = [i for i in result["items"] if i["picked"] and (scenario["action"] in ("none", "percent") or int(i["saving_nanos"]))]
+        if not changed or scenario["action"] == "region":
+            return empty
+        doc, why = gcp_topology.load()
+        if doc is None:
+            return {**empty, "status": "unavailable", "summary": why}
+        found = gcp_safety.what_if(changed[:20], scenario["action"], doc)
+        return {**empty, "checks": found, "total": len(found),
+                "summary": f"Checked {len(found)} item{'s' if len(found) != 1 else ''} against the Google Cloud resource list read within the last hour."}
+
+    @staticmethod
+    def _gcp_stopped_machines() -> dict:
+        """Stopped VMs from Google's hourly resource list, with what their disks and addresses cost in the last 30 days."""
+        from .. import cloud_app
+        from ..query import gcp_safety, gcp_topology, whatif
+        doc, why = gcp_topology.load()
+        if doc is None:
+            return {"status": "unavailable", "servers": [], "reason": why}
+        try:
+            backend = cloud_app.gcp_backend()
+        except cloud_app.CloudUnavailable as exc:
+            return {"status": "unavailable", "servers": [], "reason": str(exc)}
+        cost = gcp_topology.bill(backend, date.today())
+        servers = gcp_safety.stopped_machines(doc, cost)
+        with clouds.bill(backend.currency):
+            return {"status": "ok", "total": whatif._money(sum(s["nanos"] for s in servers)),
+                    "servers": [{**{k: v for k, v in s.items() if k not in ("nanos", "parts")}, "now": whatif._money(s["nanos"]),
+                                 "parts": [{**p, "now": whatif._money(p["nanos"])} for p in s["parts"]]} for s in servers], "missed": 0}
 
     @staticmethod
     def _azure_stopped_machines() -> dict:

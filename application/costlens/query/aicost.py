@@ -41,6 +41,14 @@ AZURE_KINDS = {
 }
 
 
+# Google Cloud (query/gcp_aicost.py): the kinds its export can tell apart.
+GCP_KINDS = {
+    "tokens": ("Model tokens", "Text, images and audio sent to and written by Gemini and other models on Vertex AI."),
+    "search": ("AI search and agents", "Vertex AI Search, Agent Builder and Discovery Engine."),
+    "other": ("Other AI services", "Vertex AI training and prediction, Document AI, Vision, Speech, Translation and Natural Language."),
+}
+
+
 def check_days(value) -> int:
     if isinstance(value, bool) or value not in PERIODS:
         raise ValueError("Choose 30, 60 or 90 days.")
@@ -272,8 +280,9 @@ def around(facts: dict) -> list[dict]:
 
 def report(facts: dict, days: int, accounts: dict | None = None) -> dict:
     accounts = accounts or {}
-    azure = facts.get("cloud") == "azure"
-    kinds = AZURE_KINDS if azure else KINDS
+    cloud = facts.get("cloud") or "aws"
+    azure = cloud in ("azure", "gcp")  # Azure and GCP: no agent runtimes, AI search in place of idle time
+    kinds = {"azure": AZURE_KINDS, "gcp": GCP_KINDS}.get(cloud, KINDS)
     total = sum(d["n"] for d in facts["days"])
     if total <= 0:
         return {"status": "no_data", "days": days, "reason": f"There is no AI cost in the last {days} days of your bill."}
@@ -335,7 +344,7 @@ def report(facts: dict, days: int, accounts: dict | None = None) -> dict:
     if azure:  # no agent runtimes on an Azure bill: AI search in place of idle time
         tiles[2] = {"id": "search", "label": "AI search", "value": money(by_kind["search"]), "note": f"{percent(by_kind['search'], total) or '0%'} of AI cost"}
     return {
-        "status": "ok", "days": days, "start": dates[0], "data_through": dates[-1], "lead": lead, "tiles": tiles, "cloud": "azure" if azure else "aws",
+        "status": "ok", "days": days, "start": dates[0], "data_through": dates[-1], "lead": lead, "tiles": tiles, "cloud": cloud,
         "bill": {"rows": [{"id": k, "name": kinds[k][0], "about": kinds[k][1], "cost": money(n), "share": percent(n, total) or "0%", "level": _level(n, total)} for k, n in by_kind.items() if n > 0],
                  "ratio": f"For each $1 of model tokens, you paid {display(int(ratio * 1_000_000_000))} to keep agents running." if ratio and ratio >= 2 else None,
                  "around": [{**{k: v for k, v in a.items() if k != "n"}, "cost": money(a["n"])} for a in near], "around_total": money(sum(a["n"] for a in near)) if near else None,

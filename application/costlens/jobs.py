@@ -240,6 +240,24 @@ def run(db: str) -> dict:
         finally:
             conn.close()
             clouds.CLOUD.reset(token)
+    def gcp_architecture():
+        """Each Google Cloud project's map is remembered once a day, like the AWS accounts and Azure subscriptions."""
+        from datetime import datetime, timezone
+        from . import cloud_app, clouds
+        from .workflow import architecture as arch
+        token = clouds.CLOUD.set("gcp")
+        conn = connect(db)
+        try:
+            now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            first = cloud_app.topology(None)
+            projects = [a["id"] for a in first.get("accounts") or [{"id": first["account"]}]]
+            mapped = []
+            for project in arch.due(conn, projects, now)[:5]:
+                mapped.append(arch.remember(conn, first if first["account"] == project else cloud_app.topology(project), now))
+            return {"projects": len(projects), "mapped": mapped}
+        finally:
+            conn.close()
+            clouds.CLOUD.reset(token)
     def azure_budgets():
         """Once an hour every Azure budget kept in CostLens is measured against the Azure cost export; each reached level is told once."""
         from datetime import date, datetime, timezone
@@ -286,7 +304,7 @@ def run(db: str) -> dict:
     from .ingest import gcp_export
     if gcp_export.enabled():  # copies the Google Cloud billing export, resources and recommendations; nothing is written to Google
         from .ingest import gcp_resources
-        steps[:0] = [("gcp", gcp_export.run), ("gcp_resources", gcp_resources.run)]
+        steps[:0] = [("gcp", gcp_export.run), ("gcp_resources", gcp_resources.run), ("gcp_architecture", gcp_architecture)]
     for name, step in steps:
         try:
             done[name] = step()

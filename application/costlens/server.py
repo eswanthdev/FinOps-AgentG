@@ -28,7 +28,7 @@ from . import anomalies, budgets, dashboards, hosting, login, notify, cloud_app,
 from .agent import govern, optimize, session, verify
 from .agent.orchestrator import ACTIVE_WORKERS, Orchestrator, PLANNED_WORKERS, model_mode
 from .agent import boards
-from .query import aicost, answers, azure_costs, azure_kpi_tracker, gcp_costs, custom_goals, engine, kpi_tracker, kpis, virtual_tags
+from .query import aicost, answers, azure_costs, azure_kpi_tracker, gcp_costs, gcp_kpi_tracker, custom_goals, engine, kpi_tracker, kpis, virtual_tags
 from .query.athena import display
 from .query.model import CostQuery, QueryError
 from .status import data_status
@@ -92,10 +92,19 @@ def may_buy() -> bool:
 
 
 # The pages built for Google Cloud. Every other API reads AWS and is refused in the GCP workspace, so no AWS figure is shown there.
-GCP_PATHS = frozenset({"/api/status", "/api/gcp", "/api/query", "/api/dimensions", "/api/ask", "/api/ask/stream", "/api/dashboard/plan",
+GCP_PATHS = frozenset({"/api/status", "/api/gcp", "/api/ai-costs", "/api/topology", "/api/query", "/api/dimensions", "/api/ask", "/api/ask/stream", "/api/dashboard/plan",
                        "/api/virtual-tags", "/api/virtual-tags/preview", "/api/virtual-tags/together", "/api/virtual-tags/suggest",
-                       "/api/audit", "/api/users"})
-GCP_PREFIXES = ("/api/conversations", "/api/reports", "/api/memories", "/api/dashboards", "/api/virtual-tags/", "/api/users/")
+                       "/api/audit", "/api/users", "/api/whatif", "/api/whatif/sections", "/api/whatif/stopped", "/api/whatif/check", "/api/whatif/ask"})
+GCP_PREFIXES = ("/api/kpis", "/api/conversations", "/api/reports", "/api/memories", "/api/dashboards", "/api/virtual-tags/", "/api/users/")
+
+
+ACCOUNT_FORMS = {"azure": r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "gcp": r"[a-z][a-z0-9-]{4,28}[a-z0-9]", "aws": r"\d{12}"}
+
+
+def kpi_kit():
+    """The KPI list of the cloud being used, and the prefix its targets are kept under."""
+    from . import clouds
+    return {"azure": (azure_kpi_tracker, "azure:"), "gcp": (gcp_kpi_tracker, "gcp:")}.get(clouds.current(), (kpi_tracker, ""))
 
 
 def gcp_path(path: str) -> bool:
@@ -1012,7 +1021,7 @@ def make_handler(db_path: str, source_label: str):
                 if path == "/api/whatif/sections":
                     self._user()
                     account = parse_qs(urlparse(self.path).query).get("account", [""])[0]
-                    if account and not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}" if clouds.is_azure() else r"\d{12}", account):
+                    if account and not re.fullmatch(ACCOUNT_FORMS[clouds.current()], account):
                         raise ApiError(400, "Choose an account from the list.")
                     return self._json(200, Orchestrator(conn).what_if_sections(account))
                 if path == "/api/repositories":
@@ -1029,12 +1038,12 @@ def make_handler(db_path: str, source_label: str):
                 if path == "/api/topology":
                     self._user()
                     account = parse_qs(urlparse(self.path).query).get("account", [""])[0]
-                    if account and not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}" if clouds.is_azure() else r"\d{12}", account):
+                    if account and not re.fullmatch(ACCOUNT_FORMS.get(clouds.current(), r"\d{12}"), account):
                         raise ApiError(400, "Choose an account from the list.")
                     if not cloud_app.enabled():
                         raise ApiError(400, "The topology is read from AWS, which is not connected here.")
-                    size = 36 if clouds.is_azure() else 12  # a subscription ID is longer than an AWS account ID
-                    if clouds.is_azure():  # read hourly from Azure Resource Graph by the jobs function, and remembered like the AWS map
+                    size = {"azure": 36, "gcp": 30}.get(clouds.current(), 12)  # a subscription or project ID is longer than an AWS account ID
+                    if clouds.is_azure() or clouds.is_gcp():  # read hourly by the jobs function (Resource Graph, Cloud Asset Inventory), remembered like the AWS map
                         from .workflow import architecture
                         now = utc_now()
                         found = None if parse_qs(urlparse(self.path).query).get("refresh", [""])[0] == "1" else architecture.latest(conn, account or None)
@@ -1082,19 +1091,20 @@ def make_handler(db_path: str, source_label: str):
                     written = [{"id": r["id"], "spec": json.loads(r["spec"]), "words": r["words"]} for r in conn.execute("SELECT id, spec, words FROM kpi_goals ORDER BY id")]
                     context = workflow_access.CURRENT.get()
                     can_edit = context is None or "write" in workflow_access.ROLES[context.role]
-                    if clouds.is_azure():  # the own KPIs and the Azure KPI list, in the bill's currency, with their own targets
+                    if clouds.is_azure() or clouds.is_gcp():  # the own KPIs and the cloud's KPI list, in the bill's currency, with their own targets
                         if not live:
-                            raise ApiError(400, "The Azure KPIs are read from the data lake, which is not connected here.")
+                            raise ApiError(400, f"The {clouds.name()} KPIs are read from the data lake, which is not connected here.")
+                        kit, prefix = kpi_kit()
                         facts, tracked = cloud_app.kpi_facts(group, [])
-                        targets = {r["kpi"][6:]: r["target"] for r in conn.execute("SELECT kpi, target FROM kpi_targets WHERE kpi LIKE 'azure:%'")}
+                        targets = {r["kpi"][len(prefix):]: r["target"] for r in conn.execute("SELECT kpi, target FROM kpi_targets WHERE kpi LIKE ?", (prefix + "%",))}
                         names = {a["value"]: a["label"] for a in cloud_app.cached_dimensions().get("account", [])} if group == "account" else {}
                         with clouds.bill(facts.get("currency")):
                             made = kpis.report(facts, targets, today)
-                            listed = kpi_tracker.report(tracked if tracked.get("rows") is not None else {"rows": []}, targets, today, names, [], kit=azure_kpi_tracker)
+                            listed = kpi_tracker.report(tracked if tracked.get("rows") is not None else {"rows": []}, targets, today, names, [], kit=kit)
                         return self._json(200, {**made, "tracker": listed, "group": group, "can_edit": can_edit})
                     facts, tracked = cloud_app.kpi_facts(group, written) if live else (kpis.local_facts(conn, today), {"rows": []})
                     names = ({a["value"]: a["label"] for a in cloud_app.cached_dimensions().get("account", [])} if live else engine.account_names(conn)) if group == "account" else {}
-                    targets = {r["kpi"]: r["target"] for r in conn.execute("SELECT kpi, target FROM kpi_targets WHERE kpi NOT LIKE 'azure:%'")}
+                    targets = {r["kpi"]: r["target"] for r in conn.execute("SELECT kpi, target FROM kpi_targets WHERE kpi NOT LIKE 'azure:%' AND kpi NOT LIKE 'gcp:%'")}
                     return self._json(200, {**kpis.report(facts, targets, today), "tracker": kpi_tracker.report(tracked, targets, today, names, written), "group": group, "can_edit": can_edit})
                 if path == "/api/azure":
                     self._user()
@@ -1128,7 +1138,7 @@ def make_handler(db_path: str, source_label: str):
                     accounts = {a["value"]: a["label"] for a in cloud_app.cached_dimensions().get("account", [])} if cloud_app.enabled() else engine.account_names(conn)
                     with clouds.bill(facts.get("currency")):
                         found = aicost.report(facts, days, accounts)
-                    if found["status"] == "ok" and not clouds.is_azure():  # the cost of CostLens's own answers is read from its AWS model calls
+                    if found["status"] == "ok" and clouds.current() == "aws":  # the cost of CostLens's own answers is read from its AWS model calls
                         found["answers"] = answers.report(conn, facts, days, date.today() if cloud_app.enabled() else reference_day(conn), user, cloud_app.own_role() if cloud_app.enabled() else None)
                     return self._json(200, found)
                 if path == "/api/dashboards":
@@ -1679,13 +1689,13 @@ def make_handler(db_path: str, source_label: str):
                 if path == "/api/kpis":
                     if data != {"reset": True}:
                         raise ApiError(400, "Send reset.")
-                    kit = azure_kpi_tracker if clouds.is_azure() else kpi_tracker
-                    keys = [("azure:" if clouds.is_azure() else "") + k for k in kit.GOALS]
+                    kit, prefix = kpi_kit()
+                    keys = [prefix + k for k in kit.GOALS]
                     conn.execute(f"DELETE FROM kpi_targets WHERE kpi IN ({','.join('?' * len(keys))})", keys)
                     orch.audit.record("kpi.goals_reset", {"user": user, "cloud": clouds.current()})
                     return self._json(200, {"goals": kit.GOALS})
-                if path.startswith("/api/kpi-goals") and clouds.is_azure():
-                    raise ApiError(400, "Goals in your own words are measured on the AWS bill. They are not available for Azure yet.")
+                if path.startswith("/api/kpi-goals") and (clouds.is_azure() or clouds.is_gcp()):
+                    raise ApiError(400, f"Goals in your own words are measured on the AWS bill. They are not available for {clouds.name()} yet.")
                 if path == "/api/kpi-goals/draft":
                     words = data.get("words")
                     if set(data) != {"words"} or not isinstance(words, str) or not 0 < len(words.strip()) <= 1200:
@@ -1727,12 +1737,11 @@ def make_handler(db_path: str, source_label: str):
                 if goal:
                     if set(data) != {"target"}:
                         raise ApiError(400, "Send the target.")
-                    if clouds.is_azure() and goal.group(1) not in kpis.IDS and goal.group(1) not in azure_kpi_tracker.IDS:
-                        raise ApiError(400, "That KPI is not measured on the Azure bill.")
-                    if not clouds.is_azure() and goal.group(1) in set(azure_kpi_tracker.IDS) - set(kpi_tracker.IDS):
-                        raise ApiError(400, "That KPI is measured on the Azure bill only.")
+                    kit, prefix = kpi_kit()
+                    if goal.group(1) not in kpis.IDS and goal.group(1) not in kit.IDS:
+                        raise ApiError(400, f"That KPI is not measured on the {clouds.name()} bill.")
                     target = kpis.parse_target(goal.group(1), data["target"])
-                    key = ("azure:" if clouds.is_azure() else "") + goal.group(1)  # an Azure target is in the Azure bill's currency, so it is kept apart
+                    key = prefix + goal.group(1)  # an Azure or GCP target is in that bill's currency, so it is kept apart
                     conn.execute("INSERT INTO kpi_targets(kpi, target, updated_by, updated_at) VALUES (?,?,?,?) ON CONFLICT(kpi) DO UPDATE SET "
                                  "target=excluded.target, updated_by=excluded.updated_by, updated_at=excluded.updated_at", (key, target, user, utc_now()))
                     orch.audit.record("kpi.target", {"kpi": goal.group(1), "target": target, "user": user})
