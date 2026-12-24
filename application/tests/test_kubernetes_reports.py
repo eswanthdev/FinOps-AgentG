@@ -96,6 +96,8 @@ def test_the_route_takes_a_gzipped_report_with_a_pipeline_key_only(tmp_path, mon
         assert status == 202 and answer["stored"] is True and answer["cluster"] == "costlens-k8s"
         assert list((tmp_path / "k8s" / "costlens-k8s" / "hours").glob("*.json"))
         assert post(b"not gzip", {"Content-Encoding": "gzip", "Authorization": "Bearer " + key})[0] == 400
+        plain = json.dumps(report(10, extra={"window": {"start": "2026-12-24T09:00:00+00:00", "end": datetime.now(timezone.utc).isoformat()}})).encode()
+        assert post(plain, {"Authorization": "Bearer " + key})[0] == 202  # the collector's default: plain JSON through the gateway
     finally:
         httpd.shutdown()
         httpd.server_close()

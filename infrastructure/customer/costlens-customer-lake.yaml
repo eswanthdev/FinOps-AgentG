@@ -61,7 +61,7 @@ Resources:
               - {Effect: Allow, Action: "s3:GetObject", Resource: !Sub "${AthenaBucket.Arn}/costlens/connection.json"}
               - {Effect: Allow, Action: "s3:ListBucket", Resource: !Sub "arn:${AWS::Partition}:s3:::cl-*"}
               - {Effect: Allow, Action: "s3:GetObject", Resource: !Sub "arn:${AWS::Partition}:s3:::cl-*-compute-optimizer-*/*"}
-              - {Effect: Allow, Action: ["glue:GetDatabase", "glue:GetTable", "glue:CreateTable", "glue:UpdateTable", "glue:GetPartitions", "glue:BatchCreatePartition", "glue:BatchDeletePartition"], Resource: [!Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:catalog", !Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:database/${Database}", !Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:table/${Database}/*"]}
+              - {Effect: Allow, Action: ["glue:GetDatabase", "glue:GetTable", "glue:CreateTable", "glue:UpdateTable", "glue:GetPartitions", "glue:BatchCreatePartition", "glue:BatchDeletePartition", "glue:BatchUpdatePartition"], Resource: [!Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:catalog", !Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:database/${Database}", !Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:table/${Database}/*"]}
               - {Effect: Allow, Action: "bcm-data-exports:GetTable", Resource: "*"}
   RefreshLogs:
     Type: AWS::Logs::LogGroup
@@ -101,9 +101,12 @@ Resources:
           EXPORTS = {"ec2": "ec2_instance", "ebs": "ebs_volume", "rds": "rds_database", "lambda": "lambda_function",
                      "ecs": "ecs_service", "idle": "idle", "autoscaling": "auto_scaling_group", "license": "license"}
 
+          NUMBER = {"savings_plan_amortized_upfront_commitment_for_billing_period"}  # the export's schema says string; its files hold doubles
+
           def kind(c):
               t = c["Type"].lower()
               if c["Name"] == "last_refresh_timestamp": return "string"
+              if c["Name"] in NUMBER: return "double"
               if t.startswith("map"): return "map<string,double>" if c["Name"] == "discount" else "map<string,string>"
               return {"number": "double"}.get(t, t)
 
@@ -126,6 +129,7 @@ Resources:
                   old = glue.get_table(DatabaseName=DB, Name=name)["Table"]["StorageDescriptor"]
                   if (old["Columns"], old["Location"]) != (sd["Columns"], location):
                       glue.update_table(DatabaseName=DB, TableInput=new)
+                      if part and old["Location"] == location: resync(name, sd)
                   if old["Location"] != location and part:  # another account's data now: the old one's months must not mix in
                       pages = glue.get_paginator("get_partitions").paginate(DatabaseName=DB, TableName=name)
                       gone = [{"Values": p["Values"]} for page in pages for p in page["Partitions"]]
@@ -134,6 +138,15 @@ Resources:
               except glue.exceptions.EntityNotFoundException:
                   glue.create_table(DatabaseName=DB, TableInput=new)
               return sd
+
+          def resync(name, sd):  # partitions keep the columns they were made with: give the old ones the table's new columns
+              pages = glue.get_paginator("get_partitions").paginate(DatabaseName=DB, TableName=name)
+              stale = [p for page in pages for p in page["Partitions"] if p["StorageDescriptor"]["Columns"] != sd["Columns"]]
+              for n in range(0, len(stale), 100):
+                  batch = [{"PartitionValueList": p["Values"], "PartitionInput": {"Values": p["Values"],
+                            "StorageDescriptor": {**sd, "Location": p["StorageDescriptor"]["Location"]}}} for p in stale[n:n + 100]]
+                  bad = glue.batch_update_partition(DatabaseName=DB, TableName=name, Entries=batch).get("Errors")
+                  if bad: raise RuntimeError(str(bad[0]))
 
           def partitions(name, sd, part):
               bucket, _, prefix = sd["Location"][5:].partition("/")

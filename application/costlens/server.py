@@ -1350,11 +1350,20 @@ def make_handler(db_path: str, source_label: str):
                     except ValueError as exc:
                         raise ApiError(400, "Choose 7, 30 or 90 days.") from exc
                     from .workflow import kube_reports
-                    facts = cloud_app.kubernetes_facts(days) if cloud_app.enabled() else kubernetes.local_facts(conn, days, reference_day(conn))
-                    with clouds.bill(facts.get("currency")):
-                        found = kubernetes.report(facts)
-                    try:  # what the CostLens collector measured in the clusters, kept in the state bucket
-                        found["usage"] = kubernetes.usage(kube_reports.summaries(kube_reports.Storage.default(db_path)))
+                    try:
+                        facts = cloud_app.kubernetes_facts(days) if cloud_app.enabled() else kubernetes.local_facts(conn, days, reference_day(conn))
+                        with clouds.bill(facts.get("currency")):
+                            found = kubernetes.report(facts)
+                    except cloud_app.CloudUnavailable as exc:  # the bill part waits or failed; what the collector measured still shows
+                        waiting = "no cost has been copied" in str(exc)
+                        if not waiting:
+                            log.warning("kubernetes bill could not be read: %s", str(exc)[:200])
+                        found = {"status": "no_data" if waiting else "unavailable", "cloud": clouds.current(), "window": {"days": days, "periods": list(kubernetes.PERIODS)},
+                                 "reason": str(exc) if waiting else "Kubernetes costs could not be read from the bill just now. What the collector measured is below."}
+                    provider = {"aws": "aws", "gcp": "gce", "azure": "azure"}.get(clouds.current())
+                    try:  # what the CostLens collector measured in this cloud's clusters, kept in the state bucket
+                        found["usage"] = kubernetes.usage([s for s in kube_reports.summaries(kube_reports.Storage.default(db_path))
+                                                           if (s.get("provider") or provider) == provider])
                     except Exception:  # noqa: BLE001 - the bill part still shows
                         log.warning("kubernetes usage could not be read: %s", traceback.format_exc(limit=2))
                         found["usage"] = None
