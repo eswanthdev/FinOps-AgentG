@@ -109,8 +109,14 @@ def test_the_report_is_sent_gzipped_with_the_key_and_only_over_https():
     def opener(request, timeout):
         seen.update(url=request.full_url, headers=dict(request.header_items()), body=json.loads(gzip.decompress(request.data)))
         return Answer()
-    assert collector.send("https://costlens.example.com/pipeline/kubernetes", "clk_x", {"cluster": "a"}, opener) == 202
+    assert collector.send("https://costlens.example.com/pipeline/kubernetes", "clk_x", {"cluster": "a"}, opener, compress=True) == (202, "")
     assert seen["headers"]["Authorization"] == "Bearer clk_x" and seen["headers"]["Content-encoding"] == "gzip" and seen["body"] == {"cluster": "a"}
+
+    def plain(request, timeout):
+        seen.update(headers=dict(request.header_items()), raw=json.loads(request.data))
+        return Answer()
+    assert collector.send("https://costlens.example.com/pipeline/kubernetes", "clk_x", {"cluster": "b"}, plain) == (202, "")
+    assert "Content-encoding" not in seen["headers"] and seen["raw"] == {"cluster": "b"}  # plain JSON unless asked
     import pytest
     with pytest.raises(ValueError):
         collector.send("http://costlens.example.com/x", "k", {})

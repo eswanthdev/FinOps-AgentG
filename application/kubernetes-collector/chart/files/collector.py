@@ -8,7 +8,8 @@ in COSTLENS_LABELS are sent. Python standard library only, so the script can be 
 
 Settings (environment): COSTLENS_URL (https://<your CostLens>/pipeline/kubernetes), COSTLENS_KEY (a CostLens pipeline key),
 COSTLENS_CLUSTER (the cluster's name, as the bill knows it), COSTLENS_SAMPLE_SECONDS (60), COSTLENS_REPORT_SECONDS (3600),
-COSTLENS_LABELS (app,team,owner,env,environment,cost-center,app.kubernetes.io/name,app.kubernetes.io/part-of).
+COSTLENS_LABELS (app,team,owner,env,environment,cost-center,app.kubernetes.io/name,app.kubernetes.io/part-of),
+COSTLENS_GZIP (1 to gzip the report; off by default, because a gateway in front of CostLens may not pass binary bodies).
 """
 from __future__ import annotations
 
@@ -226,18 +227,25 @@ def in_cluster_get():
     return get
 
 
-def send(url: str, key: str, doc: dict, opener=urllib.request.urlopen) -> int:
-    """POST the report, gzipped. The answer is a status code only; nothing is taken from CostLens."""
+def send(url: str, key: str, doc: dict, opener=urllib.request.urlopen, compress: bool = False) -> tuple[int, str]:
+    """POST the report: plain JSON, or gzipped when compress is set (only where the route in front of CostLens passes binary bodies).
+    The answer is a status code and, on an error, CostLens's reason, which is only printed."""
     if not url.startswith("https://"):
         raise ValueError("COSTLENS_URL must start with https://")
-    body = gzip.compress(json.dumps(doc, separators=(",", ":")).encode())
-    request = urllib.request.Request(url, data=body, method="POST", headers={"Authorization": "Bearer " + key, "Content-Type": "application/json",
-                                                                            "Content-Encoding": "gzip", "User-Agent": f"costlens-collector/{VERSION}"})
+    body = json.dumps(doc, separators=(",", ":")).encode()
+    headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json", "User-Agent": f"costlens-collector/{VERSION}"}
+    if compress:
+        body, headers["Content-Encoding"] = gzip.compress(body), "gzip"
+    request = urllib.request.Request(url, data=body, method="POST", headers=headers)
     try:
         with opener(request, timeout=60) as response:  # noqa: S310
-            return response.status
+            return response.status, ""
     except urllib.error.HTTPError as exc:
-        return exc.code
+        try:
+            reason = str(json.loads(exc.read(2000)).get("error", ""))[:200]
+        except Exception:  # noqa: BLE001
+            reason = ""
+        return exc.code, reason
 
 
 def main() -> None:
@@ -252,8 +260,8 @@ def main() -> None:
         collector.sample()
         if time.time() >= next_report:
             try:
-                status = send(url, key, collector.report())
-                print(f"report sent: {status}", flush=True)
+                status, reason = send(url, key, collector.report(), compress=os.environ.get("COSTLENS_GZIP") == "1")
+                print(f"report sent: {status}" + (f" ({reason})" if reason else ""), flush=True)
             except Exception as exc:  # noqa: BLE001 - the next hour tries again; nothing is kept but counts
                 print(f"report not sent: {type(exc).__name__}", file=sys.stderr, flush=True)
             next_report += report_every
