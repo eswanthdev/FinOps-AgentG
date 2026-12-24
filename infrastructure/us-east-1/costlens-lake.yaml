@@ -369,7 +369,7 @@ Resources:
               - {Effect: Allow, Action: ["logs:CreateLogStream", "logs:PutLogEvents"], Resource: !GetAtt RefreshLogs.Arn}
               - {Effect: Allow, Action: "s3:ListBucket", Resource: [!GetAtt CurBucket.Arn, !GetAtt CohBucket.Arn, !GetAtt ComputeOptimizerBucket.Arn, !GetAtt StorageLensBucket.Arn]}
               - {Effect: Allow, Action: "s3:GetObject", Resource: !Sub "${ComputeOptimizerBucket.Arn}/*"}
-              - {Effect: Allow, Action: ["glue:GetDatabase", "glue:GetTable", "glue:CreateTable", "glue:UpdateTable", "glue:GetPartitions", "glue:BatchCreatePartition", "glue:BatchUpdatePartition"], Resource: [!Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:catalog", !Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:database/${Database}", !Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:table/${Database}/*"]}
+              - {Effect: Allow, Action: ["glue:GetDatabase", "glue:GetTable", "glue:CreateTable", "glue:UpdateTable", "glue:GetPartitions", "glue:BatchCreatePartition", "glue:BatchUpdatePartition", "glue:UpdatePartition"], Resource: [!Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:catalog", !Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:database/${Database}", !Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:table/${Database}/*"]}
               - {Effect: Allow, Action: "bcm-data-exports:GetTable", Resource: "*"}
               # Compute Optimizer has no resource-level permissions; it also checks that the caller may list the resources it reports on.
               - {Effect: Allow, Action: ["compute-optimizer:Export*", "compute-optimizer:Get*Recommendations", "ec2:DescribeInstances", "ec2:DescribeVolumes", "lambda:ListFunctions", "lambda:ListProvisionedConcurrencyConfigs", "autoscaling:DescribeAutoScalingGroups", "ecs:ListClusters", "ecs:ListServices", "rds:DescribeDBInstances", "rds:DescribeDBClusters"], Resource: "*"}
@@ -439,7 +439,7 @@ Resources:
                   old = glue.get_table(DatabaseName=DB, Name=name)["Table"]["StorageDescriptor"]
                   if (old["Columns"], old["Location"]) != (sd["Columns"], location):
                       glue.update_table(DatabaseName=DB, TableInput=new)
-                      if part: resync(name, sd)
+                  if part: resync(name, sd)  # also after a run that changed the table but could not finish the months
               except glue.exceptions.EntityNotFoundException:
                   glue.create_table(DatabaseName=DB, TableInput=new)
               return sd

@@ -61,7 +61,7 @@ Resources:
               - {Effect: Allow, Action: "s3:GetObject", Resource: !Sub "${AthenaBucket.Arn}/costlens/connection.json"}
               - {Effect: Allow, Action: "s3:ListBucket", Resource: !Sub "arn:${AWS::Partition}:s3:::cl-*"}
               - {Effect: Allow, Action: "s3:GetObject", Resource: !Sub "arn:${AWS::Partition}:s3:::cl-*-compute-optimizer-*/*"}
-              - {Effect: Allow, Action: ["glue:GetDatabase", "glue:GetTable", "glue:CreateTable", "glue:UpdateTable", "glue:GetPartitions", "glue:BatchCreatePartition", "glue:BatchDeletePartition", "glue:BatchUpdatePartition"], Resource: [!Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:catalog", !Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:database/${Database}", !Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:table/${Database}/*"]}
+              - {Effect: Allow, Action: ["glue:GetDatabase", "glue:GetTable", "glue:CreateTable", "glue:UpdateTable", "glue:GetPartitions", "glue:BatchCreatePartition", "glue:BatchDeletePartition", "glue:BatchUpdatePartition", "glue:UpdatePartition"], Resource: [!Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:catalog", !Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:database/${Database}", !Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:table/${Database}/*"]}
               - {Effect: Allow, Action: "bcm-data-exports:GetTable", Resource: "*"}
   RefreshLogs:
     Type: AWS::Logs::LogGroup
@@ -129,7 +129,7 @@ Resources:
                   old = glue.get_table(DatabaseName=DB, Name=name)["Table"]["StorageDescriptor"]
                   if (old["Columns"], old["Location"]) != (sd["Columns"], location):
                       glue.update_table(DatabaseName=DB, TableInput=new)
-                      if part and old["Location"] == location: resync(name, sd)
+                  if part and old["Location"] == location: resync(name, sd)  # also after a run that changed the table but could not finish the months
                   if old["Location"] != location and part:  # another account's data now: the old one's months must not mix in
                       pages = glue.get_paginator("get_partitions").paginate(DatabaseName=DB, TableName=name)
                       gone = [{"Values": p["Values"]} for page in pages for p in page["Partitions"]]
