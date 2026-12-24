@@ -218,3 +218,28 @@ def test_dashboards_and_groups_use_googles_words(gcp):
     assert dashboard_plan._dimensions("cost by project last month", dashboard_plan.Vocabulary([], {}, [], [], {}), []) == ["account"]
     assert dashboard_plan._dimensions("cost by sku last month", dashboard_plan.Vocabulary([], {}, [], [], {}), []) == ["usage_type"]
     assert "GCP" not in (dashboard_plan._other_cloud("aws cost last month") or "") and "AWS button" in dashboard_plan._other_cloud("aws cost last month")
+
+
+def test_before_the_first_export_rows_the_workspace_opens_and_says_it_is_waiting(tmp_path, monkeypatch):
+    from costlens import cloud_app
+    from costlens.query.gcp_backend import NO_DATA
+    from costlens.server import serve
+    from tests.test_server import call
+
+    def waiting(*_, **__):
+        raise cloud_app.CloudUnavailable(NO_DATA)
+    monkeypatch.setattr(cloud_app, "enabled", lambda: True)
+    monkeypatch.setattr(cloud_app, "status", waiting)
+    monkeypatch.setattr(cloud_app, "gcp_facts", waiting)
+    monkeypatch.setattr(cloud_app, "gcp_currency", lambda: None)
+    httpd = serve(str(tmp_path / "t.sqlite"), "127.0.0.1", 0)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        port, gcp_header = httpd.server_address[1], {"X-CostLens-Cloud": "gcp"}
+        status, body, _ = call(port, "GET", "/api/status", headers=gcp_header)
+        assert status == 200 and body["state"] == "waiting" and body["periods"] == [] and "no cost has been copied" in body["waiting"]
+        status, body, _ = call(port, "GET", "/api/gcp?period=mtd", headers=gcp_header)
+        assert status == 200 and body["status"] == "no_data" and "have arrived" in body["reason"]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()

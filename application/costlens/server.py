@@ -882,7 +882,14 @@ def make_handler(db_path: str, source_label: str):
                         raise QueryError("select one optimization service")
                     return values[0]
                 if path == "/api/status":
-                    s = cloud_app.status() if cloud_app.enabled() else data_status(conn, source_label)
+                    try:
+                        s = cloud_app.status() if cloud_app.enabled() else data_status(conn, source_label)
+                    except cloud_app.CloudUnavailable as exc:
+                        if not (clouds.is_gcp() and "no cost has been copied" in str(exc)):
+                            raise
+                        # connected, before Google's first export rows: the pages that read the resource list still work
+                        s = {"backend": "cloud", "state": "waiting", "waiting": str(exc), "source": "Google Cloud", "periods": [], "accounts": [], "sources": [],
+                             "coverage": {"periods": []}, "delivery_issues": [], "data_through": None, "reference_date": utc_now()[:10]}
                     s["model"] = model_mode()
                     s["planned_modules"] = PLANNED_WORKERS
                     s["active_modules"] = ACTIVE_WORKERS
@@ -1281,7 +1288,9 @@ def make_handler(db_path: str, source_label: str):
                     try:
                         facts = cloud_app.gcp_facts(period) if cloud_app.enabled() else gcp_costs.local_facts()
                     except cloud_app.CloudUnavailable as exc:
-                        if "not connected" in str(exc) or "no cost has been copied" in str(exc):
+                        if "no cost has been copied" in str(exc):
+                            facts = {"connected": True, "currencies": []}  # connected, before Google's first export rows
+                        elif "not connected" in str(exc):
                             facts = {"connected": False}
                         else:
                             raise

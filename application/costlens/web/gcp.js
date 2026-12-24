@@ -15,13 +15,13 @@
 
   function notConnected(reason) {
     return el("div", { class: "azure-empty" },
-      el("p", { class: "azure-state", text: "Not connected yet" }),
+      el("p", { class: "azure-state", text: /no cost has been copied/.test(reason || "") ? "Waiting for Google's first cost data" : "Not connected yet" }),
       el("p", { text: reason || "Google Cloud costs will show here once the Cloud Billing export is connected. AWS and Azure figures are never mixed in." }),
       el("div", { class: "azure-actions" },
         el("button", { class: "btn", type: "button", text: "Back to AWS", onclick: () => window.CostLensCloud.set("aws") })),
       U().how("How Google Cloud connects",
         "The Cloud Billing export to BigQuery, with detailed usage cost, in a project of your billing account.",
-        "A read-only service account for CostLens: BigQuery Data Viewer on that dataset, and viewer roles for resources and recommendations. Its key is kept in AWS Secrets Manager.",
+        "A read-only service account for CostLens: BigQuery Data Viewer on that dataset, and viewer roles for resources and recommendations. CostLens signs in to it with workload identity federation from its own AWS role, so no key is stored anywhere.",
         "Every hour CostLens copies what changed into its data lake. Google Cloud data is stored and shown separately from AWS and Azure data."));
   }
 
