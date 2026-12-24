@@ -172,7 +172,8 @@
         box.replaceChildren(el("h4", { text: "Is this safe, and is it worth it?" }), el("p", { class: "muted", text: ctx.cloud === "azure"
             ? "The agent checks whether it still exists in Azure, what uses it, how busy Azure Monitor measured it in the last 30 days, who changed it and what it costs, and then says what to do. It only reads."
             : "The agent checks whether it still exists, how busy it was in the last 30 days, who made it and what it costs, and then says what to do. It only reads." }),
-          el("div", { class: "inv-actions" }, button || el("span", { class: "muted", text: ctx.info.error ? "Investigations are not available: " + ctx.info.error : `Investigations need a connected ${ctx.cloud === "azure" ? "Azure subscription" : "AWS account"}.` })), outcome(null));
+          el("div", { class: "inv-actions" }, button || el("span", { class: "muted", text: ctx.info.error ? "Investigations are not available: " + ctx.info.error : ctx.cloud === "gcp" ? "Investigations of Google Cloud findings come next. The safety check above reads Google's resource list."
+          : `Investigations need a connected ${ctx.cloud === "azure" ? "Azure subscription" : "AWS account"}.` })), outcome(null));
         return;
       }
       const p = parts(inv.answer), f = inv.facts;

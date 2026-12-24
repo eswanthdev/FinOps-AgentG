@@ -134,3 +134,27 @@ def stopped_machines(doc: dict | None, cost: dict | None) -> list[dict]:
                     "disks": len(disks), "addresses": len(addresses), "nanos": sum(p["nanos"] for p in parts), "parts": parts})
     out.sort(key=lambda s: (-s["nanos"], s["name"]))
     return out
+
+
+# Optimize: the change each finding asks for, so the same check answers "safe to do?"
+_ACTION = {"gcp-disk-unattached": "delete", "gcp-ip-unused": "delete", "gcp-snapshot-old": "delete", "gcp-vm-stopped-disks": "delete",
+           "gcp-vm-nonprod-hours": "stop"}
+_RECOMMENDER_ACTION = (("MachineTypeRecommender", "type"), ("OverprovisionedRecommender", "type"), ("instance.IdleResourceRecommender", "stop"),
+                       ("cloudsql.instance.IdleRecommender", "stop"), ("IdleResourceRecommender", "delete"))
+
+
+def checks(recs: list[dict], doc: dict | None, today: date | None = None) -> dict:
+    """recommendation ID -> check, for safety.verdicts. A finding about a whole project or a commitment has no resource to check."""
+    today = today or date.today()
+    out = {}
+    for r in recs:
+        action = _ACTION.get(r.get("rule_id") or "") or next((a for key, a in _RECOMMENDER_ACTION if key in str(r.get("type_id") or "")), "delete")
+        if r.get("rule_id") == "gcp-vm-stopped-disks" and doc is not None:  # the question is the VM's disks and addresses, which only it uses
+            found = check(str(r.get("resource_arn") or ""), str(r.get("resource_id") or ""), "stop", doc, today)
+            if found["verdict"] == "ok":
+                found = {**found, "verdict": "care", "headline": "The VM is stopped. Deleting it and its disks cannot be undone: keep a snapshot if the data may be needed.",
+                         "steps": ["Take a snapshot of each disk.", "Ask the owner, then delete the VM and its disks."]}
+        else:
+            found = check(str(r.get("resource_arn") or ""), str(r.get("resource_id") or ""), action, doc, today)
+        out[r["id"]] = found
+    return out

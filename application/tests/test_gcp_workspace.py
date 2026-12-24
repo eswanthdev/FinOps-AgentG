@@ -97,7 +97,7 @@ def test_every_tool_but_the_bill_is_refused_and_the_data_page_says_gcp(gcp):
     from costlens.agent.cloud_tools import dispatch
     from costlens.query import cloud_dashboard
     b = backend()
-    for name, arguments in (("list_opportunities", {"account": ""}), ("dashboard_optimization", {"view": "overview"}), ("dashboard_azure", {"period": "mtd"}),
+    for name, arguments in (("list_opportunities", {"account": ""}), ("dashboard_commitments", {"page": "overview"}), ("dashboard_azure", {"period": "mtd"}),
                             ("dashboard_stopped", {}), ("dashboard_checks", {"items": [], "action": "stop"}), ("dashboard_prices", {"wanted": []})):
         with pytest.raises(PermissionError, match="not available for Google Cloud"):
             dispatch(b, name, arguments)
@@ -155,7 +155,7 @@ def test_the_server_refuses_every_page_not_built_for_gcp(tmp_path):
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     try:
         port, gcp_header = httpd.server_address[1], {"X-CostLens-Cloud": "gcp"}
-        for path in ("/api/optimize", "/api/kpi-goals", "/api/budgets", "/api/govern", "/api/azure?period=mtd", "/api/activity"):
+        for path in ("/api/commitments", "/api/kpi-goals", "/api/budgets", "/api/govern", "/api/azure?period=mtd", "/api/activity"):
             status, body, _ = call(port, "GET", path, headers=gcp_header)
             assert status == 404 and "not available for Google Cloud" in body["error"], path
         status, body, _ = call(port, "GET", "/api/gcp?period=mtd", headers=gcp_header)

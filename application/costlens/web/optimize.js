@@ -189,7 +189,13 @@
   // The Azure report is in the bill's currency (often INR) and says so; the AWS report is in USD.
   const CURRENCIES = { USD: ["$", "en-US"], INR: ["₹", "en-IN"], EUR: ["€", "en-IE"], GBP: ["£", "en-GB"], JPY: ["¥", "ja-JP"] };
   let unit = CURRENCIES.USD;
-  const azure = () => v2.cloud === "azure";
+  const azure = () => v2.cloud === "azure" || v2.cloud === "gcp";  // a cloud other than AWS: its report is in the bill's currency
+  const gcp = () => v2.cloud === "gcp";
+  // The words of the cloud other than AWS whose report is shown.
+  const word = () => gcp() ? { cloud: "Google Cloud", advisor: "Google Recommender", sub: "project", subs: "projects", where: "Project / location", impact: "Google priority",
+    docs: "Google Cloud documentation", export: "Cloud Billing export", read: "Google's recommendations" }
+    : { cloud: "Azure", advisor: "Azure Advisor", sub: "subscription", subs: "subscriptions", where: "Subscription / location", impact: "Advisor impact",
+      docs: "Azure Advisor documentation", export: "Azure cost export", read: "Azure Advisor" };
 
   function usd(n, digits) {
     if (n === null || n === undefined) return "—";
@@ -198,7 +204,7 @@
   }
   // Azure Advisor links: only Microsoft documentation pages become links.
   function msLink(url, text) {
-    return typeof url === "string" && /^https:\/\/(learn\.microsoft\.com|docs\.microsoft\.com|azure\.microsoft\.com|aka\.ms)\/[^\s]*$/.test(url)
+    return typeof url === "string" && /^https:\/\/(learn\.microsoft\.com|docs\.microsoft\.com|azure\.microsoft\.com|aka\.ms|cloud\.google\.com)\/[^\s]*$/.test(url)
       ? el("a", { href: url, target: "_blank", rel: "noopener noreferrer", text: text || url }) : null;
   }
   function pct(n) { return n === null || n === undefined ? "—" : `${(+n).toFixed(1)}%`; }
@@ -209,6 +215,7 @@
   }
   function srcBadge(type) {
     if (type === "azure_native") return el("span", { class: "opt-src opt-src-aws", text: "Azure Advisor" });
+    if (type === "gcp_native") return el("span", { class: "opt-src opt-src-aws", text: "Google Recommender" });
     return type === "aws_native" ? el("span", { class: "opt-src opt-src-aws", text: "AWS-native" }) : el("span", { class: "opt-src opt-src-rule", text: "CostLens rule" });
   }
   function level(kind, value) { return value ? el("span", { class: `opt-level opt-${kind}-${String(value).toLowerCase()}`, text: value }) : "—"; }
@@ -334,8 +341,9 @@
       v.steps.length ? [el("h5", { text: "Before you do it" }), list(v.steps)] : null,
       v.unknown.length ? [el("h5", { text: "What could not be read" }), list(v.unknown)] : null,
       el("p", { class: "muted", text: v.by === "person" ? "This is what a person recorded for this recommendation." : v.by === "check"
-        ? (azure() ? "From Azure's resource list, Azure Monitor and the Activity Log, read within the last hour. Nothing was changed." : "From a read-only check in AWS, made a few minutes ago at most. Nothing was changed.")
-        : `No check was made in ${azure() ? "Azure" : "AWS"}.` }));
+        ? (gcp() ? "From Google's resource list, read within the last hour. Nothing was changed."
+          : azure() ? "From Azure's resource list, Azure Monitor and the Activity Log, read within the last hour. Nothing was changed." : "From a read-only check in AWS, made a few minutes ago at most. Nothing was changed.")
+        : `No check was made in ${azure() ? word().cloud : "AWS"}.` }));
   }
   function showSafe(id) {
     const v = v2.safe.get(id);
@@ -374,7 +382,7 @@
     return { go: sum("go"), check: sum("check"), keep: sum("keep"), waiting: counted.filter(r => !v2.safe.has(r.id)).length, counted: counted.length };
   }
   function safeHero(items, total) {
-    const where = azure() ? "checking in Azure" : "checking in AWS";
+    const where = azure() ? `checking in ${word().cloud}` : "checking in AWS";
     const go = el("b", { text: "…" }), goNote = el("small", { text: where }), check = el("b", { text: "…" }), checkNote = el("small", { text: where });
     const fill = done => {
       const x = safeSplit(items), checked = x.counted - x.waiting, part = total > items.length || x.waiting ? `, of the ${checked} largest` : "";
@@ -392,8 +400,8 @@
       r.plain ? el("h4", { text: "This finding" }) : null, dl([
       ["recommendationSource", r.recommendation_source],
       ["Rule source", awsLink(r.rule_source_url)],
-      ["Learn more", msLink(r.learn_more, "Azure Advisor documentation")],
-      ["Advisor impact", r.impact],
+      ["Learn more", msLink(r.learn_more, word().docs)],
+      [word().impact, r.impact],
       ["evidenceSource", r.evidence_source],
       [r.plain ? "Why it was flagged" : "Logic", r.logic],
       ["Technical test", r.technical_test],
@@ -414,7 +422,7 @@
         NEW_COST_DRIVER: "New cost driver: a newly billed resource; not classified as waste.",
         ARCHITECTURE_REVIEW: "Architecture review: needs a design and disaster-recovery review before any change.",
         COST_AND_TECHNICAL_DEBT: "Cost and technical debt: cost caused by outdated engine versions." }[r.classification] || r.classification) : null],
-      [azure() ? "Subscription / location" : "Account / region", `${r.account || "—"} · ${r.region || "—"}`],
+      [azure() ? word().where : "Account / region", `${r.account || "—"} · ${r.region || "—"}`],
       ["Current", r.current], ["Recommended", r.recommended],
       ["Current monthly cost", r.current_monthly_cost_usd !== undefined && r.current_monthly_cost_usd !== null ? usd(r.current_monthly_cost_usd) : null],
       ["Potential monthly savings", r.monthly_savings_usd === null || r.monthly_savings_usd === undefined ? "not calculable" : usd(r.monthly_savings_usd)],
@@ -479,12 +487,15 @@
       el("div", { class: "opt-hero" },
         el("div", {}, el("span", { text: "You could save" }), el("strong", { text: usd(t.potential_monthly_savings_usd) }), el("small", { text: `a month, from ${t.recommendation_count} recommendations` })),
         top.length ? safe.blocks : null,
-        c ? el("div", {}, el("span", { text: azure() ? "With a savings plan" : "With one Savings Plan" }), el("b", { text: usd(c.best_single_savings_plan_usd) }), el("small", { text: "not in the total" })) : null,
-        c ? el("div", {}, el("span", { text: "With reservations" }), el("b", { text: usd(c.reservations_usd) }), el("small", { text: "not in the total" })) : null),
+        c && !gcp() ? el("div", {}, el("span", { text: azure() ? "With a savings plan" : "With one Savings Plan" }), el("b", { text: usd(c.best_single_savings_plan_usd) }), el("small", { text: "not in the total" })) : null,
+        c ? el("div", {}, el("span", { text: gcp() ? "With committed use discounts" : "With reservations" }), el("b", { text: usd(c.reservations_usd) }), el("small", { text: "not in the total" })) : null),
       el("div", {}, strip, el("div", { class: "opt-sections" }, sections.map(x => el("section", { class: "opt-section-card", dataset: { section: x.id }, "aria-label": x.name },
         el("button", { type: "button", class: "opt-section-head", onclick: () => go("section:" + x.id) }, swatch(x.id), el("h3", { text: x.name }), el("span", { text: money(x.monthly_cost_usd) })),
         serviceRows(x)))),
-        azure() ? U().how("What is counted here", `Cost is from the Azure cost export for the 30 days to ${U().fmtDate(s.window.end)}, in ${s.currency}. Services that cost less than one paisa are left out, unless there is a recommendation for them.`,
+        gcp() ? U().how("What is counted here", `Cost is from the Cloud Billing export for the 30 days to ${U().fmtDate(s.window.end)}, in ${s.currency}, after sustained use and committed use discounts and before promotional and free-trial credits.`,
+          "Recommendations are Google Recommender's, with Google's estimate of the saving, and CostLens's own checks for resources that cost money and do nothing, saving their cost in the 30 days. Each resource counts once, with its largest saving.",
+          "Committed use discounts cover the same usage, so they are shown under Committed use discounts and never added to the total.")
+        : azure() ? U().how("What is counted here", `Cost is from the Azure cost export for the 30 days to ${U().fmtDate(s.window.end)}, in ${s.currency}. Services that cost less than one paisa are left out, unless there is a recommendation for them.`,
           "Recommendations are Azure Advisor's, with Advisor's estimate of the monthly saving, and CostLens's own checks for resources that cost money and do nothing, saving their cost in the 30 days. Each resource counts once, with its largest saving.",
           "Reservations and savings plans cover the same usage, so they are shown with the services they cover and never added to the total.")
         : U().how("What is counted here", `Cost is for the 30 days to ${U().fmtDate(s.window.end)}. Services that cost less than 1 cent are left out, unless there is a recommendation for them.`,
@@ -493,8 +504,9 @@
       (s.top_recommendations || []).length ? el("div", { class: "card" },
         el("div", { class: "card-head" }, el("div", {}, el("div", { class: "card-title", text: "Largest savings" }))),
         recTable(s.top_recommendations, true))
-        : azure() && !t.recommendation_count ? el("div", { class: "empty-pins" }, el("p", { text: "Neither Azure Advisor nor CostLens's own checks found anything to save in these subscriptions right now." }),
-            el("p", { class: "muted", text: s.sources && s.sources.azure_advisor ? `Advisor was read on ${U().fmtDate(s.sources.azure_advisor)}.` : "Azure Advisor has not been read yet; see the data notes above." })) : null,
+        : azure() && !t.recommendation_count ? el("div", { class: "empty-pins" }, el("p", { text: `Neither ${word().advisor} nor CostLens's own checks found anything to save in these ${word().subs} right now.` }),
+            el("p", { class: "muted", text: s.sources && (s.sources.azure_advisor || s.sources.google_recommender) ? `${word().read} ${gcp() ? "were" : "was"} read on ${U().fmtDate(s.sources.azure_advisor || s.sources.google_recommender)}.`
+              : `${word().read} ${gcp() ? "have" : "has"} not been read yet; see the data notes above.` })) : null,
       chatBox()];
   }
 
@@ -517,14 +529,14 @@
     if (items.length) checkSafety(items);
     return [
       el("div", { class: "card opt-totals" }, el("div", { class: "card-head" }, el("div", {}, el("div", { class: "card-title", text: r.label }),
-          el("div", { class: "card-range", text: `Cost export ${U().fmtDate(s.window.start)} – ${U().fmtDate(s.window.end)}${r.last_evaluated ? " · Advisor updated " + U().fmtDate(r.last_evaluated) : ""}` }))),
+          el("div", { class: "card-range", text: `Cost export ${U().fmtDate(s.window.start)} – ${U().fmtDate(s.window.end)}${r.last_evaluated ? ` · ${gcp() ? "Recommender" : "Advisor"} updated ` + U().fmtDate(r.last_evaluated) : ""}` }))),
         el("div", { class: "kpis" },
-          U().kpi("Monthly cost", usd(r.monthly_cost_usd), `${r.accounts || 0} subscription${r.accounts === 1 ? "" : "s"} · ${(r.resources_total || 0).toLocaleString("en-IN")} resources`),
+          U().kpi("Monthly cost", usd(r.monthly_cost_usd), `${r.accounts || 0} ${word().sub}${r.accounts === 1 ? "" : "s"} · ${(r.resources_total || 0).toLocaleString("en-IN")} resources`),
           U().kpi("Checked by", (r.checked_by || []).join(" and ") || "None", r.has_logic ? "cost checks for this kind of resource" : "no cost check for this service yet"),
-          U().kpi("Recommendations", String(r.recommendation_count), "from Azure Advisor and CostLens"),
+          U().kpi("Recommendations", String(r.recommendation_count), `from ${word().advisor} and CostLens`),
           U().kpi("Potential monthly savings", usd(r.potential_monthly_savings_usd), "each resource counted once", "down"))),
       items.length ? recTable(items) : el("div", { class: "empty-pins" }, el("p", { text: s.message || "No optimization opportunities currently identified." }),
-        el("p", { class: "muted", text: r.has_logic ? `${(r.checked_by || []).join(" and ")} check${(r.checked_by || []).length > 1 ? "" : "s"} this kind of resource and found nothing to save right now.` : "Neither Azure Advisor nor CostLens checks this service for cost yet." })),
+        el("p", { class: "muted", text: r.has_logic ? `${(r.checked_by || []).join(" and ")} check${(r.checked_by || []).length > 1 ? "" : "s"} this kind of resource and found nothing to save right now.` : `Neither ${word().advisor} nor CostLens checks this service for cost yet.` })),
       s.truncated ? el("div", { class: "notice neutral", text: `Showing the first ${items.length} of ${s.total_recommendations || items.length} recommendations, sorted by counted savings.` }) : null];
   }
 
@@ -573,12 +585,12 @@
       groupPick(tags),
       el("div", { class: "opt-sections one" }, el("section", { class: "opt-section-card", "aria-label": "Applications" }, apps.map(a => appRow(a, most)),
         apart.recommendation_count ? el("button", { type: "button", class: "opt-service opt-app", dataset: { app: "" }, onclick: () => goApp(APART) },
-          el("span", { class: "opt-service-name" }, el("b", { text: "In no application" }), el("small", { text: `about ${azure() ? "a subscription" : "an account"} or a kind of usage` })),
+          el("span", { class: "opt-service-name" }, el("b", { text: "In no application" }), el("small", { text: `about ${azure() ? "a " + word().sub : "an account"} or a kind of usage` })),
           el("span", { class: "opt-service-cost", text: "" }), el("span", { class: "opt-service-recs", text: plural(apart.recommendation_count, "recommendation") }),
           el("strong", { text: apart.potential_monthly_savings_usd ? "Save " + usd(apart.potential_monthly_savings_usd) : "" })) : null)),
       U().how("How applications are formed", `An application is one value of the business group ${s.group}. A recommendation follows its resource: it belongs to the application its resource is billed in, over the 30 days to ${U().fmtDate(s.window.end)}.`,
         "The bar shows what the application cost. The dark part is what it could save.",
-        `Anything that is in no business group yet is under ${s.rest}. A recommendation about a whole ${azure() ? "subscription" : "account"} or a kind of usage has no resource, so it is in no application.`,
+        `Anything that is in no business group yet is under ${s.rest}. A recommendation about a whole ${azure() ? word().sub : "account"} or a kind of usage has no resource, so it is in no application.`,
         s.left_out ? `${s.left_out} resources with the smallest savings were not placed, to keep this page fast.` : "Each recommendation is in one place, so the applications add up to the total.")];
   }
   function resourceList(s) {
@@ -616,7 +628,7 @@
           el("div", { class: "card-range", text: s.total_recommendations > items.length ? `The ${items.length} largest of ${s.total_recommendations}` : `Each resource is counted once, with its largest saving` }))), recTable(items, true))
         : el("div", { class: "empty-pins" }, el("p", { text: `Nothing to improve in ${name} right now.` })),
       resourceList(s),
-      v2.app === APART ? U().how("Why these are in no application", `These are about a whole ${azure() ? "subscription" : "account"} or a kind of usage, or about a resource that the bill did not show in the last 30 days.`,
+      v2.app === APART ? U().how("Why these are in no application", `These are about a whole ${azure() ? word().sub : "account"} or a kind of usage, or about a resource that the bill did not show in the last 30 days.`,
         "An application is made of resources, so there is nothing to place them by.") : null];
   }
 
@@ -690,7 +702,7 @@
 
   function renderV2(page, s) {
     page.appendChild(el("div", { class: "page-head opt-head" }, el("h2", { text: "Optimize" }), queueLink(),
-      el("p", { class: "muted", text: `Where you can spend less. CostLens changes nothing in ${azure() ? "Azure" : "AWS"}.` })));
+      el("p", { class: "muted", text: `Where you can spend less. CostLens changes nothing in ${azure() ? word().cloud : "AWS"}.` })));
     page.appendChild(modeBar());  // each cloud reads its own business groups
     const apps = v2.mode === "app";
     page.appendChild(!apps ? nav(s) : s.tags.length ? appNav(s) : el("span", { hidden: true }));
@@ -698,7 +710,10 @@
     const content = apps ? (!s.tags.length ? noGroups() : s.view === "applications" ? appsView(s, s.tags) : appView(s)) : s.view === "service" ? serviceView(s) : s.view === "section" ? sectionView(s) : overview(s);
     page.appendChild(el("div", { class: "stack" }, content,
       el("details", { class: "calc panel" }, el("summary", { text: "Sources and method" }),
-        azure() ? el("div", { class: "calc-body" }, el("p", { class: "muted", text: "Recommendations come from Azure Advisor (cost category) and CostLens's own checks on the Azure resource list, next to cost from the Azure cost export." }), dl([...Object.entries(s.method || {}),
+        gcp() ? el("div", { class: "calc-body" }, el("p", { class: "muted", text: "Recommendations come from Google Recommender and CostLens's own checks on Google's resource list, next to cost from the Cloud Billing export." }), dl([...Object.entries(s.method || {}),
+          ["Billing export through", U().fmtDate((s.sources || {}).cost_export_through)], ["Google's recommendations read", (s.sources || {}).google_recommender ? U().fmtDate(s.sources.google_recommender) : "not yet"],
+          ["Google Cloud resources read", (s.sources || {}).gcp_resources ? U().fmtDate(s.sources.gcp_resources) : "not yet"]]))
+        : azure() ? el("div", { class: "calc-body" }, el("p", { class: "muted", text: "Recommendations come from Azure Advisor (cost category) and CostLens's own checks on the Azure resource list, next to cost from the Azure cost export." }), dl([...Object.entries(s.method || {}),
           ["Cost export through", U().fmtDate((s.sources || {}).cost_export_through)], ["Azure Advisor read", (s.sources || {}).azure_advisor ? U().fmtDate(s.sources.azure_advisor) : "not yet"],
           ["Azure resources read", (s.sources || {}).azure_resources ? U().fmtDate(s.sources.azure_resources) : "not yet"]]))
         : el("div", { class: "calc-body" }, el("p", { class: "muted", text: "Recommendations come from AWS (Cost Optimization Hub, Compute Optimizer, Cost Explorer) and from CostLens rules, checked only against connected AWS evidence." }), dl([...Object.entries(s.method || {}),

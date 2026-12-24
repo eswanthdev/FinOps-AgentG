@@ -123,7 +123,7 @@ AZURE_TOOLS = frozenset({"query_costs", "data_coverage", "dashboard_query", "das
 
 
 # Google Cloud starts with its bill only: the overview, the cost explorer and the data page. Every other tool reads AWS and is refused.
-GCP_TOOLS = frozenset({"dashboard_sections", "dashboard_whatif", "query_costs", "data_coverage", "dashboard_query", "dashboard_dimensions", "dashboard_status", "dashboard_gcp", "dashboard_virtual",
+GCP_TOOLS = frozenset({"dashboard_optimization", "dashboard_safety", "dashboard_sections", "dashboard_whatif", "query_costs", "data_coverage", "dashboard_query", "dashboard_dimensions", "dashboard_status", "dashboard_gcp", "dashboard_virtual",
                        "dashboard_kpis", "dashboard_aicost", "dashboard_topology"})
 
 
@@ -657,6 +657,16 @@ def _safety(backend, ids):
         doc, _ = azure_topology.load()
         return {"status": "ok", "checks": azure_safety.checks(recs, doc, date.fromisoformat(backend.scope.reference_date)), "why": {}, "read": doc is not None,
                 "known": [{"id": r["id"]} for r in recs]}
+    if getattr(backend, "source", "cur") == "gcp":  # Google's hourly resource list; nothing is changed in Google Cloud
+        from ..query import gcp_optimize, gcp_safety, gcp_topology
+        report = gcp_optimize.report(backend)
+        if report.get("state") != "ok":
+            return {"status": "unavailable", "reason": report.get("reason", "No optimization evidence")}
+        wanted = set(ids)
+        recs = [r for r in report["recommendations"] if r["id"] in wanted and r.get("kind") == "resource"]
+        doc, _ = gcp_topology.load()
+        return {"status": "ok", "checks": gcp_safety.checks(recs, doc, date.fromisoformat(backend.scope.reference_date)), "why": {}, "read": doc is not None,
+                "known": [{"id": r["id"]} for r in recs]}
     report = _live_report(backend)
     if report.get("state") != "ok":
         return {"status": "unavailable", "reason": report.get("reason", "No optimization evidence")}
@@ -767,6 +777,11 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
                 if view in ("actions", "commitments", "governance"):
                     raise PermissionError("This is not available for Azure yet.")
                 report = azure_optimize.report(backend)
+            elif getattr(backend, "source", "cur") == "gcp":  # Google Recommender and CostLens's own checks on Google's resource list
+                from ..query import gcp_optimize
+                if view in ("actions", "commitments", "governance", "applications", "application", "unplaced"):
+                    raise PermissionError("This is not available for Google Cloud yet.")
+                report = gcp_optimize.report(backend)
             else:
                 report = _live_report(backend)
             if report.get("state") != "ok":

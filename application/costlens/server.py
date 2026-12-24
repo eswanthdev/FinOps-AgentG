@@ -94,7 +94,8 @@ def may_buy() -> bool:
 # The pages built for Google Cloud. Every other API reads AWS and is refused in the GCP workspace, so no AWS figure is shown there.
 GCP_PATHS = frozenset({"/api/status", "/api/gcp", "/api/ai-costs", "/api/topology", "/api/query", "/api/dimensions", "/api/ask", "/api/ask/stream", "/api/dashboard/plan",
                        "/api/virtual-tags", "/api/virtual-tags/preview", "/api/virtual-tags/together", "/api/virtual-tags/suggest",
-                       "/api/audit", "/api/users", "/api/whatif", "/api/whatif/sections", "/api/whatif/stopped", "/api/whatif/check", "/api/whatif/ask"})
+                       "/api/audit", "/api/users", "/api/whatif", "/api/whatif/sections", "/api/whatif/stopped", "/api/whatif/check", "/api/whatif/ask",
+                       "/api/optimize", "/api/recommendations/reviews", "/api/recommendations/safety"})
 GCP_PREFIXES = ("/api/kpis", "/api/conversations", "/api/reports", "/api/memories", "/api/dashboards", "/api/virtual-tags/", "/api/users/")
 
 
@@ -934,7 +935,7 @@ def make_handler(db_path: str, source_label: str):
                             continue  # the other workspace's decision
                         found["reviews"].setdefault(d["recommendation_id"], {"investigation": None, "outcome": None})["decision"] = {
                             "choice": d["choice"], "label": d["choice_label"], "status": d["status"], "attention": decisions.attention(d, reference_day(conn))}
-                    return self._json(200, {**found, "investigation_available": cloud_app.enabled()})
+                    return self._json(200, {**found, "investigation_available": cloud_app.enabled() and not clouds.is_gcp()})  # GCP investigations come next
                 if cloud_app.enabled() and path in ("/api/optimize","/api/govern"):
                     raise ApiError(501,"This module is not connected to the cloud backend yet.")
                 if path == "/api/commitments/purchases" and clouds.is_azure():  # Azure savings plans ordered through CostLens

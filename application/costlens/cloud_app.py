@@ -573,7 +573,7 @@ def optimization(view="overview", group="", value=""):
         raise ValueError(result.get("reason", "Invalid optimization view"))
     if result.get("status")!="ok":
         # Azure says why (for example no cost yet); the AWS message stays generic
-        raise CloudUnavailable(result.get("reason") if clouds.is_azure() and result.get("reason") else "Cloud optimization analysis is unavailable")
+        raise CloudUnavailable(result.get("reason") if (clouds.is_azure() or clouds.is_gcp()) and result.get("reason") else "Cloud optimization analysis is unavailable")
     return result["summary"]
 
 

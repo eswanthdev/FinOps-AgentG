@@ -845,9 +845,9 @@ def test_the_gcp_workspace_shows_its_bill_after_credits_and_says_which_pages_are
     assert "₹800.00" in text and "₹200.00" in text and "Free trial and free tier" in text and "after credits" in text
     assert "web-1" in text and "My Shop" in text
     assert "Projects" in page.locator("#dataCard").inner_text() and "Billing export" in page.locator("#dataCard").inner_text()
-    page.evaluate("window.CostLens.showView('optimize')")
+    page.evaluate("window.CostLens.showView('commitments')")
     page.locator("#soonPage", has_text="Coming for Google Cloud").wait_for()
-    assert page.locator("#view-optimize").is_hidden()
+    assert page.locator("#view-commitments").is_hidden()
     called = {p for p, cloud in seen if cloud == "gcp"}
     from costlens.server import gcp_path
     assert all(gcp_path("/" + p) for p in called), called  # only the pages built for GCP are asked for
@@ -856,3 +856,41 @@ def test_the_gcp_workspace_shows_its_bill_after_credits_and_says_which_pages_are
         page.evaluate("window.CostLens.showView('gcp')")
         gcp.get_by_text("Credits", exact=True).first.wait_for()
         page.screenshot(path=f"/tmp/gcp-{width}.png", full_page=False)
+
+
+def test_gcp_optimize_shows_google_findings_in_the_bill_currency(page, app_url):  # noqa: F811
+    from costlens.query import gcp_optimize, optimize_lake
+    from tests.test_gcp_optimize import BILLED, TODAY, Bill
+    from tests.test_gcp_visualize import inventory
+    from tests.test_gcp_workspace import PROJECT
+    doc = {**inventory(), "project": PROJECT}
+    report = gcp_optimize.Report(Bill(BILLED).b, None, "Google's recommendations have not been read yet.", today=TODAY, inventory=doc).build()
+
+    def answer(route):
+        request = route.request
+        path = request.url.split("://", 1)[1].split("/", 1)[1].split("?")[0]
+        if request.headers.get("x-costlens-cloud") != "gcp":
+            return route.continue_()
+        body = {"api/status": GCP_STATUS, "api/dimensions": {"service": [], "account": [], "region": [], "usage_type": [], "line_item_type": [], "operation": [], "tags": {}},
+                "api/dashboards": {"dashboards": [], "boards": []}, "api/conversations": {"conversations": []}, "api/virtual-tags": {"tags": [], "fields": [], "operators": []},
+                "api/recommendations/reviews": {"reviews": {}, "outcomes": {}, "investigation_available": False},
+                "api/recommendations/safety": {"verdicts": {}}}.get(path)
+        if path == "api/optimize":
+            body = optimize_lake.view(report, "overview")
+        if body is None:
+            return route.fulfill(status=404, content_type="application/json", body=json.dumps({"error": "This is not available for Google Cloud yet."}))
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+    page.route("**/api/**", answer)
+    page.goto(app_url)
+    page.wait_for_load_state("networkidle")
+    page.locator("#cloudSwitch").get_by_role("button", name="GCP").click()
+    page.wait_for_load_state("networkidle")
+    page.evaluate("window.CostLens.showView('optimize')")
+    opt = page.locator("#optimizePage")
+    opt.get_by_text("You could save").first.wait_for()
+    text = opt.inner_text()
+    assert "₹64.00" in text and "Google Cloud" in text and "Persistent disk attached to no VM" in text
+    assert "AWS" not in text.replace("AWS-native", "") and "Azure" not in text and "Savings Plan" not in text
+    for width in (1440, 390):
+        page.set_viewport_size({"width": width, "height": 900})
+        assert page.evaluate("document.documentElement.scrollWidth") <= width
