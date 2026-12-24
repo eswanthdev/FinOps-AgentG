@@ -71,6 +71,31 @@
     return section("split", "Where the cluster money goes", null, el("div", { class: "ai-tools" }, tabs, find), body);
   }
 
+  // What the CostLens collector measured in the cluster: requests against the p95 and highest use of the last 30 days.
+  function usage(u) {
+    if (!u) return section("usage", "Requested and used", "Install the CostLens collector to see what each workload asks for against what it uses.",
+      el("p", { class: "ai-sub", text: "One read-only pod per cluster, from the Helm chart in kubernetes-collector. It sends an hourly summary and changes nothing." }));
+    const cl = u.clusters.map(c => el("tr", {},
+      el("td", {}, el("b", { text: c.name }), el("small", { text: [c.provider, c.region, `${c.nodes} nodes`, c.spot_nodes ? `${c.spot_nodes} Spot` : ""].filter(Boolean).join(" · ") })),
+      el("td", { class: "ai-num", text: c.cpu_allocatable }), el("td", { class: "ai-num", text: c.cpu_requested }), el("td", { class: "ai-num", text: c.cpu_used_p95 }),
+      el("td", { class: "ai-num muted", text: c.requested_share || "" }), el("td", { class: "ai-num muted", text: c.used_of_requested || "" }),
+      el("td", { class: "ai-num muted", text: `${c.hours} h` })));
+    const wl = u.workloads.map(w => el("tr", {},
+      el("td", {}, el("b", { text: w.name }), el("small", { text: [w.kind, w.namespace, w.cluster, w.autoscaler ? `autoscaled ${w.autoscaler.min}–${w.autoscaler.max}` : ""].filter(Boolean).join(" · ") })),
+      el("td", { class: "ai-num", text: String(w.pods) }), el("td", { class: "ai-num", text: w.cpu_request }), el("td", { class: "ai-num", text: w.measured_hours ? w.cpu_p95 : "not measured" }),
+      el("td", { class: "ai-num muted", text: w.used_of_requested || "" }), el("td", { class: "ai-num", text: w.memory_requested }), el("td", { class: "ai-num", text: w.measured_hours ? w.memory_p95_text : "" }),
+      el("td", { class: "muted", text: [w.unset ? "no requests set" : "", w.oom_kills ? `${w.oom_kills} out of memory` : ""].filter(Boolean).join(", ") })));
+    return section("usage", "Requested and used", "From the CostLens collector: the last 30 days, p95 of each hour's use.",
+      el("table", { class: "tbl ai-table" }, el("thead", {}, el("tr", {}, el("th", { text: "Cluster" }), el("th", { class: "ai-num", text: "Allocatable CPU" }),
+        el("th", { class: "ai-num", text: "Requested" }), el("th", { class: "ai-num", text: "Used (p95)" }), el("th", { class: "ai-num", text: "Requested of allocatable" }),
+        el("th", { class: "ai-num", text: "Used of requested" }), el("th", { class: "ai-num", text: "Measured" }))), el("tbody", {}, cl)),
+      el("h4", { text: "Workloads, most CPU asked for and never used first" }),
+      el("table", { class: "tbl ai-table" }, el("thead", {}, el("tr", {}, el("th", { text: "Workload" }), el("th", { class: "ai-num", text: "Pods" }),
+        el("th", { class: "ai-num", text: "CPU asked" }), el("th", { class: "ai-num", text: "CPU used (p95)" }), el("th", { class: "ai-num", text: "Used of asked" }),
+        el("th", { class: "ai-num", text: "Memory asked" }), el("th", { class: "ai-num", text: "Memory used (p95)" }), el("th", { text: "" }))), el("tbody", {}, wl)),
+      fold(wl, "workloads"));
+  }
+
   async function page() {
     const holder = document.getElementById("kubernetesPage");
     const token = holder._k = {};
@@ -86,7 +111,7 @@
     const periods = el("div", { class: "ai-periods", role: "group", "aria-label": "Period" }, r.window.periods.map(d =>
       el("button", { class: "ai-period" + (d === days ? " active" : ""), type: "button", "aria-pressed": String(d === days), text: `${d} days`, onclick: () => { days = d; page(); } })));
     const notes = (r.notes || []).length ? el("ul", { class: "azure-notes" }, r.notes.map(n => el("li", { text: n }))) : null;
-    if (r.status !== "ok") { holder.replaceChildren(periods, el("div", { class: "notice neutral", text: r.reason }), notes); return; }
+    if (r.status !== "ok") { holder.replaceChildren(periods, el("div", { class: "notice neutral", text: r.reason }), notes, r.usage ? usage(r.usage) : null); return; }
     const t = r.totals;
     holder.replaceChildren(periods,
       el("div", { class: "kpis azure-kpis" },
@@ -95,6 +120,7 @@
         t.split ? U().kpi("Idle capacity", t.idle, "Paid for, asked for by no pod") : null),
       clusters(r),
       t.split ? split(r) : null,
+      usage(r.usage),
       notes,
       U().how("How these numbers are made",
         `From ${WHERE[r.cloud]}, ${U().fmtDate(r.window.start)} to ${U().fmtDate(r.window.end)}, before credits.`,

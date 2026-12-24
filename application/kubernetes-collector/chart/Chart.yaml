@@ -1,0 +1,6 @@
+apiVersion: v2
+name: costlens-collector
+description: Read-only CostLens collector. Reads requests, limits, autoscalers and metrics-server usage, and sends an hourly summary to CostLens.
+type: application
+version: 0.1.0
+appVersion: "1"

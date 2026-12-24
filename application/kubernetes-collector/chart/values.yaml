@@ -1,0 +1,24 @@
+# The cluster's name as the cloud bill knows it (EKS or GKE cluster name, AKS managed cluster name). Required.
+clusterName: ""
+costlens:
+  # Your CostLens address, for example https://costlens.example.com
+  url: ""
+  # A pipeline key made in CostLens (Govern, Code, Pull requests). Either give it here, or name an existing Secret with a "key" entry.
+  key: ""
+  existingSecret: ""
+sampleSeconds: 60
+reportSeconds: 3600
+# Only these pod label keys are sent. Nothing else about a pod is sent but its workload, requests, limits and use.
+labels: [app, team, owner, env, environment, cost-center, app.kubernetes.io/name, app.kubernetes.io/part-of]
+image:
+  # The official Python image; the collector is the script in this chart, mounted read-only. No other software is installed.
+  repository: python
+  tag: "3.13-alpine"
+  pullPolicy: IfNotPresent
+resources:
+  requests: {cpu: 20m, memory: 64Mi}
+  limits: {cpu: 200m, memory: 256Mi}
+# An egress-only NetworkPolicy: nothing may connect to the collector. Turn off if your cluster has no NetworkPolicy support.
+networkPolicy: true
+nodeSelector: {}
+tolerations: []

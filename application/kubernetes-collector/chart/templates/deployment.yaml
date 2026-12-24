@@ -1,0 +1,88 @@
+{{- if not .Values.clusterName }}{{ fail "Set clusterName to the cluster's name as the cloud bill knows it" }}{{ end }}
+{{- if not (hasPrefix "https://" .Values.costlens.url) }}{{ fail "Set costlens.url to your CostLens address, starting with https://" }}{{ end }}
+{{- if and (not .Values.costlens.key) (not .Values.costlens.existingSecret) }}{{ fail "Set costlens.key or costlens.existingSecret" }}{{ end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "costlens.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "costlens.labels" . | nindent 4 }}
+data:
+  collector.py: |-
+{{ .Files.Get "files/collector.py" | indent 4 }}
+{{- if not .Values.costlens.existingSecret }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "costlens.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "costlens.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  key: {{ .Values.costlens.key | quote }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "costlens.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "costlens.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: costlens-collector, app.kubernetes.io/instance: {{ .Release.Name }}}
+  template:
+    metadata:
+      labels: {{- include "costlens.labels" . | nindent 8 }}
+      annotations:
+        checksum/script: {{ .Files.Get "files/collector.py" | sha256sum }}
+    spec:
+      serviceAccountName: {{ include "costlens.name" . }}
+      securityContext: {runAsNonRoot: true, runAsUser: 65534, runAsGroup: 65534, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: collector
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [python, -I, -B, -u, /opt/costlens/collector.py]
+          env:
+            - {name: COSTLENS_URL, value: {{ .Values.costlens.url | quote }}}
+            - {name: COSTLENS_CLUSTER, value: {{ .Values.clusterName | quote }}}
+            - {name: COSTLENS_SAMPLE_SECONDS, value: {{ .Values.sampleSeconds | quote }}}
+            - {name: COSTLENS_REPORT_SECONDS, value: {{ .Values.reportSeconds | quote }}}
+            - {name: COSTLENS_LABELS, value: {{ join "," .Values.labels | quote }}}
+            - name: COSTLENS_KEY
+              valueFrom: {secretKeyRef: {name: {{ .Values.costlens.existingSecret | default (include "costlens.name" .) }}, key: key}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - {name: script, mountPath: /opt/costlens, readOnly: true}
+      volumes:
+        - name: script
+          configMap: {name: {{ include "costlens.name" . }}}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- if .Values.networkPolicy }}
+---
+# Nothing may connect to the collector; it may only reach DNS, the cluster's API and CostLens over HTTPS.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "costlens.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "costlens.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: costlens-collector}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    - ports: [{port: 443, protocol: TCP}, {port: 6443, protocol: TCP}]
+{{- end }}

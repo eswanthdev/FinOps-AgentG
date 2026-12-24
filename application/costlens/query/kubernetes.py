@@ -248,3 +248,60 @@ def _notes(cloud: str, facts: dict, split: bool) -> list[str]:
                                  "within three days and does not fill in earlier days."]
     return ["The Azure cost export names clusters and node pools, not namespaces. Namespaces need the CostLens collector, "
             "or the AKS cost analysis add-on in the Azure portal."]
+
+
+# ------------------------------------------------------------------ usage, from the CostLens collector (phase 2)
+def usage(summaries: list[dict], limit: int = MAX_WORKLOADS) -> dict | None:
+    """What each workload asks for against what it used, from the collector's 30-day summaries. None when no collector reports."""
+    if not summaries:
+        return None
+    clusters, workloads = [], []
+    for s in summaries:
+        nodes = s.get("nodes") or []
+        alloc_cpu = sum(n.get("cpu_allocatable_m") or 0 for n in nodes)
+        alloc_mem = sum(n.get("memory_allocatable") or 0 for n in nodes)
+        by: dict = {}
+        for c in s.get("containers") or []:
+            w = by.setdefault((c["namespace"], c["kind"], c["workload"]), {"cluster": s["cluster"], "namespace": c["namespace"], "kind": c["kind"], "name": c["workload"],
+                                                                          "pods": c.get("pods") or 0, "cpu_request_m": 0, "cpu_p95_m": 0, "cpu_max_m": 0,
+                                                                          "memory_request": 0, "memory_p95": 0, "memory_max": 0, "unset": False, "oom_kills": 0,
+                                                                          "restarts": 0, "measured_hours": 0, "autoscaler": c.get("autoscaler")})
+            pods = c.get("pods") or 0
+            w["pods"] = max(w["pods"], pods)
+            if c.get("cpu_request_m") is None or c.get("memory_request") is None:
+                w["unset"] = True
+            w["cpu_request_m"] += (c.get("cpu_request_m") or 0) * pods
+            w["memory_request"] += (c.get("memory_request") or 0) * pods
+            if c.get("cpu_used_m"):
+                w["cpu_p95_m"] += c["cpu_used_m"]["p95"] * pods
+                w["cpu_max_m"] += c["cpu_used_m"]["max"] * pods
+            if c.get("memory_used"):
+                w["memory_p95"] += c["memory_used"]["p95"] * pods
+                w["memory_max"] += c["memory_used"]["max"] * pods
+            w["oom_kills"] += c.get("oom_kills") or 0
+            w["restarts"] += c.get("restarts") or 0
+            w["measured_hours"] = max(w["measured_hours"], c.get("measured_hours") or 0)
+        requested = sum(w["cpu_request_m"] for w in by.values())
+        used = sum(w["cpu_p95_m"] for w in by.values())
+        clusters.append({"name": s["cluster"], "provider": s.get("provider") or "", "region": s.get("region") or "", "nodes": len(nodes),
+                         "hours": s.get("hours") or 0, "first_hour": s.get("first_hour"), "last_hour": s.get("last_hour"),
+                         "cpu_allocatable": _cores(alloc_cpu), "cpu_requested": _cores(requested), "cpu_used_p95": _cores(used),
+                         "memory_allocatable": _gib(alloc_mem), "memory_requested": _gib(sum(w["memory_request"] for w in by.values())),
+                         "memory_used_p95": _gib(sum(w["memory_p95"] for w in by.values())),
+                         "requested_share": _share(requested, alloc_cpu), "used_of_requested": _share(used, requested),
+                         "spot_nodes": sum(1 for n in nodes if n.get("spot")), "notes": s.get("notes") or []})
+        for w in by.values():
+            w["idle_cpu_m"] = max(0, w["cpu_request_m"] - w["cpu_max_m"]) if w["measured_hours"] else None
+            workloads.append({**w, "cpu_request": _cores(w["cpu_request_m"]), "cpu_p95": _cores(w["cpu_p95_m"]), "cpu_max": _cores(w["cpu_max_m"]),
+                              "memory_requested": _gib(w["memory_request"]), "memory_p95_text": _gib(w["memory_p95"]), "memory_max_text": _gib(w["memory_max"]),
+                              "used_of_requested": _share(w["cpu_p95_m"], w["cpu_request_m"]) if w["measured_hours"] else None})
+    workloads.sort(key=lambda w: (-(w["idle_cpu_m"] or 0), w["cluster"], w["namespace"], w["name"]))
+    return {"clusters": clusters, "workloads": workloads[:limit]}
+
+
+def _cores(millicores: int) -> str:
+    return f"{millicores / 1000:.2f} cores"
+
+
+def _gib(n: int) -> str:
+    return f"{n / 2**30:.1f} GiB"

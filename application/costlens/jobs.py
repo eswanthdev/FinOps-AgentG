@@ -222,6 +222,11 @@ def run(db: str) -> dict:
         finally:
             conn.close()
             clouds.CLOUD.reset(token)
+    def kubernetes():
+        """Roll the last 30 days of each cluster's collector reports into one summary. Reads and writes only CostLens's own state bucket."""
+        from .workflow import kube_reports
+        return kube_reports.rollup_all(kube_reports.Storage.default(db))
+
     def gcp_actions():
         """Once an hour every Google Cloud Actions rule is checked in watch mode against the resource list just read. Nothing in Google Cloud is changed."""
         from . import cloud_app, clouds
@@ -377,7 +382,7 @@ def run(db: str) -> dict:
             conn.close()
             clouds.CLOUD.reset(token)
     from .ingest import azure_export
-    steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("budgets", budgets), ("decisions", decisions), ("automations", automations), ("architecture", architecture), ("connections", connections), ("purge", purge)]
+    steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("budgets", budgets), ("decisions", decisions), ("automations", automations), ("architecture", architecture), ("connections", connections), ("kubernetes", kubernetes), ("purge", purge)]
     if azure_export.enabled():  # copies the Azure cost export into the lake when it changed; nothing is written to Azure
         from .ingest import azure_advisor, azure_resources
         steps[:0] = [("azure", azure_export.run), ("azure_advisor", azure_advisor.run), ("azure_resources", lambda: azure_resources.run(facts=azure_facts_inputs)),

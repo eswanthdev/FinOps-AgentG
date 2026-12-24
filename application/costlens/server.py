@@ -687,6 +687,53 @@ def make_handler(db_path: str, source_label: str):
                 if conn is not None:
                     conn.close()
 
+        def _kubernetes_report(self) -> None:
+            """The route a CostLens collector sends its hourly report to, with a pipeline key. It stores the report and answers 202; nothing is read back."""
+            import io
+            from .agent.orchestrator import AuditLog
+            from .workflow import kube_reports, pipeline_keys
+            conn = None
+            try:
+                self._check_host()
+                if not self.headers.get("Content-Type", "").startswith("application/json"):
+                    raise ApiError(415, "Content-Type must be application/json")
+                length = int(self.headers.get("Content-Length") or 0)
+                if not 0 < length <= kube_reports.MAX_BODY:
+                    raise ApiError(413, "The report is empty or too large.")
+                conn = self.conn = connect(db_path)
+                sent = self.headers.get("Authorization", "")
+                key = pipeline_keys.verify(conn, sent[7:].strip() if sent.startswith("Bearer ") else None)
+                if key is None:
+                    raise ApiError(401, "This key is not valid. Make a pipeline key in CostLens: Govern, Code, Pull requests.")
+                if not pipeline_keys.within_limit(conn, key):
+                    raise ApiError(429, "This key was used too often in the last hour.")
+                raw = self.rfile.read(length)
+                if self.headers.get("Content-Encoding", "").lower() == "gzip":
+                    try:
+                        raw = gzip.GzipFile(fileobj=io.BytesIO(raw)).read(kube_reports.MAX_EXPANDED + 1)
+                    except OSError as exc:
+                        raise ApiError(400, "The report is not valid gzip.") from exc
+                    if len(raw) > kube_reports.MAX_EXPANDED:
+                        raise ApiError(413, "The report is too large.")
+                try:
+                    data = json.loads(raw)
+                except ValueError as exc:
+                    raise ApiError(400, "The report is not JSON.") from exc
+                kept = kube_reports.store(kube_reports.Storage.default(db_path), data)
+                pipeline_keys.used(conn, key, "kubernetes/" + kept["cluster"], "stored")
+                AuditLog(conn).record("pipeline.kubernetes_report", {"key": key["name"], **kept})
+                self._json(202, {"stored": True, **kept})
+            except ApiError as exc:
+                self._json(exc.status, {"error": exc.message})
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+            except Exception:  # noqa: BLE001
+                log.error("unhandled kubernetes report error: %s", traceback.format_exc(limit=3))
+                self._json(500, {"error": "Internal error. Check the server log."})
+            finally:
+                if conn is not None:
+                    conn.close()
+
         def _automation_readers(self, conn):
             """How Actions reads the account (live, read-only) and what a resource costs on the bill. Neither can change anything."""
             if clouds.is_azure():  # the hourly Azure facts file and the Azure cost export; nothing in Azure is changed
@@ -1302,9 +1349,16 @@ def make_handler(db_path: str, source_label: str):
                         days = kubernetes.check_days(int(parse_qs(urlparse(self.path).query).get("days", ["30"])[0]))
                     except ValueError as exc:
                         raise ApiError(400, "Choose 7, 30 or 90 days.") from exc
+                    from .workflow import kube_reports
                     facts = cloud_app.kubernetes_facts(days) if cloud_app.enabled() else kubernetes.local_facts(conn, days, reference_day(conn))
                     with clouds.bill(facts.get("currency")):
-                        return self._json(200, kubernetes.report(facts))
+                        found = kubernetes.report(facts)
+                    try:  # what the CostLens collector measured in the clusters, kept in the state bucket
+                        found["usage"] = kubernetes.usage(kube_reports.summaries(kube_reports.Storage.default(db_path)))
+                    except Exception:  # noqa: BLE001 - the bill part still shows
+                        log.warning("kubernetes usage could not be read: %s", traceback.format_exc(limit=2))
+                        found["usage"] = None
+                    return self._json(200, found)
                 if path == "/api/ai-costs":
                     user = self._user()
                     try:
@@ -1334,6 +1388,8 @@ def make_handler(db_path: str, source_label: str):
             path = urlparse(self.path).path
             if path == "/pipeline/code-check":
                 return self._pipeline()
+            if path == "/pipeline/kubernetes":
+                return self._kubernetes_report()
             if path == "/owner/answer":
                 return self._owner("POST")
 
