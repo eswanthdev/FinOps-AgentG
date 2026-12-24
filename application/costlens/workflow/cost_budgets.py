@@ -52,11 +52,13 @@ def clean(data, cloud: str = "aws") -> dict:
     except InvalidOperation:
         limit = Decimal(0)
     if not limit.is_finite() or limit <= 0 or limit > Decimal("1000000000") or limit != limit.quantize(Decimal("0.01")):
-        raise ValueError("Enter the limit as an amount, for example 2500 or 2500.50." if cloud == "azure" else "Enter the limit in dollars and cents, for example 2500 or 2500.50.")
-    metric = data.get("metric", "unblended" if cloud == "azure" else "amortized")
+        raise ValueError("Enter the limit as an amount, for example 2500 or 2500.50." if cloud in ("azure", "gcp") else "Enter the limit in dollars and cents, for example 2500 or 2500.50.")
+    metric = data.get("metric", "unblended" if cloud in ("azure", "gcp") else "amortized")
     credits = data.get("credits", "exclude")  # before credits unless asked: a bill that credits pay in full would always read zero
     if cloud == "azure" and (metric != "unblended" or credits != "exclude"):
         raise ValueError("Azure budgets use actual cost: the Azure cost export has no amortized cost and no credits.")
+    if cloud == "gcp" and metric != "unblended":
+        raise ValueError("Google Cloud budgets use the cost on the billing export, before or after credits; it has no amortized cost.")
     filters = data.get("filters") or {}
     CostQuery.from_dict({"start": "2026-01-01", "end": "2026-01-02", "metric": metric, "credits": credits, "granularity": "daily", "group_by": None, "filters": filters}).validate()
     alerts = data.get("alerts") or []

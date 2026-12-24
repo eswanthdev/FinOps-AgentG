@@ -96,7 +96,10 @@ GCP_PATHS = frozenset({"/api/status", "/api/gcp", "/api/ai-costs", "/api/topolog
                        "/api/virtual-tags", "/api/virtual-tags/preview", "/api/virtual-tags/together", "/api/virtual-tags/suggest",
                        "/api/audit", "/api/users", "/api/whatif", "/api/whatif/sections", "/api/whatif/stopped", "/api/whatif/check", "/api/whatif/ask",
                        "/api/optimize", "/api/recommendations/reviews", "/api/recommendations/safety",
-                       "/api/commitments", "/api/commitments/purchases", "/api/commitments/quote", "/api/commitments/buy"})
+                       "/api/commitments", "/api/commitments/purchases", "/api/commitments/quote", "/api/commitments/buy",
+                       "/api/automations", "/api/automations/delete", "/api/automations/preview", "/api/automations/check",
+                       "/api/anomalies", "/api/anomalies/feedback", "/api/anomalies/alerts", "/api/anomalies/alerts/remove",
+                       "/api/budgets", "/api/cost-budgets", "/api/cost-budgets/suggest", "/api/cost-budgets/delete", "/api/forecast", "/api/forecast/accuracy"})
 GCP_PREFIXES = ("/api/kpis", "/api/conversations", "/api/reports", "/api/memories", "/api/dashboards", "/api/virtual-tags/", "/api/users/")
 
 
@@ -251,28 +254,38 @@ def make_handler(db_path: str, source_label: str):
             from . import azure_anomalies as found
             from . import mail_ses
             if not cloud_app.enabled():
-                raise ApiError(501, "Azure anomalies need the cloud data lake.")
-            currency = cloud_app.azure_currency()
-            page = lambda: found.summary(conn, currency, bool(mail_ses.sender()))  # noqa: E731
+                raise ApiError(501, "Cost anomalies here need the cloud data lake.")
+            cloud = "gcp" if clouds.is_gcp() else "azure"  # the Google Cloud workspace uses the same method on its own findings and alerts
+            currency = cloud_app.gcp_currency() if cloud == "gcp" else cloud_app.azure_currency()
+
+            def page():
+                with found.using(cloud):
+                    return found.summary(conn, currency, bool(mail_ses.sender()))
             if data is None:
                 if path != "/api/anomalies":
                     raise ApiError(404, "Not found")
                 return self._json(200, {**page(), "read_only": False})
             now = datetime.now(timezone.utc).isoformat(timespec="seconds")
             try:
-                if path == "/api/anomalies/feedback":
-                    answer = found.set_feedback(conn, data.get("id"), str(data.get("feedback") or ""), user or "", now)
-                    orch.audit.record("azure.anomalies.feedback", {"id": answer["id"], "feedback": answer["feedback"], "user": user})
-                elif path == "/api/anomalies/alerts":
-                    alert = found.save_alert(conn, data, user or "", now)
-                    orch.audit.record("azure.anomalies.alert", {"id": alert, "user": user})
-                elif path == "/api/anomalies/alerts/remove":
-                    found.remove_alert(conn, data.get("id"))
-                    orch.audit.record("azure.anomalies.alert_removed", {"id": data.get("id"), "user": user})
-                else:
-                    raise ApiError(404, "Not found")
+                with found.using(cloud):
+                    return self._azure_anomalies_change(conn, path, data, user, orch, found, now, page)
             except found.AlertError as exc:
                 raise ApiError(400, str(exc)) from exc
+
+        def _azure_anomalies_change(self, conn, path, data, user, orch, found, now, page):
+            """One change to the findings or alerts of the workspace's cloud (found.using is set by the caller)."""
+            cloud = found._p()["cloud"]
+            if path == "/api/anomalies/feedback":
+                answer = found.set_feedback(conn, data.get("id"), str(data.get("feedback") or ""), user or "", now)
+                orch.audit.record(f"{cloud}.anomalies.feedback", {"id": answer["id"], "feedback": answer["feedback"], "user": user})
+            elif path == "/api/anomalies/alerts":
+                alert = found.save_alert(conn, data, user or "", now)
+                orch.audit.record(f"{cloud}.anomalies.alert", {"id": alert, "user": user})
+            elif path == "/api/anomalies/alerts/remove":
+                found.remove_alert(conn, data.get("id"))
+                orch.audit.record(f"{cloud}.anomalies.alert_removed", {"id": data.get("id"), "user": user})
+            else:
+                raise ApiError(404, "Not found")
             return self._json(200, {**page(), "read_only": False})
 
         def _azure_govern(self, conn, path: str, data: dict | None = None, user: str | None = None, orch=None):
@@ -573,6 +586,14 @@ def make_handler(db_path: str, source_label: str):
                 today = date.fromisoformat(backend.scope.reference_date)
                 return (lambda kinds: automations.azure_inventory(doc, why, kinds),
                         lambda resources: azc.costs(backend, resources, today - timedelta(days=29), today + timedelta(days=1)))
+            if clouds.is_gcp():  # Google's hourly resource list and the billing export; nothing in Google Cloud is changed
+                from .query import gcp_optimize, gcp_topology
+                from .workflow import automations
+                if not cloud_app.enabled():
+                    raise PermissionError("Google Cloud is read from the cloud data lake, which is not connected here.")
+                doc, why = gcp_topology.load()
+                backend = cloud_app.gcp_backend()
+                return (lambda kinds: automations.gcp_inventory(doc, why, kinds), lambda resources: gcp_optimize.costs(backend, resources))
             report = cloud_app.governance() if cloud_app.enabled() else govern.summary(conn)
             context = workflow_access.CURRENT.get()
             survey = lambda kinds: governance_inventory.survey(report, context, kinds=kinds)
@@ -774,7 +795,7 @@ def make_handler(db_path: str, source_label: str):
                     return self._json(200, cloud_app.optimization(views[0]))
                 if clouds.is_azure() and path.startswith("/api/govern") and not path.startswith("/api/govern/code"):
                     return self._azure_govern(conn, path)
-                if clouds.is_azure() and path.startswith("/api/anomalies"):
+                if (clouds.is_azure() or clouds.is_gcp()) and path.startswith("/api/anomalies"):
                     return self._azure_anomalies(conn, path)
                 if path == "/api/azure/sources":  # Workspace tools for Azure: what is read from Azure, and how each hourly step went
                     self._user()
@@ -1002,11 +1023,13 @@ def make_handler(db_path: str, source_label: str):
                     return self._json(200, found)
                 if path == "/api/agent/runs":
                     return self._json(200, session.runs_summary(conn))
-                if clouds.is_azure() and path.startswith("/api/budgets"):  # Azure: only the budgets kept in CostLens; AWS Budgets is never read here
+                if (clouds.is_azure() or clouds.is_gcp()) and path.startswith("/api/budgets"):  # only the budgets kept in CostLens; AWS Budgets is never read here
                     if path != "/api/budgets":
                         raise ApiError(404, "Not found")
-                    return self._json(200, {"source": "costlens_azure", "cloud": "azure", "budgets": [], "read_only": True, "today": reference_day(conn).isoformat(),
-                                            "currency": cloud_app.azure_currency() if cloud_app.enabled() else None})
+                    gcp = clouds.is_gcp()
+                    return self._json(200, {"source": "costlens_gcp" if gcp else "costlens_azure", "cloud": clouds.current(), "budgets": [], "read_only": True,
+                                            "today": reference_day(conn).isoformat(),
+                                            "currency": (cloud_app.gcp_currency() if gcp else cloud_app.azure_currency()) if cloud_app.enabled() else None})
                 if path == "/api/budgets":
                     if cloud_app.enabled():
                         return self._json(200, {**aws_budgets.backend().summary(), "read_only": not cloud_app.aws_writes_enabled()})
@@ -1176,7 +1199,7 @@ def make_handler(db_path: str, source_label: str):
                 user = self._user()
                 if clouds.is_azure() and path.startswith("/api/govern") and not path.startswith("/api/govern/code"):
                     return self._azure_govern(conn, path, data, user, orch)
-                if clouds.is_azure() and path.startswith("/api/anomalies"):
+                if (clouds.is_azure() or clouds.is_gcp()) and path.startswith("/api/anomalies"):
                     return self._azure_anomalies(conn, path, data, user, orch)
                 if clouds.is_azure() and path.startswith("/api/budgets"):
                     raise ApiError(404, "AWS Budgets is not part of the Azure workspace. Azure budgets are kept in CostLens.")
@@ -1295,7 +1318,7 @@ def make_handler(db_path: str, source_label: str):
                     from .workflow import cost_budgets
                     azure = clouds.is_azure()  # the Azure export holds actual cost only, with no credits
                     return self._json(200, cost_budgets.suggest(conn, lambda q: orch.run_query(q)["result"], reference_day(conn), data.get("group_by") or None,
-                                                                "unblended" if azure else data.get("metric", "amortized"), "exclude" if azure else data.get("credits", "exclude"),
+                                                                "unblended" if azure or clouds.is_gcp() else data.get("metric", "amortized"), "exclude" if azure else data.get("credits", "exclude"),
                                                                 clouds.current()))
                 if path in ("/api/cost-budgets", "/api/cost-budgets/delete"):
                     from . import alerts_sns
@@ -1574,6 +1597,8 @@ def make_handler(db_path: str, source_label: str):
                              "filters": data.get("filters") if isinstance(data.get("filters"), dict) else {}, "top_n": 12, "chart": "auto"}
                     if clouds.is_azure():  # the Azure export holds actual cost only, with no credits
                         asked.update(metric="unblended", credits="exclude")
+                    if clouds.is_gcp():  # the Google Cloud export has cost before and after credits, and no amortized cost
+                        asked.update(metric="unblended")
                     found = forecast.report(orch.run_query(asked)["result"], months, today, until)
                     if not asked["group_by"] and not asked["filters"]:  # decided savings that are not yet on the bill, for the whole bill
                         from .workflow import decisions

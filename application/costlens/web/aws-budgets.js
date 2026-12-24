@@ -254,14 +254,17 @@
       }),
       custom,
       azure() ? null : pick("Cost", "amortized", [["amortized", "Amortized"], ["unblended", "Unblended"]], v => { asked.metric = v; load(); }),
-      azure() ? null : pick("Credits", "exclude", CREDITS, v => { asked.credits = v; load(); }));
-    const how = () => U().how("How this is worked out", azure() ? "This is CostLens's estimate from the Azure cost export, in the bill's currency, not an Azure figure. It covers business groups too, because their rules live in CostLens."
+      azure() && !gcp() ? null : pick("Credits", "exclude", CREDITS, v => { asked.credits = v; load(); }));
+    const how = () => U().how("How this is worked out", gcp() ? "This is CostLens's estimate from the Cloud Billing export, in the bill's currency, not a Google figure. It covers business groups too, because their rules live in CostLens."
+      : azure() ? "This is CostLens's estimate from the Azure cost export, in the bill's currency, not an Azure figure. It covers business groups too, because their rules live in CostLens."
       : "This is CostLens's estimate from your bill, not an AWS figure. AWS cannot forecast a business group, because the rules for groups live in CostLens.",
       "The usual day is the average of the last 14 days. Half of the change against the 14 days before is carried forward for 30 days and then held. Each weekday keeps its usual share, so quiet weekends stay quiet.",
       "The likely range comes from how far single days strayed from that pattern in the last 28 days. It gets wider the further ahead you look.",
-      azure() ? "Today and yesterday are left out because Azure is still filling them in. A line with fewer than 14 days of history gets no figure. Azure's cost export holds actual cost, so charges that land once a month count on the day they land."
+      gcp() ? "Today and yesterday are left out because Google is still filling them in. A line with fewer than 14 days of history gets no figure."
+        : azure() ? "Today and yesterday are left out because Azure is still filling them in. A line with fewer than 14 days of history gets no figure. Azure's cost export holds actual cost, so charges that land once a month count on the day they land."
         : "Today and yesterday are left out because their bill is still filling up. A line with fewer than 14 days of history gets no figure. Charges that land once a month, such as upfront fees, are spread best by amortized cost.",
-      azure() ? null : "Before credits is what your usage costs. After credits is what is left to pay once AWS credits are taken off, which is zero while credits cover the whole bill.");
+      gcp() ? "Before credits is what your usage costs. After credits takes off Google's credits (free trial, sustained use, committed use), which can be zero while a free trial covers the bill."
+        : azure() ? null : "Before credits is what your usage costs. After credits is what is left to pay once AWS credits are taken off, which is zero while credits cover the whole bill.");
     function table(r) {
       const end = r.whole.months[r.whole.months.length - 1].month, name = l => l.key === "Other" ? "Everything else" : l.name;
       const sum = l => l.status === "ok" ? l.months.reduce((a, m) => a + m.total, 0) : null;
@@ -358,10 +361,12 @@
   // Budgets kept in CostLens: any filter of the bill, business groups included. AWS cannot hold these, so CostLens checks them each hour.
   const STATE = { on_track: ["On track", "ok"], will_exceed: ["Expected to go over", "warn"], exceeded: ["Over the limit", "over"], no_data: ["No cost found yet", "none"] };
   // The Azure workspace keeps its budgets in CostLens too, on the Azure cost export: actual cost in the bill's currency, in Azure words.
-  const azure = () => (U().state || {}).cloud === "azure";
+  const azure = () => ["azure", "gcp"].includes((U().state || {}).cloud);  // a cloud other than AWS: the bill's currency, cost on its export
+  const gcp = () => (U().state || {}).cloud === "gcp";  // Google Cloud has credits, so before or after credits can be chosen
+  const GCP_DIMS = [["service", "Service"], ["account", "Project"], ["region", "Location"], ["usage_type", "SKU"], ["line_item_type", "Cost type"]];
   const AZURE_DIMS = [["service", "Service"], ["account", "Subscription"], ["region", "Location"], ["resource_group", "Resource group"], ["usage_type", "Meter"], ["line_item_type", "Charge type"]];
   const AWS_DIMS = [["service", "Service"], ["account", "Account"], ["region", "Region"], ["usage_type", "Usage type"], ["line_item_type", "Charge type"]];
-  const DIMS = new Proxy([], { get: (_, key) => { const list = azure() ? AZURE_DIMS : AWS_DIMS; const v = list[key]; return typeof v === "function" ? v.bind(list) : v; } });
+  const DIMS = new Proxy([], { get: (_, key) => { const list = gcp() ? GCP_DIMS : azure() ? AZURE_DIMS : AWS_DIMS; const v = list[key]; return typeof v === "function" ? v.bind(list) : v; } });
   const currencyCode = () => azure() ? ((U().state.status || {}).currency || "INR") : "USD";
   const dimLabel = d => d.startsWith("vtag:") ? "Business group " + d.slice(5).replace(/_/g, " ") : d.startsWith("tag:") ? "Tag " + d.slice(4).replace(/^user[:_]/, "") : (DIMS.find(([k]) => k === d) || [d, d])[1];
   function dimValues(d) {
@@ -378,7 +383,7 @@
     const name = input("Budget name", current ? current.name : "", { required: true, maxlength: 100 });
     const period = select("Budget period", [["monthly", "Monthly"], ["quarterly", "Quarterly"], ["yearly", "Yearly"]]);
     const limit = input(azure() ? "Limit in " + currencyCode() : "Limit in US dollars", current ? (current.limit / 100).toFixed(2) : "", { type: "number", min: "0.01", step: "0.01", required: true });
-    const metric = select("Cost type", azure() ? [["unblended", "Actual cost"]] : [["amortized", "Amortized cost"], ["unblended", "Unblended cost"]]);
+    const metric = select("Cost type", gcp() ? [["unblended", "Cost on the billing export"]] : azure() ? [["unblended", "Actual cost"]] : [["amortized", "Amortized cost"], ["unblended", "Unblended cost"]]);
     const credits = select("Credits", CREDITS);
     if (current) { period.value = current.period; metric.value = current.metric; credits.value = current.credits || "exclude"; }
     const emails = h("textarea", { "aria-label": "Email addresses to alert, one per line", rows: 3, placeholder: "name@company.com" });
@@ -420,7 +425,7 @@
       } catch (error) { said.textContent = error.message; saveBtn.disabled = false; }
     } },
       h("h3", { text: current ? "Change budget" : "New budget" }),
-      h("div", { class: "aws-form-grid" }, field("Name", name), field("Period", period), field(`Limit (${currencyCode()})`, limit), azure() ? null : field("Cost type", metric), azure() ? null : field("Credits", credits)),
+      h("div", { class: "aws-form-grid" }, field("Name", name), field("Period", period), field(`Limit (${currencyCode()})`, limit), azure() ? null : field("Cost type", metric), azure() && !gcp() ? null : field("Credits", credits)),
       h("div", { class: "bg-block" }, h("b", { text: "What it covers" }), chips, h("div", { class: "bg-pick" }, pickDim, values)),
       h("div", { class: "bg-block" }, h("b", { text: "When to alert" }), levelBox),
       h("div", { class: "bg-block" }, h("b", { text: "Who to alert by email" }), emails,
@@ -519,7 +524,8 @@
       h("div", { class: "bg-block" }, h("b", { text: "Who to alert by email" }), emails, h("small", { text: alertsReady ? "One address per line. AWS sends each new address one confirmation email." : "Email alerts are not switched on for this site yet; the budgets are still checked every hour." })),
       said, h("div", { class: "bg-acts" }, make, h("button", { type: "button", class: "btn", text: "Cancel", onclick: cancel })),
       U().how("How a limit is suggested", "CostLens takes the average of the last three whole months and what this month is expected to end at, uses the higher of the two, adds a tenth and rounds up.",
-        azure() ? "Cost is the actual cost on the Azure cost export, in the bill's currency. Change any limit before you create the budget, or change it afterwards."
+        gcp() ? "Cost is the cost on the Cloud Billing export before credits, in the bill's currency. Change any limit before you create the budget, or change it afterwards."
+          : azure() ? "Cost is the actual cost on the Azure cost export, in the bill's currency. Change any limit before you create the budget, or change it afterwards."
           : "Cost is amortized and before credits. Change any limit before you create the budget, or change it afterwards.", "A line that already has a monthly budget is shown and cannot be ticked. What is left over after the largest twelve lines has no suggestion, because no filter can name it."));
   }
   function costBudgets() {
@@ -570,7 +576,8 @@
         list.length ? h("div", { class: "tbl-wrap" }, h("table", { class: "tbl bg-table" }, h("thead", {}, h("tr", {}, ["Budget", "Period", "Limit", "Billed so far", "", "Expected", "State"].map((t, i) => h("th", { class: [2, 3, 5].includes(i) ? "num" : "", text: t })))),
           h("tbody", {}, list.slice(0, shown).flatMap(row)))) : h("p", { class: "gov-empty", text: state.can_edit ? "No budgets yet. Let CostLens suggest limits from your bill, or create one for the whole bill, a service, a usage type or a business group." : "No budgets yet." }),
         list.length > shown ? h("button", { type: "button", class: "btn small", text: `Show all ${list.length}`, onclick: () => { shown = list.length; draw(); } }) : null,
-        U().how("How budgets work here", azure() ? "These budgets are kept in CostLens and read the Azure cost export, so they can cover anything it can be split by: a service, a meter, a subscription, a location, a resource group, a tag or a business group. Nothing is written to Azure."
+        U().how("How budgets work here", gcp() ? "These budgets are kept in CostLens and read the Cloud Billing export, so they can cover anything it can be split by: a service, a SKU, a project, a location, a label or a business group. Nothing is written to Google Cloud."
+          : azure() ? "These budgets are kept in CostLens and read the Azure cost export, so they can cover anything it can be split by: a service, a meter, a subscription, a location, a resource group, a tag or a business group. Nothing is written to Azure."
           : "These budgets are kept in CostLens, so they can cover anything the bill can be split by: a service, a usage type, an account, a Region, a tag or a business group. AWS Budgets cannot see business groups.",
           "Every hour CostLens reads the bill for each budget. Billed so far is the cost in the current period. Expected is CostLens's estimate for the end of the period, from the last weeks of the bill.",
           "Open a budget to see the period as a picture, the day billed or expected cost meets the limit, and what grew most inside it when it is heading over.",
@@ -582,9 +589,10 @@
   }
   function render(page, data) {
     const readOnly = data.read_only !== false;
-    if (data.source === "costlens_azure") {  // Azure: CostLens's budgets and forecast only; AWS Budgets is never shown or read here
-      page.replaceChildren(h("div", { class: "page-head" }, h("h2", { text: "Budgets & forecasting" }), h("p", { class: "muted", text: "Azure cost export" })),
-        h("p", { class: "notice neutral", text: "Budgets kept in CostLens are checked against your Azure cost export every hour, in the bill's currency. Nothing is written to Azure." }));
+    if (data.source === "costlens_azure" || data.source === "costlens_gcp") {  // CostLens's budgets and forecast only; AWS Budgets is never shown or read here
+      const g = data.source === "costlens_gcp", where = g ? "Cloud Billing export" : "Azure cost export";
+      page.replaceChildren(h("div", { class: "page-head" }, h("h2", { text: "Budgets & forecasting" }), h("p", { class: "muted", text: where })),
+        h("p", { class: "notice neutral", text: `Budgets kept in CostLens are checked against your ${where} every hour, in the bill's currency. Nothing is written to ${g ? "Google Cloud" : "Azure"}.` }));
       const nav = h("div", { class: "gov-tabs", role: "tablist", "aria-label": "Budget views" });
       const body = h("div", { class: "stack" });
       const show = key => {

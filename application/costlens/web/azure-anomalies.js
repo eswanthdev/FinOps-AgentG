@@ -7,6 +7,9 @@
   const state = { tab: "findings", show: "open", all: false, search: "" };
   const field = (label, control) => h("label", {}, label, control);
   const day = d => d ? U().fmtDate(d) : "";
+  // The Google Cloud workspace shows its own findings with the same screen.
+  const W = () => last && last.cloud === "gcp" ? { cloud: "Google Cloud", account: "project", export: "the Cloud Billing export", Export: "Cloud Billing export" }
+    : { cloud: "Azure", account: "subscription", export: "the Azure cost export", Export: "Azure cost export" };
 
   async function refresh(page) {
     render(page, await U().api("/api/anomalies"));
@@ -73,7 +76,7 @@
     const show = h("select", { "aria-label": "Which anomalies" },
       [["open", "Open"], ["closed", "Answered not an anomaly or planned"], ["all", "All"]].map(([value, text]) => h("option", { value, text })));
     show.value = state.show;
-    const search = h("input", { type: "search", "aria-label": "Search anomalies", placeholder: "Search service or subscription", value: state.search });
+    const search = h("input", { type: "search", "aria-label": "Search anomalies", placeholder: `Search service or ${W().account}`, value: state.search });
     const list = h("div", { class: "stack" });
     const fill = () => {
       const words = state.search.trim().toLowerCase();
@@ -82,7 +85,7 @@
       list.replaceChildren();
       if (!items.length) {
         const run = data.run;
-        list.appendChild(h("p", { class: "gov-empty", text: !run ? "CostLens has not checked the Azure cost export yet. It checks every hour."
+        list.appendChild(h("p", { class: "gov-empty", text: !run ? `CostLens has not checked ${W().export} yet. It checks every hour.`
           : state.show === "open" && !words ? `No open anomalies. No service rose by ${data.monitor.minimum_display} or more a day above expected` + (run.from ? ` since ${day(run.from)}.` : ".")
           : "Nothing matches." }));
         return;
@@ -155,7 +158,7 @@
     last = data;
     page.replaceChildren();
     const run = data.run;
-    const sub = !run ? "Not checked yet" : `Azure cost export, checked through ${day(run.through)}` +
+    const sub = !run ? "Not checked yet" : `${W().Export}, checked through ${day(run.through)}` +
       (run.arriving && run.arriving.length ? ` · ${run.arriving.map(day).join(" and ")} still arriving` : "");
     const picture = h("div");
     page.append(h("div", { class: "page-head" }, h("h2", { text: "Anomalies" }), h("p", { class: "muted", text: sub })),
@@ -168,7 +171,7 @@
       const chart = h("div");
       picture.append(chart, h("p", { class: "muted", text: (run.flagged || []).length
         ? "Anomalous days: " + run.flagged.map(day).join(", ") + "." : "No anomalous day in this period." }));
-      requestAnimationFrame(() => C().render(chart, { kind: "explore", chart: "line", title: "Your Azure bill by day", buckets: run.daily.map(d => d[0]),
+      requestAnimationFrame(() => C().render(chart, { kind: "explore", chart: "line", title: `Your ${W().cloud} bill by day`, buckets: run.daily.map(d => d[0]),
         series: [{ key: "b", name: "Daily cost", values_cents: run.daily.map(d => d[1]) }] }));
     }
     const nav = h("div", { class: "gov-tabs", role: "tablist", "aria-label": "Anomaly views" });

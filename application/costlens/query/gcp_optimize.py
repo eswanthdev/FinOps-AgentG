@@ -422,3 +422,15 @@ def report(backend) -> dict:
         with _LOCK:
             _REPORT.update(key=key, value=made)
     return made
+
+
+def costs(backend, resources: list[dict], names: dict | None = None) -> dict:
+    """{"costs": [{"nanos"} or None, one per resource]}: each resource's cost in the last 30 days of the billing export, matched by its kind
+    and name, as Actions and Govern price what they find. names: resource ID -> name, when the ID does not end in the name."""
+    report = Report(backend, None, today=date.fromisoformat(backend.scope.reference_date))
+    window = report.window()
+    if window is None:
+        return {"costs": [None for _ in resources], "left_out": 0}
+    keys = [name_key(str(r["id"]), (names or {}).get(r["id"], "")) for r in resources]
+    found = report.resource_costs(window, set(keys))
+    return {"costs": [{"nanos": found[k]["nanos"]} if k in found else None for k in keys], "left_out": 0}

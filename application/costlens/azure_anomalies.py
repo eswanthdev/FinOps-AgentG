@@ -15,9 +15,11 @@ The hourly jobs step (find, keep, notify) writes the findings to the state datab
 """
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import re
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 
 from .anomalies import BASELINE_DAYS, MIN_REL, SIGMA, events
@@ -39,6 +41,29 @@ DAILY_HOUR = 3  # UTC, 08:30 in India: when the one email a day goes out
 OWNER_TAGS = ("owner", "createdby", "created_by", "team", "contact")
 EMAIL = re.compile(r"[^@\s]{1,64}@[^@\s]{1,190}\.[A-Za-z]{2,24}")
 META_KEY = "azure_anomalies_run"
+# The same method serves the Google Cloud workspace (gcp_anomalies): its own table, words, findings, alerts and minimum. The owner chose
+# 10 rupees a day as Google Cloud's minimum (24 December 2026); in another currency, the Azure minimum applies.
+PROFILES = {
+    "azure": {"cloud": "azure", "name": "Azure", "table": "azure", "meta": META_KEY, "minimum": MINIMUM, "account": "subscription",
+              "export": "the Azure cost export", "group": lambda d: d("resource_group"), "tags": "tags"},
+    "gcp": {"cloud": "gcp", "name": "Google Cloud", "table": "gcp", "meta": "gcp_anomalies_run", "minimum": {**MINIMUM, "INR": 10}, "account": "project",
+            "export": "the Cloud Billing export", "group": lambda d: "''", "tags": "labels"},
+}
+_CURRENT = contextvars.ContextVar("anomaly_cloud", default="azure")
+
+
+def _p() -> dict:
+    return PROFILES[_CURRENT.get()]
+
+
+@contextmanager
+def using(cloud: str):
+    """Run the functions below for one cloud's workspace."""
+    token = _CURRENT.set(cloud)
+    try:
+        yield
+    finally:
+        _CURRENT.reset(token)
 
 
 class AlertError(ValueError):
@@ -46,7 +71,7 @@ class AlertError(ValueError):
 
 
 def minimum_nanos(currency: str) -> int:
-    return int(MINIMUM.get(currency, 10)) * 1_000_000_000
+    return int(_p()["minimum"].get(currency, 10)) * 1_000_000_000
 
 
 def money(nanos: int, currency: str) -> str:
@@ -55,7 +80,7 @@ def money(nanos: int, currency: str) -> str:
 
 
 def _id(subscription: str, service: str, start: str) -> str:
-    return hashlib.sha256(f"azure|{subscription}|{service}|{start}".encode()).hexdigest()[:16]
+    return hashlib.sha256(f"{_p()['cloud']}|{subscription}|{service}|{start}".encode()).hexdigest()[:16]
 
 
 def _cents(nanos: int) -> int:
@@ -75,8 +100,8 @@ def daily(backend, start: date, end: date) -> list[dict]:
     where, params = _where(backend, start, end)
     d = backend._dimension
     sql = (f"SELECT sub, svc, d, CAST(SUM(n) AS VARCHAR) AS nanos FROM (SELECT {d('account')} AS sub, coalesce(nullif({d('service')}, ''), '(untagged)') AS svc, "
-           f"substr(day, 1, 10) AS d, {backend._nanos('cost')} AS n FROM {backend._table('azure')} WHERE {where}) x GROUP BY 1, 2, 3")
-    rows, _ = backend._execute("azure", sql, params)
+           f"substr(day, 1, 10) AS d, {backend._nanos('cost')} AS n FROM {backend._table(_p()['table'])} WHERE {where}) x GROUP BY 1, 2, 3")
+    rows, _ = backend._execute(_p()["table"], sql, params)
     return [{"subscription": r["sub"], "service": r["svc"], "day": r["d"], "nanos": int(str(r["nanos"]).split(".")[0])} for r in rows]
 
 
@@ -89,9 +114,9 @@ def driver_rows(backend, finding: dict) -> list[dict]:
     d = backend._dimension
     sql = (f"SELECT meter, resource, grp, CAST(SUM(CASE WHEN d = {_literal(first)} THEN n ELSE 0 END) AS VARCHAR) AS first, "
            f"CAST(SUM(CASE WHEN d <= {_literal(b1)} THEN n ELSE 0 END) AS VARCHAR) AS base, max(tags) AS tags FROM ("
-           f"SELECT coalesce(nullif({d('usage_type')}, ''), '(no meter)') AS meter, lower({d('resource')}) AS resource, {d('resource_group')} AS grp, "
-           f"substr(day, 1, 10) AS d, tags, {backend._nanos('cost')} AS n FROM {backend._table('azure')} WHERE {where}) x GROUP BY 1, 2, 3")
-    rows, _ = backend._execute("azure", sql, params)
+           f"SELECT coalesce(nullif({d('usage_type')}, ''), '(no meter)') AS meter, lower({d('resource')}) AS resource, {_p()['group'](d)} AS grp, "
+           f"substr(day, 1, 10) AS d, {_p()['tags']} AS tags, {backend._nanos('cost')} AS n FROM {backend._table(_p()['table'])} WHERE {where}) x GROUP BY 1, 2, 3")
+    rows, _ = backend._execute(_p()["table"], sql, params)
     return [{"meter": r["meter"], "resource": r["resource"] or "", "group": r["grp"] or "", "tags": r.get("tags") or "",
              "first": int(str(r["first"] or 0).split(".")[0]), "base": int(str(r["base"] or 0).split(".")[0])} for r in rows]
 
@@ -134,8 +159,8 @@ def find(rows: list[dict], today: date, currency: str, names: dict | None = None
             context_days = all_days[i0:i1]
             expected_by_day = {d["day"]: d["expected"] for d in ev}
             found.append({
-                "drivers": [], "owner": (names or {}).get(sub) or sub, "owner_source": "subscription", "explanation": "", "change": None,
-                "id": _id(sub, svc, start), "cloud": CLOUD, "monitor": MONITOR, "currency": currency,
+                "drivers": [], "owner": (names or {}).get(sub) or sub, "owner_source": _p()["account"], "explanation": "", "change": None,
+                "id": _id(sub, svc, start), "cloud": _p()["cloud"], "monitor": MONITOR, "currency": currency,
                 "account_id": sub, "account": (names or {}).get(sub) or sub, "service": svc,
                 "start": start, "end": end, "days": len(ev), "ongoing": ongoing, "type": "sustained" if len(ev) >= 3 else "spike",
                 "impact_nanos": impact, "impact_display": show(impact), "impact_cents": _cents(impact),
@@ -191,7 +216,7 @@ def explain(finding: dict, rows: list[dict], activity: list[dict] | None = None)
             owner, source = d["owner"], f"owner tag on {d['resource']}"
             break
     if not owner:
-        owner, source = finding["account"], "subscription (no owner tag on the drivers)"
+        owner, source = finding["account"], f"{_p()['account']} (no owner tag on the drivers)"
     change = None
     if top and activity:
         start = date.fromisoformat(finding["start"])
@@ -227,12 +252,12 @@ def keep(conn, findings: list[dict], judged: dict, now: str) -> dict:
         seen.add(f["id"])
         conn.execute("INSERT INTO cloud_anomalies (id, cloud, data, first_seen, last_seen) VALUES (?, ?, ?, ?, ?) "
                      "ON CONFLICT(id) DO UPDATE SET data = excluded.data, last_seen = excluded.last_seen",
-                     (f["id"], CLOUD, json.dumps(f, sort_keys=True), now, now))
-    gone = [r["id"] for r in conn.execute("SELECT id FROM cloud_anomalies WHERE cloud = ? AND feedback = ''", (CLOUD,)) if r["id"] not in seen]
+                     (f["id"], _p()["cloud"], json.dumps(f, sort_keys=True), now, now))
+    gone = [r["id"] for r in conn.execute("SELECT id FROM cloud_anomalies WHERE cloud = ? AND feedback = ''", (_p()["cloud"],)) if r["id"] not in seen]
     for found_id in gone:
         conn.execute("DELETE FROM cloud_anomalies WHERE id = ?", (found_id,))
     conn.execute("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                 (META_KEY, json.dumps({**judged, "read_at": now, "findings": len(findings)})))
+                 (_p()["meta"], json.dumps({**judged, "read_at": now, "findings": len(findings)})))
     return {"findings": len(findings), "removed": len(gone)}
 
 
@@ -242,7 +267,7 @@ def set_feedback(conn, anomaly_id: str, feedback: str, user: str, now: str) -> d
     if feedback not in FEEDBACK and feedback != "":
         raise AlertError("Answer an anomaly, not an anomaly, or planned activity.")
     changed = conn.execute("UPDATE cloud_anomalies SET feedback = ?, feedback_by = ?, feedback_at = ? WHERE id = ? AND cloud = ?",
-                           (feedback, user[:200] if feedback else "", now if feedback else "", anomaly_id, CLOUD)).rowcount
+                           (feedback, user[:200] if feedback else "", now if feedback else "", anomaly_id, _p()["cloud"])).rowcount
     if not changed:
         raise AlertError("That anomaly is no longer listed. Refresh the page.")
     return {"id": anomaly_id, "feedback": feedback}
@@ -292,18 +317,18 @@ def save_alert(conn, data: dict, user: str, now: str) -> int:
     values = (alert["name"], json.dumps(alert["recipients"]), alert["frequency"], alert["amount_nanos"], alert["percentage"], alert["join_with"])
     if data.get("id") not in (None, ""):
         changed = conn.execute("UPDATE cloud_anomaly_alerts SET name = ?, recipients = ?, frequency = ?, amount_nanos = ?, percentage = ?, join_with = ? "
-                               "WHERE id = ? AND cloud = ?", (*values, int(data["id"]) if str(data["id"]).isdigit() else -1, CLOUD)).rowcount
+                               "WHERE id = ? AND cloud = ?", (*values, int(data["id"]) if str(data["id"]).isdigit() else -1, _p()["cloud"])).rowcount
         if not changed:
             raise AlertError("That alert no longer exists. Refresh the page.")
         return int(data["id"])
-    if conn.execute("SELECT COUNT(*) FROM cloud_anomaly_alerts WHERE cloud = ?", (CLOUD,)).fetchone()[0] >= 20:
+    if conn.execute("SELECT COUNT(*) FROM cloud_anomaly_alerts WHERE cloud = ?", (_p()["cloud"],)).fetchone()[0] >= 20:
         raise AlertError("A workspace has at most 20 alerts.")
     return conn.execute("INSERT INTO cloud_anomaly_alerts (cloud, name, recipients, frequency, amount_nanos, percentage, join_with, created_by, created_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (CLOUD, *values, user[:200], now)).lastrowid
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (_p()["cloud"], *values, user[:200], now)).lastrowid
 
 
 def remove_alert(conn, alert_id) -> None:
-    if not str(alert_id).isdigit() or not conn.execute("DELETE FROM cloud_anomaly_alerts WHERE id = ? AND cloud = ?", (int(alert_id), CLOUD)).rowcount:
+    if not str(alert_id).isdigit() or not conn.execute("DELETE FROM cloud_anomaly_alerts WHERE id = ? AND cloud = ?", (int(alert_id), _p()["cloud"])).rowcount:
         raise AlertError("That alert no longer exists. Refresh the page.")
     conn.execute("DELETE FROM cloud_anomaly_sent WHERE alert_id = ?", (int(alert_id),))
 
@@ -320,9 +345,10 @@ def matches(alert: dict, finding: dict) -> bool:
 def email(findings: list[dict], site: str, alert_name: str) -> tuple[str, str]:
     """(subject, plain text) of one email about one or more findings."""
     first = findings[0]
-    subject = (f"Azure cost anomaly: {first['service']} {first['impact_display']} above expected" if len(findings) == 1
-               else f"{len(findings)} Azure cost anomalies, {money(sum(f['impact_nanos'] for f in findings), first['currency'])} above expected")
-    lines = [f"CostLens found {'an unusual rise' if len(findings) == 1 else 'unusual rises'} in your Azure cost (alert: {alert_name}).", ""]
+    name = _p()["name"]
+    subject = (f"{name} cost anomaly: {first['service']} {first['impact_display']} above expected" if len(findings) == 1
+               else f"{len(findings)} {name} cost anomalies, {money(sum(f['impact_nanos'] for f in findings), first['currency'])} above expected")
+    lines = [f"CostLens found {'an unusual rise' if len(findings) == 1 else 'unusual rises'} in your {name} cost (alert: {alert_name}).", ""]
     for f in findings:
         span = f["start"] if f["start"] == f["end"] else f"{f['start']} to {f['end']}"
         lines += [f"{f['service']} in {f['account']}, {span}: {f['impact_display']} above expected"
@@ -332,7 +358,7 @@ def email(findings: list[dict], site: str, alert_name: str) -> tuple[str, str]:
             lines.append("  " + f["explanation"])
         lines.append("")
     lines += [f"See it and answer whether it was expected: {site}/?view=anomalies", "",
-              "CostLens compares each day with the median of the 14 days before. Nothing was changed in Azure."]
+              f"CostLens compares each day with the median of the 14 days before. Nothing was changed in {name}."]
     return subject[:200], "\n".join(lines)
 
 
@@ -342,10 +368,10 @@ def notify(conn, now: datetime, send, site: str) -> dict:
     send(to, subject, text) -> None when sent, else a short reason (mail_ses.send)."""
     today, stamp = now.date().isoformat(), now.isoformat(timespec="seconds")
     since = (now.date() - timedelta(days=NEWS_DAYS)).isoformat()
-    findings = [json.loads(r["data"]) for r in conn.execute("SELECT data FROM cloud_anomalies WHERE cloud = ? AND feedback NOT IN ('no', 'planned')", (CLOUD,))]
+    findings = [json.loads(r["data"]) for r in conn.execute("SELECT data FROM cloud_anomalies WHERE cloud = ? AND feedback NOT IN ('no', 'planned')", (_p()["cloud"],))]
     findings = [f for f in findings if f["end"] >= since]
     sent = failed = 0
-    for row in conn.execute("SELECT * FROM cloud_anomaly_alerts WHERE cloud = ? ORDER BY id", (CLOUD,)).fetchall():
+    for row in conn.execute("SELECT * FROM cloud_anomaly_alerts WHERE cloud = ? ORDER BY id", (_p()["cloud"],)).fetchall():
         alert = dict(row)
         if alert["frequency"] == "daily" and (alert["last_daily"] == today or now.hour < DAILY_HOUR):
             continue
@@ -367,10 +393,10 @@ def notify(conn, now: datetime, send, site: str) -> dict:
 
 # ------------------------------------------------------------------ the page
 def summary(conn, currency: str, mail_ready: bool) -> dict:
-    row = conn.execute("SELECT value FROM meta WHERE key = ?", (META_KEY,)).fetchone()
+    row = conn.execute("SELECT value FROM meta WHERE key = ?", (_p()["meta"],)).fetchone()
     run = json.loads(row["value"]) if row else None
     items = []
-    for r in conn.execute("SELECT * FROM cloud_anomalies WHERE cloud = ?", (CLOUD,)):
+    for r in conn.execute("SELECT * FROM cloud_anomalies WHERE cloud = ?", (_p()["cloud"],)):
         f = json.loads(r["data"])
         f.update(feedback=r["feedback"], feedback_by=r["feedback_by"], feedback_at=r["feedback_at"], first_seen=r["first_seen"],
                  status="closed" if r["feedback"] in CLOSED else "open", still_found=bool(run) and r["last_seen"] == run.get("read_at"))
@@ -378,7 +404,7 @@ def summary(conn, currency: str, mail_ready: bool) -> dict:
     items.sort(key=lambda f: (f["status"] != "open", -f["impact_nanos"]))
     open_items = [f for f in items if f["status"] == "open"]
     alerts = []
-    for r in conn.execute("SELECT * FROM cloud_anomaly_alerts WHERE cloud = ? ORDER BY id", (CLOUD,)):
+    for r in conn.execute("SELECT * FROM cloud_anomaly_alerts WHERE cloud = ? ORDER BY id", (_p()["cloud"],)):
         last = conn.execute("SELECT sent_at, problem, recipient FROM cloud_anomaly_sent WHERE alert_id = ? ORDER BY sent_at DESC LIMIT 1", (r["id"],)).fetchone()
         alerts.append({"id": r["id"], "name": r["name"], "recipients": json.loads(r["recipients"]), "frequency": r["frequency"],
                        "amount": None if r["amount_nanos"] is None else r["amount_nanos"] / 1e9,
@@ -387,28 +413,28 @@ def summary(conn, currency: str, mail_ready: bool) -> dict:
                        "last": dict(last) if last else None})
     minimum = minimum_nanos(currency)
     return {
-        "source": "costlens_azure", "cloud": CLOUD, "currency": currency, "run": run, "anomalies": items,
+        "source": "costlens_" + _p()["cloud"], "cloud": _p()["cloud"], "currency": currency, "run": run, "anomalies": items,
         "open_count": len(open_items), "open_impact_display": money(sum(f["impact_nanos"] for f in open_items), currency),
         "monitor": {"name": MONITOR, "minimum_display": money(minimum, currency)},
         "alerts": alerts, "mail_ready": mail_ready, "feedback_options": FEEDBACK,
         "method": {
-            "series": "Daily cost per subscription and service, from the Azure cost export, in the bill's currency",
+            "series": f"Daily cost per {_p()['account']} and service, from {_p()['export']}, in the bill's currency",
             "baseline": f"Median of the previous {BASELINE_DAYS} days with data",
             "rule": f"Flag when actual minus expected is at least the largest of: {SIGMA:g} x robust spread (1.4826 x MAD), "
                     f"{MIN_REL:.0%} of expected, and {money(minimum, currency)}",
             "grouping": "Consecutive flagged days form one anomaly; impact is the sum of excess over expected",
-            "limits": f"Only increases are flagged. Yesterday and today are not judged while Azure fills them in. Needs {BASELINE_DAYS} days of history.",
+            "limits": f"Only increases are flagged. Yesterday and today are not judged while {_p()['name']} fills them in. Needs {BASELINE_DAYS} days of history.",
         },
     }
 
 
 def brief(conn, limit: int = 8) -> str:
     """What the hourly check found, in a few lines for the Azure agent (at most 4,000 characters). Empty before the first check."""
-    row = conn.execute("SELECT value FROM meta WHERE key = ?", (META_KEY,)).fetchone()
+    row = conn.execute("SELECT value FROM meta WHERE key = ?", (_p()["meta"],)).fetchone()
     if not row:
         return ""
     run = json.loads(row["value"])
-    items = sorted((dict(json.loads(r["data"]), feedback=r["feedback"]) for r in conn.execute("SELECT data, feedback FROM cloud_anomalies WHERE cloud = ?", (CLOUD,))),
+    items = sorted((dict(json.loads(r["data"]), feedback=r["feedback"]) for r in conn.execute("SELECT data, feedback FROM cloud_anomalies WHERE cloud = ?", (_p()["cloud"],))),
                    key=lambda f: (f["feedback"] in CLOSED, -f["impact_nanos"]))
     currency = items[0]["currency"] if items else ""
     lines = [f"Monitor: {MONITOR}. Checked through {run.get('through')}; {', '.join(run.get('arriving') or []) or 'no days'} still arriving and not judged."

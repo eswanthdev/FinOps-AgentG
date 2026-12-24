@@ -155,7 +155,7 @@ def test_the_server_refuses_every_page_not_built_for_gcp(tmp_path):
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     try:
         port, gcp_header = httpd.server_address[1], {"X-CostLens-Cloud": "gcp"}
-        for path in ("/api/anomalies", "/api/kpi-goals", "/api/budgets", "/api/govern", "/api/azure?period=mtd", "/api/activity"):
+        for path in ("/api/decisions", "/api/kpi-goals", "/api/budgets/detail", "/api/govern", "/api/azure?period=mtd", "/api/activity"):
             status, body, _ = call(port, "GET", path, headers=gcp_header)
             assert status == 404 and "not available for Google Cloud" in body["error"], path
         status, body, _ = call(port, "GET", "/api/gcp?period=mtd", headers=gcp_header)

@@ -53,8 +53,23 @@ CATALOG = {
     "azure_empty_plan": dict(cloud="azure", title="Scale down App Service plans with no running app", reads="azure_app_service_plan", waits=True, deletes=False, share=Decimal(1),
         looks_for="App Service plans whose apps are all stopped, or that have no app", does="Moves the plan to the Free tier (F1), keeping its apps",
         undo="Scale the plan back to its size", saving_note="The Free tier costs nothing. Scaling down fails if an app uses something Free does not have; the rule would then say so."),
+    # Google Cloud (owner's decision, 24 December 2026): read from Google's hourly resource list; watch only, nothing is changed in Google
+    # Cloud. Google says when a disk was detached, a VM stopped and a snapshot taken, so those waits count from then.
+    "gcp_unattached_disk": dict(cloud="gcp", title="Remove unattached disks", reads="gcp_disk", waits=True, deletes=True, share=Decimal(1), wait=7,
+        looks_for="Persistent disks that no VM uses", does="Takes a snapshot, then deletes the disk",
+        undo="Create a disk from its snapshot", saving_note="The snapshot that is kept costs a little; the bill after a real run shows the net figure."),
+    "gcp_unused_ip": dict(cloud="gcp", title="Release unused static IP addresses", reads="gcp_address", waits=True, deletes=False, share=Decimal(1), wait=7,
+        looks_for="Static IP addresses that are reserved and used by nothing", does="Releases the address",
+        undo="A released address cannot be had back; reserve a new one", saving_note=""),
+    "gcp_old_snapshot": dict(cloud="gcp", title="Delete old snapshots", reads="gcp_snapshot", waits=True, deletes=False, share=Decimal(1), wait=90,
+        looks_for="Disk snapshots older than the days you set (90 by default)", does="Deletes the snapshot",
+        undo="A deleted snapshot cannot be had back", saving_note="Snapshots are stored by change, so deleting one may free less than it shows when a newer snapshot of the same disk depends on it."),
+    "gcp_stopped_vm": dict(cloud="gcp", title="Remove VMs stopped for a long time", reads="gcp_vm", waits=True, deletes=True, share=Decimal(1), wait=90,
+        looks_for="VMs that have been stopped for the days you set (90 by default)", does="Takes a snapshot of each disk, then deletes the VM and its disks",
+        undo="Create the disks from their snapshots and a new VM from them", saving_note="A stopped VM costs only its disks and static addresses; the figure is what those cost now."),
 }
-CLOUDS = ("aws", "azure")
+CLOUDS = ("aws", "azure", "gcp")
+_PROJECT, _GCP_PLACE = re.compile(r"[a-z][a-z0-9-]{4,28}[a-z0-9]"), re.compile(r"[a-z]+-[a-z]+\d{1,2}(-[a-z])?|global")
 _ACCOUNT, _REGION = re.compile(r"\d{12}"), re.compile(r"[a-z]{2}(-[a-z]+)+-\d")
 _SUBSCRIPTION, _LOCATION = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"), re.compile(r"[a-z0-9]{2,40}")
 
@@ -77,18 +92,19 @@ def clean(data, cloud: str = "aws") -> dict:
     if kind not in CATALOG or cloud_of(CATALOG[kind]) != cloud:
         raise ValueError("Choose one of the rules in the catalogue.")
     if data.get("mode", "watch") not in MODES:
-        raise ValueError(f"Rules only watch in this release. Nothing in {'Azure' if cloud == 'azure' else 'AWS'} is changed.")
+        raise ValueError(f"Rules only watch in this release. Nothing in {({'azure': 'Azure', 'gcp': 'Google Cloud'}).get(cloud, 'AWS')} is changed.")
     name = data.get("name").strip() if isinstance(data.get("name"), str) else ""
     if not 1 <= len(name) <= 100 or any(ord(c) < 32 for c in name):
         raise ValueError("Give the rule a name of up to 100 characters.")
     if data.get("schedule", "daily") not in SCHEDULES:
         raise ValueError("A rule runs daily, weekly or monthly.")
     accounts, regions, tags = data.get("accounts") or [], data.get("regions") or [], data.get("tags") or {}
-    account_form, region_form = (_SUBSCRIPTION, _LOCATION) if cloud == "azure" else (_ACCOUNT, _REGION)
+    account_form, region_form = {"azure": (_SUBSCRIPTION, _LOCATION), "gcp": (_PROJECT, _GCP_PLACE)}.get(cloud, (_ACCOUNT, _REGION))
     if not isinstance(accounts, list) or len(accounts) > 50 or any(not isinstance(a, str) or not account_form.fullmatch(a) for a in accounts):
-        raise ValueError("Subscriptions are written as their ID, like a54bc50d-aed4-4161-811c-f62db29603ad." if cloud == "azure" else "Accounts are 12-digit account numbers.")
+        raise ValueError({"azure": "Subscriptions are written as their ID, like a54bc50d-aed4-4161-811c-f62db29603ad.",
+                          "gcp": "Projects are written as their ID, like my-project-123."}.get(cloud, "Accounts are 12-digit account numbers."))
     if not isinstance(regions, list) or len(regions) > 40 or any(not isinstance(r, str) or not region_form.fullmatch(r) for r in regions):
-        raise ValueError("Locations are written like centralindia." if cloud == "azure" else "Regions are written like us-east-1.")
+        raise ValueError({"azure": "Locations are written like centralindia.", "gcp": "Locations are written like asia-south1 or asia-south1-a."}.get(cloud, "Regions are written like us-east-1."))
     if not isinstance(tags, dict) or len(tags) > 10 or any(
             not isinstance(k, str) or not _TAG_KEY.fullmatch(k) or not isinstance(v, list) or not 1 <= len(v) <= 20 or any(not isinstance(x, str) or not _TAG_VALUE.fullmatch(x) for x in v)
             for k, v in tags.items()):
@@ -107,7 +123,7 @@ def clean(data, cloud: str = "aws") -> dict:
     if cloud != "aws":
         spec["cloud"] = cloud
     if CATALOG[kind]["waits"]:
-        spec["wait_days"] = whole("wait_days", 7, 1, 365, "The days to wait")
+        spec["wait_days"] = whole("wait_days", CATALOG[kind].get("wait", 7), 1, 365, "The days to wait")
     if CATALOG[kind]["deletes"]:
         spec["snapshot_days"] = whole("snapshot_days", 30, 7, 3650, "The days a snapshot is kept")
     if kind == "office_hours":
@@ -154,6 +170,14 @@ def stored(conn, cloud: str = "aws") -> list[dict]:
 
 
 def _in_state(kind: str, row: dict) -> bool:
+    if kind == "gcp_unattached_disk":
+        return row.get("users") == 0
+    if kind == "gcp_unused_ip":
+        return row.get("status") == "RESERVED"
+    if kind == "gcp_old_snapshot":
+        return row.get("status") in (None, "READY")
+    if kind == "gcp_stopped_vm":
+        return row.get("status") in ("TERMINATED", "STOPPED", "SUSPENDED")
     if kind == "azure_unattached_disk":
         return row.get("attached") is False
     if kind == "azure_unused_ip":
@@ -175,6 +199,12 @@ def _in_scope(spec: dict, row: dict) -> bool:
 
 
 def _what(kind: str, row: dict) -> str:
+    if kind in ("gcp_unattached_disk", "gcp_old_snapshot"):
+        return " ".join(str(p) for p in (f"{row.get('size_gib')} GB" if row.get("size_gib") else "", row.get("sku") or "") if p)
+    if kind == "gcp_unused_ip":
+        return str(row.get("public_ip") or "")
+    if kind == "gcp_stopped_vm":
+        return " · ".join(p for p in (str(row.get("sku") or ""), f"{row.get('parts')} disk{'s' if row.get('parts') != 1 else ''}" if row.get("parts") else "") if p)
     if kind == "azure_unattached_disk":
         return " ".join(str(p) for p in (f"{row.get('size_gib')} GiB" if row.get("size_gib") is not None else "", row.get("sku") or "") if p)
     if kind == "azure_unused_ip":
@@ -360,6 +390,42 @@ def azure_inventory(doc: dict | None, why: str | None, kinds: set[str]) -> dict:
                        days_in_state=f.get("unattached_days") if kind == "azure_disk" and f.get("attached") is False else None)
             records.append(row)
         out[kind] = {"records": records, "complete": bool(doc.get("complete")), "errors": list(doc.get("errors") or [])[:3]}
+    return out
+
+
+def gcp_inventory(doc: dict | None, why: str | None, kinds: set[str], now: datetime | None = None) -> dict:
+    """The Google Cloud resources the rules read, from Google's hourly resource list (ingest/gcp_resources), in the rows the rules compare.
+    A label costlens-keep (Google labels cannot hold a colon) keeps a resource from every rule, as the costlens:keep tag does."""
+    from ..query.gcp_topology import collection
+    wanted = {"gcp_disk": "disks", "gcp_address": "addresses", "gcp_snapshot": "snapshots", "gcp_vm": "instances"}
+    if doc is None:
+        return {kind: {"records": [], "complete": False, "errors": [why or "Google Cloud's resources have not been read yet. They are read every hour."]} for kind in kinds if kind in wanted}
+    now = now or datetime.now(timezone.utc)
+
+    def days(stamp):
+        try:
+            return max(0, (now - datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))).days)
+        except (TypeError, ValueError):
+            return None
+    out, complete = {}, not any("details could not be read" in e for e in doc.get("errors") or [])
+    for kind in kinds:
+        if kind not in wanted:
+            continue
+        records = []
+        for r in doc.get("resources") or []:
+            if collection(r.get("id") or "") != wanted[kind] or r.get("facts") is None:
+                continue
+            f, labels = r["facts"], r.get("labels") or {}
+            row = {_tag(k): str(v) for k, v in labels.items()}
+            if "costlens-keep" in labels:
+                row[_tag(KEEP_TAG)] = labels["costlens-keep"]
+            row.update(resource_id=r["id"], account=r["id"].split("/projects/", 1)[-1].split("/", 1)[0], region=r.get("location") or "", tag_name=r.get("name") or "",
+                       status=str(f.get("state") or f.get("status") or "").upper() or None, users=f.get("users"), size_gib=f.get("size_gb"),
+                       sku=f.get("disk_type") or f.get("machine_type"), public_ip=f.get("address"), parts=len(r.get("refs") or []) if kind == "gcp_vm" else None)
+            row["days_in_state"] = (days(f.get("detached_at") or f.get("created")) if kind == "gcp_disk" else days(f.get("created")) if kind == "gcp_snapshot"
+                                    else days(f.get("stopped_at")) if kind == "gcp_vm" else None)
+            records.append(row)
+        out[kind] = {"records": records, "complete": complete, "errors": list(doc.get("errors") or [])[:3]}
     return out
 
 

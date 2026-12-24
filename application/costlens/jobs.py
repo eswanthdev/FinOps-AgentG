@@ -222,6 +222,25 @@ def run(db: str) -> dict:
         finally:
             conn.close()
             clouds.CLOUD.reset(token)
+    def gcp_actions():
+        """Once an hour every Google Cloud Actions rule is checked in watch mode against the resource list just read. Nothing in Google Cloud is changed."""
+        from . import cloud_app, clouds
+        from .query import gcp_optimize, gcp_topology
+        from .workflow import automations as rules
+        gcp_topology.forget()  # the list the step before this one wrote
+        doc, why = gcp_topology.load()
+        token = clouds.CLOUD.set("gcp")
+        conn = connect(db)
+        try:
+            try:
+                backend = cloud_app.gcp_backend()
+                costs = lambda resources: gcp_optimize.costs(backend, resources)  # noqa: E731
+            except Exception:  # noqa: BLE001 - no billing rows yet: the rules still watch, their money is unknown
+                costs = None
+            return rules.check_all(conn, lambda kinds: rules.gcp_inventory(doc, why, kinds), costs, cloud="gcp")
+        finally:
+            conn.close()
+            clouds.CLOUD.reset(token)
     def azure_architecture():
         """Each Azure subscription's map is remembered once a day, like the AWS accounts: what is new and what is no longer seen."""
         from datetime import datetime, timezone
@@ -295,6 +314,42 @@ def run(db: str) -> dict:
         finally:
             conn.close()
             clouds.CLOUD.reset(token)
+    def gcp_budgets():
+        """Once an hour every Google Cloud budget kept in CostLens is measured against the billing export; each reached level is told once by SNS."""
+        from datetime import date, datetime, timezone
+        from . import alerts_sns, cloud_app, clouds
+        from .query import virtual_tags
+        from .query.azure_policy_costs import money
+        from .workflow import cost_budgets
+        token = clouds.CLOUD.set("gcp")
+        conn = connect(db)
+        try:
+            virtual_tags.CURRENT.set(virtual_tags.load(conn))
+            currency = cloud_app.gcp_currency() or "USD"
+            send = alerts_sns.sender(alerts_sns.client(), alerts_sns.topic()) if alerts_sns.topic() else None
+            site = "https://" + os.environ.get("COSTLENS_ALLOWED_HOSTS", "").split(",")[0].strip()
+            return cost_budgets.check_all(conn, cloud_app.query, date.today(), datetime.now(timezone.utc).isoformat(timespec="seconds"), send, site,
+                                          cloud="gcp", money=lambda cents: money(cents * 10_000_000, currency))
+        finally:
+            conn.close()
+            clouds.CLOUD.reset(token)
+    def gcp_anomalies():
+        """Unusual daily rises in the Google Cloud billing export, by the same method as Azure, with Google Cloud's own minimum (10 rupees a day,
+        owner's decision of 24 December 2026); each alert is emailed its new ones. Nothing is changed in Google Cloud."""
+        from datetime import datetime, timezone
+        from . import azure_anomalies as anomalies
+        from . import cloud_app, clouds, mail_ses
+        site = "https://" + os.environ.get("COSTLENS_ALLOWED_HOSTS", "").split(",")[0].strip()
+        token = clouds.CLOUD.set("gcp")
+        conn = connect(db)
+        try:
+            backend = cloud_app.gcp_backend()
+            now = datetime.now(timezone.utc)
+            with anomalies.using("gcp"):
+                return anomalies.run(conn, backend, now.date(), now, None, mail_ses.send if mail_ses.sender() else None, site)
+        finally:
+            conn.close()
+            clouds.CLOUD.reset(token)
     from .ingest import azure_export
     steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("budgets", budgets), ("decisions", decisions), ("automations", automations), ("architecture", architecture), ("connections", connections), ("purge", purge)]
     if azure_export.enabled():  # copies the Azure cost export into the lake when it changed; nothing is written to Azure
@@ -304,7 +359,7 @@ def run(db: str) -> dict:
     from .ingest import gcp_export
     if gcp_export.enabled():  # copies the Google Cloud billing export, resources and recommendations; nothing is written to Google
         from .ingest import gcp_resources
-        steps[:0] = [("gcp", gcp_export.run), ("gcp_resources", gcp_resources.run), ("gcp_architecture", gcp_architecture)]
+        steps[:0] = [("gcp", gcp_export.run), ("gcp_resources", gcp_resources.run), ("gcp_architecture", gcp_architecture), ("gcp_actions", gcp_actions), ("gcp_budgets", gcp_budgets), ("gcp_anomalies", gcp_anomalies)]
     for name, step in steps:
         try:
             done[name] = step()
