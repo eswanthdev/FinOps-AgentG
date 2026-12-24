@@ -286,10 +286,14 @@ Resources:
             cost_analytics_effective_rate, cost_analytics_contracted_cost, cost_analytics_contracted_rate, cost_analytics_list_cost,
             cost_analytics_list_rate, cost_analytics_public_on_demand_cost, cost_analytics_public_on_demand_rate,
             cost_analytics_public_equivalent_billed_cost, cost_analytics_public_equivalent_billed_rate,
-            cost_analytics_public_equivalent_effective_cost, cost_analytics_public_equivalent_effective_rate
+            cost_analytics_public_equivalent_effective_cost, cost_analytics_public_equivalent_effective_rate,
+            split_line_item_parent_resource_id, split_line_item_split_usage, split_line_item_split_usage_ratio,
+            split_line_item_reserved_usage, split_line_item_actual_usage, split_line_item_split_cost, split_line_item_unused_cost,
+            split_line_item_public_on_demand_split_cost, split_line_item_public_on_demand_unused_cost,
+            split_line_item_net_split_cost, split_line_item_net_unused_cost
             FROM COST_AND_USAGE_REPORT
           TableConfigurations:
-            COST_AND_USAGE_REPORT: {TIME_GRANULARITY: HOURLY, INCLUDE_RESOURCES: "TRUE", INCLUDE_MANUAL_DISCOUNT_COMPATIBILITY: "FALSE", INCLUDE_SPLIT_COST_ALLOCATION_DATA: "FALSE", INCLUDE_STANDARDIZED_COST_AND_RATE: "TRUE", INCLUDE_IAM_PRINCIPAL_DATA: "TRUE"}
+            COST_AND_USAGE_REPORT: {TIME_GRANULARITY: HOURLY, INCLUDE_RESOURCES: "TRUE", INCLUDE_MANUAL_DISCOUNT_COMPATIBILITY: "FALSE", INCLUDE_SPLIT_COST_ALLOCATION_DATA: "TRUE", INCLUDE_STANDARDIZED_COST_AND_RATE: "TRUE", INCLUDE_IAM_PRINCIPAL_DATA: "TRUE"}
         DestinationConfigurations:
           S3Destination:
             S3Bucket: !Ref CurBucket
@@ -401,7 +405,7 @@ Resources:
                           "Parameters": {"separatorChar": ",", "quoteChar": '"', "escapeChar": "\\"}})}
           CUR = {"TIME_GRANULARITY": "HOURLY", "INCLUDE_RESOURCES": "TRUE", "INCLUDE_MANUAL_DISCOUNT_COMPATIBILITY": "FALSE",
                  "INCLUDE_SPLIT_COST_ALLOCATION_DATA": "FALSE"}
-          CUR_ADDED = {"INCLUDE_STANDARDIZED_COST_AND_RATE": "TRUE", "INCLUDE_IAM_PRINCIPAL_DATA": "TRUE"}
+          CUR_ADDED = {"INCLUDE_STANDARDIZED_COST_AND_RATE": "TRUE", "INCLUDE_IAM_PRINCIPAL_DATA": "TRUE", "INCLUDE_SPLIT_COST_ALLOCATION_DATA": "TRUE"}  # Kubernetes pod rows (24 December 2026)
           LENS = ("version_number configuration_id report_date aws_account_number aws_region storage_class record_type "
                   "record_value bucket_name metric_name metric_value").split()
           EXPORTS = {"ec2": "ec2_instance", "ebs": "ebs_volume", "rds": "rds_database", "lambda": "lambda_function",

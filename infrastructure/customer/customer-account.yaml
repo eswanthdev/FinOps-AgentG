@@ -101,7 +101,11 @@ Resources:
                      "cost_analytics_contracted_rate, cost_analytics_list_cost, cost_analytics_list_rate, "
                      "cost_analytics_public_on_demand_cost, cost_analytics_public_on_demand_rate, "
                      "cost_analytics_public_equivalent_billed_cost, cost_analytics_public_equivalent_billed_rate, "
-                     "cost_analytics_public_equivalent_effective_cost, cost_analytics_public_equivalent_effective_rate"
+                     "cost_analytics_public_equivalent_effective_cost, cost_analytics_public_equivalent_effective_rate, "
+                     "split_line_item_parent_resource_id, split_line_item_split_usage, split_line_item_split_usage_ratio, "
+                     "split_line_item_reserved_usage, split_line_item_actual_usage, split_line_item_split_cost, split_line_item_unused_cost, "
+                     "split_line_item_public_on_demand_split_cost, split_line_item_public_on_demand_unused_cost, "
+                     "split_line_item_net_split_cost, split_line_item_net_unused_cost"
           )
           COLUMNS = (
                      "account_id, account_name, action_type, currency_code, current_resource_details, current_resource_summary, "
@@ -197,7 +201,7 @@ Resources:
 
           def bill_export():
               return make_export(os.environ["CUR_EXPORT"], os.environ["CUR_BUCKET"], "cur", "SELECT " + CUR_COLUMNS + " FROM COST_AND_USAGE_REPORT", "COST_AND_USAGE_REPORT",
-                                 {"TIME_GRANULARITY": "HOURLY", "INCLUDE_RESOURCES": "TRUE", "INCLUDE_MANUAL_DISCOUNT_COMPATIBILITY": "FALSE", "INCLUDE_SPLIT_COST_ALLOCATION_DATA": "FALSE",
+                                 {"TIME_GRANULARITY": "HOURLY", "INCLUDE_RESOURCES": "TRUE", "INCLUDE_MANUAL_DISCOUNT_COMPATIBILITY": "FALSE", "INCLUDE_SPLIT_COST_ALLOCATION_DATA": "TRUE",
                                   "INCLUDE_STANDARDIZED_COST_AND_RATE": "TRUE", "INCLUDE_IAM_PRINCIPAL_DATA": "TRUE"}, "CUR 2.0 for CostLens")
 
           def hub_export():

@@ -95,7 +95,7 @@ Resources:
                           "Parameters": {"separatorChar": ",", "quoteChar": '"', "escapeChar": "\\"}})}
           CUR = {"TIME_GRANULARITY": "HOURLY", "INCLUDE_RESOURCES": "TRUE", "INCLUDE_MANUAL_DISCOUNT_COMPATIBILITY": "FALSE",
                  "INCLUDE_SPLIT_COST_ALLOCATION_DATA": "FALSE"}
-          CUR_ADDED = {"INCLUDE_STANDARDIZED_COST_AND_RATE": "TRUE", "INCLUDE_IAM_PRINCIPAL_DATA": "TRUE"}
+          CUR_ADDED = {"INCLUDE_STANDARDIZED_COST_AND_RATE": "TRUE", "INCLUDE_IAM_PRINCIPAL_DATA": "TRUE", "INCLUDE_SPLIT_COST_ALLOCATION_DATA": "TRUE"}  # Kubernetes pod rows
           LENS = ("version_number configuration_id report_date aws_account_number aws_region storage_class record_type "
                   "record_value bucket_name metric_name metric_value").split()
           EXPORTS = {"ec2": "ec2_instance", "ebs": "ebs_volume", "rds": "rds_database", "lambda": "lambda_function",
