@@ -160,3 +160,11 @@ def test_the_new_choices_are_confirmed_from_the_collector():
     assert kube_decisions.shows("larger_nodes", {"nodes": {"instance_type": "m6i.xlarge"}}, {"nodes": [{"instance_type": "m6i.xlarge"}]}) is False
     rec = next(c for c in kr.check([summary([container("shop", "Deployment", "api", pods=3)])], BILL, "aws")["cards"] if c["rule_id"] == "k8s-spot")
     assert made.family(rec) == "k8s_cluster" and [o["key"] for o in made.options(rec)["choices"]][0] == "use_spot"
+
+
+def test_node_checks_do_not_wait_for_a_day_of_measurements():
+    from decimal import Decimal
+    s = summary([container("shop", "Deployment", "api", pods=3, hours=5)])
+    found = kr.check([s], BILL, "aws", {("m6i.xlarge", "us-east-1"): Decimal("0.192"), ("m7g.xlarge", "us-east-1"): Decimal("0.1632")})
+    assert {c["rule_id"] for c in found["cards"]} == {"k8s-spot", "k8s-graviton"} and found["waiting"][0]["hours"] == 5
+    assert found["totals"]["monthly_savings_nanos"] == 0  # neither is added to the total

@@ -262,7 +262,7 @@
     if (!r.collector) return section("changes", "What to change", "Install the CostLens collector to get changes for each workload.",
       el("p", { class: "ai-sub", text: "The checks read what each container asks for against what it used; the bill alone cannot say that." }));
     const t = r.totals;
-    const head = t.cards ? (t.monthly_savings ? `${t.monthly_savings} a month to save, on ${t.cards} change${t.cards === 1 ? "" : "s"}` : `${t.cards} change${t.cards === 1 ? "" : "s"}, none priced yet`)
+    const head = t.cards ? (t.monthly_savings ? `${t.monthly_savings} a month to save, on ${t.cards} change${t.cards === 1 ? "" : "s"}` : `${t.cards} change${t.cards === 1 ? "" : "s"}, none added to a total yet`)
       : r.waiting.length ? "Measuring: the checks need a full day of data" : "Nothing to change";
     const find = el("input", { type: "search", placeholder: "Find a change", "aria-label": "Find a change by workload, namespace or cluster", class: "gov-code-find", value: changeWord,
       oninput: e => { changeWord = e.target.value.trim().toLowerCase(); draw(); } });

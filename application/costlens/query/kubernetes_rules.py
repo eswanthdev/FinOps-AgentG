@@ -146,9 +146,10 @@ def check(summaries: list[dict], bill: dict | None, cloud: str, prices: dict | N
     for s in summaries:
         cluster = s["cluster"]
         measured = max((c.get("measured_hours") or 0 for c in s.get("containers") or []), default=0)
-        if measured < MIN_HOURS:
+        if measured < MIN_HOURS:  # the node checks read what the nodes are, not how they were used: they need no day of measurements
             waiting.append({"cluster": cluster, "hours": measured, "needs": MIN_HOURS,
-                            "text": f"{cluster}: measured for {measured} of the {MIN_HOURS} hours the checks need."})
+                            "text": f"{cluster}: measured for {measured} of the {MIN_HOURS} hours the workload checks need. The node checks are below."})
+            cards += _node_cards(s, _bill_cluster(bill, cluster), cloud, prices or {})
             continue
         found = _cluster_cards(s, _bill_cluster(bill, cluster), cloud, prices or {})
         cards += found["cards"]
@@ -287,10 +288,12 @@ def _cluster_cards(s: dict, bill: dict | None, cloud: str, prices: dict | None =
     if fewer.get("card"):
         cards.append(fewer["card"])
     notes += fewer.get("notes", [])
-    for found in (_spot(s, bill, cloud), _graviton(s, bill, cloud, prices or {}), _node_size(s, bill, cloud), _commitment(s, bill, cloud)):
-        if found:
-            cards.append(found)
+    cards += _node_cards(s, bill, cloud, prices or {})
     return {"cards": cards, "notes": notes}
+
+
+def _node_cards(s: dict, bill: dict | None, cloud: str, prices: dict) -> list[dict]:
+    return [c for c in (_spot(s, bill, cloud), _graviton(s, bill, cloud, prices), _node_size(s, bill, cloud), _commitment(s, bill, cloud)) if c]
 
 
 def _hpa_floor(containers: list[dict]) -> dict | None:
