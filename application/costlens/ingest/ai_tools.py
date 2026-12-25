@@ -245,5 +245,6 @@ def cursor(creds: dict, start: date, end: date, opener=None) -> dict:
               "last_active": active.get(m.get("email")), "ending": None} for m in members]
     set_price = _seat_price("cursor")
     return {"costs": _merge(costs, "nanos"), "usage": _merge(usage, "tokens"), "seats": seats, "activity": days, "user_spend": spend,
+            "covers": {"activity": since.isoformat(), "user_spend": start.isoformat()},
             "summary": {"plan": "Cursor team", "seats": len(seats), "bought": None,
                         "seat_price_nanos": _nanos(set_price) if set_price is not None else None, "price_source": "set" if set_price is not None else None}}

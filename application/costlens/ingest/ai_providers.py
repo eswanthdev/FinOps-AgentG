@@ -138,7 +138,7 @@ def anthropic(key: str, start: date, end: date, opener=None) -> dict:
                 if n:
                     hours.append({"hour": _hour(bucket), "model": r.get("model") or "", "project": r.get("workspace_id") or "default",
                                   "batch": (r.get("service_tier") or "") == "batch", "tokens": n})
-        found["hours"] = hours
+        found["hours"], found["covers"] = hours, {"hours": since.isoformat() + "T00"}
     except ProviderError:
         pass  # hours are extra: the day figures stand without them
     return found
@@ -200,7 +200,7 @@ def openai(key: str, start: date, end: date, opener=None) -> dict:
                 if n:
                     hours.append({"hour": _hour(bucket), "model": r.get("model") or "", "project": r.get("project_id") or "default",
                                   "batch": bool(r.get("batch")), "tokens": n})
-        found["hours"] = hours
+        found["hours"], found["covers"] = hours, {"hours": since.isoformat() + "T00"}
     except ProviderError:
         pass
     return found
@@ -270,7 +270,8 @@ def _save_extras(conn, provider: str, start: date, end: date, found: dict, oldes
             rows = [{"day": d, "user": u, "nanos": n} for (d, u), n in merged.items()]
         elif key == "activity":
             rows = [{"day": d, "user": u} for d, u in {(r["day"], r["user"]) for r in rows}]
-        first = min([r["day"] for r in rows] + [span[0]])
+        # only the days the provider covered are replaced: a report shorter than the read must not empty the days before it
+        first = (found.get("covers") or {}).get(key) or (min(r["day"] for r in rows) if rows else span[1])
         conn.execute(f"DELETE FROM {table} WHERE provider = ? AND ((day >= ? AND day < ?) OR day < ?)", (provider, first, span[1], oldest))
         conn.executemany(f"INSERT OR REPLACE INTO {table} (provider, {', '.join(cols)}) VALUES (?{', ?' * len(cols)})",
                          [(provider, *[r[c] for c in cols]) for r in rows if r["day"] >= oldest])
@@ -279,7 +280,7 @@ def _save_extras(conn, provider: str, start: date, end: date, found: dict, oldes
         for r in found["hours"]:
             k = (r["hour"][:13], r.get("model") or "", r.get("project") or "default", 1 if r.get("batch") else 0)
             merged[k] = merged.get(k, 0) + int(r["tokens"])
-        first = min([k[0] for k in merged] + [span[0]])
+        first = (found.get("covers") or {}).get("hours") or (min(k[0] for k in merged) if merged else end.isoformat() + "T00")
         keep = (now - timedelta(days=HOURS_KEEP_DAYS)).strftime("%Y-%m-%dT%H")
         conn.execute("DELETE FROM ai_provider_hours WHERE provider = ? AND (hour >= ? OR hour < ?)", (provider, first, keep))
         conn.executemany("INSERT INTO ai_provider_hours (provider, hour, model, project, batch, tokens) VALUES (?, ?, ?, ?, ?, ?)",

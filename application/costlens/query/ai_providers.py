@@ -34,7 +34,7 @@ def status(conn) -> list[dict]:
     for p, name in source.PROVIDERS.items():
         k, (first, last) = kept.get(p) or {}, days.get(p, (None, None))
         configured = source.configured(p)
-        state = ("error" if k.get("error") else "ok" if k.get("refreshed_at") or first else "waiting") if configured else ("ok" if first else "not_connected")
+        state = ("error" if k.get("error") else "ok" if k.get("refreshed_at") or first else "waiting") if configured else ("ok" if first or k.get("refreshed_at") else "not_connected")
         out.append({"provider": p, "name": name, "configured": configured, "state": state, "refreshed_at": k.get("refreshed_at"),
                     "error": k.get("error"), "error_at": k.get("error_at"), "first_day": first, "last_day": last})
     return out
@@ -292,7 +292,7 @@ def recommendations(conn, today: date, clouds_context=None) -> dict:
         cards.append({"id": f"ai-cache-{prov}-{model}", "kind": "caching", "provider": prov, "name": source.PROVIDERS[prov], "counted": False, "model": model,
                       "title": f"{model} reads only {_pct(read, inp + read)}% of its input from the cache" if read else f"{model} reads none of its input from the cache",
                       "action": "Put the parts of the prompt that repeat (instructions, documents, tools) first and mark them for caching",
-                      "why": f"{money(c['input'])} of input in the last 30 days. Cached input is billed at about {int(ratio * 100)}% of the input price on your bill." if ratio is not None
+                      "why": f"{money(c['input'])} of input in the last 30 days. Cached input is billed at about {round(ratio * 100)}% of the input price on your bill." if ratio is not None
                       else f"{money(c['input'])} of input in the last 30 days, with almost none read from the cache.",
                       "monthly_nanos": saving, "monthly": money(saving) if saving else None,
                       "basis": "Up to this much a month if half of the input were read from the cache instead. It depends on prompts repeating." if saving
@@ -318,7 +318,7 @@ def recommendations(conn, today: date, clouds_context=None) -> dict:
                       "why": ("Answers are short next to the input, a pattern smaller models often handle. " if short else "") +
                              "Judge it on the finished task, not the price per token: a smaller model that needs more turns can cost more.",
                       "monthly_nanos": estimate if estimate and estimate > 0 else None, "monthly": money(estimate) if estimate and estimate > 0 else None,
-                      "basis": f"If the same work cost what {sibling[0]} costs you: its input price on your bill is {int(ratio * 100)}% of this model's. Quality must be tested first." if estimate and estimate > 0
+                      "basis": f"If the same work cost what {sibling[0]} costs you: its input price on your bill is {round(ratio * 100)}% of this model's. Quality must be tested first." if estimate and estimate > 0
                       else "Not priced: no smaller model of this family on your bill to price from."})
     cards += _people_cards(conn, today) + _batch_cards(conn, today, cost) + _commitment_cards(cost, clouds_context)
     counted = sum(c["monthly_nanos"] or 0 for c in cards if c["counted"])
@@ -370,12 +370,13 @@ def heatmap(conn, today: date) -> list[dict]:
             continue
         summary = conn.execute("SELECT seats FROM ai_tool_summary WHERE provider = ?", (p,)).fetchone()
         seats = (summary["seats"] if summary else None) or conn.execute("SELECT COUNT(*) FROM ai_tool_seats WHERE provider = ?", (p,)).fetchone()[0]
+        known = (min(counts), max(counts))  # a day inside what the tool reported, with nobody on it, had nobody active
         weeks = []
         for w in range(WEEKS):
             days = []
             for i in range(7):
                 d = start + timedelta(days=7 * w + i)
-                n = counts.get(d.isoformat())
+                n = counts.get(d.isoformat(), 0 if known[0] <= d.isoformat() <= known[1] else None)
                 days.append(None if d > today or n is None else {"day": d.isoformat(), "active": n, "share": _pct(n, seats) if seats else None,
                                                                  "level": min(4, (n * 5 // seats) if seats else 0)})
             weeks.append({"start": (start + timedelta(days=7 * w)).isoformat(), "days": days})
@@ -383,10 +384,10 @@ def heatmap(conn, today: date) -> list[dict]:
         for w in weeks:  # weekdays only: weekends say little about adoption
             vals = [c["active"] for c in w["days"][:5] if c]
             weekday_avg.append(sum(vals) / len(vals) if vals else None)
-        known = [x for x in weekday_avg if x is not None]
+        averages = [x for x in weekday_avg if x is not None]
         trend = None
-        if len(known) >= 4:
-            first, last = sum(known[:2]) / 2, sum(known[-2:]) / 2
+        if len(averages) >= 4:
+            first, last = sum(averages[:2]) / 2, sum(averages[-2:]) / 2
             if first and abs(last - first) / first >= 0.1:
                 trend = f"Weekday use {'rose' if last > first else 'fell'} from about {round(first)} to {round(last)} people a day."
             else:

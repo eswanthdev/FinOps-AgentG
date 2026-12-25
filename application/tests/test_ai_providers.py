@@ -409,3 +409,33 @@ def test_batch_needs_round_the_clock_use_and_commitments_need_cloud_credits(tmp_
     # hours older than two weeks are let go
     src.save(conn, "anthropic", date(2026, 12, 25), date(2026, 12, 26), {"costs": [], "usage": [], "hours": []}, NOW + timedelta(days=20))
     assert conn.execute("SELECT COUNT(*) FROM ai_provider_hours").fetchone()[0] == 0
+
+
+def test_a_tool_read_without_charges_counts_as_read_and_quiet_days_count_as_nobody(tmp_path):
+    conn = connect(tmp_path / "q.sqlite")
+    _seed_tool(conn, "cursor", [{"user": "a@x.com", "last_active": "2026-12-24"}], days=[("a@x.com", "2026-12-21"), ("a@x.com", "2026-12-24")])
+    with clouds.bill("USD"):
+        assert {p["provider"]: p["state"] for p in view.status(conn)}["cursor"] == "ok"
+        [h] = view.heatmap(conn, date(2026, 12, 25))
+    week = h["weeks"][-1]["days"]
+    assert [c and c["active"] for c in week] == [1, 0, 0, 1, None, None, None]  # Tuesday and Wednesday had nobody; Friday is today
+
+
+def test_a_report_shorter_than_the_read_keeps_the_days_before_it(tmp_path):
+    conn = connect(tmp_path / "k.sqlite")
+    seats = [{"user": "a@x.com", "last_active": "2026-12-24"}]
+    src.save(conn, "cursor", date(2026, 11, 20), date(2026, 12, 21), {"costs": [], "usage": [], "seats": seats,
+             "activity": [{"day": "2026-11-20", "user": "a@x.com"}, {"day": "2026-11-21", "user": "a@x.com"}], "covers": {"activity": "2026-11-20"}}, NOW)
+    # the next read spans from 20 November too, but its activity report starts on the 22nd
+    src.save(conn, "cursor", date(2026, 11, 20), date(2026, 12, 21), {"costs": [], "usage": [], "seats": seats,
+             "activity": [{"day": "2026-11-22", "user": "a@x.com"}], "covers": {"activity": "2026-11-22"}}, NOW)
+    assert [r[0] for r in conn.execute("SELECT day FROM ai_tool_days ORDER BY day")] == ["2026-11-20", "2026-11-21", "2026-11-22"]
+
+
+def test_hours_from_an_earlier_read_stay_until_two_weeks_old(tmp_path):
+    conn = connect(tmp_path / "hh.sqlite")
+    one = lambda day: [{"hour": f"{day}T{h:02d}", "model": "m", "project": "p", "batch": False, "tokens": 1} for h in range(24)]
+    src.save(conn, "openai", date(2026, 11, 18), date(2026, 12, 19), {"costs": [], "usage": [], "hours": one("2026-12-18"), "covers": {"hours": "2026-12-18T00"}},
+             datetime(2026, 12, 18, 20, tzinfo=timezone.utc))
+    src.save(conn, "openai", date(2026, 11, 25), date(2026, 12, 26), {"costs": [], "usage": [], "hours": one("2026-12-25"), "covers": {"hours": "2026-12-23T00"}}, NOW)
+    assert conn.execute("SELECT COUNT(DISTINCT hour) FROM ai_provider_hours").fetchone()[0] == 48
