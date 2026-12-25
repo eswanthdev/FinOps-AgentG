@@ -13,6 +13,7 @@ RUN useradd --uid 10001 --create-home costlens \
 
 WORKDIR /app
 COPY costlens ./costlens
+COPY kubernetes-collector/chart ./kubernetes-collector/chart
 
 USER costlens
 VOLUME /data

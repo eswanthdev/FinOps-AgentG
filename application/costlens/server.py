@@ -92,7 +92,7 @@ def may_buy() -> bool:
 
 
 # The pages built for Google Cloud. Every other API reads AWS and is refused in the GCP workspace, so no AWS figure is shown there.
-GCP_PATHS = frozenset({"/api/status", "/api/gcp", "/api/ai-costs", "/api/kubernetes", "/api/kubernetes/changes", "/api/topology", "/api/query", "/api/dimensions", "/api/ask", "/api/ask/stream", "/api/dashboard/plan",
+GCP_PATHS = frozenset({"/api/status", "/api/gcp", "/api/ai-costs", "/api/kubernetes", "/api/kubernetes/changes", "/api/kubernetes/connect", "/api/kubernetes/connect/revoke", "/api/topology", "/api/query", "/api/dimensions", "/api/ask", "/api/ask/stream", "/api/dashboard/plan",
                        "/api/virtual-tags", "/api/virtual-tags/preview", "/api/virtual-tags/together", "/api/virtual-tags/suggest",
                        "/api/audit", "/api/users", "/api/whatif", "/api/whatif/sections", "/api/whatif/stopped", "/api/whatif/check", "/api/whatif/ask",
                        "/api/optimize", "/api/recommendations/reviews", "/api/recommendations/safety",
@@ -758,7 +758,7 @@ def make_handler(db_path: str, source_label: str):
                 sent = self.headers.get("Authorization", "")
                 key = pipeline_keys.verify(conn, sent[7:].strip() if sent.startswith("Bearer ") else None)
                 if key is None:
-                    raise ApiError(401, "This key is not valid. Make a pipeline key in CostLens: Govern, Code, Pull requests.")
+                    raise ApiError(401, "This key is not valid. Connect the cluster on CostLens's Kubernetes page to make its key.")
                 if not pipeline_keys.within_limit(conn, key):
                     raise ApiError(429, "This key was used too often in the last hour.")
                 raw = self.rfile.read(length)
@@ -773,6 +773,10 @@ def make_handler(db_path: str, source_label: str):
                     data = json.loads(raw)
                 except ValueError as exc:
                     raise ApiError(400, "The report is not JSON.") from exc
+                from .workflow import kube_connect
+                bound = kube_connect.key_cluster(key["name"])
+                if bound is not None and (data.get("cluster") if isinstance(data, dict) else None) != bound:  # a cluster's own key reports that cluster only
+                    raise ApiError(403, f"This key is for the cluster {bound}. Set clusterName to {bound}, or connect this cluster on CostLens's Kubernetes page.")
                 kept = kube_reports.store(kube_reports.Storage.default(db_path), data)
                 pipeline_keys.used(conn, key, "kubernetes/" + kept["cluster"], "stored")
                 AuditLog(conn).record("pipeline.kubernetes_report", {"key": key["name"], **kept})
@@ -890,7 +894,7 @@ def make_handler(db_path: str, source_label: str):
                         read_operations = {"/api/query", "/api/dashboard/plan", "/api/virtual-tags/preview", "/api/whatif", "/api/whatif/check", "/api/whatif/ask", "/api/activity", "/api/activity/ask", "/api/ask", "/api/ask/stream", "/api/budgets/forecast", "/api/forecast", "/api/forecast/accuracy", "/api/recommendations/investigate", "/api/recommendations/ask", "/api/recommendations/safety", "/api/commitments/analysis", "/api/govern/ask"}
                         personal = ("/api/conversations", "/api/reports", "/api/memories", "/api/agent/runs/")
                         if path not in read_operations and not path.startswith(personal):
-                            context.require("admin" if path.startswith(("/api/budgets", "/api/cost-budgets", "/api/anomalies", "/api/govern", "/api/users", "/api/automations")) else "write")
+                            context.require("admin" if path.startswith(("/api/budgets", "/api/cost-budgets", "/api/anomalies", "/api/govern", "/api/users", "/api/automations", "/api/kubernetes/connect")) else "write")
                     # Legacy modules are being migrated to scoped providers. Fail closed
                     # for restricted users until a route enforces their exact scope.
                     if (not context.unrestricted or context.teams) and path == "/api/status":
@@ -954,6 +958,20 @@ def make_handler(db_path: str, source_label: str):
                 except Exception:  # noqa: BLE001
                     return self._json(503, {"status": "unavailable"})
                 return self._json(200, {"status": "ok"})
+            if path.startswith("/charts/"):  # the collector's Helm chart repository: public, it holds no secret and no data
+                from .workflow import kube_connect
+                try:
+                    self._check_host()
+                    file, body = kube_connect.package()
+                except ApiError as exc:
+                    return self._json(exc.status, {"error": exc.message})
+                except (OSError, RuntimeError):
+                    return self._json(404, {"error": "Not found"})
+                if path == "/charts/index.yaml":
+                    return self._send(200, "text/yaml; charset=utf-8", kube_connect.index(self._site()).encode(), cache=True)
+                if path == "/charts/" + file:
+                    return self._send(200, "application/gzip", body, cache=True)
+                return self._json(404, {"error": "Not found"})
             if self._login():
                 return None
             if path == "/" or path == "/index.html":
@@ -1410,6 +1428,14 @@ def make_handler(db_path: str, source_label: str):
                         log.warning("kubernetes usage could not be read: %s", traceback.format_exc(limit=2))
                         found["usage"] = None
                     return self._json(200, found)
+                if path == "/api/kubernetes/connect":  # the clusters this cloud knows of, what each still lacks, and the steps to connect one
+                    self._user()
+                    from .workflow import kube_connect
+                    found = kube_connect.clusters(conn, kubernetes_summaries(db_path), kubernetes_bill(conn, 30), clouds.current())
+                    context = workflow_access.CURRENT.get()
+                    return self._json(200, {"clusters": found, "can_connect": context is None or "admin" in workflow_access.ROLES[context.role],
+                                            "cloud": clouds.current(), "site": self._site(), "quiet_hours": kube_connect.QUIET_HOURS,
+                                            "example": kube_connect.steps("<cluster>", clouds.current(), self._site())})
                 if path == "/api/kubernetes/changes":  # what to change, from the collector, priced only from the bill's node cost; with each card's decision
                     self._user()
                     from .workflow import decisions
@@ -1472,6 +1498,20 @@ def make_handler(db_path: str, source_label: str):
                     authored_rules.save(conn, data["instruction"], key)
                     governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
                     return self._json(200, {"authored_rules": self._rules(conn, report)})
+                if path in ("/api/kubernetes/connect", "/api/kubernetes/connect/revoke"):  # one key per cluster, made by an administrator
+                    from .workflow import kube_connect, pipeline_keys
+                    if path.endswith("/revoke"):
+                        found = next((k for k in pipeline_keys.listing(conn) if not k["revoked_at"] and kube_connect.key_cluster(k["name"]) == data.get("cluster")), None)
+                        if found is None or not pipeline_keys.revoke(conn, found["id"]):
+                            raise ApiError(400, "This cluster has no key in use.")
+                        orch.audit.record("kubernetes.key_revoked", {"user": user, "cluster": found["name"][len(kube_connect.KEY_PREFIX):], "id": found["id"]})
+                        return self._json(200, {"revoked": True})
+                    try:
+                        made = kube_connect.connect(conn, data.get("cluster"), clouds.current(), self._site(), user)
+                    except kube_connect.ConnectError as exc:
+                        raise ApiError(400, str(exc)) from exc
+                    orch.audit.record("kubernetes.cluster_connected", {"user": user, "cluster": made["cluster"], "cloud": clouds.current(), "hint": made["hint"]})
+                    return self._json(201, made)
                 if path.startswith("/api/decisions"):  # decisions on Optimize recommendations, kept in CostLens only: nothing here changes AWS
                     from .workflow import decisions
                     rec_id, service = data.get("recommendation_id"), data.get("service")

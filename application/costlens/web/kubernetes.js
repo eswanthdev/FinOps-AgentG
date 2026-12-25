@@ -180,6 +180,80 @@
     }
   }
 
+  // Connected clusters: one key per cluster, made here by an administrator, with the commands that install the collector. The key is shown
+  // once. Each cluster says what it still lacks: the collector's first report, a quiet collector, or the bill's pod costs.
+  const copyButton = (text, label) => el("button", { class: "btn-ghost", type: "button", text: label || "Copy", onclick: async () => {
+    try { await navigator.clipboard.writeText(text); U().toast("Copied"); } catch (_) { U().toast("The browser did not allow copying."); } } });
+  const when = t => { try { return U().fmtTs(t); } catch (_) { return t; } };
+
+  function made(m, slot) {
+    const step = m.bill_step;
+    return el("div", { class: "k8s-made", "data-made": m.cluster },
+      el("div", { class: "notice neutral", text: `The key for ${m.cluster} is shown only now. Copy it before you leave this page; it ends in ${m.hint}.` }),
+      el("div", { class: "k8s-key" }, el("code", { text: m.key }), copyButton(m.key, "Copy the key")),
+      el("h4", { text: "1. " + step.title }), el("p", { class: "ai-sub", text: step.text }),
+      step.command ? el("div", {}, el("pre", { class: "k8s-change", text: step.command }), copyButton(step.command)) : null,
+      el("h4", { text: "2. Install the collector" }),
+      el("p", { class: "ai-sub", text: "Run these where kubectl reaches the cluster. The second line asks for the key, so it never lands in a command or the shell history." }),
+      el("pre", { class: "k8s-change", text: m.install }), copyButton(m.install, "Copy the commands"),
+      el("ul", { class: "azure-notes" }, m.needs.map(n => el("li", { text: "Needs " + n + "." }))),
+      el("h4", { text: "3. Check it" }),
+      el("p", { class: "ai-sub", text: "The collector sends its first report within the hour; the cluster then shows as reporting below." }),
+      el("pre", { class: "k8s-change", text: m.check }),
+      el("div", {}, el("button", { class: "btn", type: "button", text: "Done", onclick: () => connectInto(slot) })));
+  }
+
+  function connections(r, slot) {
+    const add = el("div", { class: "k8s-connect", hidden: true });
+    const name = el("input", { type: "text", placeholder: "Cluster name, as the cloud shows it", "aria-label": "Cluster name", maxlength: 49, autocomplete: "off", spellcheck: "false" });
+    const go = el("button", { class: "btn primary", type: "submit", text: "Make the key and commands" });
+    const err = el("p", { class: "k8s-error", role: "alert", hidden: true });
+    add.append(el("form", { class: "k8s-connect-form", onsubmit: async e => {
+      e.preventDefault();
+      go.disabled = true; err.hidden = true;
+      try {
+        const m = await U().api("/api/kubernetes/connect", { method: "POST", body: { cluster: name.value.trim() } });
+        add.replaceChildren(made(m, slot));
+      } catch (x) { err.textContent = x.message; err.hidden = false; } finally { go.disabled = false; }
+    } }, name, go), err);
+    const open = r.can_connect ? el("button", { class: "btn primary", type: "button", text: "Connect a cluster", "aria-expanded": "false", onclick: () => {
+      add.hidden = !add.hidden; open.setAttribute("aria-expanded", String(!add.hidden)); if (!add.hidden) name.focus(); } }) : null;
+    const rows = r.clusters.map(c => el("tr", { "data-cluster": c.cluster },
+      el("td", {}, el("strong", { text: c.cluster }), c.nodes ? el("small", { class: "muted", text: ` ${c.nodes} nodes` }) : null),
+      el("td", { text: c.reporting ? `Reporting, last ${when(c.last_report)}` : c.last_report ? `Quiet since ${when(c.last_report)}` : "No report yet" }),
+      el("td", { text: !c.in_bill ? "Not in the bill yet" : c.pods_in_bill ? "In the bill, with pods" : "In the bill" }),
+      el("td", {}, c.todo.length ? el("ul", { class: "k8s-todo" }, c.todo.map(t => el("li", { text: t }))) : el("span", { text: "Ready" })),
+      el("td", { class: "ai-num" }, c.key ? el("span", { class: "muted", text: "Key " + c.key + " " }) : null,
+        c.key && r.can_connect ? el("button", { class: "btn-ghost", type: "button", text: "Revoke", onclick: async () => {
+          if (!window.confirm(`Revoke the key for ${c.cluster}? Its collector stops being accepted until a new key is set.`)) return;
+          try { await U().api("/api/kubernetes/connect/revoke", { method: "POST", body: { cluster: c.cluster } }); U().toast("Key revoked"); connectInto(slot); }
+          catch (x) { U().toast(x.message); } } }) : null)));
+    const ready = r.clusters.filter(c => c.ready).length;
+    const head = r.clusters.length ? `${r.clusters.length} cluster${r.clusters.length === 1 ? "" : "s"}, ${ready} ready` : "No cluster connected yet";
+    return section("connect", "Connected clusters", head,
+      el("div", { class: "ai-tools" }, open),
+      add,
+      r.clusters.length ? el("table", { class: "tbl ai-table k8s-table k8s-linked" }, el("thead", {}, el("tr", {}, el("th", { text: "Cluster" }), el("th", { text: "Collector" }),
+        el("th", { text: "Bill" }), el("th", { text: "Still to do" }), el("th", { class: "ai-num", text: "" }))), el("tbody", {}, rows)) : null,
+      r.clusters.length > FEW ? fold(rows, "clusters") : null,
+      U().how("How connecting works",
+        "Each cluster gets its own key, which can report that cluster only. The collector is one read-only pod per cluster: it reads metrics-server and the Kubernetes API, and sends one summary an hour.",
+        `The Helm chart comes from this site (${r.site}/charts), so nothing else is needed but kubectl and Helm.`,
+        `A cluster is quiet when no report has arrived for ${r.quiet_hours} hours.`,
+        r.can_connect ? null : "Administrators connect clusters and revoke keys."));
+  }
+
+  async function connectInto(slot) {
+    const token = slot._c = {};
+    try {
+      const r = await U().api("/api/kubernetes/connect");
+      if (slot._c === token) slot.replaceChildren(connections(r, slot));
+    } catch (e) {
+      if (slot._c === token) slot.replaceChildren(el("div", { class: "notice error" }, el("div", { text: e.message }),
+        el("button", { class: "btn-ghost", type: "button", text: "Retry", onclick: () => connectInto(slot) })));
+    }
+  }
+
   async function page() {
     const holder = document.getElementById("kubernetesPage");
     const token = holder._k = {};
@@ -197,13 +271,16 @@
     const notes = (r.notes || []).length ? el("ul", { class: "azure-notes" }, r.notes.map(n => el("li", { text: n }))) : null;
     const slot = el("div", { class: "k8s-slot" });
     changesInto(slot);
-    if (r.status !== "ok") { holder.replaceChildren(periods, el("div", { class: "notice neutral", text: r.reason }), slot, notes, r.usage ? usage(r.usage) : null); return; }
+    const linked = el("div", { class: "k8s-slot" });
+    connectInto(linked);
+    if (r.status !== "ok") { holder.replaceChildren(periods, el("div", { class: "notice neutral", text: r.reason }), linked, slot, notes, r.usage ? usage(r.usage) : null); return; }
     const t = r.totals;
     holder.replaceChildren(periods,
       el("div", { class: "kpis azure-kpis" },
         U().kpi("Kubernetes cost", t.cost, `${t.clusters} cluster${t.clusters === 1 ? "" : "s"}, last ${r.window.days} days`),
         t.split ? U().kpi("Used by pods", t.allocated, "What workloads asked for") : U().kpi("Used by pods", "—", "Not split by namespace yet"),
         t.split ? U().kpi("Idle capacity", t.idle, "Paid for, asked for by no pod") : null),
+      linked,
       slot,
       clusters(r),
       t.split ? split(r) : null,

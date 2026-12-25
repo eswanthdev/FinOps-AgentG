@@ -98,6 +98,24 @@ def test_the_route_takes_a_gzipped_report_with_a_pipeline_key_only(tmp_path, mon
         assert post(b"not gzip", {"Content-Encoding": "gzip", "Authorization": "Bearer " + key})[0] == 400
         plain = json.dumps(report(10, extra={"window": {"start": "2026-12-24T09:00:00+00:00", "end": datetime.now(timezone.utc).isoformat()}})).encode()
         assert post(plain, {"Authorization": "Bearer " + key})[0] == 202  # the collector's default: plain JSON through the gateway
+        conn = connect(db)
+        other = pipeline_keys.create(conn, "kubernetes/another-cluster", "admin")["key"]
+        conn.commit()
+        conn.close()
+        status, answer = post(plain, {"Authorization": "Bearer " + other})
+        assert status == 403 and "another-cluster" in answer["error"]  # a cluster's own key reports that cluster only
+
+        def get(path):
+            c = http.client.HTTPConnection("127.0.0.1", httpd.server_address[1])
+            c.request("GET", path, headers={"Host": "127.0.0.1"})
+            r = c.getresponse()
+            return r.status, r.getheader("Content-Type"), r.read()
+        status, kind, index = get("/charts/index.yaml")
+        assert status == 200 and kind.startswith("text/yaml") and b"costlens-collector" in index
+        tgz = index.decode().split("/charts/")[1].split('"')[0]
+        status, kind, body = get("/charts/" + tgz)
+        assert status == 200 and kind == "application/gzip" and gzip.decompress(body)
+        assert get("/charts/../server.py")[0] == 404 and get("/charts/other.tgz")[0] == 404
     finally:
         httpd.shutdown()
         httpd.server_close()

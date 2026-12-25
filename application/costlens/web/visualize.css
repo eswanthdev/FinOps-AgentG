@@ -401,3 +401,16 @@
 .k8s-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .k8s-form:not([hidden]) { border-top: 1px solid var(--line); padding-top: 12px; }
 @media (max-width: 560px) { .k8s-head { flex-direction: column; gap: 6px; } .k8s-money { text-align: left; } .k8s-card { padding: 14px; } .k8s-table { display: block; overflow-x: auto; } }
+.k8s-connect:not([hidden]) { display: grid; gap: 10px; margin: 4px 0 12px; }
+.k8s-connect-form { display: flex; gap: 8px; flex-wrap: wrap; }
+.k8s-connect-form input { flex: 1 1 260px; min-width: 0; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); font: inherit; }
+.k8s-made { display: grid; gap: 10px; }
+.k8s-made h4 { margin: 8px 0 0; font-size: 14px; font-weight: 600; }
+.k8s-key { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.k8s-key code { padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; font-size: 12.5px; word-break: break-all; }
+.k8s-todo { margin: 0; padding-left: 16px; font-size: 12.5px; }
+.k8s-error { color: var(--err-ink); margin: 0; font-size: 13px; }
+.k8s-linked { width: 100%; table-layout: fixed; }
+.k8s-linked td, .k8s-linked th { white-space: normal; overflow-wrap: anywhere; vertical-align: top; }
+.k8s-linked th:nth-child(1) { width: 18%; } .k8s-linked th:nth-child(2) { width: 18%; } .k8s-linked th:nth-child(3) { width: 15%; } .k8s-linked th:nth-child(5) { width: 15%; }
+@media (max-width: 560px) { .k8s-linked { table-layout: auto; display: block; overflow-x: auto; } }

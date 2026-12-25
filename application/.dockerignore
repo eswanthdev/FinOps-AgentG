@@ -1,4 +1,5 @@
 *
 !costlens
+!kubernetes-collector/chart
 **/__pycache__
 **/*.pyc

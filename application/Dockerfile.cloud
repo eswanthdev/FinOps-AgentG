@@ -9,6 +9,7 @@ RUN useradd --uid 10001 --create-home costlens && mkdir /data && chown costlens:
 COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:1.0.1 /lambda-adapter /opt/extensions/lambda-adapter
 WORKDIR /app
 COPY costlens ./costlens
+COPY kubernetes-collector/chart ./kubernetes-collector/chart
 USER costlens
 VOLUME /data
 EXPOSE 8765

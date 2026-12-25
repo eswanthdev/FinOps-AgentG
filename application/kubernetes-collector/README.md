@@ -11,11 +11,19 @@ hour: per container, the requests, limits, and the p50, p95 and highest use; per
 - **Never sent:** pod names, environment variables, annotations, command lines, logs. Only the label keys in `labels` are sent.
 - **Needs** metrics-server (EKS add-on, on by default in GKE and AKS). Without it, requests and limits are still reported.
 
+Connect a cluster on CostLens's Kubernetes page (an administrator's step): it makes the cluster's own key, shows it once, and gives the
+commands, which come down to:
+
 ```sh
-helm install costlens-collector ./chart --namespace costlens --create-namespace \
+kubectl create namespace costlens
+read -rsp 'CostLens key: ' COSTLENS_KEY && echo
+kubectl -n costlens create secret generic costlens-collector-key --from-literal=key="$COSTLENS_KEY"; unset COSTLENS_KEY
+helm upgrade --install costlens-collector costlens-collector --repo https://<your CostLens>/charts -n costlens \
   --set clusterName=<cluster name as the bill shows it> \
-  --set costlens.url=https://<your CostLens>/pipeline/kubernetes \
-  --set costlens.key=<a pipeline key from CostLens: Govern, Code, Pull requests>
+  --set costlens.url=https://<your CostLens>/pipeline/kubernetes --set costlens.existingSecret=costlens-collector-key
 ```
+
+CostLens serves this chart itself at `/charts/` (an index and the package), so nothing needs this repository. A key made on the
+Kubernetes page reports its own cluster only.
 
 Remove it with `helm uninstall costlens-collector --namespace costlens`.
