@@ -16,10 +16,17 @@
   // ------------------------------------------------------------ where the page opens
   // The workspace this tab is in: "kubernetes", or the cloud last chosen. A fresh tab, or "All workspaces", opens the first page.
   function current() { return read("localStorage", "costlens-workspace") === "kubernetes" ? "kubernetes" : null; }
+  // Opening CostLens (typing the address, a bookmark, coming back from sign-in) always shows the first page. Only choosing a
+  // workspace there, or reloading a page already inside one, opens a workspace.
   function wantsHome() {
     const asked = read("sessionStorage", "costlens-home") === "1";
+    const chosen = read("sessionStorage", "costlens-go") === "1";
     store("sessionStorage", "costlens-home", null);
-    return asked ? "asked" : read("sessionStorage", "costlens-entered") === "1" ? null : "fresh";
+    store("sessionStorage", "costlens-go", null);
+    if (asked) return "asked";
+    if (chosen) return null;
+    const nav = (performance.getEntriesByType && performance.getEntriesByType("navigation")[0]) || {};
+    return nav.type === "reload" && read("sessionStorage", "costlens-entered") === "1" ? null : "fresh";
   }
   async function doors() {
     try { return (await U().api("/api/home")).workspaces; } catch (e) { return null; }
@@ -32,6 +39,7 @@
   }
   function mark(ws) {
     store("sessionStorage", "costlens-entered", "1");
+    store("sessionStorage", "costlens-go", "1");  // the next load opens this workspace
     store("localStorage", "costlens-workspace", ws === "kubernetes" ? "kubernetes" : "cloud");
     if (CLOUDS.includes(ws)) store("localStorage", "costlens-cloud", ws);
   }
