@@ -48,69 +48,39 @@
   }
 
   // ------------------------------------------------------------ the first page
-  const pct = p => (p === null || p === undefined || p === "") ? null : `${String(p).startsWith("-") ? "" : "+"}${p}% on the days before`;
-  function fill(card, d) {
-    const body = card.querySelector(".ws-body");
-    const lines = [];
-    if (d.workspace === "kubernetes") {
-      if (d.state !== "connected") lines.push(el("p", { class: "ws-state", text: "No cluster connected" }), el("span", { class: "ws-go", text: "Connect a cluster" }));
-      else {
-        lines.push(el("p", { class: "ws-figure", text: `${d.clusters} cluster${d.clusters === 1 ? "" : "s"}` }),
-          el("p", { class: "ws-sub", text: [d.kinds.join(", "), `${d.reporting} reporting`].filter(Boolean).join(" · ") }));
-        if (d.changes) lines.push(el("p", { class: "ws-attention", text: `${d.changes} change${d.changes === 1 ? "" : "s"} to review` }));
-      }
-    } else if (d.state === "connected" && d.month_to_date) {
-      const last = d.end ? U().addDays(d.end, -1) : d.data_through;  // the end is the day after the last day
-      lines.push(el("p", { class: "ws-figure", text: d.month_to_date }),
-        el("p", { class: "ws-sub", text: d.start && last ? `Used ${U().fmtDate(d.start)} to ${U().fmtDate(last)}, before credits` : "Used this month, before credits" }));
-      if (d.after_credits) lines.push(el("p", { class: "ws-sub", text: `${d.after_credits} after credits` }));
-      const change = pct(d.change_pct);
-      if (change) lines.push(el("p", { class: "ws-sub", text: change }));
-      lines.push(el("p", { class: "ws-attention", "data-attention": "", hidden: true }));
-    } else if (d.state === "connected") {
-      lines.push(el("p", { class: "ws-state", text: `Bill read to ${U().fmtDate(d.data_through)}` }), el("p", { class: "ws-sub muted", text: "Reading this month…" }));
-    } else if (d.state === "waiting") {
-      lines.push(el("p", { class: "ws-state", text: "Connected, waiting for the first bill" }), el("p", { class: "ws-sub", text: "The first day appears after the provider's next export." }));
-    } else if (d.state === "unavailable") {
-      lines.push(el("p", { class: "ws-state", text: "Could not be read just now" }), el("p", { class: "ws-sub", text: "Open it to see why." }));
-    } else {
-      lines.push(el("p", { class: "ws-state", text: "Not connected" }), el("span", { class: "ws-go", text: `Connect ${NAMES[d.workspace]}` }));
-    }
-    body.replaceChildren(...lines);
-    card.dataset.state = d.state;
+  // One icon per workspace and its name, nothing else. The icon is the provider's official file in web/logos/ when it is there,
+  // otherwise a plain cloud or cluster outline. A workspace that is not connected is shown faded and opens on how to connect it.
+  const SVG = "http://www.w3.org/2000/svg";
+  function glyph(ws) {
+    const svg = document.createElementNS(SVG, "svg");
+    svg.setAttribute("viewBox", "0 0 48 48");
+    svg.setAttribute("aria-hidden", "true");
+    const d = ws === "kubernetes"
+      ? ["M8 10h12v10H8z", "M28 10h12v10H28z", "M18 28h12v10H18z", "M14 20v4h20v-4", "M24 24v4"]
+      : ["M14 36h21a8 8 0 0 0 .9-15.95A11 11 0 0 0 14.7 18.4 9 9 0 0 0 14 36Z"];
+    d.forEach(x => { const p = document.createElementNS(SVG, "path"); p.setAttribute("d", x); svg.appendChild(p); });
+    return svg;
   }
-  async function attention(card, ws) {  // the open recommendations, read after the figures: Optimize reads more than the bill
-    try {
-      const r = await U().api("/api/optimize?view=overview", { headers: { "X-CostLens-Cloud": ws } });
-      const n = r.version === 2 ? r.totals.recommendation_count : r.totals && r.totals.counted_count;
-      const slot = card.querySelector("[data-attention]");
-      if (slot && n) { slot.textContent = `${n} recommendation${n === 1 ? "" : "s"} to review`; slot.hidden = false; }
-    } catch (e) { /* the door works without it */ }
+  function icon(ws) {
+    const holder = el("span", { class: "ws-icon" }, glyph(ws));
+    const img = new Image();
+    img.alt = "";
+    img.onload = () => holder.replaceChildren(img);  // the official icon, once it is in web/logos/
+    img.src = `/static/logos/${ws}.svg`;
+    return holder;
   }
   function home(found) {
     const page = document.getElementById("homePage");
-    const list = found || ["aws", "azure", "gcp", "kubernetes"].map(w => ({ workspace: w, name: NAMES[w], state: "unavailable" }));
-    const cards = list.map(d => {
-      const card = el("button", { class: "ws-card", type: "button", "data-workspace": d.workspace, onclick: () => enter(d.workspace) },
-        el("span", { class: "ws-name", text: NAMES[d.workspace] }), el("div", { class: "ws-body" }));
-      fill(card, d);
-      return card;
-    });
+    const list = found || ["aws", "azure", "gcp", "kubernetes"].map(w => ({ workspace: w, state: "unavailable" }));
     page.replaceChildren(...[
       el("div", { class: "page-head" }, el("h2", { text: "Choose a workspace" })),
       found ? null : el("div", { class: "notice error", text: "The workspaces could not be read just now. Open one to see why." }),
-      el("div", { class: "ws-grid" }, cards),
-      U().how("About workspaces",
-        "Each workspace shows one cloud: its bill, its recommendations and its rules. Nothing from another cloud appears inside it.",
-        "Kubernetes is a workspace of its own: every cluster on EKS, GKE and AKS together, priced from each cloud's bill where it is connected and at public list prices where it is not.",
-        "Amounts are what was used this month, before credits, up to the last day the provider has exported, with the amount after credits below when they differ. Each is in its bill's own currency; clouds are never added together.")].filter(Boolean));
-    list.forEach((d, i) => {
-      if (!LIVE.includes(d.state)) return;
-      U().api("/api/home?workspace=" + d.workspace).then(full => {
-        fill(cards[i], full);
-        if (full.workspace !== "kubernetes" && full.state === "connected") attention(cards[i], full.workspace);
-      }).catch(() => { /* the quick answer stays */ });
-    });
+      el("div", { class: "ws-grid" }, list.map(d => {
+        const off = !LIVE.includes(d.state);
+        return el("button", { class: "ws-card", type: "button", "data-workspace": d.workspace, "data-state": d.state,
+          "aria-label": NAMES[d.workspace] + (off ? ", not connected" : ""), title: off ? "Not connected yet" : null, onclick: () => enter(d.workspace) },
+          icon(d.workspace), el("span", { class: "ws-name", text: NAMES[d.workspace] }));
+      }))].filter(Boolean));
   }
 
   // ------------------------------------------------------------ the Kubernetes workspace

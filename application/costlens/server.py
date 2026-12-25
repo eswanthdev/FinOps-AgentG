@@ -114,6 +114,10 @@ _KUBE_BILL: dict = {}
 KUBE_BILL_SECONDS = 300
 
 
+# The providers' official icons for the first page, served only when someone has put the file in web/logos/: CostLens does not draw them.
+STATIC.update({f"logos/{w}.svg": "image/svg+xml" for w in ("aws", "azure", "gcp", "kubernetes") if (WEB_DIR / "logos" / f"{w}.svg").is_file()})
+
+
 def kubernetes_bill(conn, days: int) -> dict:
     """The Kubernetes part of the bill for the cloud in use, read again after five minutes. A bill that waits or fails is said so; the
     collector's part still shows."""

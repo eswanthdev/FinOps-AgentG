@@ -125,20 +125,17 @@ input, select, textarea { accent-color: var(--accent); }
 #app[data-workspace="home"] :is(.aws-nav, #k8sNav, #historyWrap, #dataCard, #newChat, #visualizeTabs, #menuBtn),
 #app[data-workspace="kubernetes"] :is(.aws-nav, #historyWrap, #dataCard, #newChat, #visualizeTabs) { display: none; }
 #app:not([data-workspace="kubernetes"]) #k8sNav { display: none; }
-.ws-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin: 8px 0 28px; }
-.ws-card { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; text-align: left; font: inherit; color: var(--ink); background: var(--surface);
-  border: 1px solid var(--line); border-radius: 14px; padding: 20px 22px 22px; min-height: 178px; cursor: pointer; }
+.ws-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; margin: 8px 0 28px; max-width: 920px; }
+.ws-card { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; font: inherit; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--line); border-radius: 14px; padding: 28px 16px 22px; min-height: 168px; cursor: pointer; }
 .ws-card:hover { border-color: var(--ink-3); }
 .ws-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.ws-name { font-size: 14px; font-weight: 600; color: var(--ink-2); margin-bottom: 10px; }
-.ws-body { display: flex; flex-direction: column; gap: 3px; width: 100%; }
-.ws-body p { margin: 0; }
-.ws-figure { font-size: 30px; font-weight: 600; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; line-height: 1.15; }
-.ws-state { font-size: 16px; font-weight: 600; }
-.ws-sub { font-size: 13px; color: var(--ink-3); }
-.ws-attention { font-size: 13px; color: var(--ink); margin-top: 8px !important; }
-.ws-go { font-size: 13px; font-weight: 600; color: var(--accent); margin-top: 10px; }
-.ws-card[data-state="not_connected"] .ws-state { color: var(--ink-3); }
+.ws-icon { display: grid; place-items: center; width: 64px; height: 64px; }
+.ws-icon img { max-width: 64px; max-height: 64px; }
+.ws-icon svg { width: 56px; height: 56px; fill: none; stroke: var(--ink-2); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.ws-name { font-size: 14px; font-weight: 600; color: var(--ink-2); }
+.ws-card[data-state="not_connected"] .ws-icon { opacity: 0.4; }
+.ws-card[data-state="not_connected"] .ws-name { color: var(--ink-3); }
 .k8s-line { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; }
 .k8s-line p { margin: 0; max-width: 640px; }
 .k8s-todo h3 { font-size: 15px; margin: 24px 0 8px; }
