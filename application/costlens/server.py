@@ -92,7 +92,7 @@ def may_buy() -> bool:
 
 
 # The pages built for Google Cloud. Every other API reads AWS and is refused in the GCP workspace, so no AWS figure is shown there.
-GCP_PATHS = frozenset({"/api/status", "/api/gcp", "/api/ai-costs", "/api/kubernetes", "/api/kubernetes/changes", "/api/kubernetes/connect", "/api/kubernetes/connect/revoke", "/api/home", "/api/k8s/overview", "/api/ai-providers", "/api/ai-providers/refresh", "/api/topology", "/api/query", "/api/dimensions", "/api/ask", "/api/ask/stream", "/api/dashboard/plan",
+GCP_PATHS = frozenset({"/api/status", "/api/gcp", "/api/ai-costs", "/api/kubernetes", "/api/kubernetes/changes", "/api/kubernetes/connect", "/api/kubernetes/connect/revoke", "/api/home", "/api/k8s/overview", "/api/ai-providers", "/api/ai-providers/refresh", "/api/ai-providers/people", "/api/ai-providers/optimize", "/api/topology", "/api/query", "/api/dimensions", "/api/ask", "/api/ask/stream", "/api/dashboard/plan",
                        "/api/virtual-tags", "/api/virtual-tags/preview", "/api/virtual-tags/together", "/api/virtual-tags/suggest",
                        "/api/audit", "/api/users", "/api/whatif", "/api/whatif/sections", "/api/whatif/stopped", "/api/whatif/check", "/api/whatif/ask",
                        "/api/optimize", "/api/recommendations/reviews", "/api/recommendations/safety",
@@ -1605,7 +1605,15 @@ def make_handler(db_path: str, source_label: str):
                     today = datetime.now(timezone.utc).date()
                     with clouds.bill("USD"):
                         return self._json(200, {"providers": ai_view.status(conn), "view": ai_view.view(conn, days, today, which),
-                                                "tools": ai_view.tools(conn, today, which)})
+                                                "tools": ai_view.tools(conn, today, which), "insights": None if which else ai_view.insights(conn, days, today)})
+                if path in ("/api/ai-providers/people", "/api/ai-providers/optimize"):  # everyone's AI seats, and what to change
+                    from .query import ai_providers as ai_view
+                    self._user()
+                    today = datetime.now(timezone.utc).date()
+                    with clouds.bill("USD"):
+                        if path.endswith("people"):
+                            return self._json(200, {"people": ai_view.people(conn)[:2000]})
+                        return self._json(200, ai_view.recommendations(conn, today))
                 if path == "/api/kubernetes/connect":  # the clusters this cloud knows of, what each still lacks, and the steps to connect one
                     self._user()
                     from .workflow import kube_connect

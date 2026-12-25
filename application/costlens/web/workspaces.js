@@ -232,7 +232,7 @@
 
   // ------------------------------------------------------------ the AI providers workspace
   let aiTabNow = "overview";
-  const AI_TABS = [["overview", "Overview"], ["anthropic", "Anthropic"], ["openai", "OpenAI"], ["github_copilot", "GitHub Copilot"],
+  const AI_TABS = [["overview", "Overview"], ["people", "People"], ["optimize", "Optimize"], ["anthropic", "Anthropic"], ["openai", "OpenAI"], ["github_copilot", "GitHub Copilot"],
     ["m365_copilot", "Microsoft 365 Copilot"], ["cursor", "Cursor"], ["connect", "Connect a provider"]];
   function aiNav() {
     document.getElementById("k8sNav").replaceChildren(el("div", { class: "nav-label", text: "AI providers" }), ...AI_TABS.map(([key, label]) =>
@@ -247,6 +247,8 @@
     document.getElementById("topbarTitle").textContent = AI_TABS.find(([k]) => k === aiTabNow)[1];
     const page = document.getElementById("aiWorkspacePage");
     if (aiTabNow === "connect") return window.CostLensAIProviders.connect(page);
+    if (aiTabNow === "people") return window.CostLensAIProviders.people(page);
+    if (aiTabNow === "optimize") return window.CostLensAIProviders.optimize(page);
     window.CostLensAIProviders.page(page, aiTabNow === "overview" ? null : aiTabNow);
   }
   function ai() { aiTab(read("sessionStorage", "costlens-ai-tab") || "overview"); }

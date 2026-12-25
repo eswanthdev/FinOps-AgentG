@@ -222,3 +222,83 @@ def test_idle_seats_are_counted_and_priced_and_new_seats_are_not_idle(tmp_path):
     assert t["idle_monthly"] == "$120.00" and [p["user"] for p in t["idle_people"]] == ["never", "old"]  # 2 idle + 2 never given out, at $30
     with clouds.bill("USD"):
         assert view.tools(conn, date(2026, 12, 25), "cursor") == []
+
+
+def _row(day, model, kind, nanos, project=""):
+    return {"day": day, "model": model, "project": project, "kind": kind, "nanos": nanos}
+
+
+def _use(day, model, kind, tokens, project=""):
+    return {"day": day, "model": model, "project": project, "kind": kind, "tokens": tokens}
+
+
+def test_the_overview_splits_use_from_seats_forecasts_the_month_and_gathers_model_families(tmp_path):
+    conn = connect(tmp_path / "i.sqlite")
+    src.save(conn, "anthropic", date(2026, 12, 1), date(2026, 12, 26), {"costs": [
+        _row("2026-12-10", "claude-opus-4-5", "input", 70 * 10**9, "app"), _row("2026-12-24", "claude-opus-4-5", "input", 14 * 10**9, "app"),
+        _row("2026-12-24", "claude-haiku-4-5", "input", 1 * 10**9, "new-bot")], "usage": []}, NOW)
+    src.save(conn, "openai", date(2026, 12, 1), date(2026, 12, 26), {"costs": [_row("2026-12-24", "gpt-5-mini", "output", 7 * 10**9)], "usage": []}, NOW)
+    src.save(conn, "github_copilot", date(2026, 12, 1), date(2026, 12, 26), {"costs": [_row("2026-12-01", "", "seats", 38 * 10**9)], "usage": [],
+             "seats": [{"user": "a@x.com", "last_active": "2026-12-24"}, {"user": "b@x.com", "last_active": "2026-12-01"}],
+             "summary": {"seats": 2, "seat_price_nanos": 19 * 10**9, "price_source": "bill"}}, NOW)
+    src.save(conn, "m365_copilot", date(2026, 12, 1), date(2026, 12, 26), {"costs": [], "usage": [],
+             "seats": [{"user": "A@X.com", "last_active": "2026-12-23"}], "summary": {"seats": 1, "bought": 1, "seat_price_nanos": 30 * 10**9, "price_source": "list"}}, NOW)
+    with clouds.bill("USD"):
+        ins = view.insights(conn, 30, date(2026, 12, 25))
+        ppl = view.people(conn)
+    assert ins["per_use"] == "$92.00" and ins["per_seat"] == "$38.00"
+    # 130 so far in December; the last 7 days had 22, so 6 days left add 22*6/7
+    assert ins["so_far"] == "$130.00" and ins["forecast_nanos"] == 130 * 10**9 + 22 * 10**9 * 6 // 7
+    assert [(f["family"], f["cost"]) for f in ins["families"]] == [("Claude", "$85.00"), ("GPT and o-series", "$7.00")]
+    assert ins["top_tier"] == "$84.00"  # Opus; gpt-5-mini is not top tier
+    gh, m365 = ins["adoption"]
+    assert (gh["seats"], gh["used"], gh["used_week"], gh["per_active"]) == (2, 2, 1, "$19.00") and gh["billed_seats"] is True
+    assert m365["per_active"] == "$30.00" and ins["seat_estimates"] == [{"provider": "m365_copilot", "name": "Microsoft 365 Copilot", "monthly": "$30.00", "price_source": "list"}]
+    assert any(m["key"] == "new-bot" and "new this week" in m["text"] for m in ins["movers"])
+    assert ppl[0]["person"] == "a@x.com" and [t["provider"] for t in ppl[0]["tools"]] == ["github_copilot", "m365_copilot"]
+
+
+def test_recommendations_count_idle_seats_once_and_keep_caching_and_smaller_models_as_estimates(tmp_path):
+    conn = connect(tmp_path / "o.sqlite")
+    src.save(conn, "anthropic", date(2026, 12, 1), date(2026, 12, 26), {"costs": [
+        _row("2026-12-20", "claude-opus-4-5", "input", 60 * 10**9), _row("2026-12-20", "claude-opus-4-5", "output", 20 * 10**9),
+        _row("2026-12-20", "claude-haiku-4-5", "input", 2 * 10**9), _row("2026-12-20", "claude-sonnet-4-5", "input", 30 * 10**9),
+        _row("2026-12-20", "claude-sonnet-4-5", "cache_read", 3 * 10**9)],
+        "usage": [_use("2026-12-20", "claude-opus-4-5", "input", 4_000_000), _use("2026-12-20", "claude-opus-4-5", "output", 200_000),
+                  _use("2026-12-20", "claude-haiku-4-5", "input", 2_000_000), _use("2026-12-20", "claude-sonnet-4-5", "input", 10_000_000),
+                  _use("2026-12-20", "claude-sonnet-4-5", "cache_read", 10_000_000)]}, NOW)
+    src.save(conn, "github_copilot", date(2026, 12, 1), date(2026, 12, 26), {"costs": [], "usage": [],
+             "seats": [{"user": "dev@x.com", "last_active": "2026-09-01"}], "summary": {"seats": 1, "seat_price_nanos": 19 * 10**9, "price_source": "bill"}}, NOW)
+    src.save(conn, "cursor", date(2026, 12, 1), date(2026, 12, 26), {"costs": [], "usage": [],
+             "seats": [{"user": "Dev@x.com", "last_active": "2026-12-22"}], "summary": {"seats": 1}}, NOW)
+    with clouds.bill("USD"):
+        r = view.recommendations(conn, date(2026, 12, 25))
+    kinds = {c["kind"]: c for c in r["cards"]}
+    assert r["counted"] == "$19.00" and kinds["idle_seats"]["counted"] is True  # the GitHub seat only; Cursor has no price
+    assert kinds["two_tools"]["pairs"] == [{"person": "dev@x.com", "keep": "Cursor", "drop": "GitHub Copilot"}] and kinds["two_tools"]["monthly"] is None
+    cache = [c for c in r["cards"] if c["kind"] == "caching"]
+    assert [c["model"] for c in cache] == ["claude-opus-4-5"]  # Sonnet already reads half its input from the cache; Haiku spends under $10
+    assert cache[0]["monthly"] is None  # no cache reads on the bill for Opus to price from
+    [model] = [c for c in r["cards"] if c["kind"] == "cheaper_model"]
+    # Sonnet is the most used smaller Claude: $3 per million input tokens against Opus's $15, so 20% of Opus's $80: $64 less
+    assert model["model"] == "claude-opus-4-5" and model["monthly"] == "$64.00" and model["counted"] is False and "20%" in model["basis"]
+    assert r["possible_top"] == "$64.00"
+
+
+def test_the_overview_and_optimize_routes_answer_when_nothing_is_connected(tmp_path):
+    from costlens.server import serve
+    httpd = serve(str(tmp_path / "q.sqlite"), "127.0.0.1", 0)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    try:
+        with urllib.request.urlopen(base + "/api/ai-providers?days=30") as r:
+            doc = json.loads(r.read())
+        assert doc["insights"]["families"] == [] and doc["insights"]["forecast"] is None
+        with urllib.request.urlopen(base + "/api/ai-providers?days=30&provider=cursor") as r:
+            assert json.loads(r.read())["insights"] is None
+        with urllib.request.urlopen(base + "/api/ai-providers/optimize") as r:
+            assert json.loads(r.read()) == {"cards": [], "counted_nanos": 0, "counted": None, "possible_top": None}
+        with urllib.request.urlopen(base + "/api/ai-providers/people") as r:
+            assert json.loads(r.read()) == {"people": []}
+    finally:
+        httpd.shutdown()

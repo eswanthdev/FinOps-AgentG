@@ -142,8 +142,8 @@ input, select, textarea { accent-color: var(--accent); }
 .k8s-line p { margin: 0; max-width: 640px; }
 .k8s-todo h3 { font-size: 15px; margin: 24px 0 8px; }
 .k8s-todo ul { margin: 0; padding-left: 18px; display: grid; gap: 6px; font-size: 13.5px; }
-.k8s-overview .link { font: inherit; font-weight: 600; color: var(--ink); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line); }
-.k8s-overview .link:hover { text-decoration-color: var(--ink-3); }
+.k8s-overview .link, .aip-overview .link { font: inherit; font-weight: 600; color: var(--ink); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line); }
+.k8s-overview .link:hover, .aip-overview .link:hover { text-decoration-color: var(--ink-3); }
 /* The Azure workspace has the same menu as AWS, with only the pages that work on Azure data. */
 #app:not([data-cloud="azure"]) [data-azure-only] { display: none; }
 #app[data-cloud="azure"] #onboardingNav, #app[data-cloud="gcp"] #onboardingNav { display: none; }  /* AWS account setup; Azure and GCP are set up outside CostLens */
@@ -377,3 +377,7 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; color:
 .aip-connect-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .aip-connect-head h3 { margin: 0; font-size: 16px; }
 .aip-steps { margin: 12px 0; padding-left: 20px; display: grid; gap: 8px; font-size: 13.5px; max-width: 720px; }
+.aip-movers { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 6px; font-size: 13.5px; }
+.aip-tool { font-size: 13px; }
+.aip-tool[data-idle="true"] { color: var(--ink-3); }
+@media (max-width: 560px) { #aiWorkspacePage .tbl { display: block; overflow-x: auto; white-space: nowrap; } }

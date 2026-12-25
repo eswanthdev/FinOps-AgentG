@@ -48,13 +48,6 @@
 
   // Seats: who holds one, who used it in the last 30 days, and what the idle ones cost a month
   const priced = t => t.seat_price ? `${t.seat_price} a seat a month${t.price_source === "list" ? " at list price" : t.price_source === "bill" ? ", from the bill" : ""}` : "Seat price not known: set it to price idle seats";
-  function seatsOverview(tools) {
-    const tbl = table([["Tool"], ["Seats", true], ["Used in 30 days", true], ["Idle", true], ["Idle seats a month", true]]);
-    const rows = tools.map(t => ({ text: t.name, row: el("tr", {}, el("td", {}, el("button", { class: "link", type: "button", text: t.name, onclick: () => window.CostLensWorkspaces.aiTab(t.provider) })),
-      el("td", { class: "ai-num", text: String(t.seats) }), el("td", { class: "ai-num", text: `${t.used}${t.used_share ? ` (${t.used_share}%)` : ""}` }),
-      el("td", { class: "ai-num", text: String(t.idle + t.unassigned) }), el("td", { class: "ai-num", text: t.idle_monthly || (t.idle + t.unassigned ? "price not known" : "") })) }));
-    return section("Seats", "AI tools paid per person: seats nobody used in 30 days are the money to win back.", folded(tbl, rows));
-  }
   function seatsDetail(t) {
     const kpis = [U().kpi("Seats", String(t.seats), t.bought ? `${t.bought} licences bought` : t.plan || ""),
       U().kpi("Used in 30 days", String(t.used), t.used_share ? `${t.used_share}% of the seats${t.new ? `, ${t.new} new` : ""}` : ""),
@@ -72,6 +65,7 @@
   }
 
   async function page(holder, provider) {
+    holder.classList.remove("aip-overview");
     const token = holder._a = {};
     holder.replaceChildren(el("div", { class: "notice neutral", text: "Reading AI provider spend…" }));
     let r;
@@ -84,6 +78,7 @@
     const v = r.view, shown = r.providers.filter(p => !provider || p.provider === provider);
     const redraw = () => page(holder, provider);
     const tools = r.tools || [], tool = provider && tools.find(t => t.provider === provider);
+    if (!provider && (v.has_data || tools.length)) return overview(holder, r, redraw);
     if (!v.has_data && (tool || (!provider && tools.length))) {  // seats without a bill in this period (Microsoft 365 Copilot has none)
       holder.replaceChildren(...[periods(redraw), statusLine(shown), ...(tool ? seatsDetail(tool) : [seatsOverview(tools)])].filter(Boolean));
       return;
@@ -127,7 +122,6 @@
       section("By model", "What each model cost, with the tokens behind it.", folded(models, modelRows, "Find a model")),
       section(provider === "openai" ? "By project" : provider === "anthropic" ? "By workspace" : "By workspace or project", "Who spent it: Anthropic workspaces, OpenAI projects, the GitHub organisation or the Cursor team.", folded(projects, projectRows, "Find a workspace or project")),
       section("By kind of charge", null, folded(kinds, kindRows)),
-      !provider && tools.length ? seatsOverview(tools) : null,
       U().how("How this page is made",
         "CostLens reads each provider's organisation cost report and usage report with an admin key, once an hour. It keeps one line per day, model, workspace or project, and kind of charge, for 90 days.",
         "Costs are what the provider reports, in US dollars. Tokens come from the usage report and are shown beside the cost, not used to price it.",
@@ -136,7 +130,130 @@
     window.CostCharts.render(chart, v.chart, "stacked");
   }
 
+  // ------------------------------------------------------------ the overview: one AI bill, models, adoption, what moved
+  const CLOUD_NAMES = { aws: "AWS (Bedrock and AI services)", azure: "Azure (OpenAI and AI services)", gcp: "Google Cloud (Vertex AI and Gemini)" };
+  function sourcesTable(v, ins) {
+    const tbl = table([["Source"], ["Kind"], ["Cost", true], ["Share", true]]);
+    const body = tbl.querySelector("tbody");
+    v.by_provider.forEach(p => body.appendChild(el("tr", {}, el("td", {}, el("button", { class: "link", type: "button", text: p.name, onclick: () => window.CostLensWorkspaces.aiTab(p.provider) })),
+      el("td", { text: TOOLS.includes(p.provider) ? "Tool, billed" : "API" }), el("td", { class: "ai-num", text: p.cost }), el("td", { class: "ai-num muted", text: pct(p.share) }))));
+    ins.seat_estimates.forEach(e => body.appendChild(el("tr", {}, el("td", { text: e.name }), el("td", { text: "Tool, seats" }),
+      el("td", { class: "ai-num", text: e.monthly }), el("td", { class: "ai-num muted", text: e.price_source === "list" ? "a month, at list price" : "a month, estimate" }))));
+    const cloudDays = days < 30 ? 30 : days;
+    ["aws", "azure", "gcp"].forEach(c => {  // each cloud's own AI bill, in its own currency: read from the cloud workspace, never added here
+      const row = el("tr", { "data-cloud": c }, el("td", { text: CLOUD_NAMES[c] }), el("td", { text: "Cloud bill" }), el("td", { class: "ai-num muted", text: "Reading…" }), el("td", { class: "ai-num muted" }));
+      body.appendChild(row);
+      U().api(`/api/ai-costs?days=${cloudDays}`, { headers: { "X-CostLens-Cloud": c } }).then(f => {
+        if (f.status !== "ok") { row.remove(); return; }
+        row.children[2].textContent = f.total; row.children[2].classList.remove("muted");
+        row.children[3].textContent = `${f.currency}${cloudDays !== days ? `, last ${cloudDays} days` : ""}`;
+      }).catch(() => row.remove());
+    });
+    return section("Every source", "APIs and tools add up in US dollars. Seats not billed here are a monthly estimate. Each cloud's AI is from its own bill, in its own currency, and is not added to them.", tbl);
+  }
+  function overview(holder, r, redraw) {
+    const v = r.view, ins = r.insights, shown = r.providers;
+    const kpis = [U().kpi("AI spend", v.total || "No spend", v.total ? change(v.change_pct) : `in the last ${days} days`),
+      U().kpi("Paid per use", ins.per_use || "None", "Tokens, credits and usage beyond a plan"),
+      U().kpi("Paid per seat", ins.per_seat || (ins.seat_estimates.length ? "Not billed here" : "None"), ins.seat_estimates.length ? "Plus seats priced below as estimates" : "Seat charges on the bills"),
+      U().kpi("This month, forecast", ins.forecast || "No data", ins.so_far ? `${ins.so_far} so far; the last 7 days' pace for the rest` : "")];
+    const chart = el("div", { class: "aip-chart" });
+    const fam = table([["Model family"], ["Cost", true], ["Share", true]]);
+    const famRows = ins.families.map(f => ({ text: f.family, row: el("tr", {}, el("td", { text: f.family }), el("td", { class: "ai-num", text: f.cost }), el("td", { class: "ai-num muted", text: pct(f.share) })) }));
+    const adopt = table([["Tool"], ["Bought", true], ["Given out", true], ["Used in 30 days", true], ["Used in 7 days", true], ["Cost a month", true], ["Per person who used it", true]]);
+    const adoptRows = ins.adoption.map(t => ({ text: t.name, row: el("tr", {}, el("td", {}, el("button", { class: "link", type: "button", text: t.name, onclick: () => window.CostLensWorkspaces.aiTab(t.provider) })),
+      el("td", { class: "ai-num", text: t.bought == null ? "" : String(t.bought) }), el("td", { class: "ai-num", text: String(t.seats) }),
+      el("td", { class: "ai-num", text: `${t.used}${t.used_share ? ` (${t.used_share}%)` : ""}` }), el("td", { class: "ai-num", text: String(t.used_week) }),
+      el("td", { class: "ai-num", text: t.monthly || "Not priced" }), el("td", { class: "ai-num", text: t.per_active ? `${t.per_active} (a seat ${t.per_seat})` : "" })) }));
+    holder.classList.add("aip-overview");
+    holder.replaceChildren(...[
+      periods(redraw), statusLine(shown.filter(p => p.state !== "not_connected")),
+      el("div", { class: "kpis azure-kpis" }, kpis),
+      sourcesTable(v, ins),
+      v.has_data ? section("Spend by day", "Every provider and tool, stacked.", chart) : null,
+      ins.movers.length ? section("What moved this week", null, el("ul", { class: "aip-movers" }, ins.movers.map(m => el("li", { text: m.text })))) : null,
+      famRows.length ? section("Models", ins.top_tier ? `${ins.top_tier} (${pct(ins.top_tier_share)}) went to top-tier models such as Opus and GPT-5. Seat charges are not by model.` : "Seat charges are not by model.", folded(fam, famRows)) : null,
+      adoptRows.length ? section("Adoption", "Seats bought, given out and used. The cost per person who used it is what the tool really costs.", folded(adopt, adoptRows)) : null,
+      U().how("How this page is made",
+        "Spend is what each provider and tool billed, in US dollars, for the days chosen. Seats a tool does not bill here (Microsoft 365 Copilot) are priced at the seat price as an estimate and kept apart.",
+        "The forecast is this month so far plus the last 7 days' daily average for the days left.",
+        "Model families gather the same models bought through different providers. A model counts as top tier by its name (Opus, GPT-5, o3, Gemini Pro, Grok 4).",
+        "A seat counts as used when the tool reports activity in the period. Cost per person who used it is the tool's monthly cost divided by them.")
+    ].filter(Boolean));
+    if (v.has_data) { window.CostCharts.setCurrency("USD"); window.CostCharts.render(chart, v.chart, "stacked"); }
+  }
+
+  // ------------------------------------------------------------ people: every AI seat a person holds
+  async function peoplePage(holder) {
+    holder.classList.remove("aip-overview");
+    const token = holder._p = {};
+    holder.replaceChildren(el("div", { class: "notice neutral", text: "Reading who holds which seat…" }));
+    let r;
+    try { r = await U().api("/api/ai-providers/people"); } catch (e) { if (holder._p === token) holder.replaceChildren(el("div", { class: "notice error", text: e.message })); return; }
+    if (holder._p !== token) return;
+    if (!r.people.length) {
+      holder.replaceChildren(el("div", { class: "azure-empty" }, el("p", { class: "azure-state", text: "No seats read yet" }),
+        el("p", { class: "muted", text: "Connect GitHub Copilot, Microsoft 365 Copilot or Cursor to see who holds which seat and uses it." }),
+        el("button", { class: "btn", type: "button", text: "Connect a provider", onclick: () => window.CostLensWorkspaces.aiTab("connect") })));
+      return;
+    }
+    const several = r.people.filter(p => p.tools.length > 1).length;
+    const line = x => `${x.name}: ${x.last_active ? "used " + U().fmtDate(x.last_active.slice(0, 10)) : "never used"}`;
+    let only = several > 0;
+    const slot = el("div");
+    const draw = () => {
+      const tbl = table([["Person"], ["Seats", true], ["Tools and last use"]]);
+      const rows = r.people.filter(p => !only || p.tools.length > 1).map(p => ({ text: p.person, row: el("tr", {}, el("td", { text: p.person }),
+        el("td", { class: "ai-num", text: String(p.tools.length) }), el("td", {}, ...p.tools.map(x => el("div", { class: "aip-tool", "data-idle": String(!x.last_active), text: line(x) })))) }));
+      slot.replaceChildren(folded(tbl, rows, "Find a person"));
+    };
+    const pick = el("div", { class: "ai-periods", role: "group", "aria-label": "Who to show" }, [[true, `Several tools (${several})`], [false, `Everyone (${r.people.length})`]].map(([v, label]) =>
+      el("button", { class: "ai-period" + (v === only ? " active" : ""), type: "button", "aria-pressed": String(v === only), text: label,
+        onclick: e => { only = v; pick.querySelectorAll("button").forEach(b => { b.classList.toggle("active", b === e.currentTarget); b.setAttribute("aria-pressed", String(b === e.currentTarget)); }); draw(); } })));
+    holder.replaceChildren(el("p", { class: "ai-sub", text: "One line per person, matched by email across tools. A GitHub login matches only when it is the person's email." }), pick, slot);
+    draw();
+  }
+
+  // ------------------------------------------------------------ optimize: what to change, with money counted once
+  async function optimizePage(holder) {
+    holder.classList.remove("aip-overview");
+    const token = holder._o = {};
+    holder.replaceChildren(el("div", { class: "notice neutral", text: "Working out what to change…" }));
+    let r;
+    try { r = await U().api("/api/ai-providers/optimize"); } catch (e) { if (holder._o === token) holder.replaceChildren(el("div", { class: "notice error", text: e.message })); return; }
+    if (holder._o !== token) return;
+    if (!r.cards.length) {
+      holder.replaceChildren(el("div", { class: "azure-empty" }, el("p", { class: "azure-state", text: "Nothing to change yet" }),
+        el("p", { class: "muted", text: "Recommendations appear once providers and tools are connected and have a few days of data: idle seats, people with two coding assistants, prompt caching and smaller models." })));
+      return;
+    }
+    const estimates = r.cards.filter(c => c.kind === "caching" || c.kind === "cheaper_model").length;
+    const amount = c => c.monthly ? `${c.monthly} a month` : c.kind === "two_tools" ? "Counted in idle seats" : "Not priced";
+    const label = c => c.counted ? "counted" : c.kind === "two_tools" ? "no money added" : "estimate, test first";
+    const card = c => el("article", { class: "k8s-card aip-rec", "data-kind": c.kind },
+      el("div", { class: "k8s-head" }, el("div", {}, el("h4", { text: c.title }), el("small", { text: c.name })),
+        el("div", { class: "k8s-money" }, el("strong", { text: amount(c) }), el("small", { text: label(c) }))),
+      el("p", { class: "k8s-action", text: c.action }),
+      el("p", { class: "ai-sub", text: `${c.why} ${c.basis}` }),
+      c.people && c.people.length ? el("p", { class: "ai-sub", text: "Idle: " + c.people.join(", ") + (c.people.length === 20 ? ", and more on the tool's page" : "") }) : null,
+      c.pairs ? el("p", { class: "ai-sub", text: c.pairs.slice(0, 10).map(x => `${x.person} uses ${x.keep}, not ${x.drop}`).join("; ") + (c.pairs.length > 10 ? `; and ${c.pairs.length - 10} more` : "") }) : null);
+    holder.replaceChildren(...[
+      el("div", { class: "kpis azure-kpis" },
+        U().kpi("Money to win back", r.counted ? `${r.counted} a month` : "None priced", "Idle seats, counted once"),
+        U().kpi("Changes to test", String(estimates), r.possible_top ? `The largest saves ${r.possible_top} a month; they overlap, so they are not added` : "Caching and smaller models")),
+      r.cards.some(c => c.kind === "idle_seats" || c.kind === "two_tools") ? section("Seats", null, el("div", { class: "k8s-cards" }, r.cards.filter(c => c.kind === "idle_seats" || c.kind === "two_tools").map(card))) : null,
+      r.cards.some(c => c.kind === "caching" || c.kind === "cheaper_model") ? section("Usage", "Each estimate lowers the same spend as the others, so they are shown apart and never added up. Test on real requests before changing.",
+        el("div", { class: "k8s-cards" }, r.cards.filter(c => c.kind === "caching" || c.kind === "cheaper_model").map(card))) : null,
+      U().how("How these are worked out",
+        "Idle seats: seats with no use in 30 days, and Microsoft licences bought but given to no one, at the seat price. A seat given out in the last 30 days is new, not idle.",
+        "Two coding assistants: the same email holds GitHub Copilot and Cursor and used only one in 30 days. The unused seat is already in idle seats.",
+        "Caching: models with at least $10 of input in 30 days that read under a fifth of it from the cache. Priced with the cache price on your own bill.",
+        "Smaller models: top-tier models with at least $50 in 30 days, priced as if the same tokens cost what the smaller model of the same family cost you. Never promises the same quality.")
+    ].filter(Boolean));
+  }
+
   async function connect(holder) {
+    holder.classList.remove("aip-overview");
     const token = holder._c = {};
     holder.replaceChildren(el("div", { class: "notice neutral", text: "Reading what is connected…" }));
     let r;
@@ -175,5 +292,5 @@
     ]);
   }
 
-  window.CostLensAIProviders = { page, connect };
+  window.CostLensAIProviders = { page, connect, people: peoplePage, optimize: optimizePage };
 })();
