@@ -1567,7 +1567,7 @@ def make_handler(db_path: str, source_label: str):
                                 "kinds": sorted({r["kind"] for r in k8s["clusters"] if r["kind"]})}
                     if which:
                         return self._json(200, home_cached(("door", which), lambda: door(which, True)))
-                    return self._json(200, home_cached(("doors",), lambda: {"workspaces": [door(ws, False) for ws in (*clouds.CLOUDS, "kubernetes")]}))
+                    return self._json(200, home_cached(("doors",), lambda: {"workspaces": [{**door(ws, False), "icon": f"logos/{ws}.svg" in STATIC} for ws in (*clouds.CLOUDS, "kubernetes")]}))
                 if path == "/api/k8s/overview":  # the Kubernetes workspace: every cluster in every cloud
                     self._user()
                     return self._json(200, kubernetes_everywhere(conn, db_path))

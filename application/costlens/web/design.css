@@ -125,6 +125,8 @@ input, select, textarea { accent-color: var(--accent); }
 #app[data-workspace="home"] :is(.aws-nav, #k8sNav, #historyWrap, #dataCard, #newChat, #visualizeTabs, #menuBtn),
 #app[data-workspace="kubernetes"] :is(.aws-nav, #historyWrap, #dataCard, #newChat, #visualizeTabs) { display: none; }
 #app:not([data-workspace="kubernetes"]) #k8sNav { display: none; }
+/* Until the page knows which workspace it opens (or the first page), it shows none: no AWS page flashes before the first page. */
+#app[data-workspace="loading"] :is(.view, .aws-nav, #historyWrap, #dataCard, #newChat, #visualizeTabs, #workspaceCrumb, #topbarTitle, .topbar-separator) { visibility: hidden; }
 .ws-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; margin: 8px 0 28px; max-width: 920px; }
 .ws-card { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; font: inherit; color: var(--ink); background: var(--surface);
   border: 1px solid var(--line); border-radius: 14px; padding: 28px 16px 22px; min-height: 168px; cursor: pointer; }

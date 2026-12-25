@@ -60,12 +60,14 @@
     d.forEach(x => { const p = document.createElementNS(SVG, "path"); p.setAttribute("d", x); svg.appendChild(p); });
     return svg;
   }
-  function icon(ws) {
+  function icon(ws, official) {  // official: the server has the provider's icon in web/logos/; nothing is asked for otherwise
     const holder = el("span", { class: "ws-icon" }, glyph(ws));
-    const img = new Image();
-    img.alt = "";
-    img.onload = () => holder.replaceChildren(img);  // the official icon, once it is in web/logos/
-    img.src = `/static/logos/${ws}.svg`;
+    if (official) {
+      const img = new Image();
+      img.alt = "";
+      img.onload = () => holder.replaceChildren(img);
+      img.src = `/static/logos/${ws}.svg`;
+    }
     return holder;
   }
   function home(found) {  // drawn at once without the list, then again with it: a workspace that is not connected is faded
@@ -77,7 +79,7 @@
         const off = d.state === "not_connected";
         return el("button", { class: "ws-card", type: "button", "data-workspace": d.workspace, "data-state": d.state,
           "aria-label": NAMES[d.workspace] + (off ? ", not connected" : ""), title: off ? "Not connected yet" : null, onclick: () => enter(d.workspace) },
-          icon(d.workspace), el("span", { class: "ws-name", text: NAMES[d.workspace] }));
+          icon(d.workspace, d.icon), el("span", { class: "ws-name", text: NAMES[d.workspace] }));
       }))].filter(Boolean));
   }
 
