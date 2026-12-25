@@ -19,6 +19,7 @@
 <script src="/static/activity.js" defer></script>
 <script src="/static/aicost.js" defer></script>
 <script src="/static/kubernetes.js" defer></script>
+<script src="/static/workspaces.js" defer></script>
 <script src="/static/virtual.js" defer></script>
 <script src="/static/topology.js" defer></script>
 <script src="/static/features.js" defer></script>
@@ -74,6 +75,7 @@
       <button class="nav-item" id="onboardingNav" type="button">Connect AWS</button>
       <button class="nav-item" id="usersNav" type="button" hidden>People</button>
     </nav>
+    <nav class="nav k8s-nav" id="k8sNav" aria-label="Kubernetes"></nav>
     <div class="history" id="historyWrap" hidden>
       <div class="nav-label">This conversation</div>
       <ol id="history"></ol>
@@ -106,12 +108,10 @@
         <button class="section-tab" data-tab="topology" type="button">Topology</button>
       </nav>
       <div class="topbar-right">
-        <div class="cloud-switch" id="cloudSwitch" role="group" aria-label="Cloud provider">
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 15.5h8.5a3.5 3.5 0 0 0 .4-7A5 5 0 0 0 5.3 8.2 3.7 3.7 0 0 0 6 15.5Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
-          <button type="button" data-cloud="aws" aria-pressed="true">AWS</button>
-          <button type="button" data-cloud="azure" aria-pressed="false">Azure</button>
-          <button type="button" data-cloud="gcp" aria-pressed="false">GCP</button>
-        </div>
+        <button class="workspace-crumb" id="workspaceCrumb" type="button">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 3.5h5v5h-5zM11.5 3.5h5v5h-5zM3.5 11.5h5v5h-5zM11.5 11.5h5v5h-5z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+          <span>All workspaces</span>
+        </button>
         <span class="mode-pill" id="modePill" tabindex="0">Deterministic mode</span>
         <a class="btn" id="signOut" href="/oauth2/logout" hidden>Sign out</a>
       </div>
@@ -151,6 +151,12 @@
     </section>
     <section class="view view-kpis" id="view-aicost" hidden>
       <div class="page" id="aicostPage"></div>
+    </section>
+    <section class="view view-kpis" id="view-home" hidden>
+      <div class="page" id="homePage"></div>
+    </section>
+    <section class="view view-kpis" id="view-k8sws" hidden>
+      <div class="page" id="k8sWorkspacePage"></div>
     </section>
     <section class="view view-kpis" id="view-kubernetes" hidden>
       <div class="page" id="kubernetesPage"></div>

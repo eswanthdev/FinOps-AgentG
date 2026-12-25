@@ -39,7 +39,7 @@ from .workflow import api as workflow_api, access as workflow_access, storage as
 from .workflow import purchases, repositories
 
 WEB_DIR = Path(__file__).parent / "web"
-STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "explorer.js": "text/javascript", "topology.js": "text/javascript", "kpis.js": "text/javascript", "virtual.js": "text/javascript", "whatif.js": "text/javascript", "activity.js": "text/javascript", "aicost.js": "text/javascript", "kubernetes.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
+STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "explorer.js": "text/javascript", "topology.js": "text/javascript", "kpis.js": "text/javascript", "virtual.js": "text/javascript", "whatif.js": "text/javascript", "activity.js": "text/javascript", "aicost.js": "text/javascript", "kubernetes.js": "text/javascript", "workspaces.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
           "optimize.js": "text/javascript", "commitments.js": "text/javascript", "azure-commitments.js": "text/javascript", "gcp-commitments.js": "text/javascript", "govern.js": "text/javascript", "aws-anomalies.js": "text/javascript", "azure-anomalies.js": "text/javascript", "aws-budgets.js": "text/javascript", "budget-settings.js": "text/javascript",
           "investigate.js": "text/javascript", "azure.js": "text/javascript", "gcp.js": "text/javascript", "agent.js": "text/javascript", "workflow.js": "text/javascript",
           "onboarding.js": "text/javascript", "onboarding.css": "text/css", "users.js": "text/javascript", "actions.js": "text/javascript", "decisions.js": "text/javascript", "owner.css": "text/css",
@@ -92,7 +92,7 @@ def may_buy() -> bool:
 
 
 # The pages built for Google Cloud. Every other API reads AWS and is refused in the GCP workspace, so no AWS figure is shown there.
-GCP_PATHS = frozenset({"/api/status", "/api/gcp", "/api/ai-costs", "/api/kubernetes", "/api/kubernetes/changes", "/api/kubernetes/connect", "/api/kubernetes/connect/revoke", "/api/topology", "/api/query", "/api/dimensions", "/api/ask", "/api/ask/stream", "/api/dashboard/plan",
+GCP_PATHS = frozenset({"/api/status", "/api/gcp", "/api/ai-costs", "/api/kubernetes", "/api/kubernetes/changes", "/api/kubernetes/connect", "/api/kubernetes/connect/revoke", "/api/home", "/api/k8s/overview", "/api/topology", "/api/query", "/api/dimensions", "/api/ask", "/api/ask/stream", "/api/dashboard/plan",
                        "/api/virtual-tags", "/api/virtual-tags/preview", "/api/virtual-tags/together", "/api/virtual-tags/suggest",
                        "/api/audit", "/api/users", "/api/whatif", "/api/whatif/sections", "/api/whatif/stopped", "/api/whatif/check", "/api/whatif/ask",
                        "/api/optimize", "/api/recommendations/reviews", "/api/recommendations/safety",
@@ -162,6 +162,115 @@ def kubernetes_changes(conn, db_path) -> dict:
     found["collector"] = bool(summaries)
     found["bill"] = {"status": bill.get("status"), "reason": bill.get("reason")}
     return found
+
+
+_HOME: dict = {}
+HOME_SECONDS = 300
+
+
+def home_cached(key: tuple, make):
+    """A first-page answer, kept five minutes per person: limited access never sees another person's figures."""
+    import time
+    context = workflow_access.CURRENT.get()
+    key = (*key, json.dumps(context.to_dict(), sort_keys=True, default=str) if context else "")
+    hit = _HOME.get(key)
+    if hit and time.monotonic() - hit[0] < HOME_SECONDS:
+        return json.loads(hit[1])
+    found = make()
+    _HOME[key] = (time.monotonic(), json.dumps(found))
+    return found
+
+
+def workspace_tile(conn, cloud: str, source_label: str, figures: bool = True) -> dict:
+    """One door on the first page: is the cloud connected, how far its bill reaches, and this month so far against the days before.
+    Each amount is in that bill's own currency; the first page never adds clouds together."""
+    tile = {"workspace": cloud, "name": {"azure": "Azure", "gcp": "Google Cloud"}.get(cloud, "AWS")}
+    with clouds.using(cloud):
+        try:
+            if cloud != "aws" and not cloud_app.enabled():
+                return {**tile, "state": "not_connected"}
+            currency = cloud_app.azure_currency() if cloud == "azure" else cloud_app.gcp_currency() if cloud == "gcp" else "USD"
+            if currency is None:
+                return {**tile, "state": "not_connected"}
+            with clouds.bill(currency):
+                s = cloud_app.status() if cloud_app.enabled() else data_status(conn, source_label)
+                through = s.get("data_through")
+                if not through:
+                    return {**tile, "state": "waiting", "currency": currency}
+                if not figures:
+                    return {**tile, "state": "connected", "currency": currency, "data_through": through}
+                last = date.fromisoformat(through)
+                start = last.replace(day=1)
+                found = Orchestrator(conn).run_query({"kind": "explore", "start": start.isoformat(), "end": (last + timedelta(days=1)).isoformat(),
+                                                      "granularity": "total", "group_by": None})["result"]
+        except cloud_app.CloudUnavailable as exc:
+            waiting = "no cost has been copied" in str(exc)
+            return {**tile, "state": "waiting" if waiting else "not_connected"}
+        except Exception:  # noqa: BLE001 - one door that cannot be read does not close the others
+            log.warning("first page: %s could not be read: %s", cloud, traceback.format_exc(limit=2))
+            return {**tile, "state": "unavailable"}
+    if found.get("status") != "ok":
+        return {**tile, "state": "waiting", "currency": currency, "data_through": through}
+    comparison = found.get("comparison") or {}
+    return {**tile, "state": "connected", "currency": currency, "data_through": through, "month_to_date": found.get("total_display"),
+            "range": found.get("range_label"), "change_pct": comparison.get("change_pct"), "compared_with": comparison.get("label")}
+
+
+def kubernetes_everywhere(conn, db_path, priced: bool = True) -> dict:
+    """Every cluster CostLens knows, in every cloud: what it cost (on its own bill's currency, or at list price when the bill is not
+    here), whether its collector reports, what it still lacks and what there is to change. For the Kubernetes workspace."""
+    from .query import kube_prices, kubernetes, kubernetes_rules
+    from .workflow import kube_connect
+    rows, clouds_seen, totals, waiting = [], [], {"cards": 0, "priced": 0}, {}
+    for cloud in clouds.CLOUDS:
+        with clouds.using(cloud):
+            try:
+                summaries = kubernetes_summaries(db_path)
+            except Exception:  # noqa: BLE001
+                summaries = []
+            bill = kubernetes_bill(conn, 30) if (priced and (cloud == "aws" or cloud_app.enabled())) else {"status": "no_data"}
+            ready = {c["cluster"]: c for c in kube_connect.clusters(conn, summaries, bill, cloud)}
+            billed = {c["name"]: c for c in bill.get("clusters") or []} if bill.get("status") == "ok" else {}
+            measured = {x["cluster"] for x in summaries}
+            for name in [n for n, c in ready.items() if n not in measured and n not in billed and not c.get("last_report")]:
+                waiting[name] = ready.pop(name)  # a key made but never used belongs to no cloud yet: listed once, below
+            if not (ready or billed):
+                continue
+            with clouds.bill(bill.get("currency")):
+                changes = kubernetes_rules.check(summaries, bill, cloud)
+            per = {}
+            for card in changes["cards"]:
+                p = per.setdefault(card["cluster"], {"cards": 0, "nanos": 0})
+                p["cards"] += 1
+                p["nanos"] += card.get("monthly_savings_nanos") or 0
+            servers = [n for x in summaries for n in x.get("nodes") or [] if n.get("compute") not in kubernetes.SERVERLESS]
+            unbilled = [n for n in servers if not billed]
+            listed = kube_prices.hourly(cloud, unbilled) if (priced and unbilled) else {}
+            by_cluster = {x["cluster"]: x for x in summaries}
+            clouds_seen.append(cloud)
+            for name in sorted(set(ready) | set(billed)):
+                b, r, s = billed.get(name), ready.get(name) or {}, by_cluster.get(name) or {}
+                nodes = [n for n in s.get("nodes") or [] if n.get("compute") not in kubernetes.SERVERLESS]
+                list_nanos = sum(kube_prices.monthly_nanos(listed.get((n.get("instance_type") or "", n.get("region") or ""))) or 0 for n in nodes) if not b else 0
+                with clouds.bill(bill.get("currency")):
+                    cost = b["total"] if b else None
+                    saving = money_of(per.get(name, {}).get("nanos")) if per.get(name, {}).get("nanos") else None
+                with clouds.bill("USD"):
+                    listed_text = money_of(list_nanos) if list_nanos else None
+                rows.append({"cluster": name, "cloud": cloud, "kind": {"aws": "EKS", "gcp": "GKE", "azure": "AKS"}[cloud], "region": s.get("region") or (", ".join(b["regions"]) if b else ""),
+                             "nodes": len(nodes) or None, "serverless": sorted({kubernetes.SERVERLESS[n["compute"]] for n in s.get("nodes") or [] if n.get("compute") in kubernetes.SERVERLESS}),
+                             "cost_30_days": cost, "list_monthly": listed_text, "reporting": r.get("reporting", False), "last_report": r.get("last_report"),
+                             "todo": r.get("todo") or [], "ready": r.get("ready", False), "changes": per.get(name, {}).get("cards", 0), "saving": saving})
+                totals["cards"] += per.get(name, {}).get("cards", 0)
+    for name, r in sorted(waiting.items()):
+        rows.append({"cluster": name, "cloud": None, "kind": "", "region": "", "nodes": None, "serverless": [], "cost_30_days": None, "list_monthly": None,
+                     "reporting": False, "last_report": None, "todo": r.get("todo") or [], "ready": False, "changes": 0, "saving": None})
+    return {"clusters": rows, "clouds": clouds_seen, "totals": {**totals, "clusters": len(rows), "reporting": sum(1 for r in rows if r["reporting"])}}
+
+
+def money_of(nanos: int) -> str:
+    from .query.money_text import money
+    return money(nanos)
 
 
 def kpi_kit():
@@ -1426,11 +1535,35 @@ def make_handler(db_path: str, source_label: str):
                         summaries = kubernetes_summaries(db_path)
                         found["usage"] = kubernetes.usage(summaries)
                         found["node_view"] = kubernetes.nodes(summaries, found, clouds.current()) if summaries else None
+                        if found["node_view"] and any(r["cost_nanos"] is None for r in found["node_view"]["nodes"]):  # no bill for them: list prices
+                            from .query import kube_prices
+                            unpriced = [n for x in summaries for n in x.get("nodes") or [] if n.get("compute") not in kubernetes.SERVERLESS]
+                            found["node_view"] = kubernetes.nodes(summaries, found, clouds.current(), kube_prices.hourly(clouds.current(), unpriced))
                         found["labels"] = kubernetes.by_label(summaries, found) if summaries else None
                     except Exception:  # noqa: BLE001 - the bill part still shows
                         log.warning("kubernetes usage could not be read: %s", traceback.format_exc(limit=2))
                         found["usage"] = found["node_view"] = found["labels"] = None
                     return self._json(200, found)
+                if path == "/api/home":  # the first page: which workspaces are connected (quick); ?workspace= adds that door's figures
+                    self._user()
+                    which = (parse_qs(urlparse(self.path).query).get("workspace") or [""])[0]
+                    if which and which not in (*clouds.CLOUDS, "kubernetes"):
+                        raise ApiError(400, "workspace must be aws, azure, gcp or kubernetes")
+
+                    def door(ws, figures):
+                        if ws != "kubernetes":
+                            return workspace_tile(conn, ws, source_label, figures)
+                        k8s = kubernetes_everywhere(conn, db_path, priced=False)
+                        t = k8s["totals"]
+                        return {"workspace": "kubernetes", "name": "Kubernetes", "state": "connected" if k8s["clusters"] else "not_connected",
+                                "clusters": t["clusters"], "reporting": t["reporting"], "changes": t["cards"],
+                                "kinds": sorted({r["kind"] for r in k8s["clusters"] if r["kind"]})}
+                    if which:
+                        return self._json(200, home_cached(("door", which), lambda: door(which, True)))
+                    return self._json(200, home_cached(("doors",), lambda: {"workspaces": [door(ws, False) for ws in (*clouds.CLOUDS, "kubernetes")]}))
+                if path == "/api/k8s/overview":  # the Kubernetes workspace: every cluster in every cloud
+                    self._user()
+                    return self._json(200, kubernetes_everywhere(conn, db_path))
                 if path == "/api/kubernetes/connect":  # the clusters this cloud knows of, what each still lacks, and the steps to connect one
                     self._user()
                     from .workflow import kube_connect

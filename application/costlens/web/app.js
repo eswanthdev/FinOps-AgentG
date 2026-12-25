@@ -29,7 +29,7 @@
   const lane = { active: 0, waiting: [] };
   async function request(path, o) {
     // Every call names the workspace, including the streamed answer: AWS and Azure never share data.
-    if (path.startsWith("/api/")) o = Object.assign({}, o, { headers: Object.assign({}, o.headers, { "X-CostLens-Cloud": state.cloud || "aws" }) });
+    if (path.startsWith("/api/")) o = Object.assign({}, o, { headers: Object.assign({ "X-CostLens-Cloud": state.cloud || "aws" }, o && o.headers) });  // a call may name another cloud: the first page reads each
     if (lane.active >= 4) await new Promise(go => lane.waiting.push(go)); else lane.active++;
     try {
       for (let attempt = 0; ; attempt++) {
@@ -248,12 +248,12 @@
   const VISUALIZE = ["chat", "explorer", "whatif", "aicost", "kubernetes", "kpis", "virtual", "topology"];  // the tabs of the Visualize section
   // The pages that work on Azure data. The Azure workspace shows the same menu as AWS; the others say what is coming.
   // The Azure overview page ("azure") has no tab: Ask shows the month at a glance. It opens only to say Azure is not connected yet.
-  const AZURE_VIEWS = ["chat", "explorer", "whatif", "aicost", "kubernetes", "kpis", "virtual", "topology", "dashboards", "data", "conversations", "reports", "memory", "optimize", "decisions", "commitments", "govern", "anomalies", "actions", "budgets", "runs", "workflow"];
+  const AZURE_VIEWS = ["home", "k8sws", "chat", "explorer", "whatif", "aicost", "kubernetes", "kpis", "virtual", "topology", "dashboards", "data", "conversations", "reports", "memory", "optimize", "decisions", "commitments", "govern", "anomalies", "actions", "budgets", "runs", "workflow"];
   const AZURE_SOON = {};  // every page works in the Azure workspace (23 December 2026)
   const AZURE_LABELS = { account: "Subscription", region: "Location", usage_type: "Meter", line_item_type: "Charge type", operation: "Meter subcategory", resource_group: "Resource group" };
   // The pages built for Google Cloud so far. Every other page says it is coming and shows nothing, so no AWS or Azure figure appears there.
   // The GCP overview ("gcp") has no tab, as for Azure: Ask shows the month at a glance. It opens to say GCP is not connected yet.
-  const GCP_VIEWS = ["chat", "explorer", "whatif", "aicost", "kubernetes", "kpis", "virtual", "topology", "dashboards", "data", "conversations", "reports", "memory", "gcp", "optimize", "decisions", "commitments", "govern", "actions", "anomalies", "budgets", "runs", "workflow"];
+  const GCP_VIEWS = ["home", "k8sws", "chat", "explorer", "whatif", "aicost", "kubernetes", "kpis", "virtual", "topology", "dashboards", "data", "conversations", "reports", "memory", "gcp", "optimize", "decisions", "commitments", "govern", "actions", "anomalies", "budgets", "runs", "workflow"];
   const GCP_LABELS = { account: "Project", region: "Location", usage_type: "SKU", line_item_type: "Cost type", operation: "Pricing model" };
   const cloudName = () => ({ azure: "Azure", gcp: "Google Cloud" })[state.cloud] || "AWS";
   // AWS, Azure and GCP are separate workspaces: each has its own pages, and no AWS page opens while another cloud is chosen.
@@ -264,11 +264,11 @@
     state.cloud = c;
     try { localStorage.setItem("costlens-cloud", c); } catch (e) { /* storage is optional */ }
     $("app").dataset.cloud = c;
-    document.querySelectorAll("#cloudSwitch [data-cloud]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.cloud === c)));
+    $("topbarKicker").textContent = cloudName();  // the workspace this page is in
     $("question").placeholder = `Ask about your ${cloudName()} costs…`;
     document.querySelector('label[for="question"]').textContent = `Ask about your ${cloudName()} costs`;
     // Each cloud is its own workspace: its own data, conversations, dashboards and business groups. Start it fresh.
-    if (!quiet) { try { sessionStorage.removeItem("costlens-thread"); } catch (e) { /* optional */ } location.replace(location.pathname); }
+    if (!quiet) { window.CostLensWorkspaces.mark(c); try { sessionStorage.removeItem("costlens-thread"); } catch (e) { /* optional */ } location.replace(location.pathname); }
   }
   function showView(v, id) {
     const gcp = state.cloud === "gcp";
@@ -280,7 +280,7 @@
     if (v !== "chat") cancelVoice();
     state.view = v;
     const soon = (state.cloud === "azure" && AZURE_SOON[v]) || (gcp && !GCP_VIEWS.includes(v));  // a module not built for this cloud yet: say so, never show AWS figures
-    ["chat", "explorer", "whatif", "aicost", "kubernetes", "kpis", "virtual", "topology", "dashboards", "data", "optimize", "commitments", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workqueue", "decisions", "workflow", "azure", "gcp"].forEach(x => { $("view-" + x).hidden = soon || x !== v; });
+    ["chat", "explorer", "whatif", "aicost", "kubernetes", "kpis", "virtual", "topology", "dashboards", "data", "optimize", "commitments", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workqueue", "decisions", "workflow", "azure", "gcp", "home", "k8sws"].forEach(x => { $("view-" + x).hidden = soon || x !== v; });
     $("view-soon").hidden = !soon;
     document.querySelectorAll(".nav-item[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === (VISUALIZE.includes(v) || v === "gcp" ? "chat" : v === "workqueue" || v === "decisions" ? "optimize" : v)));  // the work queue is part of Optimize
     $("visualizeTabs").hidden = !VISUALIZE.includes(v);
@@ -288,10 +288,10 @@
       b.classList.toggle("active", b.dataset.tab === v);
       if (b.dataset.tab === v) { b.setAttribute("aria-current", "page"); b.parentNode.scrollLeft = b.offsetLeft - b.parentNode.offsetLeft - 40; } else b.removeAttribute("aria-current");
     });
-    $("topbarKicker").textContent = state.cloud === "azure" && state.azureDown ? "Azure" : gcp && state.gcpDown ? "Google Cloud" : v !== "chat" && VISUALIZE.includes(v) ? "Visualize" : "Workspace";
+    $("topbarKicker").textContent = v === "home" ? "CostLens" : v === "k8sws" ? "Kubernetes" : cloudName();  // the workspace; the way out is All workspaces
     $("topbarTitle").textContent = { chat: "Visualize", explorer: "Cost explorer", whatif: "What-if", aicost: "AI costs", kubernetes: "Kubernetes", kpis: "KPI dashboard", virtual: "Business groups", topology: "Topology", dashboards: "Saved dashboards", data: "Data & coverage",
                                      conversations: "Conversations", reports: "Reports", memory: "Memory", runs: "Agent runs", actions:"Actions",workqueue:"Work queue",decisions:"Savings logbook",workflow:"Workspace tools",
-                                     azure: "Overview", gcp: "Overview", optimize: "Optimize", commitments: "Commitments", govern: "Govern", anomalies: "Anomalies", budgets: "Budgets & forecasting" }[v];
+                                     azure: "Overview", gcp: "Overview", home: "Workspaces", k8sws: "Overview", optimize: "Optimize", commitments: "Commitments", govern: "Govern", anomalies: "Anomalies", budgets: "Budgets & forecasting" }[v];
     $("app").classList.remove("nav-open");
     C.hideTip();
     if (v === "dashboards") { if (id === "board") setLink(null); else if (id) openDashboard(id); else renderDashboards(); } else setLink(null);
@@ -302,7 +302,7 @@
     if (v === "explorer") window.CostLensExplorer.page(ask);
     if (v === "whatif") window.CostLensWhatIf.page();
     if (v === "aicost") window.CostLensAiCost.page();
-    if (v === "kubernetes") window.CostLensKubernetes.page();
+    if (v === "kubernetes") window.CostLensWorkspaces.line($("kubernetesPage"));  // Kubernetes has its own workspace, across clouds
     if (v === "kpis") window.CostLensKpis.render();
     if (v === "virtual") window.CostLensVirtual.render();
     if (v === "topology") window.CostLensTopology.page();
@@ -333,7 +333,7 @@
         h("div", { class: "azure-actions" },
           state.cloud === "gcp" ? h("button", { class: "btn-secondary", type: "button", text: "Open the overview", onclick: () => showView("gcp") })
             : h("button", { class: "btn-secondary", type: "button", text: "Ask about Azure costs", onclick: () => showView("chat") }),
-          h("button", { class: "btn-ghost", type: "button", text: "Switch to AWS", onclick: () => setCloud("aws") }))));
+          h("button", { class: "btn-ghost", type: "button", text: "All workspaces", onclick: () => window.CostLensWorkspaces.leave() }))));
   }
 
   // ------------------------------------------------------------ chat
@@ -1085,7 +1085,7 @@
     $("composer").addEventListener("submit", e => { e.preventDefault(); cancelVoice(); const q = ta.value; ta.value = ""; resize(); ask(q); });
     wireVoice(ta);
     document.querySelectorAll(".nav-item[data-view]").forEach(b => b.addEventListener("click", () => showView(b.dataset.view)));
-    document.querySelectorAll("#cloudSwitch [data-cloud]").forEach(b => b.addEventListener("click", () => setCloud(b.dataset.cloud)));
+    $("workspaceCrumb").addEventListener("click", () => window.CostLensWorkspaces.leave());
     document.querySelectorAll("#visualizeTabs [data-tab]").forEach(b => b.addEventListener("click", () => showView(b.dataset.tab)));
     $("newChat").addEventListener("click", newConversation);
     $("menuBtn").addEventListener("click", () => $("app").classList.toggle("nav-open"));
@@ -1095,7 +1095,32 @@
   async function loadDims() { try { state.dims = await api("/api/dimensions"); } catch (e) { state.dims = null; } }
   async function boot() {
     wire();
+    const W = window.CostLensWorkspaces;
+    const why = /^\?d=\d{1,12}$/.test(location.search) ? null : W.wantsHome();  // a link to a dashboard opens it, never the first page
+    let ws = W.current();
+    if (why) {
+      const found = await W.doors();
+      const choice = W.choose(found, why);
+      if (choice === "home") {
+        setCloud("aws", true);  // the first page is about no cloud: its own calls name each one
+        $("app").dataset.workspace = "home";
+        showView("home");
+        W.home(found);
+        loadStatus();  // for the sign-out link
+        return;
+      }
+      if (choice) { W.mark(choice); ws = choice === "kubernetes" ? "kubernetes" : null; }
+    }
+    if (ws === "kubernetes") {
+      setCloud("aws", true);  // each Kubernetes tab names the cloud of its clusters
+      $("app").dataset.workspace = "kubernetes";
+      showView("k8sws");
+      W.kubernetes();
+      loadStatus();
+      return;
+    }
     setCloud(readCloud(), true);
+    $("app").dataset.workspace = state.cloud;
     renderStarters();
     window.CostLensDashboard.waiting($("glance"));
     await loadStatus();

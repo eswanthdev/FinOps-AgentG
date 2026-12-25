@@ -335,7 +335,13 @@ LABEL_KEYS = ("team", "app", "app.kubernetes.io/name", "app.kubernetes.io/part-o
 NO_LABEL = "(no label)"
 
 
-def nodes(summaries: list[dict], bill: dict | None, cloud: str) -> dict:
+def _usd(nanos: int) -> str:
+    from .. import clouds
+    with clouds.bill("USD"):
+        return money(nanos)
+
+
+def nodes(summaries: list[dict], bill: dict | None, cloud: str, prices: dict | None = None) -> dict:
     """Each server node: what it holds, what is asked of it and used, and what the bill says it cost. Serverless capacity (Fargate,
     Autopilot, virtual nodes) is billed per pod, so it is counted and left out of the node rows."""
     billed = {c["name"]: c for c in (bill or {}).get("clusters") or []} if (bill or {}).get("status") == "ok" else {}
@@ -371,10 +377,16 @@ def nodes(summaries: list[dict], bill: dict | None, cloud: str) -> dict:
                    "memory_requested_share": _share(mem_r, mem_a) if mem_r is not None else None,
                    "cpu_used_share": _share((n.get("cpu_used_m") or {}).get("p95") or 0, cpu_a) if n.get("cpu_used_m") else None,
                    "cost_nanos": cost, "cost": money(cost) if cost is not None else None, "idle_nanos": idle, "idle": money(idle) if idle is not None else None}
+            listed = (prices or {}).get((n.get("instance_type") or "", n.get("region") or "")) if cost is None else None
+            if listed is not None:  # no bill for this node: a month at its public list price, in US dollars, marked as such
+                from .kube_prices import monthly_nanos
+                row["list_monthly_nanos"] = monthly_nanos(listed)
+                row["list_monthly"] = _usd(row["list_monthly_nanos"])
             rows.append(row)
             p = pools.setdefault(row["pool"] or "(no pool)", {"pool": row["pool"] or "(no pool)", "nodes": 0, "spot": 0, "types": set(), "cpu_a": 0, "cpu_r": 0,
-                                                              "mem_a": 0, "mem_r": 0, "cost": 0, "priced": 0, "idle": 0})
+                                                              "mem_a": 0, "mem_r": 0, "cost": 0, "priced": 0, "idle": 0, "list": 0})
             p["nodes"] += 1
+            p["list"] += row.get("list_monthly_nanos") or 0
             p["spot"] += row["spot"]
             p["types"].add(row["instance_type"])
             p["cpu_a"] += cpu_a
@@ -390,11 +402,13 @@ def nodes(summaries: list[dict], bill: dict | None, cloud: str) -> dict:
             "serverless": sorted({SERVERLESS[n["compute"]] for n in serverless}),
             "serverless_pods": sum(n.get("pods") or 0 for n in serverless) if serverless and "pods" in serverless[0] else None,
             "requests_known": known, "priced": sum(1 for r in rows if r["cluster"] == s["cluster"] and r["cost_nanos"] is not None),
+            "list_monthly": _usd(sum(r.get("list_monthly_nanos") or 0 for r in rows if r["cluster"] == s["cluster"]))
+            if any(r.get("list_monthly_nanos") for r in rows if r["cluster"] == s["cluster"]) else None,
             "pools": [{"pool": p["pool"], "nodes": p["nodes"], "spot": p["spot"], "instance_types": sorted(t for t in p["types"] if t),
                        "cpu_requested_share": _share(p["cpu_r"], p["cpu_a"]) if known else None,
                        "memory_requested_share": _share(p["mem_r"], p["mem_a"]) if known else None,
                        "cost": money(p["cost"]) if p["priced"] else None, "idle": money(p["idle"]) if p["priced"] and known else None,
-                       "cost_nanos": p["cost"] if p["priced"] else None} for p in sorted(pools.values(), key=lambda p: (-p["cost"], p["pool"]))]})
+                       "cost_nanos": p["cost"] if p["priced"] else None, "list_monthly": _usd(p["list"]) if p["list"] else None} for p in sorted(pools.values(), key=lambda p: (-p["cost"], p["pool"]))]})
     rows.sort(key=lambda r: (-(r["idle_nanos"] or 0), -(r["cost_nanos"] or 0), r["cluster"], r["node"]))
     return {"clusters": out_clusters, "nodes": rows, "days": days}
 

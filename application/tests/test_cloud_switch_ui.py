@@ -25,6 +25,15 @@ AZURE_DIMENSIONS = {"service": [{"value": "Virtual Machines", "label": "Virtual 
                     "usage_type": [], "line_item_type": [], "tags": {}}
 
 
+WORKSPACES = {"AWS": "aws", "Azure": "azure", "GCP": "gcp", "Kubernetes": "kubernetes"}
+
+
+def open_workspace(page, name):
+    """Go back to the first page and open a workspace, as a person does: there is no switch between clouds inside one."""
+    page.locator("#workspaceCrumb").click()
+    page.locator(f"#homePage .ws-card[data-workspace='{WORKSPACES[name]}']").click()
+
+
 def serve_azure(page, seen):
     """Answer the Azure workspace's calls as a connected Azure backend would; AWS calls go to the real local server."""
     from tests.test_azure import TODAY, facts
@@ -89,9 +98,8 @@ def serve_azure(page, seen):
 def test_without_an_azure_export_the_azure_workspace_says_how_to_connect(page, app_url):  # noqa: F811
     page.goto(app_url)
     page.wait_for_load_state("networkidle")
-    switch = page.locator("#cloudSwitch")
-    assert switch.get_by_role("button", name="AWS").get_attribute("aria-pressed") == "true"
-    switch.get_by_role("button", name="Azure").click()
+    assert page.locator("#topbarKicker").inner_text() == "AWS"  # one workspace connected: no first page
+    open_workspace(page, "Azure")
     page.locator("#azurePage", has_text="Not connected yet").wait_for()
     assert "needs the cloud backend" in page.locator("#azurePage").inner_text()  # the local server has no Azure data
     assert page.locator("#view-chat").is_hidden() and page.locator(".aws-nav").is_hidden() and page.locator("#dataCard").is_hidden()
@@ -105,11 +113,12 @@ def test_without_an_azure_export_the_azure_workspace_says_how_to_connect(page, a
         page.wait_for_timeout(600)
         assert page.evaluate("document.querySelector('.topbar').scrollWidth <= document.querySelector('.topbar').clientWidth + 1")
     page.set_viewport_size({"width": 1440, "height": 900})
-    page.get_by_role("button", name="Back to AWS").click()
+    page.locator("#azurePage").get_by_role("button", name="All workspaces").click()
+    page.locator("#homePage .ws-card[data-workspace='aws']").click()
     page.locator("#view-chat").wait_for()
     page.wait_for_load_state("networkidle")
     assert page.locator(".nav-item[data-view='optimize']").is_visible()
-    assert switch.get_by_role("button", name="AWS").get_attribute("aria-pressed") == "true"
+    assert page.locator("#topbarKicker").inner_text() == "AWS"
 
 
 def test_the_azure_workspace_has_the_aws_menu_and_says_which_modules_are_coming(page, app_url):  # noqa: F811
@@ -117,7 +126,7 @@ def test_the_azure_workspace_has_the_aws_menu_and_says_which_modules_are_coming(
     serve_azure(page, seen)
     page.goto(app_url)
     page.wait_for_load_state("networkidle")
-    page.locator("#cloudSwitch").get_by_role("button", name="Azure").click()
+    open_workspace(page, "Azure")
     page.wait_for_load_state("networkidle")
     assert page.locator("#question").get_attribute("placeholder") == "Ask about your Azure costs…"
     menu = page.locator(".nav-item[data-view]:visible").all_inner_texts()
@@ -212,7 +221,7 @@ def test_azure_sources_and_jobs_from_data_and_coverage(page, app_url, tmp_path):
     page.route("**/api/azure/sources", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps(body)))
     page.goto(app_url)
     page.wait_for_load_state("networkidle")
-    page.locator("#cloudSwitch").get_by_role("button", name="Azure").click()
+    open_workspace(page, "Azure")
     page.wait_for_load_state("networkidle")
     page.locator(".nav-item[data-view='data']").click()
     page.locator("#dataPage").get_by_role("button", name="Sources and jobs").click()
@@ -223,7 +232,7 @@ def test_azure_sources_and_jobs_from_data_and_coverage(page, app_url, tmp_path):
     assert page.locator("#soonPage").is_hidden()
 
     seen.clear()
-    page.locator("#cloudSwitch").get_by_role("button", name="AWS").click()
+    open_workspace(page, "AWS")
     page.wait_for_load_state("networkidle")
     assert page.locator(".nav-item[data-view='optimize']").is_visible() and page.locator("#question").get_attribute("placeholder") == "Ask about your AWS costs…"
     assert seen and all(cloud == "aws" for _, cloud in seen)
@@ -235,7 +244,7 @@ def test_the_azure_cost_explorer_is_the_aws_screen_in_azure_words_and_rupees(pag
     page.goto(app_url)
     page.wait_for_load_state("networkidle")
     page.evaluate("localStorage.setItem('costlens-explorer-azure', JSON.stringify({cost: 'amortized', group: 'line_item_type', filters: {}}))")  # not an Azure choice
-    page.locator("#cloudSwitch").get_by_role("button", name="Azure").click()
+    open_workspace(page, "Azure")
     page.wait_for_load_state("networkidle")
     page.locator("#visualizeTabs").get_by_role("button", name="Cost explorer").click()
     box = page.locator("#explorerPage .explorer")
@@ -273,7 +282,7 @@ def test_the_azure_what_if_is_the_aws_screen_over_the_azure_export(page, app_url
     serve_azure(page, seen)
     page.goto(app_url)
     page.wait_for_load_state("networkidle")
-    page.locator("#cloudSwitch").get_by_role("button", name="Azure").click()
+    open_workspace(page, "Azure")
     page.wait_for_load_state("networkidle")
     page.locator("#visualizeTabs").get_by_role("button", name="What-if").click()
     view = page.locator("#whatifPage")
@@ -308,7 +317,7 @@ def test_ai_costs_kpis_business_groups_and_topology_open_in_azure(page, app_url)
     serve_azure(page, seen)
     page.goto(app_url)
     page.wait_for_load_state("networkidle")
-    page.locator("#cloudSwitch").get_by_role("button", name="Azure").click()
+    open_workspace(page, "Azure")
     page.wait_for_load_state("networkidle")
     tabs = page.locator("#visualizeTabs")
     # AI costs: the sections the Azure bill can answer, in rupees
@@ -393,7 +402,7 @@ def test_azure_optimize_by_application_reads_the_azure_business_group(page, app_
     page.route("**/api/optimize?*", optimize)
     page.goto(app_url)
     page.wait_for_load_state("networkidle")
-    page.locator("#cloudSwitch").get_by_role("button", name="Azure").click()
+    open_workspace(page, "Azure")
     page.wait_for_load_state("networkidle")
     page.locator(".nav-item[data-view='optimize']").click()
     opt = page.locator("#optimizePage")
@@ -440,7 +449,7 @@ def test_azure_commitments_has_the_aws_pages_from_azures_records(page, app_url):
     page.route("**/api/commitments?*", commitments)
     page.goto(app_url)
     page.wait_for_load_state("networkidle")
-    page.locator("#cloudSwitch").get_by_role("button", name="Azure").click()
+    open_workspace(page, "Azure")
     page.wait_for_load_state("networkidle")
     page.locator(".nav-item[data-view='commitments']").click()
     cm = page.locator("#commitmentsPage")
@@ -518,7 +527,7 @@ def test_buying_an_azure_savings_plan_takes_azures_check_a_review_and_a_typed_am
     page.route("**/api/commitments/*", answer)
     page.goto(app_url)
     page.wait_for_load_state("networkidle")
-    page.locator("#cloudSwitch").get_by_role("button", name="Azure").click()
+    open_workspace(page, "Azure")
     page.wait_for_load_state("networkidle")
     page.locator(".nav-item[data-view='commitments']").click()
     cm = page.locator("#commitmentsPage")
@@ -583,7 +592,7 @@ def test_azure_govern_shows_written_policies_over_azure_facts(page, app_url, tmp
     page.route("**/api/govern/**", answer)
     page.goto(app_url)
     page.wait_for_load_state("networkidle")
-    page.locator("#cloudSwitch").get_by_role("button", name="Azure").click()
+    open_workspace(page, "Azure")
     page.wait_for_load_state("networkidle")
     page.locator(".nav-item[data-view='govern']").click()
     gov = page.locator("#governPage")
@@ -639,7 +648,7 @@ def test_azure_anomalies_show_the_bill_findings_answers_and_alerts(page, app_url
     page.route("**/api/anomalies/**", answer)
     page.goto(app_url)
     page.wait_for_load_state("networkidle")
-    page.locator("#cloudSwitch").get_by_role("button", name="Azure").click()
+    open_workspace(page, "Azure")
     page.wait_for_load_state("networkidle")
     page.locator(".nav-item[data-view='anomalies']").click()
     box = page.locator("#anomalyPage")
@@ -707,7 +716,7 @@ def test_azure_actions_watch_azure_resources_in_azure_words(page, app_url, tmp_p
     page.route("**/api/automations/**", answer)
     page.goto(app_url)
     page.wait_for_load_state("networkidle")
-    page.locator("#cloudSwitch").get_by_role("button", name="Azure").click()
+    open_workspace(page, "Azure")
     page.wait_for_load_state("networkidle")
     page.locator(".nav-item[data-view='actions']").click()
     act = page.locator("#actionsPage")
@@ -761,7 +770,7 @@ def test_azure_budgets_and_forecast_in_rupees_without_aws_budgets(page, app_url,
         page.route(pattern, answer)
     page.goto(app_url)
     page.wait_for_load_state("networkidle")
-    page.locator("#cloudSwitch").get_by_role("button", name="Azure").click()
+    open_workspace(page, "Azure")
     page.wait_for_load_state("networkidle")
     page.locator(".nav-item[data-view='budgets']").click()
     box = page.locator("#budgetPage")
@@ -789,7 +798,7 @@ def test_azure_budgets_and_forecast_in_rupees_without_aws_budgets(page, app_url,
 def test_without_a_billing_export_the_gcp_workspace_says_how_to_connect_and_opens_no_aws_page(page, app_url):  # noqa: F811
     page.goto(app_url)
     page.wait_for_load_state("networkidle")
-    page.locator("#cloudSwitch").get_by_role("button", name="GCP").click()
+    open_workspace(page, "GCP")
     page.locator("#gcpPage", has_text="Not connected yet").wait_for()
     assert "needs the cloud backend" in page.locator("#gcpPage").inner_text()
     assert page.locator("#view-chat").is_hidden() and page.locator(".aws-nav").is_hidden() and page.locator("#dataCard").is_hidden()
@@ -802,7 +811,8 @@ def test_without_a_billing_export_the_gcp_workspace_says_how_to_connect_and_open
         page.wait_for_timeout(400)
         assert page.evaluate("document.querySelector('.topbar').scrollWidth <= document.querySelector('.topbar').clientWidth + 1")
     page.set_viewport_size({"width": 1440, "height": 900})
-    page.get_by_role("button", name="Back to AWS").click()
+    page.locator("#gcpPage").get_by_role("button", name="All workspaces").click()
+    page.locator("#homePage .ws-card[data-workspace='aws']").click()
     page.locator("#view-chat").wait_for()
 
 
@@ -833,7 +843,7 @@ def test_the_gcp_workspace_shows_its_bill_after_credits_and_says_which_pages_are
     page.route("**/api/**", answer)
     page.goto(app_url)
     page.wait_for_load_state("networkidle")
-    page.locator("#cloudSwitch").get_by_role("button", name="GCP").click()
+    open_workspace(page, "GCP")
     page.wait_for_load_state("networkidle")
     assert page.locator("#view-chat").is_visible() and page.locator("#question").get_attribute("placeholder") == "Ask about your Google Cloud costs…"
     assert page.locator("#starterSuggestions").get_by_text("Cost by project this month").is_visible()  # the data starts this month
@@ -883,7 +893,7 @@ def test_gcp_optimize_shows_google_findings_in_the_bill_currency(page, app_url):
     page.route("**/api/**", answer)
     page.goto(app_url)
     page.wait_for_load_state("networkidle")
-    page.locator("#cloudSwitch").get_by_role("button", name="GCP").click()
+    open_workspace(page, "GCP")
     page.wait_for_load_state("networkidle")
     page.evaluate("window.CostLens.showView('optimize')")
     opt = page.locator("#optimizePage")
@@ -919,7 +929,7 @@ def test_gcp_commitments_show_what_is_held_and_the_purchase_form(page, app_url):
     page.route("**/api/**", answer)
     page.goto(app_url)
     page.wait_for_load_state("networkidle")
-    page.locator("#cloudSwitch").get_by_role("button", name="GCP").click()
+    open_workspace(page, "GCP")
     page.wait_for_load_state("networkidle")
     page.evaluate("window.CostLens.showView('commitments')")
     cm = page.locator("#commitmentsPage")

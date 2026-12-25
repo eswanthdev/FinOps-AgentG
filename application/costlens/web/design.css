@@ -115,12 +115,36 @@ input, select, textarea { accent-color: var(--accent); }
 .mode-pill, .data-pill { font-size: 10px; padding: 4px 9px; border-radius: 6px; letter-spacing: .1px; }
 .mode-pill { background: var(--surface-2); border-color: transparent; }
 .data-pill { background: var(--warn-bg); }
-.cloud-switch { display: inline-flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); }
-.cloud-switch svg { width: 16px; height: 16px; color: var(--ink-3); margin: 0 4px 0 5px; }
-#cloudSwitch button { font: inherit; font-size: 12px; font-weight: 600; color: var(--ink-2); background: none; border: 0; border-radius: 6px; padding: 5px 11px; cursor: pointer; min-height: 28px; }
-#cloudSwitch button:hover { color: var(--ink); }
-#cloudSwitch button[aria-pressed="true"] { background: var(--ink); color: var(--surface); }
-.cloud-switch button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.workspace-crumb { display: inline-flex; align-items: center; gap: 7px; font: inherit; font-size: 12px; font-weight: 600; color: var(--ink-2); background: var(--surface);
+  border: 1px solid var(--line); border-radius: 9px; padding: 5px 11px 5px 8px; min-height: 30px; cursor: pointer; }
+.workspace-crumb svg { width: 16px; height: 16px; color: var(--ink-3); }
+.workspace-crumb:hover { color: var(--ink); border-color: var(--ink-3); }
+.workspace-crumb:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#app[data-workspace="home"] #workspaceCrumb { display: none; }
+/* The first page and the Kubernetes workspace have no cloud menu: the first page has none, Kubernetes has its own. */
+#app[data-workspace="home"] :is(.aws-nav, #k8sNav, #historyWrap, #dataCard, #newChat, #visualizeTabs, #menuBtn),
+#app[data-workspace="kubernetes"] :is(.aws-nav, #historyWrap, #dataCard, #newChat, #visualizeTabs) { display: none; }
+#app:not([data-workspace="kubernetes"]) #k8sNav { display: none; }
+.ws-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin: 8px 0 28px; }
+.ws-card { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; text-align: left; font: inherit; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--line); border-radius: 14px; padding: 20px 22px 22px; min-height: 178px; cursor: pointer; }
+.ws-card:hover { border-color: var(--ink-3); }
+.ws-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ws-name { font-size: 14px; font-weight: 600; color: var(--ink-2); margin-bottom: 10px; }
+.ws-body { display: flex; flex-direction: column; gap: 3px; width: 100%; }
+.ws-body p { margin: 0; }
+.ws-figure { font-size: 30px; font-weight: 600; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; line-height: 1.15; }
+.ws-state { font-size: 16px; font-weight: 600; }
+.ws-sub { font-size: 13px; color: var(--ink-3); }
+.ws-attention { font-size: 13px; color: var(--ink); margin-top: 8px !important; }
+.ws-go { font-size: 13px; font-weight: 600; color: var(--accent); margin-top: 10px; }
+.ws-card[data-state="not_connected"] .ws-state { color: var(--ink-3); }
+.k8s-line { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; }
+.k8s-line p { margin: 0; max-width: 640px; }
+.k8s-todo h3 { font-size: 15px; margin: 24px 0 8px; }
+.k8s-todo ul { margin: 0; padding-left: 18px; display: grid; gap: 6px; font-size: 13.5px; }
+.k8s-overview .link { font: inherit; font-weight: 600; color: var(--ink); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line); }
+.k8s-overview .link:hover { text-decoration-color: var(--ink-3); }
 /* The Azure workspace has the same menu as AWS, with only the pages that work on Azure data. */
 #app:not([data-cloud="azure"]) [data-azure-only] { display: none; }
 #app[data-cloud="azure"] #onboardingNav, #app[data-cloud="gcp"] #onboardingNav { display: none; }  /* AWS account setup; Azure and GCP are set up outside CostLens */
@@ -274,8 +298,7 @@ table.tbl { font-size: 12px; }
   .topbar-title { font-size: 12px; }
   .topbar-right { gap: 5px; }
   .mode-pill { font-size: 9px; padding: 4px 6px; max-width: 130px; overflow: hidden; text-overflow: ellipsis; }
-  .cloud-switch svg { display: none; }
-  .cloud-switch button { padding: 5px 8px; }
+  .workspace-crumb { padding: 5px 8px; }
   .page { padding: 23px 16px 36px; }
   .page-head h2, .wf-heading h1 { font-size: 26px; }
   .page-head p, .wf-heading .muted { font-size: 12px; }
@@ -330,3 +353,7 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; color:
 :root[data-theme="dark"] .maker-light { display: none; }
 :root[data-theme="dark"] .maker-dark { display: block; }
 #app[data-cloud="azure"] .maker { margin-top: auto; }
+.k8s-overview { margin-top: 20px; }
+.k8s-overview :is(th, td).ai-num { text-align: right; }
+.k8s-scroll { overflow-x: auto; margin-top: 20px; }
+.k8s-scroll .k8s-overview { margin-top: 0; min-width: 640px; }

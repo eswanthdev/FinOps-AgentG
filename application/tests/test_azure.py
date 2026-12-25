@@ -286,12 +286,12 @@ def test_the_endpoint_checks_the_period_and_works_without_the_lake(tmp_path):
 
 @pytest.mark.skipif(not chrome, reason="needs a browser")
 def test_the_azure_workspace_shows_rupees_without_an_overview_tab_and_aws_goes_back_to_dollars(page, app_url):  # noqa: F811
-    from tests.test_cloud_switch_ui import serve_azure
+    from tests.test_cloud_switch_ui import open_workspace, serve_azure
     seen = []
     serve_azure(page, seen)
     page.goto(app_url)
     page.wait_for_load_state("networkidle")
-    page.locator("#cloudSwitch").get_by_role("button", name="Azure").click()
+    open_workspace(page, "Azure")
     page.wait_for_load_state("networkidle")
     assert page.locator("#visualizeTabs").get_by_role("button", name="Overview").count() == 0  # Ask has the month at a glance
     assert page.evaluate("window.CostCharts.money(12345)") == "₹123.45"
@@ -302,7 +302,7 @@ def test_the_azure_workspace_shows_rupees_without_an_overview_tab_and_aws_goes_b
         if os.environ.get("SHOTS"):
             page.screenshot(path=f"{os.environ['SHOTS']}/azure-{width}.png", full_page=True)
     page.set_viewport_size({"width": 1440, "height": 900})
-    page.locator("#cloudSwitch").get_by_role("button", name="AWS").click()
+    open_workspace(page, "AWS")
     page.wait_for_load_state("networkidle")
     assert page.evaluate("window.CostCharts.money(12345)") == "$123.45"
 

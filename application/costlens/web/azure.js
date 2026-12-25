@@ -18,7 +18,7 @@
       el("p", { class: "azure-state", text: "Not connected yet" }),
       el("p", { text: reason || "Azure costs will show here once an Azure cost export is connected. AWS figures are never mixed in." }),
       el("div", { class: "azure-actions" },
-        el("button", { class: "btn", type: "button", text: "Back to AWS", onclick: () => window.CostLensCloud.set("aws") })),
+        el("button", { class: "btn", type: "button", text: "All workspaces", onclick: () => window.CostLensWorkspaces.leave() })),
       U().how("How Azure connects",
         "An Azure Cost Management export of actual costs, written daily to a storage account.",
         "A read-only identity for CostLens on that storage account. Its secret is kept in AWS Secrets Manager.",

@@ -30,6 +30,19 @@ def current() -> str:
     return CLOUD.get()
 
 
+class using:
+    """Within it, the request is about this cloud: the first page and the Kubernetes workspace read every cloud in one request."""
+    def __init__(self, cloud: str):
+        self.cloud = parse(cloud)
+
+    def __enter__(self):
+        self.token = CLOUD.set(self.cloud)
+        return self
+
+    def __exit__(self, *_):
+        CLOUD.reset(self.token)
+
+
 def is_azure() -> bool:
     return CLOUD.get() == "azure"
 

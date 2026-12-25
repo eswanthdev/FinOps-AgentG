@@ -135,13 +135,13 @@
       el("td", {}, el("b", { text: p.pool }), el("small", { text: [c.cluster, p.instance_types.join(", ")].filter(Boolean).join(" · ") })),
       el("td", { class: "ai-num", text: p.spot ? `${p.nodes} (${p.spot} Spot)` : String(p.nodes) }),
       el("td", { class: "ai-num", text: p.cpu_requested_share || "" }), el("td", { class: "ai-num", text: p.memory_requested_share || "" }),
-      el("td", { class: "ai-num", text: p.cost || "not in the bill yet" }), el("td", { class: "ai-num muted", text: p.idle || "" }))));
+      el("td", { class: "ai-num", text: p.cost || (p.list_monthly ? `${p.list_monthly} a month at list price` : "not in the bill yet") }), el("td", { class: "ai-num muted", text: p.idle || "" }))));
     const rows = v.nodes.map(n => el("tr", { "data-node": n.node },
       el("td", {}, el("b", { text: n.node }), el("small", { text: [n.pool, n.instance_type, n.zone, n.spot ? "Spot" : "", n.compute].filter(Boolean).join(" · ") })),
       el("td", { class: "ai-num", text: n.pods == null ? "" : String(n.pods) }),
       el("td", { class: "ai-num", text: `${n.cpu_allocatable}` }), el("td", { class: "ai-num muted", text: pct(n.cpu_requested_share, n.cpu_used_share) }),
       el("td", { class: "ai-num", text: n.memory_allocatable }), el("td", { class: "ai-num muted", text: n.memory_requested_share ? `${n.memory_requested_share} asked` : "" }),
-      el("td", { class: "ai-num", text: n.cost || "" }), el("td", { class: "ai-num muted", text: n.idle || "" })));
+      el("td", { class: "ai-num", text: n.cost || (n.list_monthly ? `${n.list_monthly} a month at list price` : "") }), el("td", { class: "ai-num muted", text: n.idle || "" })));
     const find = el("input", { type: "search", placeholder: "Find a node or pool", "aria-label": "Find a node or pool", class: "gov-code-find", value: nodeWord });
     const body = el("tbody", {});
     const draw = () => {
@@ -154,8 +154,10 @@
     find.oninput = e => { nodeWord = e.target.value.trim().toLowerCase(); draw(); };
     draw();
     const n = v.nodes.length;
+    const listed = v.nodes.some(x => !x.cost && x.list_monthly);
     return section("nodes", "Nodes", `${n} server node${n === 1 ? "" : "s"}${v.nodes.some(x => x.cost) ? `, cost in the last ${days} days` : ""}`,
       ...lines,
+      listed ? el("div", { class: "notice neutral", text: "Nodes not in a connected bill are priced at the public list price, before your discounts: on-demand, Linux, in US dollars, for a month of 730 hours. Connect the cloud bill to see what you pay." }) : null,
       old ? el("div", { class: "notice neutral", text: "Requests per node need collector 0.2.0. Upgrade it with the same helm upgrade command; until then nodes show capacity and use only." }) : null,
       el("table", { class: "tbl ai-table" }, el("thead", {}, el("tr", {}, el("th", { text: "Node pool" }), el("th", { class: "ai-num", text: "Nodes" }),
         el("th", { class: "ai-num", text: "CPU asked" }), el("th", { class: "ai-num", text: "Memory asked" }), el("th", { class: "ai-num", text: "Cost" }),
@@ -357,15 +359,17 @@
     }
   }
 
-  async function page() {
-    const holder = document.getElementById("kubernetesPage");
+  let target = null;  // the page the Kubernetes workspace draws into; the cloud workspaces' own tab when null
+  async function page(into) {
+    if (into) target = into;
+    const holder = target || document.getElementById("kubernetesPage");
     const token = holder._k = {};
     holder.replaceChildren(waiting("Reading Kubernetes costs from the bill…"));
     let r;
     try { r = await U().api("/api/kubernetes?days=" + days); }
     catch (e) {
       if (holder._k !== token) return;
-      holder.replaceChildren(el("div", { class: "notice error" }, el("div", { text: e.message }), el("button", { class: "btn-ghost", type: "button", text: "Retry", onclick: page })));
+      holder.replaceChildren(el("div", { class: "notice error" }, el("div", { text: e.message }), el("button", { class: "btn-ghost", type: "button", text: "Retry", onclick: () => page() })));
       return;
     }
     if (holder._k !== token) return;
@@ -398,5 +402,5 @@
         r.cloud === "azure" ? "Azure's export names clusters and node pools only. Namespaces come with the CostLens collector." : "Nothing in the cluster is read or changed: this page uses the bill only."));
   }
 
-  window.CostLensKubernetes = { page };
+  window.CostLensKubernetes = { page, connectInto, changesInto };
 })();

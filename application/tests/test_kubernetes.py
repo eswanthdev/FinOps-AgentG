@@ -161,3 +161,27 @@ def test_workloads_group_by_a_label_and_unlabelled_ones_are_kept():
     assert team["(no label)"]["workloads"] == 1 and found["groups"]["team"][-1]["none"]
     assert kk.by_label([s], {"status": "no_data"})["groups"]["team"][0]["cost"] is None
 
+
+
+def test_without_a_bill_nodes_are_priced_at_list_price_and_marked_so():
+    from decimal import Decimal
+    from costlens.query import kube_prices
+    from costlens.query import kubernetes as kk
+    kube_prices._CACHE.clear()
+    asked = []
+
+    def lookup(cloud, asks):
+        asked.append((cloud, asks))
+        return ["0.096" if a["size"] == "m5.large" else None for a in asks]
+    nodes = [{"name": "n1", "instance_type": "m5.large", "region": "us-east-1", "cpu_allocatable_m": 2000, "memory_allocatable": 2**33},
+             {"name": "n2", "instance_type": "odd.size", "region": "us-east-1", "cpu_allocatable_m": 2000, "memory_allocatable": 2**33}]
+    prices = kube_prices.hourly("aws", nodes, lookup)
+    assert prices == {("m5.large", "us-east-1"): Decimal("0.096"), ("odd.size", "us-east-1"): None}
+    assert kube_prices.hourly("aws", nodes, lookup) == prices and len(asked) == 1  # kept for six hours
+    v = kk.nodes([{"cluster": "only-k8s", "nodes": nodes}], {"status": "no_data"}, "aws", prices)
+    by = {n["node"]: n for n in v["nodes"]}
+    assert by["n1"]["cost"] is None and by["n1"]["list_monthly_nanos"] == 70_080_000_000 and by["n1"]["list_monthly"] == "$70.08"  # 730 hours
+    assert "list_monthly" not in by["n2"]  # no single list price: not priced
+    assert v["clusters"][0]["list_monthly"] == "$70.08" and v["clusters"][0]["pools"][0]["list_monthly"] == "$70.08"
+    billed = kk.nodes([{"cluster": "c", "nodes": [dict(nodes[0], instance_id="i-1")]}], {"status": "ok", "clusters": [{"name": "c", "machines": {"i-1": 5}}]}, "aws", prices)
+    assert billed["nodes"][0]["cost_nanos"] == 5 and "list_monthly" not in billed["nodes"][0]  # the bill wins
