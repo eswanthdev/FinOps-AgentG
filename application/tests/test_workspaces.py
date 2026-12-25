@@ -42,3 +42,20 @@ def test_a_request_can_be_about_another_cloud_for_a_while():
     with clouds.using("gcp"):
         assert clouds.current() == "gcp"
     assert clouds.current() == "aws"
+
+
+def test_every_icon_the_first_page_draws_at_once_is_shipped_and_kept_a_day(tmp_path):
+    import re
+    from pathlib import Path
+    web = Path(__file__).resolve().parents[1] / "costlens" / "web"
+    named = re.findall(r'"(logos/\w+\.png)"', (web / "workspaces.js").read_text())
+    preloaded = re.findall(r'href="/static/(logos/\w+\.png)" as="image"', (web / "index.html").read_text())
+    assert named and sorted(named) == sorted(preloaded) and all((web / n).is_file() for n in named)
+    httpd = serve(str(tmp_path / "logo.sqlite"), "127.0.0.1", 0)
+    import threading
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{httpd.server_address[1]}/static/{named[0]}") as r:
+            assert r.headers["Content-Type"] == "image/png" and r.headers["Cache-Control"] == "private, max-age=86400"
+    finally:
+        httpd.shutdown()

@@ -323,7 +323,7 @@ def make_handler(db_path: str, source_label: str):
             log.info("%s %s", self.command, self.path.split("?")[0])
 
         # ---------------------------------------------------------- plumbing
-        def _headers(self, status: int, ctype: str, length: int | None, cache: bool = False, packed: bool = False, forever: bool = False):
+        def _headers(self, status: int, ctype: str, length: int | None, cache: bool = False, packed: bool = False, forever: bool = False, day: bool = False):
             self.send_response(status)
             self.send_header("Content-Type", ctype)
             if length is not None:  # None streams until the connection closes
@@ -335,7 +335,7 @@ def make_handler(db_path: str, source_label: str):
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("X-Frame-Options", "DENY")
-            self.send_header("Cache-Control", "private, max-age=31536000, immutable" if forever else "no-cache" if cache else "no-store")
+            self.send_header("Cache-Control", "private, max-age=31536000, immutable" if forever else "private, max-age=86400" if day else "no-cache" if cache else "no-store")
             if extra_hosts:  # only ever reached over HTTPS through the login proxy
                 self.send_header("Strict-Transport-Security", "max-age=31536000")
             self.end_headers()
@@ -1117,6 +1117,8 @@ def make_handler(db_path: str, source_label: str):
                     return self._json(404, {"error": "Not found"})
                 if STATIC[name].startswith("font/"):  # a typeface never changes under the same name
                     return self._send(200, STATIC[name], (WEB_DIR / name).read_bytes(), forever=True)
+                if name.startswith("logos/"):  # the first page shows them at once: kept a day, so they are not asked for again on every visit
+                    return self._send(200, STATIC[name], (WEB_DIR / name).read_bytes(), day=True)
                 if STATIC[name].startswith("image/"):
                     return self._send(200, STATIC[name], (WEB_DIR / name).read_bytes(), cache=True)
                 return self._send(200, STATIC[name] + "; charset=utf-8", (WEB_DIR / name).read_bytes(), cache=True)

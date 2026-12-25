@@ -71,18 +71,31 @@
     d.forEach(x => { const p = document.createElementNS(SVG, "path"); p.setAttribute("d", x); svg.appendChild(p); });
     return svg;
   }
-  function icon(ws, official) {  // official: the served path of the provider's icon in web/logos/; nothing is asked for without one
-    const holder = el("span", { class: "ws-icon" }, glyph(ws));
-    if (official) {
-      const img = new Image();
-      img.alt = "";
-      img.onload = () => holder.replaceChildren(img);
-      img.src = "/static/" + official;
-    }
+  // The icons shipped with CostLens, drawn at once with the page: waiting for the workspace list would show outlines first.
+  const LOGOS = { aws: "logos/aws.png", azure: "logos/azure.png", gcp: "logos/gcp.png", kubernetes: "logos/kubernetes.png" };
+  function icon(ws, official) {
+    const path = official || LOGOS[ws];
+    if (!path) return el("span", { class: "ws-icon" }, glyph(ws));
+    const img = el("img", { src: "/static/" + path, alt: "", width: "60", height: "60", decoding: "async" });
+    const holder = el("span", { class: "ws-icon" }, img);
+    img.addEventListener("error", () => holder.replaceChildren(glyph(ws)));  // a missing file: the outline instead
     return holder;
   }
-  function home(found) {  // drawn at once without the list, then again with it: a workspace that is not connected is faded
+  function home(found) {  // drawn at once without the list; when the list arrives, the doors it names are marked in place
     const page = document.getElementById("homePage");
+    const drawn = found && page.querySelectorAll(".ws-card").length === found.length;
+    if (drawn) {
+      found.forEach(d => {
+        const card = page.querySelector(`.ws-card[data-workspace="${d.workspace}"]`);
+        if (!card) return;
+        const off = d.state === "not_connected";
+        card.dataset.state = d.state;
+        card.setAttribute("aria-label", NAMES[d.workspace] + (off ? ", not connected" : ""));
+        if (off) card.title = "Not connected yet"; else card.removeAttribute("title");
+        if (d.icon && d.icon !== LOGOS[d.workspace]) card.querySelector(".ws-icon").replaceWith(icon(d.workspace, d.icon));
+      });
+      return;
+    }
     const list = found || ["aws", "azure", "gcp", "kubernetes", "ai"].map(w => ({ workspace: w, state: "unknown" }));
     page.replaceChildren(...[
       el("div", { class: "page-head" }, el("h2", { text: "Choose a workspace" })),
