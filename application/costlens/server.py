@@ -201,8 +201,9 @@ def workspace_tile(conn, cloud: str, source_label: str, figures: bool = True) ->
                     return {**tile, "state": "connected", "currency": currency, "data_through": through}
                 last = date.fromisoformat(through)
                 start = last.replace(day=1)
-                found = Orchestrator(conn).run_query({"kind": "explore", "start": start.isoformat(), "end": (last + timedelta(days=1)).isoformat(),
-                                                      "granularity": "total", "group_by": None})["result"]
+                ask = {"kind": "explore", "start": start.isoformat(), "end": (last + timedelta(days=1)).isoformat(), "granularity": "total", "group_by": None}
+                found = Orchestrator(conn).run_query({**ask, "credits": "exclude"})["result"]  # what was used: credits can bring a bill to zero
+                after = Orchestrator(conn).run_query(ask)["result"]
         except cloud_app.CloudUnavailable as exc:
             waiting = "no cost has been copied" in str(exc)
             return {**tile, "state": "waiting" if waiting else "not_connected"}
@@ -212,8 +213,10 @@ def workspace_tile(conn, cloud: str, source_label: str, figures: bool = True) ->
     if found.get("status") != "ok":
         return {**tile, "state": "waiting", "currency": currency, "data_through": through}
     comparison = found.get("comparison") or {}
+    credited = after.get("status") == "ok" and after.get("total") != found.get("total")
     return {**tile, "state": "connected", "currency": currency, "data_through": through, "month_to_date": found.get("total_display"),
-            "range": found.get("range_label"), "change_pct": comparison.get("change_pct"), "compared_with": comparison.get("label")}
+            "after_credits": after.get("total_display") if credited else None, "start": found.get("effective_start"),
+            "end": found.get("effective_end"), "change_pct": comparison.get("change_pct")}
 
 
 def kubernetes_everywhere(conn, db_path, priced: bool = True) -> dict:

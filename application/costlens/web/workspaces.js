@@ -60,8 +60,10 @@
         if (d.changes) lines.push(el("p", { class: "ws-attention", text: `${d.changes} change${d.changes === 1 ? "" : "s"} to review` }));
       }
     } else if (d.state === "connected" && d.month_to_date) {
+      const last = d.end ? U().addDays(d.end, -1) : d.data_through;  // the end is the day after the last day
       lines.push(el("p", { class: "ws-figure", text: d.month_to_date }),
-        el("p", { class: "ws-sub", text: `This month, ${d.range || "so far"}` }));
+        el("p", { class: "ws-sub", text: d.start && last ? `Used ${U().fmtDate(d.start)} to ${U().fmtDate(last)}, before credits` : "Used this month, before credits" }));
+      if (d.after_credits) lines.push(el("p", { class: "ws-sub", text: `${d.after_credits} after credits` }));
       const change = pct(d.change_pct);
       if (change) lines.push(el("p", { class: "ws-sub", text: change }));
       lines.push(el("p", { class: "ws-attention", "data-attention": "", hidden: true }));
@@ -101,7 +103,7 @@
       U().how("About workspaces",
         "Each workspace shows one cloud: its bill, its recommendations and its rules. Nothing from another cloud appears inside it.",
         "Kubernetes is a workspace of its own: every cluster on EKS, GKE and AKS together, priced from each cloud's bill where it is connected and at public list prices where it is not.",
-        "Amounts are in each bill's own currency, for this month up to the last day the provider has exported. They are never added across clouds.")].filter(Boolean));
+        "Amounts are what was used this month, before credits, up to the last day the provider has exported, with the amount after credits below when they differ. Each is in its bill's own currency; clouds are never added together.")].filter(Boolean));
     list.forEach((d, i) => {
       if (!LIVE.includes(d.state)) return;
       U().api("/api/home?workspace=" + d.workspace).then(full => {
