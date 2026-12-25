@@ -26,8 +26,7 @@
   }
   // Someone with one workspace goes straight in; with none or several, the first page.
   function choose(found, why) {
-    if (why === "asked") return "home";
-    if (!found) return null;
+    if (why === "asked" || !found) return "home";  // a list that could not be read still shows every door
     const live = found.filter(d => LIVE.includes(d.state));
     return live.length === 1 ? live[0].workspace : "home";
   }
@@ -69,14 +68,13 @@
     img.src = `/static/logos/${ws}.svg`;
     return holder;
   }
-  function home(found) {
+  function home(found) {  // drawn at once without the list, then again with it: a workspace that is not connected is faded
     const page = document.getElementById("homePage");
-    const list = found || ["aws", "azure", "gcp", "kubernetes"].map(w => ({ workspace: w, state: "unavailable" }));
+    const list = found || ["aws", "azure", "gcp", "kubernetes"].map(w => ({ workspace: w, state: "unknown" }));
     page.replaceChildren(...[
       el("div", { class: "page-head" }, el("h2", { text: "Choose a workspace" })),
-      found ? null : el("div", { class: "notice error", text: "The workspaces could not be read just now. Open one to see why." }),
       el("div", { class: "ws-grid" }, list.map(d => {
-        const off = !LIVE.includes(d.state);
+        const off = d.state === "not_connected";
         return el("button", { class: "ws-card", type: "button", "data-workspace": d.workspace, "data-state": d.state,
           "aria-label": NAMES[d.workspace] + (off ? ", not connected" : ""), title: off ? "Not connected yet" : null, onclick: () => enter(d.workspace) },
           icon(d.workspace), el("span", { class: "ws-name", text: NAMES[d.workspace] }));

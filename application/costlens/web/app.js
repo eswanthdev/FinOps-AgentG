@@ -36,7 +36,7 @@
         const sent = Date.now(), res = await fetch(path, o);
         if (res.status === 401) { // the session ended: the page itself leads to the sign-in page
           const last = +(sessionStorage.getItem("costlens-signin") || 0);
-          if (Date.now() - last > 30000) { sessionStorage.setItem("costlens-signin", String(Date.now())); location.reload(); }
+          if (Date.now() - last > 30000) { sessionStorage.setItem("costlens-signin", String(Date.now())); sessionStorage.removeItem("costlens-entered"); location.reload(); }  // after signing in again: the first page
         }
         if ([429, 500, 502, 503].includes(res.status) && Date.now() - sent < 5000) {
           const busy = await res.clone().json().then(d => !d || !d.error, () => true);
@@ -1086,6 +1086,7 @@
     wireVoice(ta);
     document.querySelectorAll(".nav-item[data-view]").forEach(b => b.addEventListener("click", () => showView(b.dataset.view)));
     $("workspaceCrumb").addEventListener("click", () => window.CostLensWorkspaces.leave());
+    $("signOut").addEventListener("click", () => { try { sessionStorage.removeItem("costlens-entered"); } catch (e) { /* optional */ } });  // the next sign-in opens the first page
     document.querySelectorAll("#visualizeTabs [data-tab]").forEach(b => b.addEventListener("click", () => showView(b.dataset.tab)));
     $("newChat").addEventListener("click", newConversation);
     $("menuBtn").addEventListener("click", () => $("app").classList.toggle("nav-open"));
@@ -1098,18 +1099,17 @@
     const W = window.CostLensWorkspaces;
     const why = /^\?d=\d{1,12}$/.test(location.search) ? null : W.wantsHome();  // a link to a dashboard opens it, never the first page
     let ws = W.current();
-    if (why) {
+    if (why) {  // the first page shows at once; which workspaces are connected arrives after it
+      setCloud("aws", true);  // the first page is about no cloud: its own calls name each one
+      $("app").dataset.workspace = "home";
+      showView("home");
+      W.home();
+      loadStatus();  // for the sign-out link
       const found = await W.doors();
       const choice = W.choose(found, why);
-      if (choice === "home") {
-        setCloud("aws", true);  // the first page is about no cloud: its own calls name each one
-        $("app").dataset.workspace = "home";
-        showView("home");
-        W.home(found);
-        loadStatus();  // for the sign-out link
-        return;
-      }
-      if (choice) { W.mark(choice); ws = choice === "kubernetes" ? "kubernetes" : null; }
+      if (choice && choice !== "home") W.enter(choice);  // only one workspace connected: straight in
+      else W.home(found);
+      return;
     }
     if (ws === "kubernetes") {
       setCloud("aws", true);  // each Kubernetes tab names the cloud of its clusters
