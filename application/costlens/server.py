@@ -234,6 +234,32 @@ def workspace_tile(conn, cloud: str, source_label: str, figures: bool = True) ->
             "end": found.get("effective_end"), "change_pct": comparison.get("change_pct")}
 
 
+def ai_commit_context(conn, source_label: str) -> dict:
+    """For the AI providers' "buy through what you already have" advice: the AWS credits used on the last 30 days of the AWS bill, and
+    whether Azure is connected. Read only when there is direct API spend to move."""
+    out: dict = {"aws": None, "azure": None}
+    try:
+        with clouds.using("aws"), clouds.bill("USD"):
+            s = cloud_app.status() if cloud_app.enabled() else data_status(conn, source_label)
+            through = s.get("data_through")
+            if through:
+                last = date.fromisoformat(through)
+                ask = {"kind": "explore", "start": (last - timedelta(days=29)).isoformat(), "end": (last + timedelta(days=1)).isoformat(),
+                       "granularity": "total", "group_by": None}
+                used = Orchestrator(conn).run_query({**ask, "credits": "exclude"})["result"]
+                paid = Orchestrator(conn).run_query(ask)["result"]
+                if used.get("status") == "ok" and paid.get("status") == "ok":
+                    credits = int((Decimal(str(used["total"])) - Decimal(str(paid["total"]))) * 10**9)
+                    out["aws"] = {"credits_nanos": max(credits, 0), "data_through": through}
+    except Exception:  # noqa: BLE001 - advice without the AWS figure is still advice
+        log.warning("AI providers: AWS credits could not be read: %s", traceback.format_exc(limit=2))
+    try:
+        out["azure"] = {"connected": workspace_tile(conn, "azure", source_label, figures=False).get("state") in ("connected", "waiting")}
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
 def kubernetes_everywhere(conn, db_path, priced: bool = True) -> dict:
     """Every cluster CostLens knows, in every cloud: what it cost (on its own bill's currency, or at list price when the bill is not
     here), whether its collector reports, what it still lacks and what there is to change. For the Kubernetes workspace."""
@@ -1613,7 +1639,7 @@ def make_handler(db_path: str, source_label: str):
                     with clouds.bill("USD"):
                         if path.endswith("people"):
                             return self._json(200, {"people": ai_view.people(conn)[:2000]})
-                        return self._json(200, ai_view.recommendations(conn, today))
+                        return self._json(200, ai_view.recommendations(conn, today, lambda: home_cached(("ai-commit",), lambda: ai_commit_context(conn, source_label))))
                 if path == "/api/kubernetes/connect":  # the clusters this cloud knows of, what each still lacks, and the steps to connect one
                     self._user()
                     from .workflow import kube_connect

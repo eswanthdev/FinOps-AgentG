@@ -454,6 +454,34 @@ CREATE TABLE IF NOT EXISTS ai_tool_summary (
     price_source TEXT,
     note TEXT
 );
+CREATE TABLE IF NOT EXISTS ai_tool_days (
+    provider TEXT NOT NULL,
+    day TEXT NOT NULL,
+    user TEXT NOT NULL,
+    PRIMARY KEY (provider, day, user)
+);
+CREATE TABLE IF NOT EXISTS ai_tool_daily (
+    provider TEXT NOT NULL,
+    day TEXT NOT NULL,
+    active INTEGER NOT NULL,
+    PRIMARY KEY (provider, day)
+);
+CREATE TABLE IF NOT EXISTS ai_user_spend (
+    provider TEXT NOT NULL,
+    day TEXT NOT NULL,
+    user TEXT NOT NULL,
+    nanos INTEGER NOT NULL,
+    PRIMARY KEY (provider, day, user)
+);
+CREATE TABLE IF NOT EXISTS ai_provider_hours (
+    provider TEXT NOT NULL,
+    hour TEXT NOT NULL,
+    model TEXT NOT NULL,
+    project TEXT NOT NULL,
+    batch INTEGER NOT NULL,
+    tokens INTEGER NOT NULL,
+    PRIMARY KEY (provider, hour, model, project, batch)
+);
 CREATE TABLE IF NOT EXISTS ai_provider_status (
     provider TEXT PRIMARY KEY,
     refreshed_at TEXT,

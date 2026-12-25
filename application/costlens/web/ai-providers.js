@@ -160,10 +160,11 @@
     const chart = el("div", { class: "aip-chart" });
     const fam = table([["Model family"], ["Cost", true], ["Share", true]]);
     const famRows = ins.families.map(f => ({ text: f.family, row: el("tr", {}, el("td", { text: f.family }), el("td", { class: "ai-num", text: f.cost }), el("td", { class: "ai-num muted", text: pct(f.share) })) }));
-    const adopt = table([["Tool"], ["Bought", true], ["Given out", true], ["Used in 30 days", true], ["Used in 7 days", true], ["Cost a month", true], ["Per person who used it", true]]);
+    const adopt = table([["Tool"], ["Bought", true], ["Given out", true], ["Used in 30 days", true], ["Used in 7 days", true], ["Regular users", true], ["Cost a month", true], ["Per person who used it", true]]);
     const adoptRows = ins.adoption.map(t => ({ text: t.name, row: el("tr", {}, el("td", {}, el("button", { class: "link", type: "button", text: t.name, onclick: () => window.CostLensWorkspaces.aiTab(t.provider) })),
       el("td", { class: "ai-num", text: t.bought == null ? "" : String(t.bought) }), el("td", { class: "ai-num", text: String(t.seats) }),
       el("td", { class: "ai-num", text: `${t.used}${t.used_share ? ` (${t.used_share}%)` : ""}` }), el("td", { class: "ai-num", text: String(t.used_week) }),
+      el("td", { class: "ai-num", text: t.regular == null ? "" : String(t.regular) }),
       el("td", { class: "ai-num", text: t.monthly || "Not priced" }), el("td", { class: "ai-num", text: t.per_active ? `${t.per_active} (a seat ${t.per_seat})` : "" })) }));
     holder.classList.add("aip-overview");
     holder.replaceChildren(...[
@@ -173,14 +174,41 @@
       v.has_data ? section("Spend by day", "Every provider and tool, stacked.", chart) : null,
       ins.movers.length ? section("What moved this week", null, el("ul", { class: "aip-movers" }, ins.movers.map(m => el("li", { text: m.text })))) : null,
       famRows.length ? section("Models", ins.top_tier ? `${ins.top_tier} (${pct(ins.top_tier_share)}) went to top-tier models such as Opus and GPT-5. Seat charges are not by model.` : "Seat charges are not by model.", folded(fam, famRows)) : null,
-      adoptRows.length ? section("Adoption", "Seats bought, given out and used. The cost per person who used it is what the tool really costs.", folded(adopt, adoptRows)) : null,
+      adoptRows.length ? section("Adoption", "Seats bought, given out and used. Regular users were active on at least half the weekdays of the last four weeks, where the tool says who was active each day. The cost per person who used it is what the tool really costs.", folded(adopt, adoptRows)) : null,
+      (ins.heatmap || []).length ? section("Use over eight weeks", "People active each day, as a share of the seats held. Weeks run left to right.", el("div", { class: "aip-heats" }, ins.heatmap.map(heat)), heatKey()) : null,
+      spread(ins.concentration),
       U().how("How this page is made",
         "Spend is what each provider and tool billed, in US dollars, for the days chosen. Seats a tool does not bill here (Microsoft 365 Copilot) are priced at the seat price as an estimate and kept apart.",
         "The forecast is this month so far plus the last 7 days' daily average for the days left.",
         "Model families gather the same models bought through different providers. A model counts as top tier by its name (Opus, GPT-5, o3, Gemini Pro, Grok 4).",
-        "A seat counts as used when the tool reports activity in the period. Cost per person who used it is the tool's monthly cost divided by them.")
+        "A seat counts as used when the tool reports activity in the period. Cost per person who used it is the tool's monthly cost divided by them.",
+        "Use over eight weeks comes from each tool's daily count of active people (GitHub's Copilot metrics, Microsoft's user count trend) or from who was active each day (Cursor).",
+        "Who drives the spend shows the top tenth of projects or people, once there are at least five.")
     ].filter(Boolean));
     if (v.has_data) { window.CostCharts.setCurrency("USD"); window.CostCharts.render(chart, v.chart, "stacked"); }
+  }
+
+  const DAYS = ["Mon", "", "Wed", "", "Fri", "", "Sun"];
+  function heat(h) {  // weeks across, Monday to Sunday down; the numbers are in each cell's label and in the adoption table
+    const grid = el("div", { class: "aip-heat", role: "img", "aria-label": `${h.name}: people active each day over eight weeks. ${h.trend || ""}` });
+    DAYS.forEach((label, row) => {
+      grid.appendChild(el("span", { class: "aip-heat-day", text: label }));
+      h.weeks.forEach(w => {
+        const c = w.days[row];
+        grid.appendChild(el("span", { class: "aip-cell", "data-level": c ? String(c.level) : "none",
+          title: c ? `${U().fmtDate(c.day)}: ${c.active} of ${h.seats} people${c.share ? ` (${c.share}%)` : ""}` : "" }));
+      });
+    });
+    return el("div", { class: "aip-heat-block" }, el("h4", { text: h.name }), h.trend ? el("p", { class: "ai-sub", text: h.trend }) : null, grid);
+  }
+  const heatKey = () => el("div", { class: "aip-heat-key", "aria-hidden": "true" }, el("span", { text: "Fewer" }),
+    ...[0, 1, 2, 3, 4].map(l => el("span", { class: "aip-cell", "data-level": String(l) })), el("span", { text: "More" }));
+  function spread(c) {
+    if (!c || (!c.projects && !c.people)) return null;
+    const line = (x, what, of) => el("p", {}, `The top ${x.top} of ${x.count} ${what} made ${pct(x.share)} of ${of} (${x.spend}): `,
+      el("b", { text: x.names.map(n => n.name).join(", ") }), ".");
+    return section("Who drives the spend", null, c.projects ? line(c.projects, "projects", "the spend paid per use") : null,
+      c.people ? line(c.people, "people", "the on-demand spend in the tools") : null);
   }
 
   // ------------------------------------------------------------ people: every AI seat a person holds
@@ -224,10 +252,11 @@
     if (holder._o !== token) return;
     if (!r.cards.length) {
       holder.replaceChildren(el("div", { class: "azure-empty" }, el("p", { class: "azure-state", text: "Nothing to change yet" }),
-        el("p", { class: "muted", text: "Recommendations appear once providers and tools are connected and have a few days of data: idle seats, people with two coding assistants, prompt caching and smaller models." })));
+        el("p", { class: "muted", text: "Recommendations appear once providers and tools are connected and have a few days of data: idle and light seats, plans, people with two coding assistants, spend limits, prompt caching, smaller models, batch, and buying through the clouds." })));
       return;
     }
-    const estimates = r.cards.filter(c => c.kind === "caching" || c.kind === "cheaper_model").length;
+    const SEATS = ["idle_seats", "two_tools", "light_users", "plan_down"];
+    const estimates = r.cards.filter(c => !c.counted && c.kind !== "two_tools").length;
     const amount = c => c.monthly ? `${c.monthly} a month` : c.kind === "two_tools" ? "Counted in idle seats" : "Not priced";
     const label = c => c.counted ? "counted" : c.kind === "two_tools" ? "no money added" : "estimate, test first";
     const card = c => el("article", { class: "k8s-card aip-rec", "data-kind": c.kind },
@@ -235,20 +264,24 @@
         el("div", { class: "k8s-money" }, el("strong", { text: amount(c) }), el("small", { text: label(c) }))),
       el("p", { class: "k8s-action", text: c.action }),
       el("p", { class: "ai-sub", text: `${c.why} ${c.basis}` }),
-      c.people && c.people.length ? el("p", { class: "ai-sub", text: "Idle: " + c.people.join(", ") + (c.people.length === 20 ? ", and more on the tool's page" : "") }) : null,
+      c.people && c.people.length ? el("p", { class: "ai-sub", text: `${c.people_label || "People"}: ` + c.people.join(", ") + (c.people.length === 20 ? ", and more" : "") }) : null,
       c.pairs ? el("p", { class: "ai-sub", text: c.pairs.slice(0, 10).map(x => `${x.person} uses ${x.keep}, not ${x.drop}`).join("; ") + (c.pairs.length > 10 ? `; and ${c.pairs.length - 10} more` : "") }) : null);
     holder.replaceChildren(...[
       el("div", { class: "kpis azure-kpis" },
         U().kpi("Money to win back", r.counted ? `${r.counted} a month` : "None priced", "Idle seats, counted once"),
-        U().kpi("Changes to test", String(estimates), r.possible_top ? `The largest saves ${r.possible_top} a month; they overlap, so they are not added` : "Caching and smaller models")),
-      r.cards.some(c => c.kind === "idle_seats" || c.kind === "two_tools") ? section("Seats", null, el("div", { class: "k8s-cards" }, r.cards.filter(c => c.kind === "idle_seats" || c.kind === "two_tools").map(card))) : null,
-      r.cards.some(c => c.kind === "caching" || c.kind === "cheaper_model") ? section("Usage", "Each estimate lowers the same spend as the others, so they are shown apart and never added up. Test on real requests before changing.",
-        el("div", { class: "k8s-cards" }, r.cards.filter(c => c.kind === "caching" || c.kind === "cheaper_model").map(card))) : null,
+        U().kpi("Changes to test", String(estimates), r.possible_top ? `The largest saves ${r.possible_top} a month; they overlap, so they are not added` : "Plans, limits, caching, smaller models, batch")),
+      r.cards.some(c => SEATS.includes(c.kind)) ? section("Seats", null, el("div", { class: "k8s-cards" }, r.cards.filter(c => SEATS.includes(c.kind)).map(card))) : null,
+      r.cards.some(c => !SEATS.includes(c.kind)) ? section("Usage", "Each estimate lowers the same spend as the others, so they are shown apart and never added up. Test on real requests before changing.",
+        el("div", { class: "k8s-cards" }, r.cards.filter(c => !SEATS.includes(c.kind)).map(card))) : null,
       U().how("How these are worked out",
         "Idle seats: seats with no use in 30 days, and Microsoft licences bought but given to no one, at the seat price. A seat given out in the last 30 days is new, not idle.",
         "Two coding assistants: the same email holds GitHub Copilot and Cursor and used only one in 30 days. The unused seat is already in idle seats.",
         "Caching: models with at least $10 of input in 30 days that read under a fifth of it from the cache. Priced with the cache price on your own bill.",
-        "Smaller models: top-tier models with at least $50 in 30 days, priced as if the same tokens cost what the smaller model of the same family cost you. Never promises the same quality.")
+        "Smaller models: top-tier models with at least $50 in 30 days, priced with the input price of the most used smaller model of the same family on your bill. Never promises the same quality.",
+        "Light users: people active on 1 to 3 days in 30, where the tool says who was active each day. Plan: GitHub Copilot Enterprise seats in use, at the difference between the Enterprise and Business prices.",
+        "Spend limits: people whose on-demand spend in 30 days was more than three times the middle person's (and at least $20). CostLens does not set the limit; the tool does.",
+        "Batch: a project and model in use in at least 80% of the hours CostLens keeps (up to 14 days), with no quiet hours. Batch answers cost half.",
+        "Buy through the clouds: Claude bought directly while the AWS bill uses credits, and OpenAI bought directly while Azure is connected.")
     ].filter(Boolean));
   }
 
@@ -268,13 +301,14 @@
         "CostLens reads it once the site is told the secret's name (COSTLENS_OPENAI_ADMIN_SECRET) and may read that one secret."],
       github_copilot: ["In GitHub, create a fine-grained token for the organisation with read access to Administration and to GitHub Copilot Business. An organisation owner must create it.",
         "Store it in AWS Secrets Manager as costlens/github-copilot with the value {\"org\": \"your-org\", \"token\": \"…\"}. Paste it there yourself.",
-        "CostLens reads seats, last activity and the organisation's Copilot charges (seats and AI credits by model) once the site is told the secret's name (COSTLENS_GITHUB_COPILOT_ADMIN_SECRET)."],
+        "CostLens reads seats, last activity and the organisation's Copilot charges (seats and AI credits by model) once the site is told the secret's name (COSTLENS_GITHUB_COPILOT_ADMIN_SECRET).",
+        "For daily use over time, turn on the Copilot metrics API access policy in the organisation's Copilot settings. Enterprise and Business plan prices default to the list prices ($39 and $19); set COSTLENS_GITHUB_COPILOT_ENTERPRISE_USD and COSTLENS_GITHUB_COPILOT_BUSINESS_USD if yours differ."],
       m365_copilot: ["In Microsoft Entra, register an app and give it the Microsoft Graph application permissions Organization.Read.All and Reports.Read.All, with admin consent. Create a client secret.",
         "Store it in AWS Secrets Manager as costlens/m365-copilot with the value {\"tenant_id\": \"…\", \"client_id\": \"…\", \"client_secret\": \"…\"}. Paste it there yourself.",
-        "CostLens reads licences bought and assigned, and each licensed person's last Copilot use, once the site is told the secret's name (COSTLENS_M365_COPILOT_ADMIN_SECRET). Seats are priced at $30 a month list price unless you set your own."],
+        "CostLens reads licences bought and assigned, and each licensed person's last Copilot use, once the site is told the secret's name (COSTLENS_M365_COPILOT_ADMIN_SECRET). Seats are priced at $30 a month list price unless you set your own. The same permission gives how many people used Copilot each day."],
       cursor: ["In the Cursor dashboard, open Settings, then the admin API keys, and create a read-only team key.",
         "Store it in AWS Secrets Manager as costlens/cursor with the value {\"key\": \"…\"}. Paste it there yourself.",
-        "CostLens reads team members, who was active, and what usage was charged by model, once the site is told the secret's name (COSTLENS_CURSOR_ADMIN_SECRET)."],
+        "CostLens reads team members, who was active each day, and what usage was charged by model and by person, once the site is told the secret's name (COSTLENS_CURSOR_ADMIN_SECRET)."],
     };
     const cards = r.providers.map(p => el("article", { class: "aip-connect", "data-provider": p.provider },
       el("div", { class: "aip-connect-head" }, el("h3", { text: p.name }),

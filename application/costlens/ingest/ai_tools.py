@@ -3,16 +3,18 @@
 For each, CostLens reads who holds a seat and when they last used it, plus what the tool billed beyond the seats where the tool reports it.
 A seat with no use in 30 days is idle: that is the money to win back. Amounts are US dollars, in integer nano-dollars.
 
-  GitHub Copilot:   GET /orgs/{org}/copilot/billing and /copilot/billing/seats (who has a seat, last activity), and the organisation's
+  GitHub Copilot:   GET /orgs/{org}/copilot/billing and /copilot/billing/seats (who has a seat, last activity), /copilot/metrics (how many
+                    were active each day, when the organisation allows the metrics), and the organisation's
                     billing reports /organizations/{org}/settings/billing/usage (seat charges) and /ai_credit/usage (AI credits by model).
                     Credentials: {"org": "...", "token": "..."}; the token needs read access to the organisation's administration.
   Microsoft 365 Copilot: Microsoft Graph with an app registration (client credentials): /subscribedSkus for licences bought and
-                    assigned, and the Copilot usage report for each licensed user's last activity. Graph gives no price, so a seat is
+                    assigned, the Copilot usage report for each licensed user's last activity, and the user count trend for how many
+                    were active each day. Graph gives no price, so a seat is
                     priced at the list price ($30 a month) unless the operator sets COSTLENS_M365_COPILOT_SEAT_USD.
                     Credentials: {"tenant_id": "...", "client_id": "...", "client_secret": "..."}; the app needs Organization.Read.All
                     and Reports.Read.All (application).
-  Cursor:           the team Admin API: /teams/members, /teams/daily-usage-data (who was active) and /teams/filtered-usage-events
-                    (what was charged, by model). Credentials: {"key": "..."}. Cursor's seat price is not in the API; it is used only
+  Cursor:           the team Admin API: /teams/members, /teams/daily-usage-data (who was active, each day) and /teams/filtered-usage-events
+                    (what was charged, by model and by person). Credentials: {"key": "..."}. Cursor's seat price is not in the API; it is used only
                     when the operator sets COSTLENS_CURSOR_SEAT_USD.
 """
 from __future__ import annotations
@@ -82,6 +84,7 @@ def github_copilot(creds: dict, start: date, end: date, opener=None) -> dict:
             costs.append({"day": d.isoformat(), "model": model, "project": org, "kind": "ai_credits", "nanos": _nanos(Decimal(str(item.get("netAmount") or 0)))})
             if item.get("grossQuantity"):
                 usage.append({"day": d.isoformat(), "model": model, "project": org, "kind": "ai_credits", "tokens": int(Decimal(str(item["grossQuantity"])))})
+    daily = _github_daily(org_q, headers, opener, end)
     seat_rows = [{"user": (s.get("assignee") or {}).get("login") or "(unknown)", "plan": s.get("plan_type") or billing.get("plan_type") or "",
                   "assigned_at": s.get("created_at"), "last_active": s.get("last_activity_at"), "ending": s.get("pending_cancellation_date")} for s in seats]
     total = (billing.get("seat_breakdown") or {}).get("total")
@@ -95,8 +98,24 @@ def github_copilot(creds: dict, start: date, end: date, opener=None) -> dict:
         price, source = int(billed * 30 / (end - start).days / count), "bill"
     else:
         price, source = None, None
-    return {"costs": costs, "usage": usage, "seats": seat_rows,
-            "summary": {"plan": billing.get("plan_type") or "", "seats": count, "bought": None, "seat_price_nanos": price, "price_source": source}}
+    found = {"costs": costs, "usage": usage, "seats": seat_rows,
+             "summary": {"plan": billing.get("plan_type") or "", "seats": count, "bought": None, "seat_price_nanos": price, "price_source": source}}
+    if daily is not None:
+        found["daily"] = daily
+    return found
+
+
+def _github_daily(org_q: str, headers: dict, opener, end: date) -> list[dict] | None:
+    """People active with Copilot each day, for up to the last 28 days, from the organisation's Copilot metrics. None when GitHub does
+    not give them (the metrics policy is off, or the token may not read them): the rest of the read stands."""
+    since = (end - timedelta(days=28)).isoformat()
+    try:
+        days = _get(f"{GITHUB}/orgs/{org_q}/copilot/metrics?since={since}T00:00:00Z&per_page=28", headers, opener)
+    except ProviderError:
+        return None
+    rows = days if isinstance(days, list) else days.get("data") or days.get("days") or []
+    out = [{"day": str(d.get("date"))[:10], "active": int(d.get("total_active_users") or 0)} for d in rows if isinstance(d, dict) and d.get("date")]
+    return out or None
 
 
 # ---------------------------------------------------------------- Microsoft 365 Copilot
@@ -140,12 +159,44 @@ def m365_copilot(creds: dict, start: date, end: date, opener=None) -> dict:
         people += doc.get("value") or []
     seats = [{"user": p.get("userPrincipalName") or p.get("displayName") or "(hidden)", "plan": ", ".join(sorted({s.get("skuPartNumber") or "" for s in skus})),
               "assigned_at": None, "last_active": p.get("lastActivityDate") or None, "ending": None} for p in people]
+    daily = _m365_daily(headers, opener)
     set_price = _seat_price("m365_copilot")
     price = set_price if set_price is not None else M365_LIST_USD
     note = "User names are hidden in the Microsoft 365 reports settings." if any(len(s["user"]) == 32 and s["user"].isalnum() and s["user"].upper() == s["user"] for s in seats) else None
-    return {"costs": [], "usage": [], "seats": seats,
-            "summary": {"plan": "Microsoft 365 Copilot", "seats": assigned or len(seats), "bought": bought or None, "seat_price_nanos": _nanos(price),
-                        "price_source": "set" if set_price is not None else "list", "note": note}}
+    found = {"costs": [], "usage": [], "seats": seats,
+             "summary": {"plan": "Microsoft 365 Copilot", "seats": assigned or len(seats), "bought": bought or None, "seat_price_nanos": _nanos(price),
+                         "price_source": "set" if set_price is not None else "list", "note": note}}
+    if daily:
+        found["daily"] = daily
+    return found
+
+
+def _m365_daily(headers: dict, opener) -> list[dict]:
+    """People active with Microsoft 365 Copilot each day of the last 30, from the Copilot user count trend. Empty when the report
+    is not given: the rest of the read stands."""
+    report = "getMicrosoft365CopilotUserCountTrend(period='D30')?$format=application/json"
+    for url in (f"{GRAPH}/v1.0/copilot/reports/{report}", f"{GRAPH}/beta/reports/{report}"):
+        try:
+            doc = _get(url, headers, opener)
+        except ProviderError:
+            continue
+        out: dict = {}
+
+        def walk(node):
+            if isinstance(node, dict):
+                day = node.get("reportDate")
+                active = node.get("anyAppActiveUsers", node.get("activeUsers"))
+                if day and isinstance(active, (int, float)):
+                    out[str(day)[:10]] = int(active)
+                for v in node.values():
+                    walk(v)
+            elif isinstance(node, list):
+                for v in node:
+                    walk(v)
+        walk(doc)
+        if out:
+            return [{"day": d, "active": n} for d, n in sorted(out.items())]
+    return []
 
 
 # ---------------------------------------------------------------- Cursor
@@ -160,6 +211,8 @@ def cursor(creds: dict, start: date, end: date, opener=None) -> dict:
     headers = {"Authorization": "Basic " + base64.b64encode(f"{creds['key']}:".encode()).decode()}
     members = [m for m in _get(f"{CURSOR}/teams/members", headers, opener).get("teamMembers") or [] if not m.get("isRemoved")]
     active: dict = {}
+    days: list = []  # each person's active days: light users and regular users
+    spend: list = []  # what each person was charged on demand: spend caps and concentration
     since = end - timedelta(days=30)
     for page in range(1, MAX_PAGES + 1):
         doc = _get(f"{CURSOR}/teams/daily-usage-data", headers, opener, body={"startDate": _ms(since), "endDate": _ms(end), "page": page, "pageSize": 500})
@@ -167,6 +220,7 @@ def cursor(creds: dict, start: date, end: date, opener=None) -> dict:
             if row.get("isActive") and row.get("email"):
                 day = row.get("day") or datetime.fromtimestamp(int(row.get("date") or 0) / 1000, timezone.utc).date().isoformat()
                 active[row["email"]] = max(active.get(row["email"], ""), day)
+                days.append({"day": day, "user": row["email"].strip().lower()})
         if not (doc.get("pagination") or {}).get("hasNextPage"):
             break
     costs, usage = [], []
@@ -179,6 +233,8 @@ def cursor(creds: dict, start: date, end: date, opener=None) -> dict:
             cents = Decimal(str(e.get("chargedCents") or 0))
             if cents:
                 costs.append({"day": day, "model": model, "project": "team", "kind": "usage", "nanos": _nanos(cents / 100)})
+                if e.get("userEmail"):
+                    spend.append({"day": day, "user": e["userEmail"].strip().lower(), "nanos": _nanos(cents / 100)})
             tokens = e.get("tokenUsage") or {}
             for kind, field in (("input", "inputTokens"), ("output", "outputTokens"), ("cache_read", "cacheReadTokens"), ("cache_write", "cacheWriteTokens")):
                 if tokens.get(field):
@@ -188,6 +244,6 @@ def cursor(creds: dict, start: date, end: date, opener=None) -> dict:
     seats = [{"user": m.get("email") or m.get("name") or m.get("id") or "(unknown)", "plan": m.get("role") or "", "assigned_at": None,
               "last_active": active.get(m.get("email")), "ending": None} for m in members]
     set_price = _seat_price("cursor")
-    return {"costs": _merge(costs, "nanos"), "usage": _merge(usage, "tokens"), "seats": seats,
+    return {"costs": _merge(costs, "nanos"), "usage": _merge(usage, "tokens"), "seats": seats, "activity": days, "user_spend": spend,
             "summary": {"plan": "Cursor team", "seats": len(seats), "bought": None,
                         "seat_price_nanos": _nanos(set_price) if set_price is not None else None, "price_source": "set" if set_price is not None else None}}

@@ -7,7 +7,7 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -32,7 +32,7 @@ def opener_for(pages: dict, seen: list):
     def opener(request, timeout=None):
         url = urllib.parse.urlsplit(request.full_url)
         seen.append((url.path, urllib.parse.parse_qs(url.query), dict(request.header_items())))
-        found = pages[url.path]
+        found = pages.get(url.path, 404)  # a path a test does not give answers 404, as a missing report would
         doc = found.pop(0) if isinstance(found, list) else found
         if isinstance(doc, int):
             raise urllib.error.HTTPError(request.full_url, doc, "no", {}, io.BytesIO(b"{}"))
@@ -302,3 +302,110 @@ def test_the_overview_and_optimize_routes_answer_when_nothing_is_connected(tmp_p
             assert json.loads(r.read()) == {"people": []}
     finally:
         httpd.shutdown()
+
+
+# ---------------------------------------------------------------- use over time, who spends, hours, and the advice built on them
+
+def test_the_readers_bring_hours_daily_counts_active_days_and_spend_per_person():
+    hourly = {"data": [{"starting_at": "2026-12-24T03:00:00Z", "results": [
+        {"model": "claude-sonnet-4-5", "workspace_id": "wrkspc_1", "service_tier": "batch", "uncached_input_tokens": 10, "output_tokens": 5},
+        {"model": "claude-sonnet-4-5", "workspace_id": "wrkspc_1", "service_tier": "standard", "uncached_input_tokens": 7}]}], "has_more": False}
+    seen = []
+    found = src.anthropic("k", date(2026, 12, 23), date(2026, 12, 25),
+                          opener_for({"/v1/organizations/cost_report": list(ANTHROPIC_COST), "/v1/organizations/usage_report/messages": [ANTHROPIC_USAGE, hourly]}, seen))
+    assert found["hours"] == [{"hour": "2026-12-24T03", "model": "claude-sonnet-4-5", "project": "wrkspc_1", "batch": True, "tokens": 15},
+                              {"hour": "2026-12-24T03", "model": "claude-sonnet-4-5", "project": "wrkspc_1", "batch": False, "tokens": 7}]
+    assert seen[-1][1]["bucket_width"] == ["1h"] and "service_tier" in seen[-1][1]["group_by[]"]
+    # an organisation that may not read hours still gets its days
+    days_only = src.openai("k", date(2026, 12, 24), date(2026, 12, 25),
+                           opener_for({"/v1/organization/costs": OPENAI_COST, "/v1/organization/usage/completions": [OPENAI_USAGE, 403]}, []))
+    assert "hours" not in days_only and days_only["costs"]
+
+    gh = {"/orgs/acme/copilot/billing": {"plan_type": "business", "seat_breakdown": {"total": 1}}, "/orgs/acme/copilot/billing/seats": {"seats": [], "total_seats": 0},
+          "/organizations/acme/settings/billing/usage": {"usageItems": []}, "/orgs/acme/copilot/metrics": [[{"date": "2026-12-23", "total_active_users": 4}, {"date": "2026-12-24", "total_active_users": 6}]]}
+    found = ai_tools.github_copilot({"org": "acme", "token": "t"}, date(2026, 12, 24), date(2026, 12, 25), opener_for(gh, []))
+    assert found["daily"] == [{"day": "2026-12-23", "active": 4}, {"day": "2026-12-24", "active": 6}]
+
+    m365 = {"/tenant-1/oauth2/v2.0/token": {"access_token": "t"}, "/v1.0/subscribedSkus": {"value": []},
+            "/v1.0/copilot/reports/getMicrosoft365CopilotUsageUserDetail(period='D30')": {"value": []},
+            "/beta/reports/getMicrosoft365CopilotUserCountTrend(period='D30')": {"value": [{"adoptionByDate": [
+                {"reportDate": "2026-12-23", "anyAppEnabledUsers": 30, "anyAppActiveUsers": 12}]}]}}
+    found = ai_tools.m365_copilot({"tenant_id": "tenant-1", "client_id": "c", "client_secret": "s"}, date(2026, 12, 24), date(2026, 12, 25), opener_for(m365, []))
+    assert found["daily"] == [{"day": "2026-12-23", "active": 12}]
+
+    cursor = {"/teams/members": {"teamMembers": [{"email": "A@x.com"}]},
+              "/teams/daily-usage-data": {"data": [{"email": "A@x.com", "day": "2026-12-20", "isActive": True}], "pagination": {}},
+              "/teams/filtered-usage-events": {"usageEvents": [{"timestamp": "1798070400000", "model": "m", "chargedCents": 250, "userEmail": "A@x.com"}], "pagination": {}}}
+    found = ai_tools.cursor({"key": "k"}, date(2026, 12, 24), date(2026, 12, 26), opener_for(cursor, []))
+    assert found["activity"] == [{"day": "2026-12-20", "user": "a@x.com"}]
+    assert found["user_spend"] == [{"day": "2026-12-24", "user": "a@x.com", "nanos": 2_500_000_000}]
+
+
+def _seed_tool(conn, provider, seats, days=(), daily=(), spend=(), price=None, plan=""):
+    src.save(conn, provider, date(2026, 11, 26), date(2026, 12, 26), {"costs": [], "usage": [], "seats": seats,
+             "summary": {"seats": len(seats), "seat_price_nanos": price, "price_source": "set" if price else None, "plan": plan},
+             **({"activity": [{"day": d, "user": u} for u, d in days]} if days else {}),
+             **({"daily": [{"day": d, "active": n} for d, n in daily]} if daily else {}),
+             **({"user_spend": [{"day": d, "user": u, "nanos": n} for u, d, n in spend]} if spend else {})}, NOW)
+
+
+def test_regular_users_heatmap_and_concentration(tmp_path):
+    conn = connect(tmp_path / "h.sqlite")
+    weekdays = [d for d in (date(2026, 11, 28) + timedelta(days=i) for i in range(28)) if d.weekday() < 5]
+    days = [("reg@x.com", d.isoformat()) for d in weekdays[:12]] + [("some@x.com", d.isoformat()) for d in weekdays[:4]]
+    _seed_tool(conn, "cursor", [{"user": "reg@x.com", "last_active": "2026-12-24"}, {"user": "some@x.com", "last_active": "2026-12-10"}], days=days,
+               spend=[(f"p{i}@x.com", "2026-12-20", n * 10**9) for i, n in enumerate([50, 5, 4, 3, 2, 1])])
+    _seed_tool(conn, "github_copilot", [{"user": f"u{i}", "last_active": "2026-12-24"} for i in range(10)],
+               daily=[((date(2026, 11, 2) + timedelta(days=i)).isoformat(), 2 if i < 14 else 8) for i in range(53)])
+    with clouds.bill("USD"):
+        assert view.regular_users(conn, "cursor", date(2026, 12, 25)) == 1 and view.regular_users(conn, "github_copilot", date(2026, 12, 25)) is None
+        maps = {m["provider"]: m for m in view.heatmap(conn, date(2026, 12, 25))}
+        conc = view.concentration(conn, 30, date(2026, 12, 25))
+    gh = maps["github_copilot"]
+    assert len(gh["weeks"]) == 8 and gh["weeks"][-1]["start"] == "2026-12-21" and gh["weeks"][-1]["days"][3]["active"] == 8 and gh["weeks"][-1]["days"][4] is None
+    assert gh["weeks"][-1]["days"][5] is None  # Saturday 26 December has not happened yet
+    assert gh["trend"] == "Weekday use rose from about 2 to 8 people a day."
+    assert conc["people"] == {"count": 6, "top": 1, "share": "76.9", "spend": "$50.00", "names": [{"name": "p0@x.com", "cost": "$50.00"}]}
+    assert conc["projects"] is None  # fewer than five projects
+
+
+def test_light_users_plan_down_and_spend_caps(tmp_path, monkeypatch):
+    conn = connect(tmp_path / "l.sqlite")
+    _seed_tool(conn, "cursor", [{"user": "light@x.com", "last_active": "2026-12-20"}, {"user": "busy@x.com", "last_active": "2026-12-24"}],
+               days=[("light@x.com", "2026-12-20"), ("light@x.com", "2026-12-10")] + [("busy@x.com", f"2026-12-{d:02d}") for d in range(1, 25)],
+               spend=[(u, "2026-12-20", n * 10**9) for u, n in (("a@x.com", 10), ("b@x.com", 12), ("c@x.com", 8), ("d@x.com", 11), ("big@x.com", 90))],
+               price=40 * 10**9)
+    _seed_tool(conn, "github_copilot", [{"user": "ent", "last_active": "2026-12-24"}, {"user": "gone", "last_active": "2026-06-01"}], plan="enterprise")
+    conn.execute("UPDATE ai_tool_seats SET plan = 'enterprise' WHERE provider = 'github_copilot'")
+    with clouds.bill("USD"):
+        cards = {c["kind"]: c for c in view.recommendations(conn, date(2026, 12, 25))["cards"]}
+    assert cards["light_users"]["people"] == ["light@x.com (2 days)"] and cards["light_users"]["monthly"] == "$40.00" and not cards["light_users"]["counted"]
+    assert cards["plan_down"]["people"] == ["ent"] and cards["plan_down"]["monthly"] == "$20.00"  # the idle Enterprise seat is in idle seats already
+    cap = cards["spend_cap"]  # middle person $11, so a limit of $33; the one above it spent $57 more
+    assert cap["people"] == ["big@x.com ($90.00)"] and cap["monthly"] == "$57.00" and "$33.00" in cap["title"]
+    monkeypatch.setenv("COSTLENS_GITHUB_COPILOT_ENTERPRISE_USD", "29")
+    with clouds.bill("USD"):
+        assert {c["kind"]: c for c in view.recommendations(conn, date(2026, 12, 25))["cards"]}["plan_down"]["monthly"] == "$10.00"
+
+
+def test_batch_needs_round_the_clock_use_and_commitments_need_cloud_credits(tmp_path):
+    conn = connect(tmp_path / "b.sqlite")
+    start = datetime(2026, 12, 22, 0, tzinfo=timezone.utc)
+    hours = [{"hour": (start + timedelta(hours=h)).strftime("%Y-%m-%dT%H"), "model": "claude-sonnet-4-5", "project": "jobs", "batch": False, "tokens": 1000}
+             for h in range(72)]
+    hours += [{"hour": (start + timedelta(hours=h)).strftime("%Y-%m-%dT%H"), "model": "claude-opus-4-5", "project": "chat", "batch": False, "tokens": 500}
+              for h in range(72) if 9 <= (h % 24) <= 18]  # office hours: people wait for these
+    src.save(conn, "anthropic", date(2026, 12, 1), date(2026, 12, 26), {"costs": [
+        _row("2026-12-20", "claude-sonnet-4-5", "input", 40 * 10**9, "jobs"), _row("2026-12-20", "claude-opus-4-5", "input", 30 * 10**9, "chat")],
+        "usage": [], "hours": hours}, NOW)
+    with clouds.bill("USD"):
+        r = view.recommendations(conn, date(2026, 12, 25), lambda: {"aws": {"credits_nanos": 25 * 10**9}, "azure": {"connected": True}})
+        none = view.recommendations(conn, date(2026, 12, 25), lambda: {"aws": {"credits_nanos": 0}, "azure": None})
+    [batch] = [c for c in r["cards"] if c["kind"] == "batch"]
+    assert batch["model"] == "claude-sonnet-4-5" and batch["monthly"] == "$20.00"
+    [aws] = [c for c in r["cards"] if c["kind"] == "buy_through"]  # no OpenAI spend, so no Azure card
+    assert aws["monthly"] == "$25.00" and "Bedrock" in aws["action"]
+    assert not [c for c in none["cards"] if c["kind"] == "buy_through"]
+    # hours older than two weeks are let go
+    src.save(conn, "anthropic", date(2026, 12, 25), date(2026, 12, 26), {"costs": [], "usage": [], "hours": []}, NOW + timedelta(days=20))
+    assert conn.execute("SELECT COUNT(*) FROM ai_provider_hours").fetchone()[0] == 0

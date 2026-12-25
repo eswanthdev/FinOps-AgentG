@@ -125,7 +125,33 @@ def anthropic(key: str, start: date, end: date, opener=None) -> dict:
                             ("cache_write", write), ("web_search", (r.get("server_tool_use") or {}).get("web_search_requests"))):
                 if n:
                     usage.append({"day": _day(bucket), "model": r.get("model") or "", "project": r.get("workspace_id") or "default", "kind": kind, "tokens": int(n)})
-    return {"costs": costs, "usage": usage}
+    found = {"costs": costs, "usage": usage}
+    since = max(start, end - timedelta(days=HOUR_DAYS))
+    try:  # the last few days by the hour, with batch use apart: whether work runs around the clock, as jobs do
+        hours = []
+        span_h = [("starting_at", f"{since.isoformat()}T00:00:00Z"), ("ending_at", f"{end.isoformat()}T00:00:00Z"), ("bucket_width", "1h")]
+        for bucket in _pages(ANTHROPIC + "/v1/organizations/usage_report/messages", span_h + [("group_by[]", "model"), ("group_by[]", "workspace_id"),
+                             ("group_by[]", "service_tier"), ("limit", "168")], headers, opener):
+            for r in bucket.get("results") or []:
+                n = sum(int(r.get(f) or 0) for f in ("uncached_input_tokens", "output_tokens", "cache_read_input_tokens")) + \
+                    sum(int(v or 0) for v in (r.get("cache_creation") or {}).values())
+                if n:
+                    hours.append({"hour": _hour(bucket), "model": r.get("model") or "", "project": r.get("workspace_id") or "default",
+                                  "batch": (r.get("service_tier") or "") == "batch", "tokens": n})
+        found["hours"] = hours
+    except ProviderError:
+        pass  # hours are extra: the day figures stand without them
+    return found
+
+
+HOUR_DAYS = 3
+
+
+def _hour(bucket: dict) -> str:
+    start = bucket.get("starting_at") or bucket.get("start_time")
+    if isinstance(start, (int, float)):
+        return datetime.fromtimestamp(start, timezone.utc).strftime("%Y-%m-%dT%H")
+    return str(start)[:13]
 
 
 # ---------------------------------------------------------------- OpenAI
@@ -162,7 +188,22 @@ def openai(key: str, start: date, end: date, opener=None) -> dict:
                             ("output", r.get("output_tokens")), ("requests", r.get("num_model_requests"))):
                 if n:
                     usage.append({"day": _day(bucket), "model": r.get("model") or "", "project": r.get("project_id") or "default", "kind": kind, "tokens": int(n)})
-    return {"costs": costs, "usage": usage}
+    found = {"costs": costs, "usage": usage}
+    since = max(start, end - timedelta(days=HOUR_DAYS))
+    try:
+        hours = []
+        t_h = int(datetime.combine(since, dtime(), timezone.utc).timestamp())
+        for bucket in _pages(OPENAI + "/v1/organization/usage/completions", [("start_time", str(t_h)), ("end_time", str(t1)), ("bucket_width", "1h"),
+                             ("group_by", "model"), ("group_by", "project_id"), ("group_by", "batch"), ("limit", "168")], headers, opener):
+            for r in bucket.get("results") or bucket.get("result") or []:
+                n = int(r.get("input_tokens") or 0) + int(r.get("output_tokens") or 0)
+                if n:
+                    hours.append({"hour": _hour(bucket), "model": r.get("model") or "", "project": r.get("project_id") or "default",
+                                  "batch": bool(r.get("batch")), "tokens": n})
+        found["hours"] = hours
+    except ProviderError:
+        pass
+    return found
 
 
 def _readers():
@@ -206,7 +247,43 @@ def save(conn, provider: str, start: date, end: date, found: dict, now: datetime
                          "seat_price_nanos = excluded.seat_price_nanos, price_source = excluded.price_source, note = excluded.note",
                          (provider, summary.get("plan") or "", summary["seats"] if summary.get("seats") is not None else len(found["seats"]),
                           summary.get("bought"), summary.get("seat_price_nanos"), summary.get("price_source"), summary.get("note")))
+        _save_extras(conn, provider, start, end, found, oldest, now)
     return {"provider": provider, "days": (end - start).days, "cost_rows": len(costs), "usage_rows": len(usage), "seats": len(found.get("seats") or [])}
+
+
+HOURS_KEEP_DAYS = 14
+
+
+def _save_extras(conn, provider: str, start: date, end: date, found: dict, oldest: str, now: datetime) -> None:
+    """What some providers report beyond cost: who was active each day (or only how many), what each person spent on demand, and
+    tokens by hour. Each is kept only when the provider sent it, and replaces the days it covers."""
+    span = (start.isoformat(), end.isoformat())
+    for key, table, cols in (("activity", "ai_tool_days", ("day", "user")), ("daily", "ai_tool_daily", ("day", "active")),
+                             ("user_spend", "ai_user_spend", ("day", "user", "nanos"))):
+        if key not in found:
+            continue
+        rows = found[key]
+        if key == "user_spend":
+            merged: dict = {}
+            for r in rows:
+                merged[(r["day"], r["user"])] = merged.get((r["day"], r["user"]), 0) + int(r["nanos"])
+            rows = [{"day": d, "user": u, "nanos": n} for (d, u), n in merged.items()]
+        elif key == "activity":
+            rows = [{"day": d, "user": u} for d, u in {(r["day"], r["user"]) for r in rows}]
+        first = min([r["day"] for r in rows] + [span[0]])
+        conn.execute(f"DELETE FROM {table} WHERE provider = ? AND ((day >= ? AND day < ?) OR day < ?)", (provider, first, span[1], oldest))
+        conn.executemany(f"INSERT OR REPLACE INTO {table} (provider, {', '.join(cols)}) VALUES (?{', ?' * len(cols)})",
+                         [(provider, *[r[c] for c in cols]) for r in rows if r["day"] >= oldest])
+    if "hours" in found:
+        merged = {}
+        for r in found["hours"]:
+            k = (r["hour"][:13], r.get("model") or "", r.get("project") or "default", 1 if r.get("batch") else 0)
+            merged[k] = merged.get(k, 0) + int(r["tokens"])
+        first = min([k[0] for k in merged] + [span[0]])
+        keep = (now - timedelta(days=HOURS_KEEP_DAYS)).strftime("%Y-%m-%dT%H")
+        conn.execute("DELETE FROM ai_provider_hours WHERE provider = ? AND (hour >= ? OR hour < ?)", (provider, first, keep))
+        conn.executemany("INSERT INTO ai_provider_hours (provider, hour, model, project, batch, tokens) VALUES (?, ?, ?, ?, ?, ?)",
+                         [(provider, *k, n) for k, n in merged.items() if k[0] >= keep])
 
 
 def refresh(conn, now: datetime | None = None, providers=None, readers=None, keys=None, full: bool = False) -> dict:

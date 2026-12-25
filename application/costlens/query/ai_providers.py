@@ -6,6 +6,8 @@ for the period reads "no data", never zero.
 from __future__ import annotations
 
 from datetime import date, timedelta
+import math
+import os
 from decimal import Decimal
 
 from ..ingest import ai_providers as source
@@ -209,6 +211,7 @@ def insights(conn, days: int, today: date) -> dict:
         "families": sorted(({"family": f, "nanos": n, "cost": money(n), "share": _pct(n, by_model_use)} for f, n in fam.items() if n), key=lambda x: -x["nanos"]),
         "top_tier": money(top) if top else None, "top_tier_share": _pct(top, by_model_use),
         "adoption": list(tools.values()), "movers": movers[:6],
+        "heatmap": heatmap(conn, today), "concentration": concentration(conn, days, today),
     }
 
 
@@ -224,7 +227,7 @@ def _tool_numbers(conn, today: date, now: list[dict]) -> list[dict]:
         price = summary["seat_price_nanos"] if summary else None
         monthly = billed if billed_seats else billed + (price * t["seats"] if price else 0)  # seats from the bill, or seat price × seats held
         out.append({**{k: t[k] for k in ("provider", "name", "seats", "bought", "used", "idle", "unassigned", "price_source", "used_share")},
-                    "used_week": week, "billed_seats": bool(billed_seats), "monthly": money(monthly) if monthly else None,
+                    "used_week": week, "regular": regular_users(conn, t["provider"], today), "billed_seats": bool(billed_seats), "monthly": money(monthly) if monthly else None,
                     "seat_estimate": money(price * t["seats"]) if price and t["seats"] and not billed_seats else None,
                     "per_active": money(monthly // t["used"]) if monthly and t["used"] else None,
                     "per_seat": money(monthly // t["seats"]) if monthly and t["seats"] else None})
@@ -239,7 +242,7 @@ def people(conn) -> list[dict]:
     return sorted(({"person": p, "tools": sorted(t, key=lambda x: x["provider"])} for p, t in by.items()), key=lambda x: (-len(x["tools"]), x["person"]))
 
 
-def recommendations(conn, today: date) -> dict:
+def recommendations(conn, today: date, clouds_context=None) -> dict:
     """What to change, with money. Idle seats are counted; the rest are estimates to test first and are shown apart, never added to them:
     each of them would lower the same spend."""
     cards = []
@@ -255,7 +258,7 @@ def recommendations(conn, today: date) -> dict:
                       "monthly_nanos": t["idle_monthly_nanos"], "monthly": t["idle_monthly"],
                       "basis": ("At the seat price from the bill." if t["price_source"] == "bill" else "At the list price, before any discount." if t["price_source"] == "list"
                                 else "At the seat price you set." if t["price_source"] == "set" else "Not priced: set the seat price to see the money."),
-                      "people": [x["user"] for x in t["idle_people"][:20]]})
+                      "people": [x["user"] for x in t["idle_people"][:20]], "people_label": "Idle"})
     # one tool per person: the same person holds two coding assistants and used only one of them
     two = []
     for p in people(conn):
@@ -317,7 +320,241 @@ def recommendations(conn, today: date) -> dict:
                       "monthly_nanos": estimate if estimate and estimate > 0 else None, "monthly": money(estimate) if estimate and estimate > 0 else None,
                       "basis": f"If the same work cost what {sibling[0]} costs you: its input price on your bill is {int(ratio * 100)}% of this model's. Quality must be tested first." if estimate and estimate > 0
                       else "Not priced: no smaller model of this family on your bill to price from."})
+    cards += _people_cards(conn, today) + _batch_cards(conn, today, cost) + _commitment_cards(cost, clouds_context)
     counted = sum(c["monthly_nanos"] or 0 for c in cards if c["counted"])
     possible = max((c["monthly_nanos"] or 0 for c in cards if not c["counted"]), default=0)
     return {"cards": cards, "counted_nanos": counted, "counted": money(counted) if counted else None,
             "possible_top": money(possible) if possible else None}
+
+
+
+# ---------------------------------------------------------------- use over time, who spends, and the advice that needs them
+
+REGULAR_WEEKDAYS = 10  # a regular user was active on at least half the weekdays of the last four weeks
+LIGHT_DAYS = 3  # a light user was active on 1 to 3 days in 30
+WEEKS = 8
+
+
+def _days_by_user(conn, provider: str, since: str) -> dict:
+    out: dict = {}
+    for r in conn.execute("SELECT user, day FROM ai_tool_days WHERE provider = ? AND day >= ?", (provider, since)):
+        out.setdefault(identity(r["user"]), set()).add(r["day"])
+    return out
+
+
+def regular_users(conn, provider: str, today: date) -> int | None:
+    """People active on at least half the weekdays of the last four weeks. None when the tool does not say who was active each day."""
+    since = today - timedelta(days=27)
+    if not conn.execute("SELECT 1 FROM ai_tool_days WHERE provider = ? LIMIT 1", (provider,)).fetchone():
+        return None
+    by = _days_by_user(conn, provider, since.isoformat())
+    return sum(1 for days in by.values() if sum(1 for d in days if date.fromisoformat(d).weekday() < 5) >= REGULAR_WEEKDAYS)
+
+
+def _daily(conn, provider: str, since: str) -> dict:
+    """People active each day: as the tool counts them, or counted from who was active."""
+    found = {r["day"]: r["active"] for r in conn.execute("SELECT day, active FROM ai_tool_daily WHERE provider = ? AND day >= ?", (provider, since))}
+    if found:
+        return found
+    return {r["day"]: r["n"] for r in conn.execute("SELECT day, COUNT(DISTINCT lower(user)) AS n FROM ai_tool_days WHERE provider = ? AND day >= ? GROUP BY day", (provider, since))}
+
+
+def heatmap(conn, today: date) -> list[dict]:
+    """Each seat tool's people active per day over the last eight weeks, Monday to Sunday, as a share of the seats held: whether use is
+    growing or fading after a rollout."""
+    start = today - timedelta(days=today.weekday() + 7 * (WEEKS - 1))
+    out = []
+    for p in source.TOOLS:
+        counts = _daily(conn, p, start.isoformat())
+        if not counts:
+            continue
+        summary = conn.execute("SELECT seats FROM ai_tool_summary WHERE provider = ?", (p,)).fetchone()
+        seats = (summary["seats"] if summary else None) or conn.execute("SELECT COUNT(*) FROM ai_tool_seats WHERE provider = ?", (p,)).fetchone()[0]
+        weeks = []
+        for w in range(WEEKS):
+            days = []
+            for i in range(7):
+                d = start + timedelta(days=7 * w + i)
+                n = counts.get(d.isoformat())
+                days.append(None if d > today or n is None else {"day": d.isoformat(), "active": n, "share": _pct(n, seats) if seats else None,
+                                                                 "level": min(4, (n * 5 // seats) if seats else 0)})
+            weeks.append({"start": (start + timedelta(days=7 * w)).isoformat(), "days": days})
+        weekday_avg = []
+        for w in weeks:  # weekdays only: weekends say little about adoption
+            vals = [c["active"] for c in w["days"][:5] if c]
+            weekday_avg.append(sum(vals) / len(vals) if vals else None)
+        known = [x for x in weekday_avg if x is not None]
+        trend = None
+        if len(known) >= 4:
+            first, last = sum(known[:2]) / 2, sum(known[-2:]) / 2
+            if first and abs(last - first) / first >= 0.1:
+                trend = f"Weekday use {'rose' if last > first else 'fell'} from about {round(first)} to {round(last)} people a day."
+            else:
+                trend = f"Weekday use held at about {round(last)} people a day."
+        out.append({"provider": p, "name": source.PROVIDERS[p], "seats": seats, "weeks": weeks, "trend": trend})
+    return out
+
+
+def _top_share(values: dict) -> dict | None:
+    """What the top tenth (at least one) of the names spent, as a share of all of it. Only for five names or more."""
+    items = sorted(((k, v) for k, v in values.items() if v > 0), key=lambda kv: -kv[1])
+    if len(items) < 5:
+        return None
+    k = max(1, math.ceil(len(items) / 10))
+    total, top = sum(v for _, v in items), sum(v for _, v in items[:k])
+    return {"count": len(items), "top": k, "share": _pct(top, total), "spend": money(top), "names": [{"name": n, "cost": money(v)} for n, v in items[:k]]}
+
+
+def concentration(conn, days: int, today: date) -> dict:
+    """How much of the per-use spend comes from the top tenth of projects, and of people where a tool says who spent it."""
+    end = today + timedelta(days=1)
+    start = (end - timedelta(days=days)).isoformat()
+    projects: dict = {}
+    for r in conn.execute("SELECT provider, project, SUM(nanos) AS n FROM ai_provider_costs WHERE day >= ? AND day < ? AND kind != 'seats' "
+                          "GROUP BY provider, project", (start, end.isoformat())):
+        projects[f"{source.PROVIDERS[r['provider']]} {r['project'] or 'default'}"] = r["n"]
+    people: dict = {}
+    for r in conn.execute("SELECT user, SUM(nanos) AS n FROM ai_user_spend WHERE day >= ? AND day < ? GROUP BY lower(user)", (start, end.isoformat())):
+        people[identity(r["user"])] = r["n"]
+    return {"projects": _top_share(projects), "people": _top_share(people)}
+
+
+def _people_cards(conn, today: date) -> list[dict]:
+    cards = []
+    since = (today - timedelta(days=IDLE_DAYS - 1)).isoformat()
+    for p in source.TOOLS:
+        if not conn.execute("SELECT 1 FROM ai_tool_days WHERE provider = ? LIMIT 1", (p,)).fetchone():
+            continue
+        by = _days_by_user(conn, p, since)
+        holders = {identity(r["user"]) for r in conn.execute("SELECT user FROM ai_tool_seats WHERE provider = ?", (p,))}
+        light = sorted((u, len(d)) for u, d in by.items() if u in holders and 0 < len(d) <= LIGHT_DAYS)
+        if not light:
+            continue
+        row = conn.execute("SELECT seat_price_nanos, price_source FROM ai_tool_summary WHERE provider = ?", (p,)).fetchone()
+        price = row["seat_price_nanos"] if row else None
+        monthly = price * len(light) if price else None
+        cards.append({"id": f"ai-light-{p}", "kind": "light_users", "provider": p, "name": source.PROVIDERS[p], "counted": False,
+                      "title": f"{len(light)} {'people' if len(light) != 1 else 'person'} used {source.PROVIDERS[p]} on {LIGHT_DAYS} days or fewer in 30",
+                      "action": "Ask whether they need a seat of their own; take it back, or move them to a cheaper plan where the tool has one",
+                      "why": "A seat costs the same whether it is used every day or twice a month. Light users are not idle, so they are not in the idle seats.",
+                      "monthly_nanos": monthly, "monthly": money(monthly) if monthly else None,
+                      "basis": "Up to this much if every one of these seats were taken back." if monthly else "Not priced: set the seat price to see the money.",
+                      "people": [f"{u} ({n} day{'s' if n != 1 else ''})" for u, n in light[:20]], "people_label": "Light users"})
+    # GitHub Copilot Enterprise seats used like Business seats: the plan difference, at list prices unless the operator sets them
+    enterprise = [dict(r) for r in conn.execute("SELECT user, last_active FROM ai_tool_seats WHERE provider = 'github_copilot' AND lower(plan) LIKE '%enterprise%'")]
+    active = [x for x in enterprise if x["last_active"] and x["last_active"][:10] >= since]
+    if active:
+        gap = _usd_env("COSTLENS_GITHUB_COPILOT_ENTERPRISE_USD", 39) - _usd_env("COSTLENS_GITHUB_COPILOT_BUSINESS_USD", 19)
+        monthly = int(gap * 10**9) * len(active) if gap > 0 else None
+        cards.append({"id": "ai-plan-github_copilot", "kind": "plan_down", "provider": "github_copilot", "name": "GitHub Copilot", "counted": False,
+                      "title": f"{len(active)} GitHub Copilot Enterprise seat{'s' if len(active) != 1 else ''} in use",
+                      "action": "Move the people who use only completions and chat to Copilot Business",
+                      "why": "Enterprise adds features such as knowledge bases and Copilot on github.com. Ask who uses them: GitHub's reports do not say.",
+                      "monthly_nanos": monthly, "monthly": money(monthly) if monthly else None,
+                      "basis": "Up to this much if every one moved, at the plan prices set for CostLens (list prices unless you set your own).",
+                      "people": [x["user"] for x in active[:20]], "people_label": "In use"})
+    # people whose on-demand spend runs far above the rest: a limit per person, set in the tool itself
+    start = (today - timedelta(days=29)).isoformat()
+    for p in sorted({r["provider"] for r in conn.execute("SELECT DISTINCT provider FROM ai_user_spend WHERE day >= ?", (start,))}):
+        spend = {identity(r["user"]): r["n"] for r in conn.execute(
+            "SELECT user, SUM(nanos) AS n FROM ai_user_spend WHERE provider = ? AND day >= ? GROUP BY lower(user)", (p, start)) if r["n"] > 0}
+        if len(spend) < 5:
+            continue
+        values = sorted(spend.values())
+        median = values[len(values) // 2] if len(values) % 2 else (values[len(values) // 2 - 1] + values[len(values) // 2]) // 2
+        cap = max(3 * median, 20 * 10**9)
+        over = sorted(((u, n) for u, n in spend.items() if n > cap), key=lambda x: -x[1])
+        if not over:
+            continue
+        excess = sum(n - cap for _, n in over)
+        cards.append({"id": f"ai-cap-{p}", "kind": "spend_cap", "provider": p, "name": source.PROVIDERS[p], "counted": False,
+                      "title": f"{len(over)} {'people' if len(over) != 1 else 'person'} spent more than {money(cap)} on demand in {source.PROVIDERS[p]} in 30 days",
+                      "action": f"Set a spending limit per person in {source.PROVIDERS[p]}, around {money(cap)} a month, and raise it for those who need more",
+                      "why": f"The middle person spent {money(median)}. CostLens reads the spend; the limit is set in the tool.",
+                      "monthly_nanos": excess, "monthly": money(excess),
+                      "basis": "Up to this much: the spend above the limit last month. Some of it may be work worth paying for.",
+                      "people": [f"{u} ({money(n)})" for u, n in over[:20]], "people_label": "Above the limit"})
+    return cards
+
+
+def _usd_env(name: str, default: int) -> Decimal:
+    try:
+        return Decimal(os.environ.get(name, "").strip() or default)
+    except ArithmeticError:
+        return Decimal(default)
+
+
+BATCH_DISCOUNT = Decimal("0.5")  # Anthropic's Message Batches and OpenAI's Batch API both bill half the standard price
+
+
+def _batch_cards(conn, today: date, cost: dict) -> list[dict]:
+    """Work that runs around the clock, as jobs do, and could wait for a batch answer at half the price. Needs at least two days of hours."""
+    rows = _sum(conn, "SELECT provider, hour, model, project, batch, tokens FROM ai_provider_hours")
+    by: dict = {}
+    span: dict = {}
+    for r in rows:
+        by.setdefault((r["provider"], r["project"], r["model"]), []).append(r)
+        span.setdefault(r["provider"], set()).add(r["hour"])
+    start = (today - timedelta(days=29)).isoformat()
+    spent = {(r["provider"], r["project"], r["model"]): r["n"] for r in conn.execute(
+        "SELECT provider, project, model, SUM(nanos) AS n FROM ai_provider_costs WHERE day >= ? AND provider IN ('anthropic', 'openai') "
+        "AND kind != 'seats' GROUP BY 1, 2, 3", (start,))}
+    cards = []
+    for (prov, project, model), rs in by.items():
+        hours = sorted(span[prov])
+        if len(hours) < 48 or not model:
+            continue
+        standard = {r["hour"]: r["tokens"] for r in rs if not r["batch"]}
+        batched = sum(r["tokens"] for r in rs if r["batch"])
+        total = sum(standard.values()) + batched
+        if not standard or batched * 2 >= total:
+            continue  # half or more already goes through batch
+        busy = len(standard) / len(hours)
+        by_hour = [0] * 24
+        for h, n in standard.items():
+            by_hour[int(h[11:13])] += n
+        if busy < 0.8 or min(by_hour) * 4 < max(by_hour):
+            continue  # quiet hours: people are waiting on these answers
+        money_30 = spent.get((prov, project, model), 0)
+        saving = int(Decimal(money_30) * BATCH_DISCOUNT * standard_share(standard, total)) if money_30 else None
+        if saving is not None and saving < 5 * 10**9:
+            continue
+        cards.append({"id": f"ai-batch-{prov}-{project}-{model}", "kind": "batch", "provider": prov, "name": source.PROVIDERS[prov], "counted": False,
+                      "model": model, "title": f"{model} in {project} runs around the clock",
+                      "action": "Send the requests nobody waits for (reports, tagging, evaluations) through the batch API",
+                      "why": f"It was in use in {int(busy * 100)}% of the last {len(hours)} hours, nights included: the pattern of jobs, not people. "
+                             "Batch answers come within a day at half the price.",
+                      "monthly_nanos": saving, "monthly": money(saving) if saving else None,
+                      "basis": "Up to this much if all of it could wait for a batch answer." if saving else "Not priced: no cost for this model and project in 30 days."})
+    return sorted(cards, key=lambda c: -(c["monthly_nanos"] or 0))[:10]
+
+
+def standard_share(standard: dict, total: int) -> Decimal:
+    return Decimal(sum(standard.values())) / total if total else Decimal(0)
+
+
+def _commitment_cards(cost: dict, clouds_context) -> list[dict]:
+    """Direct API spend that could be bought through a cloud where the company already has credits or a commitment."""
+    direct = {p: sum(sum(v.values()) for (prov, _), v in cost.items() if prov == p) for p in ("anthropic", "openai")}
+    if not any(direct.values()) or clouds_context is None:
+        return []
+    found = clouds_context() if callable(clouds_context) else clouds_context
+    cards = []
+    aws = (found or {}).get("aws") or {}
+    if direct["anthropic"] and aws.get("credits_nanos"):
+        move = min(direct["anthropic"], aws["credits_nanos"])
+        cards.append({"id": "ai-commit-aws", "kind": "buy_through", "provider": "anthropic", "name": "Anthropic and AWS", "counted": False,
+                      "title": f"{money(direct['anthropic'])} of Claude bought directly while AWS credits pay part of the AWS bill",
+                      "action": "Run the same Claude models through Amazon Bedrock, where AWS credits can pay for them",
+                      "why": f"The AWS bill used {money(aws['credits_nanos'])} of credits in its last 30 days. AWS Activate credits cover third-party models on "
+                             "Bedrock, but check your credits' terms for each model before moving: some models are billed through AWS Marketplace.",
+                      "monthly_nanos": move, "monthly": money(move),
+                      "basis": "Up to this much a month of Claude paid by credits instead of cash, if they cover it. Bedrock's list prices for Claude match Anthropic's."})
+    azure = (found or {}).get("azure") or {}
+    if direct["openai"] and azure.get("connected"):
+        cards.append({"id": "ai-commit-azure", "kind": "buy_through", "provider": "openai", "name": "OpenAI and Azure", "counted": False,
+                      "title": f"{money(direct['openai'])} of OpenAI bought directly while the company also runs Azure",
+                      "action": "Check whether you have an Azure consumption commitment; if so, run the same models through Azure OpenAI",
+                      "why": "Azure OpenAI spend counts toward a Microsoft Azure Consumption Commitment. Spend bought directly from OpenAI does not.",
+                      "monthly_nanos": None, "monthly": None, "basis": "Not priced: CostLens cannot see whether there is a commitment, or how much of it is left."})
+    return cards
