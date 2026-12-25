@@ -39,6 +39,7 @@ LEARN = {
     "k8s-volume-unused": "https://kubernetes.io/docs/concepts/storage/persistent-volumes/#reclaiming",
     "k8s-fewer-nodes": "https://kubernetes.io/docs/concepts/cluster-administration/node-autoscaling/",
 }
+SERVERLESS = ("fargate", "autopilot", "virtual")  # billed per pod, not per node
 FAMILY = {"k8s-rightsize": "k8s_workload", "k8s-requests-unset": "k8s_workload", "k8s-oom": "k8s_workload",
           "k8s-volume-unused": "k8s_volume", "k8s-fewer-nodes": "k8s_cluster"}
 
@@ -245,10 +246,11 @@ def _cluster_cards(s: dict, bill: dict | None, cloud: str) -> dict:
 
 def _fewer_nodes(s: dict, bill: dict | None, cloud: str, after: dict) -> dict:
     """How many nodes the requests need once every proposed change is made, and what the rest cost on the bill."""
-    nodes = s.get("nodes") or []
+    nodes = [n for n in s.get("nodes") or [] if n.get("compute") not in SERVERLESS]  # serverless capacity is billed per pod: no nodes to remove
     cluster = s["cluster"]
     if not nodes:
         return {}
+    auto = any(n.get("compute") == "auto" for n in nodes)
     shapes = {(n.get("instance_type"), n.get("cpu_allocatable_m"), n.get("memory_allocatable")) for n in nodes}
     if len(shapes) != 1:
         return {"notes": [f"{cluster}: nodes of more than one size, so the number of nodes needed is not worked out."]}
@@ -285,7 +287,8 @@ def _fewer_nodes(s: dict, bill: dict | None, cloud: str, after: dict) -> dict:
                       "Make the workload changes first: the nodes are freed by them."),
                  containers=[], nodes={"now": count, "needed": needed, "instance_type": next(iter(shapes))[0], "pool": pool,
                                        "cpu_requested": _cores(int(need_cpu) + ds_cpu * count), "memory_requested": _gib(int(need_mem) + ds_mem * count)},
-                 change=("# with the cluster autoscaler or Karpenter, removing pods' excess requests lets it remove nodes on its own\n"
+                 change=("# EKS Auto Mode removes the nodes by itself once the requests are lower: make the workload changes" if auto else
+                         "# with the cluster autoscaler or Karpenter, removing pods' excess requests lets it remove nodes on its own\n"
                          + {"aws": f"aws eks update-nodegroup-config --cluster-name {cluster} --nodegroup-name {pool or '<node group>'} --scaling-config minSize={needed},desiredSize={needed}",
                             "gcp": f"gcloud container clusters resize {cluster} --node-pool {pool or '<node pool>'} --num-nodes {needed}",
                             "azure": f"az aks nodepool scale --cluster-name {cluster} --name {pool or '<node pool>'} --node-count {needed} --resource-group <group>"}[cloud]),

@@ -15,11 +15,12 @@
 
   function fold(rows, what) {
     if (rows.length <= FEW + 1) return null;
-    rows.slice(FEW).forEach(r => { r.hidden = true; });
+    const hide = (r, gone) => { r.hidden = gone; if (r._detail) r._detail.hidden = gone || !r._open; };
+    rows.slice(FEW).forEach(r => hide(r, true));
     const all = `Show all ${rows.length} ${what}`;
     const button = el("button", { class: "btn-ghost ai-more", type: "button", "aria-expanded": "false", text: all, onclick: () => {
       const open = button.getAttribute("aria-expanded") !== "true";
-      rows.slice(FEW).forEach(r => { r.hidden = !open; });
+      rows.slice(FEW).forEach(r => hide(r, !open));
       button.setAttribute("aria-expanded", String(open));
       button.textContent = open ? "Show fewer" : all;
     } });
@@ -80,11 +81,33 @@
       el("td", { class: "ai-num", text: c.cpu_allocatable }), el("td", { class: "ai-num", text: c.cpu_requested }), el("td", { class: "ai-num", text: c.cpu_used_p95 }),
       el("td", { class: "ai-num muted", text: c.requested_share || "" }), el("td", { class: "ai-num muted", text: c.used_of_requested || "" }),
       el("td", { class: "ai-num muted", text: `${c.hours} h` })));
-    const wl = u.workloads.map(w => el("tr", {},
-      el("td", {}, el("b", { text: w.name }), el("small", { text: [w.kind, w.namespace, w.cluster, w.autoscaler ? `autoscaled ${w.autoscaler.min}–${w.autoscaler.max}` : ""].filter(Boolean).join(" · ") })),
+    const detail = w => el("tr", { class: "k8s-detail" }, el("td", { colspan: 8 },
+      el("table", { class: "tbl ai-table k8s-table" }, el("thead", {}, el("tr", {}, el("th", { text: "Container" }), el("th", { class: "ai-num", text: "CPU asked / limit" }),
+        el("th", { class: "ai-num", text: "CPU used p95 / highest" }), el("th", { class: "ai-num", text: "Memory asked / limit" }),
+        el("th", { class: "ai-num", text: "Memory used p95 / highest" }), el("th", { class: "ai-num", text: "Restarts" }))),
+        el("tbody", {}, w.containers.map(c => el("tr", {}, el("td", { text: c.name }), el("td", { class: "ai-num", text: `${c.cpu_request} / ${c.cpu_limit}` }),
+          el("td", { class: "ai-num", text: `${c.cpu_p95} / ${c.cpu_max}` }), el("td", { class: "ai-num", text: `${c.memory_request} / ${c.memory_limit}` }),
+          el("td", { class: "ai-num", text: `${c.memory_p95} / ${c.memory_max}` }),
+          el("td", { class: "ai-num", text: c.oom_kills ? `${c.restarts}, ${c.oom_kills} out of memory` : String(c.restarts) })))))));
+    const parts = (w, row) => {  // the containers open in a row of their own under the workload, so the columns keep their width
+      const n = (w.containers || []).length;
+      if (!n) return null;
+      const label = `${n} container${n === 1 ? "" : "s"}`;
+      const b = el("button", { class: "btn-ghost k8s-open", type: "button", "aria-expanded": "false", text: label + " ▸", onclick: () => {
+        const r = row();
+        r._open = !r._open;
+        if (!r._detail) { r._detail = detail(w); r.after(r._detail); }
+        r._detail.hidden = !r._open;
+        b.setAttribute("aria-expanded", String(r._open));
+        b.textContent = label + (r._open ? " ▾" : " ▸");
+      } });
+      return b;
+    };
+    const wl = u.workloads.map(w => { let me; me = el("tr", {},
+      el("td", {}, el("b", { text: w.name }), el("small", { text: [w.kind, w.namespace, w.cluster, w.autoscaler ? `autoscaled ${w.autoscaler.min}–${w.autoscaler.max}` : ""].filter(Boolean).join(" · ") }), parts(w, () => me)),
       el("td", { class: "ai-num", text: String(w.pods) }), el("td", { class: "ai-num", text: w.cpu_request }), el("td", { class: "ai-num", text: w.measured_hours ? w.cpu_p95 : "not measured" }),
       el("td", { class: "ai-num muted", text: w.used_of_requested || "" }), el("td", { class: "ai-num", text: w.memory_requested }), el("td", { class: "ai-num", text: w.measured_hours ? w.memory_p95_text : "" }),
-      el("td", { class: "muted", text: [w.unset ? "no requests set" : "", w.oom_kills ? `${w.oom_kills} out of memory` : ""].filter(Boolean).join(", ") })));
+      el("td", { class: "muted", text: [w.unset ? "no requests set" : "", w.oom_kills ? `${w.oom_kills} out of memory` : ""].filter(Boolean).join(", ") })); return me; });
     return section("usage", "Requested and used", "From the CostLens collector: the last 30 days, p95 of each hour's use.",
       el("table", { class: "tbl ai-table" }, el("thead", {}, el("tr", {}, el("th", { text: "Cluster" }), el("th", { class: "ai-num", text: "Allocatable CPU" }),
         el("th", { class: "ai-num", text: "Requested" }), el("th", { class: "ai-num", text: "Used (p95)" }), el("th", { class: "ai-num", text: "Requested of allocatable" }),
@@ -94,6 +117,86 @@
         el("th", { class: "ai-num", text: "CPU asked" }), el("th", { class: "ai-num", text: "CPU used (p95)" }), el("th", { class: "ai-num", text: "Used of asked" }),
         el("th", { class: "ai-num", text: "Memory asked" }), el("th", { class: "ai-num", text: "Memory used (p95)" }), el("th", { text: "" }))), el("tbody", {}, wl)),
       fold(wl, "workloads"));
+  }
+
+  // Nodes: each server node and node pool, what is asked of it and used, and its cost on the bill. Serverless capacity (Fargate, Autopilot,
+  // virtual nodes) is billed per pod and has no node to manage, so it is named and left out of the rows.
+  let nodeWord = "";
+  const pct = (asked, used) => [asked ? `${asked} asked` : null, used ? `${used} used` : null].filter(Boolean).join(", ") || "";
+
+  function nodeView(v, days) {
+    if (!v) return null;
+    const lines = v.clusters.filter(c => !c.servers && c.serverless_nodes).map(c =>
+      el("p", { class: "ai-sub", text: `${c.cluster} runs on ${c.serverless.join(" and ")}: billed per pod's requests, with no nodes to manage. Its cost and waste are in the workloads above.` }));
+    const servers = v.clusters.filter(c => c.servers);
+    if (!servers.length) return lines.length ? section("nodes", "Nodes", "No server nodes", ...lines) : null;
+    const old = servers.some(c => !c.requests_known);
+    const pools = servers.flatMap(c => c.pools.map(p => el("tr", {},
+      el("td", {}, el("b", { text: p.pool }), el("small", { text: [c.cluster, p.instance_types.join(", ")].filter(Boolean).join(" · ") })),
+      el("td", { class: "ai-num", text: p.spot ? `${p.nodes} (${p.spot} Spot)` : String(p.nodes) }),
+      el("td", { class: "ai-num", text: p.cpu_requested_share || "" }), el("td", { class: "ai-num", text: p.memory_requested_share || "" }),
+      el("td", { class: "ai-num", text: p.cost || "not in the bill yet" }), el("td", { class: "ai-num muted", text: p.idle || "" }))));
+    const rows = v.nodes.map(n => el("tr", { "data-node": n.node },
+      el("td", {}, el("b", { text: n.node }), el("small", { text: [n.pool, n.instance_type, n.zone, n.spot ? "Spot" : "", n.compute].filter(Boolean).join(" · ") })),
+      el("td", { class: "ai-num", text: n.pods == null ? "" : String(n.pods) }),
+      el("td", { class: "ai-num", text: `${n.cpu_allocatable}` }), el("td", { class: "ai-num muted", text: pct(n.cpu_requested_share, n.cpu_used_share) }),
+      el("td", { class: "ai-num", text: n.memory_allocatable }), el("td", { class: "ai-num muted", text: n.memory_requested_share ? `${n.memory_requested_share} asked` : "" }),
+      el("td", { class: "ai-num", text: n.cost || "" }), el("td", { class: "ai-num muted", text: n.idle || "" })));
+    const find = el("input", { type: "search", placeholder: "Find a node or pool", "aria-label": "Find a node or pool", class: "gov-code-find", value: nodeWord });
+    const body = el("tbody", {});
+    const draw = () => {
+      const shown = rows.filter((r, i) => !nodeWord || [v.nodes[i].node, v.nodes[i].pool, v.nodes[i].instance_type].some(x => (x || "").toLowerCase().includes(nodeWord)));
+      shown.forEach(r => { r.hidden = false; });
+      body.replaceChildren(...shown);
+      more.replaceChildren(fold(shown, "nodes") || "");
+    };
+    const more = el("div", {});
+    find.oninput = e => { nodeWord = e.target.value.trim().toLowerCase(); draw(); };
+    draw();
+    const n = v.nodes.length;
+    return section("nodes", "Nodes", `${n} server node${n === 1 ? "" : "s"}${v.nodes.some(x => x.cost) ? `, cost in the last ${days} days` : ""}`,
+      ...lines,
+      old ? el("div", { class: "notice neutral", text: "Requests per node need collector 0.2.0. Upgrade it with the same helm upgrade command; until then nodes show capacity and use only." }) : null,
+      el("table", { class: "tbl ai-table" }, el("thead", {}, el("tr", {}, el("th", { text: "Node pool" }), el("th", { class: "ai-num", text: "Nodes" }),
+        el("th", { class: "ai-num", text: "CPU asked" }), el("th", { class: "ai-num", text: "Memory asked" }), el("th", { class: "ai-num", text: "Cost" }),
+        el("th", { class: "ai-num", text: "Not asked for" }))), el("tbody", {}, pools)),
+      n > FEW ? el("div", { class: "ai-tools" }, find) : null,
+      el("table", { class: "tbl ai-table" }, el("thead", {}, el("tr", {}, el("th", { text: "Node" }), el("th", { class: "ai-num", text: "Pods" }),
+        el("th", { class: "ai-num", text: "CPU" }), el("th", { class: "ai-num", text: "" }), el("th", { class: "ai-num", text: "Memory" }), el("th", { class: "ai-num", text: "" }),
+        el("th", { class: "ai-num", text: "Cost" }), el("th", { class: "ai-num", text: "Not asked for" }))), body),
+      more,
+      U().how("How nodes are read",
+        "Capacity, requests and use come from the collector: requests are the pods on the node now, use is the p95 of each hour's use.",
+        "Cost is the machine under the node in the bill: the EC2 instance on AWS, the Compute Engine VM on Google Cloud. Azure bills the scale set, so its cost is shared equally by the nodes on it.",
+        "Not asked for is the part of the cost no pod requested, taking whichever of CPU and memory is asked for more. EKS Auto Mode nodes are servers AWS runs, so they are shown; Fargate, Autopilot and virtual nodes are billed per pod and are not."));
+  }
+
+  // By label: workloads grouped by a label the collector reads (team, app, environment...), so costs can be shown back to teams even when
+  // namespaces do not match them. Workloads without the label stay in the list as "(no label)".
+  let labelKey = "";
+  function labelView(l) {
+    if (!l || !l.keys.length) return section("labels", "By team or app", "No workload carries a team, app or environment label yet.",
+      el("p", { class: "ai-sub", text: "The collector reads the labels app, team, owner, env, environment, cost-center and app.kubernetes.io/name and part-of. Add one to the workloads to group them here." }));
+    if (!l.keys.includes(labelKey)) labelKey = l.keys[0];
+    const holder = el("div", {});
+    const pick = el("select", { "aria-label": "Group by label", onchange: e => { labelKey = e.target.value; draw(); } },
+      l.keys.map(k => el("option", { value: k, text: k, selected: k === labelKey })));
+    function draw() {
+      const rows = l.groups[labelKey].map(g => el("tr", {},
+        el("td", {}, el("b", { text: g.value, class: g.none ? "muted" : "" }), el("small", { text: `${g.workloads} workload${g.workloads === 1 ? "" : "s"} in ${g.namespaces} namespace${g.namespaces === 1 ? "" : "s"}` })),
+        el("td", { class: "ai-num", text: g.cpu_requested }), el("td", { class: "ai-num", text: g.cpu_used_p95 }), el("td", { class: "ai-num muted", text: g.used_of_requested || "" }),
+        el("td", { class: "ai-num", text: g.memory_requested }), l.priced ? el("td", { class: "ai-num", text: g.cost }) : null));
+      holder.replaceChildren(el("table", { class: "tbl ai-table" }, el("thead", {}, el("tr", {}, el("th", { text: labelKey }), el("th", { class: "ai-num", text: "CPU asked" }),
+        el("th", { class: "ai-num", text: "CPU used (p95)" }), el("th", { class: "ai-num", text: "Used of asked" }), el("th", { class: "ai-num", text: "Memory asked" }),
+        l.priced ? el("th", { class: "ai-num", text: "Cost" }) : null)), el("tbody", {}, rows)), fold(rows, "values") || "");
+    }
+    draw();
+    return section("labels", "By team or app", `${l.workloads} workloads, grouped by a label`,
+      el("div", { class: "ai-tools" }, el("label", { class: "k8s-pick" }, "Group by ", pick)), holder,
+      U().how("How grouping by label works",
+        "Labels come from the collector, which reads only the label keys it is told to. Requests and use are the collector's last 30 days.",
+        l.priced ? "Cost is each workload's cost in the bill for the period above, added up for each value of the label." : "The bill does not split cost by workload here, so only requests and use are shown.",
+        "Workloads without the label are kept as (no label), so the groups always add up to all the workloads."));
   }
 
   // What to change: CostLens's checks on what the collector measured. Each card has its evidence, the change, what it saves (one card per
@@ -273,7 +376,7 @@
     changesInto(slot);
     const linked = el("div", { class: "k8s-slot" });
     connectInto(linked);
-    if (r.status !== "ok") { holder.replaceChildren(periods, el("div", { class: "notice neutral", text: r.reason }), linked, slot, notes, r.usage ? usage(r.usage) : null); return; }
+    if (r.status !== "ok") { holder.replaceChildren(periods, el("div", { class: "notice neutral", text: r.reason }), linked, slot, notes, r.usage ? usage(r.usage) : null, nodeView(r.node_view, r.window.days), r.labels ? labelView(r.labels) : null); return; }
     const t = r.totals;
     holder.replaceChildren(periods,
       el("div", { class: "kpis azure-kpis" },
@@ -285,6 +388,8 @@
       clusters(r),
       t.split ? split(r) : null,
       usage(r.usage),
+      nodeView(r.node_view, r.window.days),
+      labelView(r.labels),
       notes,
       U().how("How these numbers are made",
         `From ${WHERE[r.cloud]}, ${U().fmtDate(r.window.start)} to ${U().fmtDate(r.window.end)}, before credits.`,

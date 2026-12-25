@@ -83,6 +83,7 @@ def test_an_hourly_report_names_workloads_not_pods_and_sends_nothing_private():
     node = doc["nodes"][0]
     assert (node["provider"], node["instance_type"], node["pool"], node["spot"], node["cpu_allocatable_m"]) == ("aws", "m5.large", "general", True, 1930)
     assert node["cpu_used_m"] == {"p50": 700, "p95": 700, "max": 700} and doc["provider"] == "aws" and doc["region"] == "us-east-1"
+    assert (node["instance_id"], node["compute"], node["cpu_requested_m"], node["memory_requested"], node["pods"]) == ("i-0abc", "", 1500, 2**30, 3)
     assert {v["claim"]: v["in_use"] for v in doc["volumes"]} == {"data": True, "orphan": False}
     assert doc["window"] == {"start": "1970-01-01T00:00:00+00:00", "end": "1970-01-01T00:01:00+00:00"} and c.samples == {}
 
@@ -130,3 +131,15 @@ def test_the_chart_is_read_only_and_runs_only_the_script():
     assert verbs == {"verbs: [get, list]"} and not any(word in resources for word in ("secrets", "configmaps", "pods/log", "pods/exec"))
     assert "readOnlyRootFilesystem: true" in deploy and "runAsNonRoot: true" in deploy and "ingress: []" in deploy
     assert 'Files.Get "files/collector.py"' in deploy and "python, -I, -B, -u, /opt/costlens/collector.py" in deploy
+
+
+def test_the_machine_under_a_node_and_serverless_nodes_are_named():
+    node = lambda name, labels, provider: collector._node_facts({"metadata": {"name": name, "labels": labels}, "spec": {"providerID": provider}, "status": {}})
+    assert node("gke-a-pool-1", {}, "gce://proj/us-east4-a/gke-a-pool-1")["instance_id"] == "gke-a-pool-1"
+    az = node("aks-np-1", {"kubernetes.azure.com/agentpool": "np"}, "azure:///subscriptions/s/resourceGroups/MC_g/providers/Microsoft.Compute/virtualMachineScaleSets/aks-np-123-vmss/virtualMachines/1")
+    assert az["instance_id"] == "aks-np-123-vmss" and az["compute"] == ""
+    assert node("fargate-ip-10-0-1-2.ec2.internal", {"eks.amazonaws.com/compute-type": "fargate"}, "aws:///us-east-1a/x")["compute"] == "fargate"
+    assert node("i-0123", {"eks.amazonaws.com/compute-type": "auto"}, "aws:///us-east-1a/i-0123")["compute"] == "auto"
+    assert node("gk3-auto-pool-1-abc", {}, "gce://p/z/gk3-auto-pool-1-abc")["compute"] == "autopilot"
+    assert node("virtual-node-aci-linux", {"type": "virtual-kubelet"}, "")["compute"] == "virtual"
+

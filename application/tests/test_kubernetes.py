@@ -121,3 +121,40 @@ def test_the_page_and_the_tool_are_offered_in_every_cloud():
     assert "/api/kubernetes" in server.GCP_PATHS and "kubernetes.js" in server.STATIC
     assert "dashboard_kubernetes" in cloud_tools.GCP_TOOLS and "dashboard_kubernetes" in cloud_tools.AZURE_TOOLS
     assert any(t["name"] == "dashboard_kubernetes" for t in cloud_tools.SPECS)
+
+
+def test_nodes_are_priced_from_the_bill_and_serverless_capacity_is_left_out():
+    from costlens.query import kubernetes as kk
+    GI = 2**30
+    srv = lambda name, iid, cpu_r, mem_r, **kw: {"name": name, "instance_id": iid, "pool": "general", "instance_type": "m6i.large", "zone": "us-east-1a", "spot": False,
+                                                 "compute": kw.get("compute", ""), "pods": 4, "cpu_allocatable_m": 2000, "memory_allocatable": 8 * GI,
+                                                 "cpu_requested_m": cpu_r, "memory_requested": mem_r, "cpu_used_m": {"p50": 100, "p95": 300, "max": 400}, "memory_used": {"p50": 1, "p95": GI, "max": 2 * GI}}
+    shop = {"cluster": "shop", "nodes": [srv("n1", "i-1", 1000, 2 * GI), srv("n2", "i-2", 500, 6 * GI), srv("f1", "", 250, GI, compute="fargate")]}
+    lambda_only = {"cluster": "jobs", "nodes": [srv("fargate-1", "", 250, GI, compute="fargate")]}
+    bill = {"status": "ok", "window": {"days": 30}, "clusters": [{"name": "shop", "machines": {"i-1": 100 * 10**9, "i-2": 80 * 10**9}}]}
+    v = kk.nodes([shop, lambda_only], bill, "aws")
+    by = {n["node"]: n for n in v["nodes"]}
+    assert set(by) == {"n1", "n2"}  # Fargate is billed per pod: no node row
+    assert by["n1"]["cost_nanos"] == 100 * 10**9 and by["n1"]["idle_nanos"] == 50 * 10**9  # half its CPU, a quarter of its memory asked for
+    assert by["n2"]["idle_nanos"] == 20 * 10**9 and by["n2"]["memory_requested_share"] == "75%"  # memory is the fuller side
+    cl = {c["cluster"]: c for c in v["clusters"]}
+    assert cl["shop"]["servers"] == 2 and cl["shop"]["serverless"] == ["EKS Fargate"] and cl["jobs"]["servers"] == 0
+    assert cl["shop"]["pools"][0]["cost_nanos"] == 180 * 10**9 and cl["shop"]["pools"][0]["cpu_requested_share"] == "38%"
+    az = kk.nodes([{"cluster": "aks", "nodes": [srv("a1", "vmss-1", 0, 0), srv("a2", "vmss-1", 0, 0)]}],
+                  {"status": "ok", "clusters": [{"name": "aks", "machines": {"vmss-1": 90}}]}, "azure")
+    assert [n["cost_nanos"] for n in az["nodes"]] == [45, 45]  # a scale set's cost is shared by its nodes
+
+
+def test_workloads_group_by_a_label_and_unlabelled_ones_are_kept():
+    from costlens.query import kubernetes as kk
+    c = lambda ns, name, labels, cpu: {"namespace": ns, "kind": "Deployment", "workload": name, "container": "app", "labels": labels, "pods": 2,
+                                       "cpu_request_m": cpu, "memory_request": 2**30, "cpu_used_m": {"p50": 1, "p95": cpu // 4, "max": cpu}}
+    s = {"cluster": "shop", "containers": [c("a", "api", {"team": "pay", "app": "api"}, 500), c("b", "web", {"team": "pay"}, 300), c("b", "cron", {}, 100)]}
+    bill = {"status": "ok", "workloads": [{"cluster": "shop", "namespace": "a", "workload": "api", "nanos": 7}, {"cluster": "shop", "namespace": "b", "workload": "web", "nanos": 3}]}
+    found = kk.by_label([s], bill)
+    assert found["keys"] == ["team", "app"] and found["priced"] and found["workloads"] == 3
+    team = {g["value"]: g for g in found["groups"]["team"]}
+    assert team["pay"]["cost_nanos"] == 10 and team["pay"]["workloads"] == 2 and team["pay"]["cpu_requested"] == "1.60 cores"
+    assert team["(no label)"]["workloads"] == 1 and found["groups"]["team"][-1]["none"]
+    assert kk.by_label([s], {"status": "no_data"})["groups"]["team"][0]["cost"] is None
+

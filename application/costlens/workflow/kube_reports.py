@@ -18,6 +18,7 @@ PREFIX = "kubernetes/"
 CLUSTER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,252}")
 MAX_WORKLOADS, MAX_NODES, MAX_VOLUMES, MAX_CONTAINERS, MAX_LABELS = 5000, 2000, 5000, 20, 20
+COMPUTE = ("fargate", "auto", "autopilot", "virtual")  # how a node is run, when it is not a plain server
 KEEP_DAYS, MAX_HOURS_READ = 30, 24 * 30
 MAX_BODY, MAX_EXPANDED = 4_000_000, 40_000_000
 
@@ -79,6 +80,8 @@ def clean(doc) -> dict:
                             "samples": _num(c.get("samples"), 10**6) or 0, "cpu_used_m": _use(c.get("cpu_used_m")), "memory_used": _use(c.get("memory_used"))}
                            for c in containers]})
     out_nodes = [{"name": _text(n.get("name")), "provider": _text(n.get("provider"), size=20), "instance_type": _text(n.get("instance_type"), size=60),
+                  "instance_id": _text(n.get("instance_id"), size=100), "compute": n.get("compute") if n.get("compute") in COMPUTE else "",
+                  "cpu_requested_m": _num(n.get("cpu_requested_m")), "memory_requested": _num(n.get("memory_requested")), "pods": _num(n.get("pods"), 100_000),
                   "zone": _text(n.get("zone"), size=60), "region": _text(n.get("region"), size=60), "pool": _text(n.get("pool"), size=100),
                   "spot": n.get("spot") is True, "arch": _text(n.get("arch"), size=20), "gpus": _num(n.get("gpus"), 1000) or 0,
                   **{k: _num(n.get(k)) for k in ("cpu_capacity_m", "memory_capacity", "cpu_allocatable_m", "memory_allocatable")},

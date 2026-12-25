@@ -82,6 +82,16 @@ def _labels(metadata: dict, keep: tuple) -> dict:
     return {k: str(labels[k])[:63] for k in keep if k in labels}
 
 
+def _instance(provider_id: str) -> str:
+    """What the bill calls the machine under a node: the EC2 instance id, the Compute Engine instance name, or the Azure scale set."""
+    if not provider_id:
+        return ""
+    low = provider_id.lower()
+    if "/virtualmachinescalesets/" in low:
+        return low.split("/virtualmachinescalesets/", 1)[1].split("/", 1)[0][:100]
+    return provider_id.rstrip("/").rsplit("/", 1)[-1][:100]
+
+
 def _node_facts(node: dict) -> dict:
     meta, status = node.get("metadata") or {}, node.get("status") or {}
     labels = meta.get("labels") or {}
@@ -89,7 +99,13 @@ def _node_facts(node: dict) -> dict:
     spot = (labels.get("eks.amazonaws.com/capacityType") == "SPOT" or labels.get("karpenter.sh/capacity-type") == "spot"
             or labels.get("cloud.google.com/gke-spot") == "true" or labels.get("cloud.google.com/gke-preemptible") == "true"
             or labels.get("kubernetes.azure.com/scalesetpriority") == "spot")
-    return {"name": meta.get("name", ""), "provider": provider.split(":", 1)[0] if provider else "",
+    # serverless capacity is billed per pod, not per node: EKS Fargate, GKE Autopilot (its nodes are named gk3-), AKS virtual nodes.
+    # EKS Auto Mode nodes are EC2 instances AWS manages: still servers, billed per node.
+    name = meta.get("name", "")
+    compute = labels.get("eks.amazonaws.com/compute-type", "")
+    compute = ("fargate" if compute == "fargate" or name.startswith("fargate-") else "auto" if compute == "auto"
+               else "autopilot" if name.startswith("gk3-") else "virtual" if labels.get("type") == "virtual-kubelet" else "")
+    return {"name": name, "provider": provider.split(":", 1)[0] if provider else "", "instance_id": _instance(provider), "compute": compute,
             "instance_type": labels.get("node.kubernetes.io/instance-type") or labels.get("beta.kubernetes.io/instance-type") or "",
             "zone": labels.get("topology.kubernetes.io/zone", ""), "region": labels.get("topology.kubernetes.io/region", ""),
             "pool": labels.get("eks.amazonaws.com/nodegroup") or labels.get("karpenter.sh/nodepool") or labels.get("cloud.google.com/gke-nodepool")
@@ -152,6 +168,7 @@ class Collector:
             claims = []
         workloads: dict = {}
         used_claims = set()
+        on_node: dict = {}  # node -> [cpu requested, memory requested, pods]
         for pod in pods:
             meta, spec, status = pod.get("metadata") or {}, pod.get("spec") or {}, pod.get("status") or {}
             if status.get("phase") in ("Succeeded", "Failed"):
@@ -163,6 +180,12 @@ class Collector:
             w["pods"] += 1
             if spec.get("nodeName"):
                 w["nodes"].add(spec["nodeName"])
+                here = on_node.setdefault(spec["nodeName"], [0, 0, 0])
+                here[2] += 1
+                for c in spec.get("containers") or []:
+                    req = (c.get("resources") or {}).get("requests") or {}
+                    here[0] += millicores(req.get("cpu")) or 0
+                    here[1] += nbytes(req.get("memory")) or 0
             states = {s.get("name"): s for s in status.get("containerStatuses") or []}
             for volume in spec.get("volumes") or []:
                 if volume.get("persistentVolumeClaim"):
@@ -196,6 +219,7 @@ class Collector:
             out.append({"namespace": w["namespace"], "kind": w["kind"], "name": w["name"], "pods": w["pods"], "nodes": len(w["nodes"]),
                         "labels": w["labels"], "autoscaler": scalers.get(key), "containers": containers})
         for n in nodes:
+            n["cpu_requested_m"], n["memory_requested"], n["pods"] = on_node.get(n["name"], [0, 0, 0])
             got = self.node_samples.get(n["name"], [])
             n["cpu_used_m"] = percentiles([c for c, _ in got])
             n["memory_used"] = percentiles([m for _, m in got])

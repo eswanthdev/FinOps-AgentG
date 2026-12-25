@@ -25,6 +25,7 @@ from .model import CostQuery
 from .money_text import money
 
 PERIODS = (7, 30, 90)
+MAX_MACHINES = 3000  # machines kept per cluster for the Nodes view
 MAX_NAMESPACES, MAX_WORKLOADS = 200, 200
 IDLE, OVERHEAD, UNSPLIT = "(idle)", "(system overhead)", "(not split)"
 GKE_IDLE, GKE_OVERHEAD = "kube:unallocated", "kube:system-overhead"
@@ -67,8 +68,8 @@ def aws_sql(backend, days: int, today: date) -> tuple[str, list]:
                f"FROM {backend._table('cur')} WHERE {where} AND {used} AND line_item_product_code = 'AmazonEKS' "
                f"AND regexp_like(coalesce(line_item_resource_id, ''), 'cluster/') {'AND split_line_item_parent_resource_id IS NULL' if split else ''} GROUP BY 2, 3, 4, 7")
     if not split:  # split cost allocation data is off: clusters, their control plane and tagged nodes only
-        nodes = (f"SELECT 'node', {cluster}, line_item_usage_account_id, {region}, '', '', '', CAST(SUM({money_}) AS VARCHAR), '0' "
-                 f"FROM {backend._table('cur')} WHERE {where} AND {used} AND {cluster} IS NOT NULL AND line_item_product_code <> 'AmazonEKS' GROUP BY 2, 3, 4")
+        nodes = (f"SELECT 'node', {cluster}, line_item_usage_account_id, {region}, '', '', coalesce(line_item_resource_id, ''), CAST(SUM({money_}) AS VARCHAR), '0' "
+                 f"FROM {backend._table('cur')} WHERE {where} AND {used} AND {cluster} IS NOT NULL AND line_item_product_code <> 'AmazonEKS' GROUP BY 2, 3, 4, 7")
         return f"{control} UNION ALL {nodes}", params + params
     pod = lambda column: backend._nanos(f"coalesce({column}, 0)")  # noqa: E731
     pods = (f"WITH p AS (SELECT {cluster} AS cluster, line_item_usage_account_id AS account, {region} AS region, coalesce({_tag(backend, 'aws_eks_namespace')}, '') AS namespace, "
@@ -76,11 +77,12 @@ def aws_sql(backend, days: int, today: date) -> tuple[str, list]:
             f"split_line_item_parent_resource_id AS parent, {pod('split_line_item_split_cost')} AS n, {pod('split_line_item_unused_cost')} AS m "
             f"FROM {backend._table('cur')} WHERE {where} AND split_line_item_parent_resource_id IS NOT NULL AND {cluster} IS NOT NULL), "
             "parents AS (SELECT DISTINCT parent, cluster FROM p), "
-            f"infra AS (SELECT coalesce(parents.cluster, {cluster}) AS cluster, line_item_usage_account_id AS account, {region} AS region, {money_} AS n "
+            f"infra AS (SELECT coalesce(parents.cluster, {cluster}) AS cluster, line_item_usage_account_id AS account, {region} AS region, "
+            f"coalesce(line_item_resource_id, '') AS resource, {money_} AS n "
             f"FROM {backend._table('cur')} LEFT JOIN parents ON line_item_resource_id = parents.parent WHERE {where} AND {used} "
             f"AND split_line_item_parent_resource_id IS NULL AND line_item_product_code <> 'AmazonEKS' AND (parents.parent IS NOT NULL OR {cluster} IS NOT NULL)) "
             "SELECT 'pod' AS part, cluster, account, region, namespace, workload, kind, CAST(SUM(n) AS VARCHAR) AS n, CAST(SUM(m) AS VARCHAR) AS m FROM p GROUP BY 2, 3, 4, 5, 6, 7 "
-            "UNION ALL SELECT 'node', cluster, account, region, '', '', '', CAST(SUM(n) AS VARCHAR), '0' FROM infra GROUP BY 2, 3, 4 "
+            "UNION ALL SELECT 'node', cluster, account, region, '', '', resource, CAST(SUM(n) AS VARCHAR), '0' FROM infra GROUP BY 2, 3, 4, 7 "
             f"UNION ALL {control}")
     return pods, params + params + params
 
@@ -94,7 +96,8 @@ def gcp_sql(backend, days: int, today: date) -> tuple[str, list]:
     name = f"coalesce({cluster}, nullif(resource_name, ''), nullif(regexp_extract(coalesce(resource_id, ''), 'clusters/([^/]+)', 1), ''))"
     sql = (f"SELECT CASE WHEN {gke} THEN 'control' WHEN {namespace} IS NULL THEN 'node' ELSE 'pod' END AS part, "
            f"CASE WHEN {gke} THEN {name} ELSE {cluster} END AS cluster, {PROJECT} AS account, coalesce(location, '') AS region, "
-           f"coalesce({namespace}, '') AS namespace, coalesce({label('k8s-workload-name')}, '') AS workload, coalesce({label('k8s-workload-type')}, '') AS kind, "
+           f"coalesce({namespace}, '') AS namespace, coalesce({label('k8s-workload-name')}, '') AS workload, "
+           f"CASE WHEN {namespace} IS NULL AND NOT {gke} THEN coalesce(resource_name, '') ELSE coalesce({label('k8s-workload-type')}, '') END AS kind, "  # a node row: its VM
            f"CAST(SUM({backend._nanos('cost')}) AS VARCHAR) AS n, '0' AS m FROM {backend._table('gcp')} "
            f"WHERE {where} AND currency = {_literal(backend.currency)} AND ({cluster} IS NOT NULL OR {gke}) GROUP BY 1, 2, 3, 4, 5, 6, 7")
     return sql, params
@@ -109,10 +112,11 @@ def azure_sql(backend, days: int, today: date) -> tuple[str, list]:
     cluster = (f"CASE WHEN {control} THEN regexp_extract(lower(resource_id), 'managedclusters/([^/]+)$', 1) "
                f"ELSE coalesce(lower({tag('aks-managed-cluster-name')}), {from_group}) END")
     sql = (f"SELECT CASE WHEN {control} THEN 'control' ELSE 'node' END AS part, {cluster} AS cluster, coalesce(subscription_id, '') AS account, "
-           f"lower(coalesce(location, '')) AS region, '' AS namespace, coalesce({tag('aks-managed-poolName')}, '') AS workload, '' AS kind, "
+           f"lower(coalesce(location, '')) AS region, '' AS namespace, coalesce({tag('aks-managed-poolName')}, '') AS workload, "
+           "coalesce(regexp_extract(lower(coalesce(resource_id, '')), 'virtualmachinescalesets/([^/]+)', 1), '') AS kind, "  # the scale set under a node pool
            f"CAST(SUM({backend._nanos('cost')}) AS VARCHAR) AS n, '0' AS m FROM {backend._table('azure')} "
            f"WHERE {where} AND currency = {_literal(backend.currency)} AND ({control} OR {tag('aks-managed-cluster-name')} IS NOT NULL OR regexp_like({group}, '^mc_')) "
-           "GROUP BY 1, 2, 3, 4, 6")
+           "GROUP BY 1, 2, 3, 4, 6, 7")
     return sql, params
 
 
@@ -155,13 +159,15 @@ def report(facts: dict) -> dict:
     clusters: dict = {}
     for r in rows:
         c = clusters.setdefault((r["cluster"], r["account"]), {"name": r["cluster"], "account": r["account"], "regions": set(), "control": 0, "nodes": 0,
-                                                            "allocated": 0, "idle": 0, "overhead": 0, "unsplit": 0, "pools": {}})
+                                                            "allocated": 0, "idle": 0, "overhead": 0, "unsplit": 0, "pools": {}, "machines": {}})
         if r["region"]:
             c["regions"].add(r["region"])
         if r["part"] == "control":
             c["control"] += r["n"]
         elif r["part"] == "node":
             c["nodes"] += r["n"]
+            if r["kind"]:  # the machine under a node, as the bill names it: an EC2 instance, a Compute Engine VM, an Azure scale set
+                c["machines"][r["kind"]] = c["machines"].get(r["kind"], 0) + r["n"]
             if r["workload"]:  # Azure: the node pool
                 c["pools"][r["workload"]] = c["pools"].get(r["workload"], 0) + r["n"]
         else:
@@ -190,7 +196,8 @@ def report(facts: dict) -> dict:
                     "control": money(c["control"]), "nodes": money(c["nodes"] if cloud == "aws" else c["nodes"] + split),
                     "allocated_nanos": c["allocated"], "allocated": money(c["allocated"]), "idle_nanos": c["idle"], "idle": money(c["idle"]),
                     "overhead": money(c["overhead"]), "unsplit": money(c["unsplit"]), "split": split > 0,
-                    "idle_share": _share(c["idle"], split), "pools": [{"name": k, "cost": money(v)} for k, v in sorted(c["pools"].items(), key=lambda kv: -kv[1])]})
+                    "idle_share": _share(c["idle"], split), "pools": [{"name": k, "cost": money(v)} for k, v in sorted(c["pools"].items(), key=lambda kv: -kv[1])],
+                    "machines": dict(sorted(c["machines"].items(), key=lambda kv: -kv[1])[:MAX_MACHINES])})
     out.sort(key=lambda c: -c["total_nanos"])
     namespaces, workloads = _breakdown(cloud, rows)
     total = sum(c["total_nanos"] for c in out)
@@ -266,7 +273,7 @@ def usage(summaries: list[dict], limit: int = MAX_WORKLOADS) -> dict | None:
             w = by.setdefault((c["namespace"], c["kind"], c["workload"]), {"cluster": s["cluster"], "namespace": c["namespace"], "kind": c["kind"], "name": c["workload"],
                                                                           "pods": c.get("pods") or 0, "cpu_request_m": 0, "cpu_p95_m": 0, "cpu_max_m": 0,
                                                                           "memory_request": 0, "memory_p95": 0, "memory_max": 0, "unset": False, "oom_kills": 0,
-                                                                          "restarts": 0, "measured_hours": 0, "autoscaler": c.get("autoscaler")})
+                                                                          "restarts": 0, "measured_hours": 0, "autoscaler": c.get("autoscaler"), "containers": []})
             pods = c.get("pods") or 0
             w["pods"] = max(w["pods"], pods)
             if c.get("cpu_request_m") is None or c.get("memory_request") is None:
@@ -282,6 +289,11 @@ def usage(summaries: list[dict], limit: int = MAX_WORKLOADS) -> dict | None:
             w["oom_kills"] += c.get("oom_kills") or 0
             w["restarts"] += c.get("restarts") or 0
             w["measured_hours"] = max(w["measured_hours"], c.get("measured_hours") or 0)
+            w["containers"].append({"name": c["container"], "cpu_request": _milli(c.get("cpu_request_m")), "cpu_limit": _milli(c.get("cpu_limit_m")),
+                                    "cpu_p95": _milli((c.get("cpu_used_m") or {}).get("p95")), "cpu_max": _milli((c.get("cpu_used_m") or {}).get("max")),
+                                    "memory_request": _mib(c.get("memory_request")), "memory_limit": _mib(c.get("memory_limit")),
+                                    "memory_p95": _mib((c.get("memory_used") or {}).get("p95")), "memory_max": _mib((c.get("memory_used") or {}).get("max")),
+                                    "restarts": c.get("restarts") or 0, "oom_kills": c.get("oom_kills") or 0})
         requested = sum(w["cpu_request_m"] for w in by.values())
         used = sum(w["cpu_p95_m"] for w in by.values())
         clusters.append({"name": s["cluster"], "provider": s.get("provider") or "", "region": s.get("region") or "", "nodes": len(nodes),
@@ -300,9 +312,125 @@ def usage(summaries: list[dict], limit: int = MAX_WORKLOADS) -> dict | None:
     return {"clusters": clusters, "workloads": workloads[:limit]}
 
 
+def _milli(m) -> str:
+    return "not set" if m is None else f"{m}m"
+
+
+def _mib(n) -> str:
+    return "not set" if n is None else f"{-(-n // 2**20)} MiB"
+
+
 def _cores(millicores: int) -> str:
     return f"{millicores / 1000:.2f} cores"
 
 
 def _gib(n: int) -> str:
     return f"{n / 2**30:.1f} GiB"
+
+
+# ------------------------------------------------------------------ nodes, and cost by label (25 December 2026)
+SERVERLESS = {"fargate": "EKS Fargate", "autopilot": "GKE Autopilot", "virtual": "AKS virtual nodes"}
+COMPUTE_TEXT = {"auto": "EKS Auto Mode", **SERVERLESS}
+LABEL_KEYS = ("team", "app", "app.kubernetes.io/name", "app.kubernetes.io/part-of", "owner", "env", "environment", "cost-center")
+NO_LABEL = "(no label)"
+
+
+def nodes(summaries: list[dict], bill: dict | None, cloud: str) -> dict:
+    """Each server node: what it holds, what is asked of it and used, and what the bill says it cost. Serverless capacity (Fargate,
+    Autopilot, virtual nodes) is billed per pod, so it is counted and left out of the node rows."""
+    billed = {c["name"]: c for c in (bill or {}).get("clusters") or []} if (bill or {}).get("status") == "ok" else {}
+    days = ((bill or {}).get("window") or {}).get("days")
+    out_clusters, rows = [], []
+    for s in summaries:
+        all_nodes = s.get("nodes") or []
+        servers = [n for n in all_nodes if n.get("compute") not in SERVERLESS]
+        serverless = [n for n in all_nodes if n.get("compute") in SERVERLESS]
+        machines = (billed.get(s["cluster"]) or {}).get("machines") or {}
+        per_set: dict = {}
+        for n in servers:  # Azure bills a scale set, not its machines: its cost is shared equally by the nodes on it
+            per_set[n.get("instance_id") or ""] = per_set.get(n.get("instance_id") or "", 0) + 1
+        known = "cpu_requested_m" in (servers[0] if servers else {}) and servers[0].get("cpu_requested_m") is not None
+        pools: dict = {}
+        for n in servers:
+            iid = n.get("instance_id") or ""
+            cost = machines.get(iid) if iid else None
+            if cost is not None and cloud == "azure":
+                cost = cost // max(per_set.get(iid, 1), 1)
+            cpu_a, mem_a = n.get("cpu_allocatable_m") or 0, n.get("memory_allocatable") or 0
+            cpu_r, mem_r = n.get("cpu_requested_m"), n.get("memory_requested")
+            asked = max(cpu_r / cpu_a if cpu_a and cpu_r is not None else 0, mem_r / mem_a if mem_a and mem_r is not None else 0)
+            idle = int(cost * (1 - min(asked, 1))) if cost is not None and cpu_r is not None else None
+            row = {"cluster": s["cluster"], "node": n.get("name") or "", "pool": n.get("pool") or "", "instance_type": n.get("instance_type") or "",
+                   "zone": n.get("zone") or "", "spot": bool(n.get("spot")), "compute": COMPUTE_TEXT.get(n.get("compute") or "", ""), "pods": n.get("pods"),
+                   "cpu_allocatable": _cores(cpu_a), "cpu_requested": _cores(cpu_r) if cpu_r is not None else None,
+                   "cpu_used_p95": _cores((n.get("cpu_used_m") or {}).get("p95") or 0) if n.get("cpu_used_m") else None,
+                   "memory_allocatable": _gib(mem_a), "memory_requested": _gib(mem_r) if mem_r is not None else None,
+                   "memory_used_p95": _gib((n.get("memory_used") or {}).get("p95") or 0) if n.get("memory_used") else None,
+                   "cpu_requested_share": _share(cpu_r, cpu_a) if cpu_r is not None else None,
+                   "memory_requested_share": _share(mem_r, mem_a) if mem_r is not None else None,
+                   "cpu_used_share": _share((n.get("cpu_used_m") or {}).get("p95") or 0, cpu_a) if n.get("cpu_used_m") else None,
+                   "cost_nanos": cost, "cost": money(cost) if cost is not None else None, "idle_nanos": idle, "idle": money(idle) if idle is not None else None}
+            rows.append(row)
+            p = pools.setdefault(row["pool"] or "(no pool)", {"pool": row["pool"] or "(no pool)", "nodes": 0, "spot": 0, "types": set(), "cpu_a": 0, "cpu_r": 0,
+                                                              "mem_a": 0, "mem_r": 0, "cost": 0, "priced": 0, "idle": 0})
+            p["nodes"] += 1
+            p["spot"] += row["spot"]
+            p["types"].add(row["instance_type"])
+            p["cpu_a"] += cpu_a
+            p["mem_a"] += mem_a
+            p["cpu_r"] += cpu_r or 0
+            p["mem_r"] += mem_r or 0
+            if cost is not None:
+                p["cost"] += cost
+                p["priced"] += 1
+                p["idle"] += idle or 0
+        out_clusters.append({
+            "cluster": s["cluster"], "servers": len(servers), "serverless_nodes": len(serverless),
+            "serverless": sorted({SERVERLESS[n["compute"]] for n in serverless}),
+            "serverless_pods": sum(n.get("pods") or 0 for n in serverless) if serverless and "pods" in serverless[0] else None,
+            "requests_known": known, "priced": sum(1 for r in rows if r["cluster"] == s["cluster"] and r["cost_nanos"] is not None),
+            "pools": [{"pool": p["pool"], "nodes": p["nodes"], "spot": p["spot"], "instance_types": sorted(t for t in p["types"] if t),
+                       "cpu_requested_share": _share(p["cpu_r"], p["cpu_a"]) if known else None,
+                       "memory_requested_share": _share(p["mem_r"], p["mem_a"]) if known else None,
+                       "cost": money(p["cost"]) if p["priced"] else None, "idle": money(p["idle"]) if p["priced"] and known else None,
+                       "cost_nanos": p["cost"] if p["priced"] else None} for p in sorted(pools.values(), key=lambda p: (-p["cost"], p["pool"]))]})
+    rows.sort(key=lambda r: (-(r["idle_nanos"] or 0), -(r["cost_nanos"] or 0), r["cluster"], r["node"]))
+    return {"clusters": out_clusters, "nodes": rows, "days": days}
+
+
+def by_label(summaries: list[dict], bill: dict | None) -> dict:
+    """Workloads grouped by a label the collector sends (team, app, environment...): what they ask for, use and, where the bill splits
+    cost by workload, what they cost. Workloads without the label are counted under NO_LABEL, never dropped."""
+    billed = {(w["cluster"], w["namespace"], w["workload"]): w["nanos"] for w in (bill or {}).get("workloads") or []} if (bill or {}).get("status") == "ok" else {}
+    priced = bool(billed)
+    seen: dict = {}  # label key -> workloads carrying it
+    work: dict = {}
+    for s in summaries:
+        for c in s.get("containers") or []:
+            key = (s["cluster"], c["namespace"], c["workload"])
+            w = work.setdefault(key, {"labels": c.get("labels") or {}, "cpu_r": 0, "cpu_u": 0, "mem_r": 0, "kind": c["kind"]})
+            pods = c.get("pods") or 0
+            w["cpu_r"] += (c.get("cpu_request_m") or 0) * pods
+            w["mem_r"] += (c.get("memory_request") or 0) * pods
+            w["cpu_u"] += ((c.get("cpu_used_m") or {}).get("p95") or 0) * pods
+    for w in work.values():
+        for k in w["labels"]:
+            seen[k] = seen.get(k, 0) + 1
+    keys = [k for k in LABEL_KEYS if k in seen] + sorted(k for k in seen if k not in LABEL_KEYS)
+    groups = {}
+    for k in keys:
+        by: dict = {}
+        for (cluster, ns, name), w in work.items():
+            value = w["labels"].get(k) or NO_LABEL
+            g = by.setdefault(value, {"value": value, "workloads": 0, "namespaces": set(), "cpu_r": 0, "cpu_u": 0, "mem_r": 0, "nanos": 0})
+            g["workloads"] += 1
+            g["namespaces"].add(ns)
+            g["cpu_r"] += w["cpu_r"]
+            g["cpu_u"] += w["cpu_u"]
+            g["mem_r"] += w["mem_r"]
+            g["nanos"] += billed.get((cluster, ns, name), 0)
+        groups[k] = [{"value": g["value"], "workloads": g["workloads"], "namespaces": len(g["namespaces"]), "cpu_requested": _cores(g["cpu_r"]),
+                      "cpu_used_p95": _cores(g["cpu_u"]), "memory_requested": _gib(g["mem_r"]), "used_of_requested": _share(g["cpu_u"], g["cpu_r"]),
+                      "cost_nanos": g["nanos"] if priced else None, "cost": money(g["nanos"]) if priced else None, "none": g["value"] == NO_LABEL}
+                     for g in sorted(by.values(), key=lambda g: (g["value"] == NO_LABEL, -g["nanos"], -g["cpu_r"], g["value"]))]
+    return {"keys": keys, "groups": groups, "priced": priced, "workloads": len(work)}

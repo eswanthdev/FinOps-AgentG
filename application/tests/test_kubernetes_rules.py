@@ -51,6 +51,14 @@ def test_fewer_nodes_carries_the_only_saving_from_the_bill_node_cost():
     unpriced = kr.check([s], {"status": "no_data"}, "aws")
     assert [c["monthly_savings_nanos"] for c in unpriced["cards"] if c["rule_id"] == "k8s-fewer-nodes"] == [None]
     assert "aws eks update-nodegroup-config --cluster-name shop --nodegroup-name general" in nodes[0]["change"]
+    fargate = summary([container("shop", "Deployment", f"w{i}") for i in range(4)], nodes=4)
+    for n in fargate["nodes"]:
+        n["compute"] = "fargate"
+    assert not [c for c in kr.check([fargate], BILL, "aws")["cards"] if c["rule_id"] == "k8s-fewer-nodes"]  # billed per pod: no nodes to remove
+    auto = summary([container("shop", "Deployment", f"w{i}") for i in range(4)], nodes=4)
+    for n in auto["nodes"]:
+        n["compute"] = "auto"
+    assert "EKS Auto Mode removes the nodes by itself" in next(c for c in kr.check([auto], BILL, "aws")["cards"] if c["rule_id"] == "k8s-fewer-nodes")["change"]
 
 
 def test_a_short_day_waits_and_unset_requests_oom_and_unused_volumes_fire():

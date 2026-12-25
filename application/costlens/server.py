@@ -1423,10 +1423,13 @@ def make_handler(db_path: str, source_label: str):
                         raise ApiError(400, "Choose 7, 30 or 90 days.") from exc
                     found = kubernetes_bill(conn, days)
                     try:  # what the CostLens collector measured in this cloud's clusters, kept in the state bucket
-                        found["usage"] = kubernetes.usage(kubernetes_summaries(db_path))
+                        summaries = kubernetes_summaries(db_path)
+                        found["usage"] = kubernetes.usage(summaries)
+                        found["node_view"] = kubernetes.nodes(summaries, found, clouds.current()) if summaries else None
+                        found["labels"] = kubernetes.by_label(summaries, found) if summaries else None
                     except Exception:  # noqa: BLE001 - the bill part still shows
                         log.warning("kubernetes usage could not be read: %s", traceback.format_exc(limit=2))
-                        found["usage"] = None
+                        found["usage"] = found["node_view"] = found["labels"] = None
                     return self._json(200, found)
                 if path == "/api/kubernetes/connect":  # the clusters this cloud knows of, what each still lacks, and the steps to connect one
                     self._user()
