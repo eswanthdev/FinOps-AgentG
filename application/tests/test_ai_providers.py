@@ -105,7 +105,8 @@ def test_the_view_adds_both_providers_in_dollars_and_says_no_data_rather_than_ze
     with clouds.bill("USD"):
         empty = view.view(conn, 30, date(2026, 12, 25))
         assert empty["has_data"] is False and empty["total"] is None
-        assert {p["provider"]: p["state"] for p in view.status(conn)} == {"anthropic": "waiting", "openai": "not_connected"}
+        states = {p["provider"]: p["state"] for p in view.status(conn)}
+        assert states["anthropic"] == "waiting" and set(states.values()) == {"waiting", "not_connected"} and len(states) == 5
         src.save(conn, "anthropic", date(2026, 11, 26), date(2026, 12, 26),
                  src.anthropic("k", date(2026, 12, 23), date(2026, 12, 25), opener_for({"/v1/organizations/cost_report": list(ANTHROPIC_COST),
                                                                                        "/v1/organizations/usage_report/messages": ANTHROPIC_USAGE}, [])), NOW)
@@ -120,7 +121,7 @@ def test_the_view_adds_both_providers_in_dollars_and_says_no_data_rather_than_ze
     assert v["tokens"]["cached_share"] == "51.9" and v["tokens"]["requests"] == 12  # 7,000 cache reads of 13,500 input tokens
     only = view.view(conn, 30, date(2026, 12, 25), "openai")
     assert [s["key"] for s in only["chart"]["series"]] == ["openai"] and only["total_nanos"] == 2_000_000_000
-    assert {p["provider"]: p["state"] for p in view.status(conn)} == {"anthropic": "ok", "openai": "ok"}
+    assert {p["provider"]: p["state"] for p in view.status(conn) if p["provider"] in ("anthropic", "openai")} == {"anthropic": "ok", "openai": "ok"}
 
 
 def test_the_routes_show_the_workspace_and_only_an_administrator_reads_now(tmp_path):
@@ -131,7 +132,7 @@ def test_the_routes_show_the_workspace_and_only_an_administrator_reads_now(tmp_p
     try:
         with urllib.request.urlopen(base + "/api/ai-providers?days=7") as r:
             doc = json.loads(r.read())
-        assert doc["view"]["days"] == 7 and doc["view"]["has_data"] is False and [p["state"] for p in doc["providers"]] == ["not_connected"] * 2
+        assert doc["view"]["days"] == 7 and doc["view"]["has_data"] is False and [p["state"] for p in doc["providers"]] == ["not_connected"] * 5 and doc["tools"] == []
         with urllib.request.urlopen(base + "/api/home") as r:
             assert json.loads(r.read())["workspaces"][-1] == {"workspace": "ai", "name": "AI providers", "state": "not_connected", "icon": None}
         with pytest.raises(urllib.error.HTTPError) as e:
@@ -144,3 +145,80 @@ def test_the_routes_show_the_workspace_and_only_an_administrator_reads_now(tmp_p
             assert b"CostLensAIProviders" in r.read()
     finally:
         httpd.shutdown()
+
+
+from costlens.ingest import ai_tools  # noqa: E402
+
+
+def test_github_copilot_seats_and_charges_are_read_and_seat_price_comes_from_the_bill():
+    seen = []
+    seats = {"total_seats": 3, "seats": [
+        {"assignee": {"login": "ana"}, "plan_type": "business", "created_at": "2026-01-02T00:00:00Z", "last_activity_at": "2026-12-20T10:00:00Z"},
+        {"assignee": {"login": "ben"}, "plan_type": "business", "created_at": "2026-02-02T00:00:00Z", "last_activity_at": "2026-09-01T10:00:00Z"},
+        {"assignee": {"login": "cy"}, "plan_type": "business", "created_at": "2026-12-20T00:00:00Z", "last_activity_at": None, "pending_cancellation_date": None}]}
+    usage = {"usageItems": [{"product": "copilot", "sku": "Copilot Business", "netAmount": 1.9}, {"product": "actions", "sku": "Linux", "netAmount": 5},
+                            {"product": "Copilot", "sku": "Copilot AI Credits", "netAmount": 99}]}
+    credits = {"usageItems": [{"product": "copilot", "sku": "Copilot AI Credits", "model": "claude-sonnet-4.5", "grossQuantity": 120, "netAmount": 0.6}]}
+    pages = {"/orgs/acme/copilot/billing": {"plan_type": "business", "seat_breakdown": {"total": 3}}, "/orgs/acme/copilot/billing/seats": seats,
+             "/organizations/acme/settings/billing/usage": usage, "/organizations/acme/settings/billing/ai_credit/usage": credits}
+    found = ai_tools.github_copilot({"org": "acme", "token": "ghp_test"}, date(2026, 11, 26), date(2026, 12, 26), opener_for(pages, seen))
+    kinds = {}
+    for c in found["costs"]:
+        kinds[c["kind"]] = kinds.get(c["kind"], 0) + c["nanos"]
+    assert kinds == {"seats": 30 * 1_900_000_000, "ai_credits": 30 * 600_000_000}  # Actions and the credit line of the usage report left out
+    assert found["usage"][0] == {"day": "2026-11-26", "model": "claude-sonnet-4.5", "project": "acme", "kind": "ai_credits", "tokens": 120}
+    assert [s["user"] for s in found["seats"]] == ["ana", "ben", "cy"] and found["summary"]["price_source"] == "bill"
+    assert found["summary"]["seat_price_nanos"] == 30 * 1_900_000_000 // 3  # a month of seat charges shared by the seats held now
+    assert seen[0][2]["Authorization"] == "Bearer ghp_test" and seen[2][1]["day"] == ["26"]
+
+
+def test_m365_copilot_reads_licences_and_last_use_and_prices_at_list_unless_set(monkeypatch):
+    seen = []
+    pages = {"/tenant-1/oauth2/v2.0/token": {"access_token": "t"},
+             "/v1.0/subscribedSkus": {"value": [{"skuPartNumber": "Microsoft_365_Copilot", "prepaidUnits": {"enabled": 50}, "consumedUnits": 40},
+                                                 {"skuPartNumber": "Microsoft_Copilot_Studio_Viral_Trial", "prepaidUnits": {"enabled": 1000}, "consumedUnits": 3},
+                                                 {"skuPartNumber": "ENTERPRISEPACK", "prepaidUnits": {"enabled": 900}, "consumedUnits": 800}]},
+             "/v1.0/copilot/reports/getMicrosoft365CopilotUsageUserDetail(period='D30')": 404,
+             "/beta/reports/getMicrosoft365CopilotUsageUserDetail(period='D30')": {"value": [
+                 {"userPrincipalName": "a@x.com", "lastActivityDate": "2026-12-22"}, {"userPrincipalName": "b@x.com", "lastActivityDate": ""}]}}
+    found = ai_tools.m365_copilot({"tenant_id": "tenant-1", "client_id": "c", "client_secret": "s"}, date(2026, 12, 23), date(2026, 12, 26), opener_for(pages, seen))
+    assert found["summary"]["bought"] == 50 and found["summary"]["seats"] == 40 and found["summary"]["price_source"] == "list"
+    assert found["summary"]["seat_price_nanos"] == 30 * 10**9 and found["costs"] == []
+    assert [(s["user"], s["last_active"]) for s in found["seats"]] == [("a@x.com", "2026-12-22"), ("b@x.com", None)]
+    assert seen[0][0] == "/tenant-1/oauth2/v2.0/token" and seen[1][2]["Authorization"] == "Bearer t"
+    monkeypatch.setenv("COSTLENS_M365_COPILOT_SEAT_USD", "25.5")
+    found = ai_tools.m365_copilot({"tenant_id": "tenant-1", "client_id": "c", "client_secret": "s"}, date(2026, 12, 23), date(2026, 12, 26),
+                                  opener_for({**pages, "/v1.0/copilot/reports/getMicrosoft365CopilotUsageUserDetail(period='D30')": {"value": []}}, []))
+    assert found["summary"]["seat_price_nanos"] == 25_500_000_000 and found["summary"]["price_source"] == "set"
+
+
+def test_cursor_reads_members_activity_and_charged_usage():
+    seen = []
+    pages = {"/teams/members": {"teamMembers": [{"email": "a@x.com", "role": "member"}, {"email": "b@x.com", "role": "owner"}, {"email": "gone@x.com", "isRemoved": True}]},
+             "/teams/daily-usage-data": [{"data": [{"email": "a@x.com", "day": "2026-12-20", "isActive": True}, {"email": "b@x.com", "day": "2026-12-21", "isActive": False}],
+                                          "pagination": {"hasNextPage": True}},
+                                         {"data": [{"email": "a@x.com", "day": "2026-12-24", "isActive": True}], "pagination": {"hasNextPage": False}}],
+             "/teams/filtered-usage-events": {"usageEvents": [
+                 {"timestamp": "1798070400000", "model": "claude-4.5-sonnet", "chargedCents": 12.5, "tokenUsage": {"inputTokens": 1000, "outputTokens": 200}},
+                 {"timestamp": "1798074000000", "model": "claude-4.5-sonnet", "chargedCents": 7.5, "tokenUsage": {"inputTokens": 500}},
+                 {"timestamp": "1798074000000", "model": "auto", "chargedCents": 0}], "pagination": {"hasNextPage": False}}}
+    found = ai_tools.cursor({"key": "key_test"}, date(2026, 12, 24), date(2026, 12, 26), opener_for(pages, seen))
+    assert found["costs"] == [{"day": "2026-12-24", "model": "claude-4.5-sonnet", "project": "team", "kind": "usage", "nanos": 200_000_000}]
+    assert {(u["kind"], u["tokens"]) for u in found["usage"]} == {("input", 1500), ("output", 200)}
+    assert [(s["user"], s["last_active"]) for s in found["seats"]] == [("a@x.com", "2026-12-24"), ("b@x.com", None)]
+    assert found["summary"]["seat_price_nanos"] is None and seen[0][2]["Authorization"].startswith("Basic ")
+
+
+def test_idle_seats_are_counted_and_priced_and_new_seats_are_not_idle(tmp_path):
+    conn = connect(tmp_path / "t.sqlite")
+    found = {"costs": [], "usage": [], "seats": [
+        {"user": "used", "last_active": "2026-12-20"}, {"user": "old", "last_active": "2026-08-01", "assigned_at": "2026-01-01"},
+        {"user": "never", "last_active": None, "assigned_at": "2026-03-01"}, {"user": "new", "last_active": None, "assigned_at": "2026-12-20"}],
+        "summary": {"plan": "Microsoft 365 Copilot", "seats": 4, "bought": 6, "seat_price_nanos": 30 * 10**9, "price_source": "list"}}
+    src.save(conn, "m365_copilot", date(2026, 12, 23), date(2026, 12, 26), found, NOW)
+    with clouds.bill("USD"):
+        [t] = view.tools(conn, date(2026, 12, 25))
+    assert (t["seats"], t["used"], t["new"], t["idle"], t["unassigned"]) == (4, 1, 1, 2, 2)
+    assert t["idle_monthly"] == "$120.00" and [p["user"] for p in t["idle_people"]] == ["never", "old"]  # 2 idle + 2 never given out, at $30
+    with clouds.bill("USD"):
+        assert view.tools(conn, date(2026, 12, 25), "cursor") == []

@@ -436,6 +436,24 @@ CREATE TABLE IF NOT EXISTS ai_provider_usage (
     tokens INTEGER NOT NULL,
     PRIMARY KEY (provider, day, model, project, kind)
 );
+CREATE TABLE IF NOT EXISTS ai_tool_seats (
+    provider TEXT NOT NULL,
+    user TEXT NOT NULL,
+    plan TEXT NOT NULL,
+    assigned_at TEXT,
+    last_active TEXT,
+    ending TEXT,
+    PRIMARY KEY (provider, user)
+);
+CREATE TABLE IF NOT EXISTS ai_tool_summary (
+    provider TEXT PRIMARY KEY,
+    plan TEXT,
+    seats INTEGER,
+    bought INTEGER,
+    seat_price_nanos INTEGER,
+    price_source TEXT,
+    note TEXT
+);
 CREATE TABLE IF NOT EXISTS ai_provider_status (
     provider TEXT PRIMARY KEY,
     refreshed_at TEXT,

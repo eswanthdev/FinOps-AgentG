@@ -232,7 +232,8 @@
 
   // ------------------------------------------------------------ the AI providers workspace
   let aiTabNow = "overview";
-  const AI_TABS = [["overview", "Overview"], ["anthropic", "Anthropic"], ["openai", "OpenAI"], ["connect", "Connect a provider"]];
+  const AI_TABS = [["overview", "Overview"], ["anthropic", "Anthropic"], ["openai", "OpenAI"], ["github_copilot", "GitHub Copilot"],
+    ["m365_copilot", "Microsoft 365 Copilot"], ["cursor", "Cursor"], ["connect", "Connect a provider"]];
   function aiNav() {
     document.getElementById("k8sNav").replaceChildren(el("div", { class: "nav-label", text: "AI providers" }), ...AI_TABS.map(([key, label]) =>
       el("button", { class: "nav-item" + (key === aiTabNow ? " active" : ""), type: "button", "data-ai": key, text: label,

@@ -21,9 +21,10 @@ import urllib.request
 from datetime import date, datetime, time as dtime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_EVEN
 
-PROVIDERS = {"anthropic": "Anthropic", "openai": "OpenAI"}
+PROVIDERS = {"anthropic": "Anthropic", "openai": "OpenAI", "github_copilot": "GitHub Copilot", "m365_copilot": "Microsoft 365 Copilot", "cursor": "Cursor"}
+TOOLS = ("github_copilot", "m365_copilot", "cursor")  # paid per seat: CostLens also keeps who holds a seat and when they last used it
 KEEP_DAYS = 90
-KINDS = ("input", "output", "cache_read", "cache_write", "web_search", "code_execution", "other")
+KINDS = ("input", "output", "cache_read", "cache_write", "web_search", "code_execution", "seats", "ai_credits", "usage", "other")
 ANTHROPIC = "https://api.anthropic.com"
 OPENAI = "https://api.openai.com"
 AGENT = "CostLens/1.0 (https://costlens.cloudaip.com)"
@@ -39,21 +40,31 @@ def configured(provider: str) -> bool:
     return bool(os.environ.get(f"COSTLENS_{p}_ADMIN_SECRET") or os.environ.get(f"COSTLENS_{p}_ADMIN_KEY"))
 
 
-def admin_key(provider: str) -> str:
+def credentials(provider: str) -> dict:
+    """What the operator stored for a provider: {"key": ...} for a single key, or several fields (a GitHub organisation and token,
+    a Microsoft tenant, app and secret). Read when the provider is read, never kept."""
     p = provider.upper()
-    if os.environ.get(f"COSTLENS_{p}_ADMIN_KEY"):
-        return os.environ[f"COSTLENS_{p}_ADMIN_KEY"].strip()
-    import boto3
-    text = boto3.client("secretsmanager").get_secret_value(SecretId=os.environ[f"COSTLENS_{p}_ADMIN_SECRET"])["SecretString"].strip()
+    text = os.environ.get(f"COSTLENS_{p}_ADMIN_KEY", "").strip()
+    if not text:
+        import boto3
+        text = boto3.client("secretsmanager").get_secret_value(SecretId=os.environ[f"COSTLENS_{p}_ADMIN_SECRET"])["SecretString"].strip()
     try:
         doc = json.loads(text)
-        return str(doc["key"]).strip() if isinstance(doc, dict) else text
-    except (ValueError, KeyError):
-        return text
+    except ValueError:
+        return {"key": text}
+    return {k: str(v).strip() for k, v in doc.items()} if isinstance(doc, dict) else {"key": text}
 
 
-def _get(url: str, headers: dict, opener=None) -> dict:
-    request = urllib.request.Request(url, headers={**headers, "User-Agent": AGENT, "Accept": "application/json"})
+def admin_key(provider: str) -> str:
+    return credentials(provider).get("key", "")
+
+
+def _get(url: str, headers: dict, opener=None, body: dict | None = None, form: dict | None = None) -> dict:
+    """GET, or POST with a JSON body or a form. The answer is JSON."""
+    data = json.dumps(body).encode() if body is not None else urllib.parse.urlencode(form).encode() if form is not None else None
+    kind = {"Content-Type": "application/json"} if body is not None else {"Content-Type": "application/x-www-form-urlencoded"} if form is not None else {}
+    request = urllib.request.Request(url, data=data, method="POST" if data is not None else "GET",
+                                     headers={**headers, **kind, "User-Agent": AGENT, "Accept": "application/json"})
     try:
         with (opener or urllib.request.urlopen)(request, timeout=30) as r:
             return json.loads(r.read())
@@ -154,7 +165,10 @@ def openai(key: str, start: date, end: date, opener=None) -> dict:
     return {"costs": costs, "usage": usage}
 
 
-READERS = {"anthropic": anthropic, "openai": openai}
+def _readers():
+    from . import ai_tools
+    return {"anthropic": lambda c, s, e, o=None: anthropic(c["key"], s, e, o), "openai": lambda c, s, e, o=None: openai(c["key"], s, e, o),
+            "github_copilot": ai_tools.github_copilot, "m365_copilot": ai_tools.m365_copilot, "cursor": ai_tools.cursor}
 
 
 # ---------------------------------------------------------------- keeping it
@@ -182,7 +196,17 @@ def save(conn, provider: str, start: date, end: date, found: dict, now: datetime
                          [(provider, r["day"], r["model"], r["project"], r["kind"], r["tokens"]) for r in usage if r["day"] >= oldest])
         conn.execute("INSERT INTO ai_provider_status (provider, refreshed_at, error) VALUES (?, ?, NULL) "
                      "ON CONFLICT(provider) DO UPDATE SET refreshed_at = excluded.refreshed_at, error = NULL", (provider, now.isoformat(timespec="seconds")))
-    return {"provider": provider, "days": (end - start).days, "cost_rows": len(costs), "usage_rows": len(usage)}
+        if "seats" in found:  # who holds a seat now: replaced whole each time
+            conn.execute("DELETE FROM ai_tool_seats WHERE provider = ?", (provider,))
+            conn.executemany("INSERT INTO ai_tool_seats (provider, user, plan, assigned_at, last_active, ending) VALUES (?, ?, ?, ?, ?, ?)",
+                             [(provider, x["user"], x.get("plan") or "", x.get("assigned_at"), x.get("last_active"), x.get("ending")) for x in found["seats"]])
+            summary = found.get("summary") or {}
+            conn.execute("INSERT INTO ai_tool_summary (provider, plan, seats, bought, seat_price_nanos, price_source, note) VALUES (?, ?, ?, ?, ?, ?, ?) "
+                         "ON CONFLICT(provider) DO UPDATE SET plan = excluded.plan, seats = excluded.seats, bought = excluded.bought, "
+                         "seat_price_nanos = excluded.seat_price_nanos, price_source = excluded.price_source, note = excluded.note",
+                         (provider, summary.get("plan") or "", summary["seats"] if summary.get("seats") is not None else len(found["seats"]),
+                          summary.get("bought"), summary.get("seat_price_nanos"), summary.get("price_source"), summary.get("note")))
+    return {"provider": provider, "days": (end - start).days, "cost_rows": len(costs), "usage_rows": len(usage), "seats": len(found.get("seats") or [])}
 
 
 def refresh(conn, now: datetime | None = None, providers=None, readers=None, keys=None, full: bool = False) -> dict:
@@ -195,8 +219,9 @@ def refresh(conn, now: datetime | None = None, providers=None, readers=None, key
         end = now.date() + timedelta(days=1)
         start = end - timedelta(days=days)
         try:
-            key = (keys or {}).get(provider) or admin_key(provider)
-            found = (readers or READERS)[provider](key, start, end)
+            given = (keys or {}).get(provider)
+            creds = (given if isinstance(given, dict) else {"key": given}) if given else credentials(provider)
+            found = (readers or _readers())[provider](creds, start, end)
             done[provider] = save(conn, provider, start, end, found, now)
         except ProviderError as e:
             note(conn, provider, str(e), now)

@@ -1599,10 +1599,13 @@ def make_handler(db_path: str, source_label: str):
                     q = parse_qs(urlparse(self.path).query)
                     days = int((q.get("days") or ["30"])[0]) if (q.get("days") or ["30"])[0] in ("7", "30", "60", "90") else 30
                     which = (q.get("provider") or [""])[0] or None
-                    if which and which not in ("anthropic", "openai"):
-                        raise ApiError(400, "provider must be anthropic or openai")
+                    from .ingest import ai_providers as ai_source
+                    if which and which not in ai_source.PROVIDERS:
+                        raise ApiError(400, "provider must be one of " + ", ".join(ai_source.PROVIDERS))
+                    today = datetime.now(timezone.utc).date()
                     with clouds.bill("USD"):
-                        return self._json(200, {"providers": ai_view.status(conn), "view": ai_view.view(conn, days, datetime.now(timezone.utc).date(), which)})
+                        return self._json(200, {"providers": ai_view.status(conn), "view": ai_view.view(conn, days, today, which),
+                                                "tools": ai_view.tools(conn, today, which)})
                 if path == "/api/kubernetes/connect":  # the clusters this cloud knows of, what each still lacks, and the steps to connect one
                     self._user()
                     from .workflow import kube_connect

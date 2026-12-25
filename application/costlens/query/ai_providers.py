@@ -12,7 +12,9 @@ from ..ingest import ai_providers as source
 from .money_text import money
 
 KIND_TEXT = {"input": "Input tokens", "output": "Output tokens", "cache_read": "Cache reads", "cache_write": "Cache writes",
-             "web_search": "Web search", "code_execution": "Code execution", "other": "Other"}
+             "web_search": "Web search", "code_execution": "Code execution", "seats": "Seats", "ai_credits": "AI credits",
+             "usage": "Usage beyond the plan", "other": "Other"}
+IDLE_DAYS = 30
 
 
 def _pct(part: int, whole: int) -> str | None:
@@ -70,6 +72,8 @@ def view(conn, days: int, today: date, provider: str | None = None) -> dict:
     for p in providers:
         values = [_cents(per_day.get((p, d), 0)) for d in day_list]
         part = by_provider.get((p,), 0)
+        if not part and not provider:
+            continue  # a provider with nothing in the period stays out of the picture
         series.append({"key": p, "name": source.PROVIDERS[p], "values_cents": values, "total": str(Decimal(part) / Decimal(10**9)), "share_pct": _pct(part, total)})
     inp, cached = token_kinds.get(("input",), 0), token_kinds.get(("cache_read",), 0)
     return {
@@ -80,7 +84,7 @@ def view(conn, days: int, today: date, provider: str | None = None) -> dict:
                          "share": _pct(by_provider.get((p,), 0), total)} for p in providers if by_provider.get((p,))],
         "chart": {"kind": "explore", "chart": "stacked", "title": "AI provider spend by day", "buckets": day_list,
                   "series": series, "bucket_totals_cents": [sum(se["values_cents"][i] for se in series) for i in range(days)]},
-        "by_model": sorted(({"provider": p, "name": source.PROVIDERS[p], "model": m or "(no model)", "nanos": n, "cost": money(n), "share": _pct(n, total),
+        "by_model": sorted(({"provider": p, "name": source.PROVIDERS[p], "model": m or "Not by model (seats and other charges)", "nanos": n, "cost": money(n), "share": _pct(n, total),
                              "input": tokens.get((p, m, "input"), 0), "output": tokens.get((p, m, "output"), 0),
                              "cache_read": tokens.get((p, m, "cache_read"), 0), "cache_write": tokens.get((p, m, "cache_write"), 0),
                              "requests": tokens.get((p, m, "requests"))} for (p, m), n in by_model.items()), key=lambda r: (-r["nanos"], r["model"])),
@@ -91,3 +95,31 @@ def view(conn, days: int, today: date, provider: str | None = None) -> dict:
         "tokens": {"input": inp, "output": token_kinds.get(("output",), 0), "cache_read": cached, "cache_write": token_kinds.get(("cache_write",), 0),
                    "requests": token_kinds.get(("requests",)), "cached_share": _pct(cached, inp + cached)},
     }
+
+
+def tools(conn, today: date, provider: str | None = None, people: int = 500) -> list[dict]:
+    """Each seat-based tool: seats held, used in the last 30 days, idle, and what the idle seats (and, for Microsoft 365 Copilot, licences
+    bought but not given to anyone) cost a month at the seat price. A seat given out in the last 30 days and not used yet is new, not idle."""
+    since = (today - timedelta(days=IDLE_DAYS)).isoformat()
+    out = []
+    for p in source.TOOLS:
+        if provider and p != provider:
+            continue
+        summary = conn.execute("SELECT * FROM ai_tool_summary WHERE provider = ?", (p,)).fetchone()
+        seats = [dict(r) for r in conn.execute("SELECT user, plan, assigned_at, last_active, ending FROM ai_tool_seats WHERE provider = ? ORDER BY user", (p,))]
+        if not summary and not seats:
+            continue
+        summary = dict(summary) if summary else {}
+        used = [x for x in seats if x["last_active"] and x["last_active"][:10] >= since]
+        new = [x for x in seats if x not in used and x["assigned_at"] and x["assigned_at"][:10] >= since]
+        idle = sorted((x for x in seats if x not in used and x not in new), key=lambda x: (x["last_active"] or "", x["user"]))
+        price = summary.get("seat_price_nanos")
+        held = summary.get("seats") or len(seats)
+        unassigned = max(0, (summary.get("bought") or 0) - held) if summary.get("bought") else 0
+        waste = price * (len(idle) + unassigned) if price else None
+        out.append({"provider": p, "name": source.PROVIDERS[p], "plan": summary.get("plan") or "", "seats": held, "bought": summary.get("bought"),
+                    "unassigned": unassigned, "used": len(used), "new": len(new), "idle": len(idle), "used_share": _pct(len(used), len(seats)),
+                    "seat_price": money(price) if price else None, "price_source": summary.get("price_source"),
+                    "monthly": money(price * held) if price else None, "idle_monthly_nanos": waste, "idle_monthly": money(waste) if waste else None,
+                    "note": summary.get("note"), "idle_people": [{**x, "ending": x["ending"]} for x in idle[:people]], "more_idle": max(0, len(idle) - people)})
+    return out
