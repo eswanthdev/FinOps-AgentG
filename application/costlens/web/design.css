@@ -127,13 +127,13 @@ input, select, textarea { accent-color: var(--accent); }
 #app:not([data-workspace="kubernetes"]) #k8sNav { display: none; }
 /* Until the page knows which workspace it opens (or the first page), it shows none: no AWS page flashes before the first page. */
 #app[data-workspace="loading"] :is(.view, .aws-nav, #historyWrap, #dataCard, #newChat, #visualizeTabs, #workspaceCrumb, #topbarTitle, .topbar-separator) { visibility: hidden; }
-.ws-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; margin: 8px 0 28px; max-width: 920px; }
+.ws-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 16px; margin: 8px 0 28px; }
 .ws-card { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; font: inherit; color: var(--ink); background: var(--surface);
   border: 1px solid var(--line); border-radius: 14px; padding: 28px 16px 22px; min-height: 168px; cursor: pointer; }
 .ws-card:hover { border-color: var(--ink-3); }
 .ws-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .ws-icon { display: grid; place-items: center; width: 64px; height: 64px; }
-.ws-icon img { max-width: 64px; max-height: 64px; }
+.ws-icon img { max-width: 60px; max-height: 60px; }
 .ws-icon svg { width: 56px; height: 56px; fill: none; stroke: var(--ink-2); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .ws-name { font-size: 14px; font-weight: 600; color: var(--ink-2); }
 .ws-card[data-state="not_connected"] .ws-icon { opacity: 0.4; }
@@ -356,3 +356,7 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; color:
 .k8s-overview :is(th, td).ai-num { text-align: right; }
 .k8s-scroll { overflow-x: auto; margin-top: 20px; }
 .k8s-scroll .k8s-overview { margin-top: 0; min-width: 640px; }
+/* In dark mode the icons sit on a white tile: the AWS wordmark is dark ink and needs a light ground, and all four keep one look. */
+.ws-icon:has(img) { width: 76px; height: 76px; border-radius: 14px; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .ws-icon:has(img) { background: #fff; } }
+:root[data-theme="dark"] .ws-icon:has(img) { background: #fff; }
