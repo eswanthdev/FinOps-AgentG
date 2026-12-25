@@ -1577,6 +1577,11 @@ def make_handler(db_path: str, source_label: str):
                             return {"workspace": "ai", "name": "AI providers", "state": "connected" if any(p["state"] != "not_connected" for p in found) else "not_connected"}
                         if ws != "kubernetes":
                             return workspace_tile(conn, ws, source_label, figures)
+                        if not figures:  # the quick list: is any cluster reporting or connected, from one listing, not every cluster's figures
+                            from .workflow import kube_connect, kube_reports, pipeline_keys
+                            known = set(kube_reports.Storage.default(db_path).clusters())
+                            known |= {kube_connect.key_cluster(k["name"]) for k in pipeline_keys.listing(conn) if not k["revoked_at"] and kube_connect.key_cluster(k["name"])}
+                            return {"workspace": "kubernetes", "name": "Kubernetes", "state": "connected" if known else "not_connected", "clusters": len(known)}
                         k8s = kubernetes_everywhere(conn, db_path, priced=False)
                         t = k8s["totals"]
                         return {"workspace": "kubernetes", "name": "Kubernetes", "state": "connected" if k8s["clusters"] else "not_connected",
