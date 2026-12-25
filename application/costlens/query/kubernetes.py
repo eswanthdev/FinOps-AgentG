@@ -347,12 +347,13 @@ def nodes(summaries: list[dict], bill: dict | None, cloud: str) -> dict:
         serverless = [n for n in all_nodes if n.get("compute") in SERVERLESS]
         machines = (billed.get(s["cluster"]) or {}).get("machines") or {}
         per_set: dict = {}
+        iid_of = lambda n: n.get("instance_id") or (n.get("name") or "" if cloud == "gcp" else "")  # noqa: E731 - a GKE node is named after its VM
         for n in servers:  # Azure bills a scale set, not its machines: its cost is shared equally by the nodes on it
-            per_set[n.get("instance_id") or ""] = per_set.get(n.get("instance_id") or "", 0) + 1
+            per_set[iid_of(n)] = per_set.get(iid_of(n), 0) + 1
         known = "cpu_requested_m" in (servers[0] if servers else {}) and servers[0].get("cpu_requested_m") is not None
         pools: dict = {}
         for n in servers:
-            iid = n.get("instance_id") or ""
+            iid = iid_of(n)
             cost = machines.get(iid) if iid else None
             if cost is not None and cloud == "azure":
                 cost = cost // max(per_set.get(iid, 1), 1)

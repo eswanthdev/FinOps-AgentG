@@ -143,6 +143,9 @@ def test_nodes_are_priced_from_the_bill_and_serverless_capacity_is_left_out():
     az = kk.nodes([{"cluster": "aks", "nodes": [srv("a1", "vmss-1", 0, 0), srv("a2", "vmss-1", 0, 0)]}],
                   {"status": "ok", "clusters": [{"name": "aks", "machines": {"vmss-1": 90}}]}, "azure")
     assert [n["cost_nanos"] for n in az["nodes"]] == [45, 45]  # a scale set's cost is shared by its nodes
+    gke = kk.nodes([{"cluster": "g", "nodes": [{"name": "gke-g-pool-1", "cpu_allocatable_m": 1000, "memory_allocatable": GI}]}],
+                   {"status": "ok", "clusters": [{"name": "g", "machines": {"gke-g-pool-1": 12}}]}, "gcp")
+    assert gke["nodes"][0]["cost_nanos"] == 12 and gke["clusters"][0]["requests_known"] is False  # an older collector: priced by the node's name
 
 
 def test_workloads_group_by_a_label_and_unlabelled_ones_are_kept():
