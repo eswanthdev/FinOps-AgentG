@@ -1,7 +1,7 @@
 # Workspace icons
 
-The first page shows one icon per workspace. Put each provider's official icon here as SVG, taken from its own brand or
-architecture icon kit, and CostLens serves it at `/static/logos/<name>.svg`:
+The first page shows one icon per workspace. Put each provider's official icon here as SVG (or PNG), taken from its own brand or
+architecture icon kit, and CostLens serves it at `/static/logos/<name>.svg` (or `.png`):
 
 - `aws.svg`
 - `azure.svg`

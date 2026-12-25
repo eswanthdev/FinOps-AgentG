@@ -115,7 +115,13 @@ KUBE_BILL_SECONDS = 300
 
 
 # The providers' official icons for the first page, served only when someone has put the file in web/logos/: CostLens does not draw them.
-STATIC.update({f"logos/{w}.svg": "image/svg+xml" for w in ("aws", "azure", "gcp", "kubernetes") if (WEB_DIR / "logos" / f"{w}.svg").is_file()})
+STATIC.update({f"logos/{w}.{x}": t for w in ("aws", "azure", "gcp", "kubernetes") for x, t in (("svg", "image/svg+xml"), ("png", "image/png"))
+               if (WEB_DIR / "logos" / f"{w}.{x}").is_file()})
+
+
+def logo(ws: str) -> str | None:
+    """The served path of a workspace's official icon, SVG before PNG, or None while none has been added."""
+    return next((f"logos/{ws}.{x}" for x in ("svg", "png") if f"logos/{ws}.{x}" in STATIC), None)
 
 
 def kubernetes_bill(conn, days: int) -> dict:
@@ -1567,7 +1573,7 @@ def make_handler(db_path: str, source_label: str):
                                 "kinds": sorted({r["kind"] for r in k8s["clusters"] if r["kind"]})}
                     if which:
                         return self._json(200, home_cached(("door", which), lambda: door(which, True)))
-                    return self._json(200, home_cached(("doors",), lambda: {"workspaces": [{**door(ws, False), "icon": f"logos/{ws}.svg" in STATIC} for ws in (*clouds.CLOUDS, "kubernetes")]}))
+                    return self._json(200, home_cached(("doors",), lambda: {"workspaces": [{**door(ws, False), "icon": logo(ws)} for ws in (*clouds.CLOUDS, "kubernetes")]}))
                 if path == "/api/k8s/overview":  # the Kubernetes workspace: every cluster in every cloud
                     self._user()
                     return self._json(200, kubernetes_everywhere(conn, db_path))

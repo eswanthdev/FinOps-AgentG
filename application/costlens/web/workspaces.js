@@ -68,13 +68,13 @@
     d.forEach(x => { const p = document.createElementNS(SVG, "path"); p.setAttribute("d", x); svg.appendChild(p); });
     return svg;
   }
-  function icon(ws, official) {  // official: the server has the provider's icon in web/logos/; nothing is asked for otherwise
+  function icon(ws, official) {  // official: the served path of the provider's icon in web/logos/; nothing is asked for without one
     const holder = el("span", { class: "ws-icon" }, glyph(ws));
     if (official) {
       const img = new Image();
       img.alt = "";
       img.onload = () => holder.replaceChildren(img);
-      img.src = `/static/logos/${ws}.svg`;
+      img.src = "/static/" + official;
     }
     return holder;
   }
