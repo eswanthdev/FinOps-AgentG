@@ -223,9 +223,6 @@
       missing.length ? h("div", { class: "row" }, "Missing months", h("b", { class: "up", text: missing.join(", ") })) : null,
       s.delivery_issues.length ? h("div", { class: "row" }, "Rejected deliveries", h("b", { class: "up", text: String(s.delivery_issues.length) })) : null,
       h("button", { class: "link", type: "button", text: "View coverage and deliveries →", onclick: () => showView("data") })].filter(Boolean));
-    $("modePill").textContent = s.model.label;
-    $("modePill").title = s.model.detail;
-    $("modePill").setAttribute("aria-label", s.model.label + ". " + s.model.detail);
     $("composerNote").textContent = s.model.mode === "model"
       ? "An AI model chooses read-only tools and writes the answer. Every number comes from tool results over your billing data."
       : "Numbers are computed by code from CUR line items. No AI model is used in this mode.";
