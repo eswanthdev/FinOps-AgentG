@@ -60,3 +60,7 @@ def test_each_cluster_says_what_it_still_lacks(tmp_path):
     assert not found["quiet"]["reporting"] and found["quiet"]["todo"] == ["No collector report in 3 hours: check the pod with kubectl -n costlens logs deploy/costlens-collector."]
     assert found["billed-only"]["todo"][0].startswith("No collector report yet. Connect")
     assert kube_connect.clusters(conn, [], {"status": "ok", "clusters": [{"name": "shop", "split": True}]}, "aws", NOW)[0]["cluster"] == "new-one"
+    empty = {c["cluster"]: c for c in kube_connect.clusters(conn, summaries, {"status": "no_clusters", "clusters": []}, "gcp", NOW)}
+    assert empty["shop"]["todo"] == ["Not in the last 30 days of the bill yet: a new cluster appears the day after it starts."]
+    waits = {c["cluster"]: c for c in kube_connect.clusters(conn, summaries, {"status": "no_data"}, "gcp", NOW)}
+    assert waits["shop"]["todo"] == []  # a bill that waits says nothing yet

@@ -150,7 +150,8 @@ def clusters(conn, summaries: list[dict], bill: dict | None, cloud: str, now: da
     keys = {key_cluster(k["name"]): k for k in pipeline_keys.listing(conn) if key_cluster(k["name"]) and not k["revoked_at"]}
     last = {r[0][len(KEY_PREFIX):]: r[1] for r in conn.execute(
         "SELECT repository, max(used_at) FROM pipeline_key_uses WHERE repository LIKE 'kubernetes/%' AND result = 'stored' GROUP BY repository")}
-    billed = {c["name"]: c for c in ((bill or {}).get("clusters") or [])} if (bill or {}).get("status") == "ok" else {}
+    readable = (bill or {}).get("status") in ("ok", "no_clusters")  # the bill was read: a cluster missing from it is missing
+    billed = {c["name"]: c for c in ((bill or {}).get("clusters") or [])} if readable else {}
     measured = {s["cluster"]: s for s in summaries}
     names = sorted(set(billed) | set(measured) | {k for k in keys if k not in last})  # an unused key's cluster is not tied to a cloud yet
     out = []
@@ -166,7 +167,7 @@ def clusters(conn, summaries: list[dict], bill: dict | None, cloud: str, now: da
         elif quiet:
             todo.append(f"No collector report in {QUIET_HOURS} hours: check the pod with kubectl -n costlens logs deploy/costlens-collector.")
         b = billed.get(name)
-        if (bill or {}).get("status") == "ok":
+        if readable:
             if b is None:
                 todo.append("Not in the last 30 days of the bill yet: a new cluster appears the day after it starts.")
             elif not b.get("split") and cloud == "aws":
