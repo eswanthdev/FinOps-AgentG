@@ -39,7 +39,7 @@ from .workflow import api as workflow_api, access as workflow_access, storage as
 from .workflow import purchases, repositories
 
 WEB_DIR = Path(__file__).parent / "web"
-STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "explorer.js": "text/javascript", "topology.js": "text/javascript", "kpis.js": "text/javascript", "virtual.js": "text/javascript", "whatif.js": "text/javascript", "activity.js": "text/javascript", "aicost.js": "text/javascript", "kubernetes.js": "text/javascript", "workspaces.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
+STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "explorer.js": "text/javascript", "topology.js": "text/javascript", "kpis.js": "text/javascript", "virtual.js": "text/javascript", "whatif.js": "text/javascript", "activity.js": "text/javascript", "aicost.js": "text/javascript", "kubernetes.js": "text/javascript", "workspaces.js": "text/javascript", "ai-providers.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
           "optimize.js": "text/javascript", "commitments.js": "text/javascript", "azure-commitments.js": "text/javascript", "gcp-commitments.js": "text/javascript", "govern.js": "text/javascript", "aws-anomalies.js": "text/javascript", "azure-anomalies.js": "text/javascript", "aws-budgets.js": "text/javascript", "budget-settings.js": "text/javascript",
           "investigate.js": "text/javascript", "azure.js": "text/javascript", "gcp.js": "text/javascript", "agent.js": "text/javascript", "workflow.js": "text/javascript",
           "onboarding.js": "text/javascript", "onboarding.css": "text/css", "users.js": "text/javascript", "actions.js": "text/javascript", "decisions.js": "text/javascript", "owner.css": "text/css",
@@ -92,7 +92,7 @@ def may_buy() -> bool:
 
 
 # The pages built for Google Cloud. Every other API reads AWS and is refused in the GCP workspace, so no AWS figure is shown there.
-GCP_PATHS = frozenset({"/api/status", "/api/gcp", "/api/ai-costs", "/api/kubernetes", "/api/kubernetes/changes", "/api/kubernetes/connect", "/api/kubernetes/connect/revoke", "/api/home", "/api/k8s/overview", "/api/topology", "/api/query", "/api/dimensions", "/api/ask", "/api/ask/stream", "/api/dashboard/plan",
+GCP_PATHS = frozenset({"/api/status", "/api/gcp", "/api/ai-costs", "/api/kubernetes", "/api/kubernetes/changes", "/api/kubernetes/connect", "/api/kubernetes/connect/revoke", "/api/home", "/api/k8s/overview", "/api/ai-providers", "/api/ai-providers/refresh", "/api/topology", "/api/query", "/api/dimensions", "/api/ask", "/api/ask/stream", "/api/dashboard/plan",
                        "/api/virtual-tags", "/api/virtual-tags/preview", "/api/virtual-tags/together", "/api/virtual-tags/suggest",
                        "/api/audit", "/api/users", "/api/whatif", "/api/whatif/sections", "/api/whatif/stopped", "/api/whatif/check", "/api/whatif/ask",
                        "/api/optimize", "/api/recommendations/reviews", "/api/recommendations/safety",
@@ -115,7 +115,7 @@ KUBE_BILL_SECONDS = 300
 
 
 # The providers' official icons for the first page, served only when someone has put the file in web/logos/: CostLens does not draw them.
-STATIC.update({f"logos/{w}.{x}": t for w in ("aws", "azure", "gcp", "kubernetes") for x, t in (("svg", "image/svg+xml"), ("png", "image/png"))
+STATIC.update({f"logos/{w}.{x}": t for w in ("aws", "azure", "gcp", "kubernetes", "ai") for x, t in (("svg", "image/svg+xml"), ("png", "image/png"))
                if (WEB_DIR / "logos" / f"{w}.{x}").is_file()})
 
 
@@ -1021,7 +1021,7 @@ def make_handler(db_path: str, source_label: str):
                         read_operations = {"/api/query", "/api/dashboard/plan", "/api/virtual-tags/preview", "/api/whatif", "/api/whatif/check", "/api/whatif/ask", "/api/activity", "/api/activity/ask", "/api/ask", "/api/ask/stream", "/api/budgets/forecast", "/api/forecast", "/api/forecast/accuracy", "/api/recommendations/investigate", "/api/recommendations/ask", "/api/recommendations/safety", "/api/commitments/analysis", "/api/govern/ask"}
                         personal = ("/api/conversations", "/api/reports", "/api/memories", "/api/agent/runs/")
                         if path not in read_operations and not path.startswith(personal):
-                            context.require("admin" if path.startswith(("/api/budgets", "/api/cost-budgets", "/api/anomalies", "/api/govern", "/api/users", "/api/automations", "/api/kubernetes/connect")) else "write")
+                            context.require("admin" if path.startswith(("/api/budgets", "/api/cost-budgets", "/api/anomalies", "/api/govern", "/api/users", "/api/automations", "/api/kubernetes/connect", "/api/ai-providers/refresh")) else "write")
                     # Legacy modules are being migrated to scoped providers. Fail closed
                     # for restricted users until a route enforces their exact scope.
                     if (not context.unrestricted or context.teams) and path == "/api/status":
@@ -1565,10 +1565,14 @@ def make_handler(db_path: str, source_label: str):
                 if path == "/api/home":  # the first page: which workspaces are connected (quick); ?workspace= adds that door's figures
                     self._user()
                     which = (parse_qs(urlparse(self.path).query).get("workspace") or [""])[0]
-                    if which and which not in (*clouds.CLOUDS, "kubernetes"):
-                        raise ApiError(400, "workspace must be aws, azure, gcp or kubernetes")
+                    if which and which not in (*clouds.CLOUDS, "kubernetes", "ai"):
+                        raise ApiError(400, "workspace must be aws, azure, gcp, kubernetes or ai")
 
                     def door(ws, figures):
+                        if ws == "ai":
+                            from .query import ai_providers as ai_view
+                            found = ai_view.status(conn)
+                            return {"workspace": "ai", "name": "AI providers", "state": "connected" if any(p["state"] != "not_connected" for p in found) else "not_connected"}
                         if ws != "kubernetes":
                             return workspace_tile(conn, ws, source_label, figures)
                         k8s = kubernetes_everywhere(conn, db_path, priced=False)
@@ -1578,10 +1582,20 @@ def make_handler(db_path: str, source_label: str):
                                 "kinds": sorted({r["kind"] for r in k8s["clusters"] if r["kind"]})}
                     if which:
                         return self._json(200, home_cached(("door", which), lambda: door(which, True)))
-                    return self._json(200, home_cached(("doors",), lambda: {"workspaces": [{**door(ws, False), "icon": logo(ws)} for ws in (*clouds.CLOUDS, "kubernetes")]}))
+                    return self._json(200, home_cached(("doors",), lambda: {"workspaces": [{**door(ws, False), "icon": logo(ws)} for ws in (*clouds.CLOUDS, "kubernetes", "ai")]}))
                 if path == "/api/k8s/overview":  # the Kubernetes workspace: every cluster in every cloud
                     self._user()
                     return self._json(200, kubernetes_everywhere(conn, db_path))
+                if path == "/api/ai-providers":  # Anthropic and OpenAI spend from their organisation reports, in US dollars
+                    from .query import ai_providers as ai_view
+                    self._user()
+                    q = parse_qs(urlparse(self.path).query)
+                    days = int((q.get("days") or ["30"])[0]) if (q.get("days") or ["30"])[0] in ("7", "30", "60", "90") else 30
+                    which = (q.get("provider") or [""])[0] or None
+                    if which and which not in ("anthropic", "openai"):
+                        raise ApiError(400, "provider must be anthropic or openai")
+                    with clouds.bill("USD"):
+                        return self._json(200, {"providers": ai_view.status(conn), "view": ai_view.view(conn, days, datetime.now(timezone.utc).date(), which)})
                 if path == "/api/kubernetes/connect":  # the clusters this cloud knows of, what each still lacks, and the steps to connect one
                     self._user()
                     from .workflow import kube_connect
@@ -1652,6 +1666,13 @@ def make_handler(db_path: str, source_label: str):
                     authored_rules.save(conn, data["instruction"], key)
                     governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
                     return self._json(200, {"authored_rules": self._rules(conn, report)})
+                if path == "/api/ai-providers/refresh":  # read the providers' reports now, with the admin keys the operator configured
+                    from .ingest import ai_providers as ai_source
+                    if not any(ai_source.configured(p) for p in ai_source.PROVIDERS):
+                        raise ApiError(400, "No AI provider key is set up on this site yet.")
+                    done = ai_source.refresh(conn, datetime.now(timezone.utc), full=True)
+                    orch.audit.record("ai_providers.refreshed", {"user": user, "providers": sorted(done)})
+                    return self._json(200, {"refreshed": done})
                 if path in ("/api/kubernetes/connect", "/api/kubernetes/connect/revoke"):  # one key per cluster, made by an administrator
                     from .workflow import kube_connect, pipeline_keys
                     if path.endswith("/revoke"):

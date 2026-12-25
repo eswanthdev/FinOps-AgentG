@@ -418,6 +418,30 @@ CREATE TABLE IF NOT EXISTS gov_ledger_days (
     cost_nanos INTEGER,
     PRIMARY KEY (day, rule_key)
 );
+CREATE TABLE IF NOT EXISTS ai_provider_costs (
+    provider TEXT NOT NULL,
+    day TEXT NOT NULL,
+    model TEXT NOT NULL,
+    project TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    nanos INTEGER NOT NULL,
+    PRIMARY KEY (provider, day, model, project, kind)
+);
+CREATE TABLE IF NOT EXISTS ai_provider_usage (
+    provider TEXT NOT NULL,
+    day TEXT NOT NULL,
+    model TEXT NOT NULL,
+    project TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    tokens INTEGER NOT NULL,
+    PRIMARY KEY (provider, day, model, project, kind)
+);
+CREATE TABLE IF NOT EXISTS ai_provider_status (
+    provider TEXT PRIMARY KEY,
+    refreshed_at TEXT,
+    error TEXT,
+    error_at TEXT
+);
 CREATE TABLE IF NOT EXISTS pipeline_keys (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,

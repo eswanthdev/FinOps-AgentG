@@ -235,6 +235,17 @@ def run(db: str) -> dict:
             conn.close()
         return done
 
+    def ai_providers():
+        """Anthropic and OpenAI spend from their organisation reports, for the providers whose admin key the operator set up."""
+        from .ingest import ai_providers as source
+        if not any(source.configured(p) for p in source.PROVIDERS):
+            return {"skipped": "no AI provider key is set up"}
+        conn = connect(db)
+        try:
+            return source.refresh(conn)
+        finally:
+            conn.close()
+
     def gcp_actions():
         """Once an hour every Google Cloud Actions rule is checked in watch mode against the resource list just read. Nothing in Google Cloud is changed."""
         from . import cloud_app, clouds
@@ -390,7 +401,7 @@ def run(db: str) -> dict:
             conn.close()
             clouds.CLOUD.reset(token)
     from .ingest import azure_export
-    steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("budgets", budgets), ("decisions", decisions), ("automations", automations), ("architecture", architecture), ("connections", connections), ("kubernetes", kubernetes), ("purge", purge)]
+    steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("budgets", budgets), ("decisions", decisions), ("automations", automations), ("architecture", architecture), ("connections", connections), ("kubernetes", kubernetes), ("ai_providers", ai_providers), ("purge", purge)]
     if azure_export.enabled():  # copies the Azure cost export into the lake when it changed; nothing is written to Azure
         from .ingest import azure_advisor, azure_resources
         steps[:0] = [("azure", azure_export.run), ("azure_advisor", azure_advisor.run), ("azure_resources", lambda: azure_resources.run(facts=azure_facts_inputs)),

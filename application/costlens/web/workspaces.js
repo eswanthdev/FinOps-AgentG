@@ -7,7 +7,8 @@
   const el = (...a) => U().h(...a);
   const CLOUDS = ["aws", "azure", "gcp"];
   const ORDER = ["aws", "gcp", "azure"];  // EKS, GKE, AKS: the order the Kubernetes menu uses
-  const NAMES = { aws: "AWS", azure: "Azure", gcp: "Google Cloud", kubernetes: "Kubernetes" };
+  const NAMES = { aws: "AWS", azure: "Azure", gcp: "Google Cloud", kubernetes: "Kubernetes", ai: "AI providers" };
+  const OWN = ["kubernetes", "ai"];  // workspaces of their own, across clouds
   const KINDS = { aws: "Amazon EKS", gcp: "Google GKE", azure: "Azure AKS" };
   const store = (area, key, value) => { try { if (value === null) window[area].removeItem(key); else window[area].setItem(key, value); } catch (e) { /* storage is optional */ } };
   const read = (area, key) => { try { return window[area].getItem(key); } catch (e) { return null; } };
@@ -15,7 +16,7 @@
 
   // ------------------------------------------------------------ where the page opens
   // The workspace this tab is in: "kubernetes", or the cloud last chosen. A fresh tab, or "All workspaces", opens the first page.
-  function current() { return read("localStorage", "costlens-workspace") === "kubernetes" ? "kubernetes" : null; }
+  function current() { const w = read("localStorage", "costlens-workspace"); return OWN.includes(w) ? w : null; }
   // Opening CostLens (typing the address, a bookmark, coming back from sign-in) always shows the first page. Only choosing a
   // workspace there, or reloading a page already inside one, opens a workspace.
   function wantsHome() {
@@ -40,7 +41,7 @@
   function mark(ws) {
     store("sessionStorage", "costlens-entered", "1");
     store("sessionStorage", "costlens-go", "1");  // the next load opens this workspace
-    store("localStorage", "costlens-workspace", ws === "kubernetes" ? "kubernetes" : "cloud");
+    store("localStorage", "costlens-workspace", OWN.includes(ws) ? ws : "cloud");
     if (CLOUDS.includes(ws)) store("localStorage", "costlens-cloud", ws);
   }
   function enter(ws, tab) {
@@ -62,7 +63,9 @@
     const svg = document.createElementNS(SVG, "svg");
     svg.setAttribute("viewBox", "0 0 48 48");
     svg.setAttribute("aria-hidden", "true");
-    const d = ws === "kubernetes"
+    const d = ws === "ai"
+      ? ["M24 7l3.6 9.4L37 20l-9.4 3.6L24 33l-3.6-9.4L11 20l9.4-3.6Z", "M36 31l1.5 3.5L41 36l-3.5 1.5L36 41l-1.5-3.5L31 36l3.5-1.5Z"]
+      : ws === "kubernetes"
       ? ["M8 10h12v10H8z", "M28 10h12v10H28z", "M18 28h12v10H18z", "M14 20v4h20v-4", "M24 24v4"]
       : ["M14 36h21a8 8 0 0 0 .9-15.95A11 11 0 0 0 14.7 18.4 9 9 0 0 0 14 36Z"];
     d.forEach(x => { const p = document.createElementNS(SVG, "path"); p.setAttribute("d", x); svg.appendChild(p); });
@@ -80,7 +83,7 @@
   }
   function home(found) {  // drawn at once without the list, then again with it: a workspace that is not connected is faded
     const page = document.getElementById("homePage");
-    const list = found || ["aws", "azure", "gcp", "kubernetes"].map(w => ({ workspace: w, state: "unknown" }));
+    const list = found || ["aws", "azure", "gcp", "kubernetes", "ai"].map(w => ({ workspace: w, state: "unknown" }));
     page.replaceChildren(...[
       el("div", { class: "page-head" }, el("h2", { text: "Choose a workspace" })),
       el("div", { class: "ws-grid" }, list.map(d => {
@@ -214,5 +217,25 @@
       el("button", { class: "btn", type: "button", text: "Open the Kubernetes workspace", onclick: () => enter("kubernetes", n ? cloud : "connect") })));
   }
 
-  window.CostLensWorkspaces = { current, wantsHome, doors, choose, mark, enter, leave, home, kubernetes, line, NAMES };
+  // ------------------------------------------------------------ the AI providers workspace
+  let aiTabNow = "overview";
+  const AI_TABS = [["overview", "Overview"], ["anthropic", "Anthropic"], ["openai", "OpenAI"], ["connect", "Connect a provider"]];
+  function aiNav() {
+    document.getElementById("k8sNav").replaceChildren(el("div", { class: "nav-label", text: "AI providers" }), ...AI_TABS.map(([key, label]) =>
+      el("button", { class: "nav-item" + (key === aiTabNow ? " active" : ""), type: "button", "data-ai": key, text: label,
+        "aria-current": key === aiTabNow ? "page" : null, onclick: () => aiTab(key) })));
+  }
+  function aiTab(key) {
+    aiTabNow = AI_TABS.some(([k]) => k === key) ? key : "overview";
+    store("sessionStorage", "costlens-ai-tab", aiTabNow);
+    aiNav();
+    document.getElementById("app").classList.remove("nav-open");
+    document.getElementById("topbarTitle").textContent = AI_TABS.find(([k]) => k === aiTabNow)[1];
+    const page = document.getElementById("aiWorkspacePage");
+    if (aiTabNow === "connect") return window.CostLensAIProviders.connect(page);
+    window.CostLensAIProviders.page(page, aiTabNow === "overview" ? null : aiTabNow);
+  }
+  function ai() { aiTab(read("sessionStorage", "costlens-ai-tab") || "overview"); }
+
+  window.CostLensWorkspaces = { current, wantsHome, doors, choose, mark, enter, leave, home, kubernetes, line, ai, aiTab, NAMES };
 })();

@@ -123,8 +123,8 @@ input, select, textarea { accent-color: var(--accent); }
 #app[data-workspace="home"] #workspaceCrumb { display: none; }
 /* The first page and the Kubernetes workspace have no cloud menu: the first page has none, Kubernetes has its own. */
 #app[data-workspace="home"] :is(.aws-nav, #k8sNav, #historyWrap, #dataCard, #newChat, #visualizeTabs, #menuBtn),
-#app[data-workspace="kubernetes"] :is(.aws-nav, #historyWrap, #dataCard, #newChat, #visualizeTabs) { display: none; }
-#app:not([data-workspace="kubernetes"]) #k8sNav { display: none; }
+#app:is([data-workspace="kubernetes"], [data-workspace="ai"]) :is(.aws-nav, #historyWrap, #dataCard, #newChat, #visualizeTabs) { display: none; }
+#app:not([data-workspace="kubernetes"]):not([data-workspace="ai"]) #k8sNav { display: none; }
 /* Until the page knows which workspace it opens (or the first page), it shows none: no AWS page flashes before the first page. */
 #app[data-workspace="loading"] :is(.view, .aws-nav, #historyWrap, #dataCard, #newChat, #visualizeTabs, #workspaceCrumb, #topbarTitle, .topbar-separator) { visibility: hidden; }
 .ws-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 16px; margin: 8px 0 28px; }
@@ -362,3 +362,18 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; color:
 :root[data-theme="dark"] .ws-icon:has(img) { background: #fff; }
 .k8s-cloud + .k8s-cloud { margin-top: 32px; }
 .k8s-cloud-name { font-size: 18px; margin: 0 0 4px; }
+
+.aip-section { margin-top: 28px; }
+.aip-section h3 { font-size: 16px; margin: 0 0 4px; }
+.aip-chart { margin-top: 8px; }
+.aip-block .ai-search { margin: 8px 0; }
+.aip-block .btn-ghost { margin-top: 6px; }
+.aip-status { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 16px; }
+.aip-pill { font-size: 12px; color: var(--ink-2); border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; }
+.aip-pill[data-state="error"] { color: var(--danger, #b42318); border-color: currentColor; }
+.aip-pill[data-state="not_connected"] { color: var(--ink-3); }
+.aip-connect-list { display: grid; gap: 16px; margin-top: 12px; }
+.aip-connect { border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; }
+.aip-connect-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.aip-connect-head h3 { margin: 0; font-size: 16px; }
+.aip-steps { margin: 12px 0; padding-left: 20px; display: grid; gap: 8px; font-size: 13.5px; max-width: 720px; }
