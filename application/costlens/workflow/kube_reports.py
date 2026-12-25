@@ -174,12 +174,21 @@ def rollup(storage: Storage, cluster: str, now: datetime | None = None) -> dict:
     hours = [k for k in storage.keys(f"{cluster}/hours/") if k.rsplit("/", 1)[-1][:-5] >= since][-MAX_HOURS_READ:]
     boxes: dict = {}
     latest_nodes, latest_volumes, notes, provider, region = [], [], [], "", ""
+    floor: dict = {}  # on-demand server nodes of each type in every hour: the fewest seen is what a commitment could cover
+    node_hours = 0
     for key in hours:
         doc = storage.get(key)
         if not doc:
             continue
         provider, region = doc.get("provider") or provider, doc.get("region") or region
         latest_nodes, latest_volumes, notes = doc.get("nodes") or [], doc.get("volumes") or [], doc.get("notes") or []
+        if latest_nodes:
+            node_hours += 1
+            seen: dict = {}
+            for n in latest_nodes:
+                if not n.get("spot") and n.get("compute") not in ("fargate", "autopilot", "virtual") and n.get("instance_type"):
+                    seen[n["instance_type"]] = seen.get(n["instance_type"], 0) + 1
+            floor = dict(seen) if node_hours == 1 else {t: min(floor.get(t, 0), seen.get(t, 0)) for t in set(floor) | set(seen)}
         for w in doc.get("workloads") or []:
             for c in w.get("containers") or []:
                 b = boxes.setdefault((w["namespace"], w["kind"], w["name"], c["name"]), {"hours": 0, "cpu50": [], "cpu95": [], "cpumax": 0, "mem50": [], "mem95": [], "memmax": 0,
@@ -203,11 +212,13 @@ def rollup(storage: Storage, cluster: str, now: datetime | None = None) -> dict:
         containers.append({k: b[k] for k in ("namespace", "kind", "workload", "container", "labels", "autoscaler", "cpu_request_m", "cpu_limit_m",
                                               "memory_request", "memory_limit", "hours", "restarts", "oom_kills", "samples", "last_seen")}
                           | {"pods": round(sum(b["pods"]) / len(b["pods"]), 2) if b["pods"] else 0, "measured_hours": len(b["cpu95"]),
+                             "pods_min": min(b["pods"]) if b["pods"] else 0, "pods_max": max(b["pods"]) if b["pods"] else 0,
                              "cpu_used_m": {"p50": _pct(b["cpu50"], 50), "p95": _pct(b["cpu95"], 95), "max": b["cpumax"]} if measured else None,
                              "memory_used": {"p50": _pct(b["mem50"], 50), "p95": _pct(b["mem95"], 95), "max": b["memmax"]} if b["mem95"] else None})
     summary = {"version": 1, "cluster": cluster, "provider": provider, "region": region, "made_at": moment.isoformat(timespec="seconds"),
                "first_hour": hours[0].rsplit("/", 1)[-1][:-5] if hours else None, "last_hour": hours[-1].rsplit("/", 1)[-1][:-5] if hours else None,
-               "hours": len(hours), "containers": containers, "nodes": latest_nodes, "volumes": latest_volumes, "notes": notes}
+               "hours": len(hours), "containers": containers, "nodes": latest_nodes, "volumes": latest_volumes, "notes": notes,
+               "node_hours": node_hours, "node_floor": {t: n for t, n in sorted(floor.items()) if n}}
     storage.put(f"{cluster}/summary.json", summary)
     return {"cluster": cluster, "hours": len(hours), "containers": len(containers)}
 

@@ -95,7 +95,7 @@
   let tab = "overview", overview = null;
   function nav(clouds) {
     const holder = document.getElementById("k8sNav");
-    const items = [["overview", "Overview"], ...ORDER.filter(c => clouds.includes(c)).map(c => [c, KINDS[c]]), ["connect", "Connect a cluster"]];
+    const items = [["overview", "Overview"], ["optimize", "Optimize"], ...ORDER.filter(c => clouds.includes(c)).map(c => [c, KINDS[c]]), ["connect", "Connect a cluster"]];
     holder.replaceChildren(el("div", { class: "nav-label", text: "Kubernetes" }), ...items.map(([key, label]) =>
       el("button", { class: "nav-item" + (key === tab ? " active" : ""), type: "button", "data-k8s": key, text: label,
         "aria-current": key === tab ? "page" : null, onclick: () => show(key) })));
@@ -106,13 +106,14 @@
     nav(overview ? overview.clouds : []);
     document.getElementById("app").classList.remove("nav-open");
     const page = document.getElementById("k8sWorkspacePage");
-    document.getElementById("topbarTitle").textContent = key === "overview" ? "Overview" : key === "connect" ? "Connect a cluster" : KINDS[key];
+    document.getElementById("topbarTitle").textContent = { overview: "Overview", optimize: "Optimize", connect: "Connect a cluster" }[key] || KINDS[key];
     if (CLOUDS.includes(key)) {
       U().state.cloud = key;  // every call on this tab, decisions included, is about this cloud's clusters
       window.CostLensKubernetes.page(page);
       return;
     }
     if (key === "connect") return connect(page);
+    if (key === "optimize") return optimize(page);
     drawOverview(page);
   }
   function connect(page) {
@@ -124,6 +125,28 @@
     const draw = () => { U().state.cloud = cloud; window.CostLensKubernetes.connectInto(slot); };
     page.replaceChildren(el("p", { class: "ai-sub", text: "Where does the cluster run? Its costs are read from that cloud's bill when it is connected." }), pick, slot);
     draw();
+  }
+  // Optimize: what to change in every cluster, one cloud after another. Each cloud keeps its own currency and its own total: they are never
+  // added together. A card's decision is made in its own cloud.
+  async function optimize(page) {
+    const token = page._o = {};
+    if (!overview) {
+      page.replaceChildren(el("div", { class: "notice neutral", text: "Reading every cluster…" }));
+      try { overview = await U().api("/api/k8s/overview"); nav(overview.clouds); } catch (e) { overview = { clouds: [] }; }
+      if (page._o !== token) return;
+    }
+    const clouds = ORDER.filter(c => overview.clouds.includes(c));
+    if (!clouds.length) {
+      page.replaceChildren(el("div", { class: "azure-empty" }, el("p", { class: "azure-state", text: "No cluster reporting yet" }),
+        el("p", { class: "muted", text: "The checks read what the CostLens collector measures in each cluster." }),
+        el("button", { class: "btn", type: "button", text: "Connect a cluster", onclick: () => show("connect") })));
+      return;
+    }
+    page.replaceChildren(...clouds.map(c => {
+      const slot = el("div", { class: "k8s-slot" });
+      window.CostLensKubernetes.changesInto(slot, c);
+      return el("section", { class: "k8s-cloud", "data-cloud": c }, el("h3", { class: "k8s-cloud-name", text: KINDS[c] }), slot);
+    }));
   }
   async function drawOverview(page) {
     const token = page._o = {};

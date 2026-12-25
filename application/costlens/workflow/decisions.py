@@ -51,8 +51,9 @@ AZURE_MARKS = [("az_vm", "/providers/microsoft.compute/virtualmachines/"), ("az_
 AZURE_IDS = ("advisor-", "azrule-")  # the ids azure_optimize gives Azure recommendations
 GCP_IDS = ("gcprec-", "gcprule-")  # the ids gcp_optimize gives Google Cloud recommendations
 K8S_IDS = ("k8srule-",)  # the ids kubernetes_rules gives its cards
-K8S_FAMILY = {"k8s-rightsize": "k8s_workload", "k8s-requests-unset": "k8s_workload", "k8s-oom": "k8s_workload",
-              "k8s-volume-unused": "k8s_volume", "k8s-fewer-nodes": "k8s_cluster"}
+K8S_FAMILY = {"k8s-rightsize": "k8s_workload", "k8s-requests-unset": "k8s_workload", "k8s-oom": "k8s_workload", "k8s-hpa-floor": "k8s_workload",
+              "k8s-volume-unused": "k8s_volume", "k8s-fewer-nodes": "k8s_cluster", "k8s-spot": "k8s_cluster", "k8s-graviton": "k8s_cluster",
+              "k8s-node-size": "k8s_cluster", "k8s-commitment": "k8s_cluster"}
 CLOUDS = ("aws", "azure", "gcp")
 GCP_MARKS = [("gcp_vm", "/instances/"), ("gcp_disk", "/disks/"), ("gcp_snapshot", "/snapshots/"), ("gcp_ip", "/addresses/"), ("gcp_sql", "sqladmin.googleapis.com/")]
 _MARKS = [("ec2", re.compile(r"(^|[/:])i-[0-9a-f]{8,17}$")), ("ebs", re.compile(r"(^|[/:])vol-[0-9a-f]{8,17}$")),
@@ -225,6 +226,8 @@ CHOICES = {
            words=("k8s-requests-unset",), check="requests"),
         _c("raise_memory", "Raise the memory limit", "Raise the memory limit and request to the proposed values.", "Set the old values back.",
            words=("k8s-oom",), check="memory"),
+        _c("lower_min", "Lower the autoscaler's minimum", "Set the autoscaler's minReplicas to the proposed number.", "Set the old minimum back.",
+           words=("k8s-hpa-floor",), check="min_replicas"),
     ],
     "k8s_volume": [
         _c("snapshot_delete", "Snapshot, then delete", "Take a snapshot of the disk, then delete the claim.", "Create a claim from the snapshot.",
@@ -233,6 +236,15 @@ CHOICES = {
     "k8s_cluster": [
         _c("fewer_nodes", "Run on fewer nodes", "After the workload changes, let the autoscaler remove nodes, or lower the node pool's size.",
            "Raise the size again.", risky=True, saving="recommended", words=("k8s-fewer-nodes",), check="nodes"),
+        _c("use_spot", "Add a Spot node pool", "Add a Spot node pool and move the workloads that run two or more pods to it.",
+           "Move them back and remove the Spot pool.", risky=True, words=("k8s-spot",), check="spot",
+           note="A Spot node can be taken back at two minutes' notice: each moved workload needs a PodDisruptionBudget."),
+        _c("use_arm", "Move to Graviton", "Move the nodes to the Graviton type of the same size, after checking every image runs on arm64.",
+           "Move them back to the x86 type.", risky=True, words=("k8s-graviton",), check="arm"),
+        _c("larger_nodes", "Use larger nodes", "Run on half as many nodes of twice the size.", "Move back to the old node pool.",
+           risky=True, words=("k8s-node-size",), check="size"),
+        _c("commit", "Cover with a commitment", "Buy the commitment on the Commitments page, where it is sized from all compute.",
+           "A commitment cannot be undone once bought.", words=("k8s-commitment",)),
     ],
 }
 ENDS = {"keep": "kept", "snooze": "snoozed", "hand_off": "handed_off", "wrong": "wrong"}
@@ -412,7 +424,8 @@ def decide(conn, rec: dict, data: dict, user: str, may_approve: bool, today: dat
     if is_k8s(rec):  # the cloud of the workspace it was decided in, and what the change is, for the collector to confirm it
         d["cloud"] = rec.get("cloud") if rec.get("cloud") in CLOUDS else "aws"
         d["k8s"] = {"cluster": str(rec.get("cluster") or "")[:100], "namespace": str(rec.get("namespace") or "")[:100], "kind": str(rec.get("kind") or "")[:40],
-                    "workload": str(rec.get("workload") or "")[:253], "containers": rec.get("containers") or [], "nodes": rec.get("nodes"), "change": str(rec.get("change") or "")[:4000]}
+                    "workload": str(rec.get("workload") or "")[:253], "containers": rec.get("containers") or [], "nodes": rec.get("nodes"), "hpa": rec.get("hpa"),
+                    "graviton": rec.get("graviton"), "change": str(rec.get("change") or "")[:4000]}
     _event(d, f"decided: {choice['label']}" + (" (asks the owner first)" if ask_owner else " (needs approval)" if status == "awaiting_approval" else ""), user, now)
     return _put(conn, d)
 

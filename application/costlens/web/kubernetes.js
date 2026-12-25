@@ -217,7 +217,8 @@
 
   function card(c, reload) {
     const form = el("div", { class: "k8s-form", hidden: true });
-    const money = c.monthly_savings ? `${c.monthly_savings} a month` : c.frees ? `Frees ${c.frees.cpu} and ${c.frees.memory}` : "Not priced";
+    const money = c.monthly_savings ? (c.counted ? `${c.monthly_savings} a month` : `${c.monthly_savings} a month at list price`)
+      : c.frees ? `Frees ${c.frees.cpu} and ${c.frees.memory}` : "Not priced";
     const decided = c.decision ? window.CostLensDecisions.statusText(c.decision.status) : null;
     const copy = el("button", { class: "btn-ghost", type: "button", text: "Copy the change", onclick: async () => {
       try { await navigator.clipboard.writeText(c.change); U().toast("Copied"); } catch (_) { U().toast("The browser did not allow copying."); } } });
@@ -229,7 +230,7 @@
         if (show && !form.childElementCount) window.CostLensDecisions.form(form, c, null, reload);
       } });
     const where = c.kind === "Cluster" ? [c.cluster, c.region] : [c.kind, c.namespace, c.cluster];
-    return el("article", { class: "k8s-card", "data-rule": c.rule_id, "data-id": c.id },
+    const box = el("article", { class: "k8s-card", "data-rule": c.rule_id, "data-id": c.id },
       el("div", { class: "k8s-head" },
         el("div", {}, el("h4", { text: c.title }), el("small", { text: [c.kind === "Cluster" ? "" : c.workload, ...where].filter(Boolean).join(" · ") })),
         el("div", { class: "k8s-money" }, el("strong", { text: money }), el("small", { text: decided || SEVERITY[c.severity] }))),
@@ -237,13 +238,24 @@
       c.containers.length ? el("table", { class: "tbl ai-table k8s-table" }, el("thead", {}, el("tr", {}, el("th", { text: "Container" }),
         el("th", { class: "ai-num", text: c.rule_id === "k8s-oom" ? "Memory limit" : "CPU asked" }), el("th", { class: "ai-num", text: "Memory asked" }),
         el("th", { class: "ai-num", text: "Used" }), el("th", { class: "ai-num", text: "" }))), el("tbody", {}, c.containers.map(container))) : null,
-      c.nodes ? el("p", { class: "ai-sub", text: `${c.nodes.now} ${c.nodes.instance_type} nodes now; requests after the changes: ${c.nodes.cpu_requested}, ${c.nodes.memory_requested}.` }) : null,
+      c.nodes && c.nodes.needed ? el("p", { class: "ai-sub", text: `${c.nodes.now} ${c.nodes.instance_type} nodes now; requests after the changes: ${c.nodes.cpu_requested}, ${c.nodes.memory_requested}.` }) : null,
+      c.nodes && c.nodes.daemon_share ? el("p", { class: "ai-sub", text: `${c.nodes.now} ${c.nodes.instance_type} nodes; what runs on every node asks for ${c.nodes.daemon_share} of each.` }) : null,
+      c.hpa ? el("p", { class: "ai-sub", text: `Minimum ${c.hpa.min} → ${c.hpa.proposed} pods${c.hpa.max ? `, maximum ${c.hpa.max}` : ""}. Busiest container at ${c.hpa.busy} of its CPU request (p95), ${c.hpa.hours} hours.` }) : null,
+      c.workloads ? el("p", { class: "ai-sub", text: `Can move: ${c.workloads.join(", ")}${c.more_workloads ? ` and ${c.more_workloads} more` : ""}.` }) : null,
+      c.graviton ? el("table", { class: "tbl ai-table k8s-table" }, el("thead", {}, el("tr", {}, el("th", { text: "Now" }), el("th", { text: "Graviton" }),
+        el("th", { class: "ai-num", text: "Nodes" }), el("th", { class: "ai-num", text: "List price an hour" }))),
+        el("tbody", {}, c.graviton.map(g => el("tr", {}, el("td", { text: g.from }), el("td", { text: g.to }), el("td", { class: "ai-num", text: String(g.nodes) }),
+          el("td", { class: "ai-num muted", text: g.from_hourly && g.to_hourly ? `${g.from_hourly} → ${g.to_hourly}` : "not in the price list" }))))) : null,
+      c.steady ? el("p", { class: "ai-sub", text: "Never fewer than: " + Object.entries(c.steady).map(([t, n]) => `${n} × ${t}`).join(", ") + "." }) : null,
       c.volume ? el("p", { class: "ai-sub", text: `${c.volume.size}, storage class ${c.volume.storage_class || "default"}.` }) : null,
       el("pre", { class: "k8s-change", text: c.change }),
       el("div", { class: "k8s-tools" }, open, copy, el("a", { class: "btn-ghost", href: c.learn, target: "_blank", rel: "noopener", text: "Read about it" })),
       U().how("Why this card", c.why, c.saving_basis, `Confidence ${c.confidence}, risk ${c.risk}, effort ${c.effort.toLowerCase()}.`,
         "Make the lasting change where the workload is defined (its manifest, Helm values or GitOps repository); the kubectl line is for a quick check. The collector shows CostLens when it is made."),
       form);
+    // a page can hold cards of several clouds: whatever is done on this card is about its own cloud's cluster
+    ["click", "keydown", "submit", "change"].forEach(t => box.addEventListener(t, () => { if (c.cloud) U().state.cloud = c.cloud; }, true));
+    return box;
   }
 
   function changes(r, reload) {
@@ -270,18 +282,19 @@
       U().how("How the changes are worked out",
         `A check fires only on a container measured for ${r.min_hours} hours or more. CPU is proposed at the p95 of the hourly p95s plus a quarter; memory at the highest use seen plus 15%.`,
         "Lower requests save money only when the cluster then runs on fewer nodes, so the money sits on the cluster's card, priced from the last 30 days of its node cost on the bill. The workload cards say how much they free.",
+        "The node checks (Spot, Graviton, node size, commitments) are shown but never added to the total: they overlap the fewer-nodes card and each other. Graviton is priced at AWS list prices; Spot, node size and commitments are not priced here.",
         "Workloads in kube-system and the cloud's own add-on namespaces are left out: their requests are set by the cloud or the add-on."));
   }
 
-  async function changesInto(slot) {
+  async function changesInto(slot, cloud) {  // cloud: read another cloud's clusters than the page's (the Kubernetes workspace's Optimize)
     const token = slot._k = {};
     slot.replaceChildren(waiting("Checking what to change…"));
     try {
-      const r = await U().api("/api/kubernetes/changes");
-      if (slot._k === token) slot.replaceChildren(changes(r, () => changesInto(slot)));
+      const r = await U().api("/api/kubernetes/changes", cloud ? { headers: { "X-CostLens-Cloud": cloud } } : undefined);
+      if (slot._k === token) slot.replaceChildren(changes(r, () => changesInto(slot, cloud)));
     } catch (e) {
       if (slot._k === token) slot.replaceChildren(el("div", { class: "notice error" }, el("div", { text: e.message }),
-        el("button", { class: "btn-ghost", type: "button", text: "Retry", onclick: () => changesInto(slot) })));
+        el("button", { class: "btn-ghost", type: "button", text: "Retry", onclick: () => changesInto(slot, cloud) })));
     }
   }
 

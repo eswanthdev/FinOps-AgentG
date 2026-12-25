@@ -167,8 +167,13 @@ def kubernetes_changes(conn, db_path) -> dict:
     except Exception:  # noqa: BLE001
         log.warning("kubernetes summaries could not be read: %s", traceback.format_exc(limit=2))
         summaries = []
+    asks = kubernetes_rules.price_asks(summaries, clouds.current())
+    prices = {}
+    if asks:  # list prices for the Graviton check: the bill does not price a type the cluster does not run
+        from .query import kube_prices
+        prices = kube_prices.hourly(clouds.current(), asks)
     with clouds.bill(bill.get("currency")):
-        found = kubernetes_rules.check(summaries, bill, clouds.current())
+        found = kubernetes_rules.check(summaries, bill, clouds.current(), prices)
     found["collector"] = bool(summaries)
     found["bill"] = {"status": bill.get("status"), "reason": bill.get("reason")}
     return found
@@ -255,7 +260,7 @@ def kubernetes_everywhere(conn, db_path, priced: bool = True) -> dict:
             for card in changes["cards"]:
                 p = per.setdefault(card["cluster"], {"cards": 0, "nanos": 0})
                 p["cards"] += 1
-                p["nanos"] += card.get("monthly_savings_nanos") or 0
+                p["nanos"] += (card.get("monthly_savings_nanos") or 0) if card["counted"] else 0
             servers = [n for x in summaries for n in x.get("nodes") or [] if n.get("compute") not in kubernetes.SERVERLESS]
             unbilled = [n for n in servers if not billed]
             listed = kube_prices.hourly(cloud, unbilled) if (priced and unbilled) else {}

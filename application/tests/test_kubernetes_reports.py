@@ -59,6 +59,8 @@ def test_the_rollup_takes_the_p95_of_the_hours_and_the_page_ranks_unused_request
     api = next(c for c in s["containers"] if c["workload"] == "api")
     assert api["cpu_used_m"] == {"p50": 80, "p95": 400, "max": 430} and api["measured_hours"] == 12 and api["pods"] == 2 and api["restarts"] == 1
     assert (s["first_hour"], s["last_hour"], s["hours"]) == ("2026-12-24T00", "2026-12-24T11", 12)
+    assert (api["pods_min"], api["pods_max"]) == (2, 2)
+    assert s["node_hours"] == 12 and s["node_floor"] == {"t3.small": 1}  # the Spot node is not counted for a commitment
     u = k.usage(kr.summaries(storage))
     c = next(x for x in u["clusters"] if x["name"] == "costlens-k8s")
     assert (c["cpu_allocatable"], c["cpu_requested"], c["cpu_used_p95"], c["spot_nodes"]) == ("3.86 cores", "1.00 cores", "0.80 cores", 1)

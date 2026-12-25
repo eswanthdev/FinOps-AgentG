@@ -88,3 +88,75 @@ def test_a_decision_on_a_card_is_confirmed_when_the_collector_sees_the_new_reque
     assert kube_decisions.check_all(conn, [stale], NOW)["confirmed"] == 0  # an old summary says nothing
     assert kube_decisions.check_all(conn, [changed], NOW)["confirmed"] == 1 and made.get(conn, card["id"])["status"] == "confirmed"
     assert kube_decisions.check_all(conn, [s], NOW)["came_back"] == 1
+
+
+def test_an_autoscaler_floor_that_holds_idle_pods_can_come_down_and_frees_what_they_ask_for():
+    scaler = {"min": 6, "max": 20, "metrics": ["cpu"]}
+    idle = container("shop", "Deployment", "web", cpu=500, p95=100, cpu_max=140, mem=256 * MI, mem_max=240 * MI, pods=6, scaler=scaler)
+    idle.update(pods_min=6, pods_max=6)
+    busy = container("shop", "Deployment", "busy", cpu=500, p95=400, cpu_max=450, mem=256 * MI, mem_max=240 * MI, pods=6, scaler=scaler)
+    busy.update(pods_min=6, pods_max=6)
+    scaled = container("shop", "Deployment", "scaled", cpu=500, p95=100, cpu_max=140, mem=256 * MI, mem_max=240 * MI, pods=7, scaler=scaler)
+    scaled.update(pods_min=6, pods_max=11)
+    cards = [c for c in kr.check([summary([idle, busy, scaled])], BILL, "aws")["cards"] if c["rule_id"] == "k8s-hpa-floor"]
+    assert [c["workload"] for c in cards] == ["web"]  # busy uses its pods, scaled rose above its floor
+    card = cards[0]
+    assert card["hpa"]["min"] == 6 and card["hpa"]["proposed"] == 2 and card["hpa"]["busy"] == "20%"  # 6 × 20% / 70% → 2 (never below 2)
+    assert card["frees"]["cpu_m"] == 4 * 500 and card["monthly_savings_nanos"] is None and card["counted"]
+    assert '"minReplicas":2' in card["change"]
+    old = container("shop", "Deployment", "old", cpu=500, p95=100, cpu_max=140, mem=256 * MI, mem_max=240 * MI, pods=6, scaler=scaler)  # no pods_max yet
+    assert not [c for c in kr.check([summary([old])], BILL, "aws")["cards"] if c["rule_id"] == "k8s-hpa-floor"]
+
+
+def test_spot_is_offered_for_replicated_deployments_on_on_demand_nodes_and_never_priced():
+    s = summary([container("shop", "Deployment", "api", pods=3), container("shop", "StatefulSet", "db", pods=3), container("shop", "Deployment", "solo", pods=1)])
+    card = next(c for c in kr.check([s], BILL, "gcp")["cards"] if c["rule_id"] == "k8s-spot")
+    assert card["workloads"] == ["shop/api"] and "2 other workloads" in card["why"]
+    assert card["monthly_savings_nanos"] is None and not card["counted"] and "--spot" in card["change"] and "gke-spot" in card["change"]
+    for n in s["nodes"][:1]:
+        n["spot"] = True
+    assert not [c for c in kr.check([s], BILL, "gcp")["cards"] if c["rule_id"] == "k8s-spot"]  # Spot is in use already
+
+
+def test_graviton_is_priced_at_list_prices_and_never_added_to_the_total():
+    from decimal import Decimal
+    s = summary([container("shop", "Deployment", f"w{i}") for i in range(4)], nodes=4)
+    asks = kr.price_asks([s], "aws")
+    assert {a["instance_type"] for a in asks} == {"m6i.xlarge", "m7g.xlarge"} and kr.price_asks([s], "gcp") == []
+    prices = {("m6i.xlarge", "us-east-1"): Decimal("0.192"), ("m7g.xlarge", "us-east-1"): Decimal("0.1632")}
+    found = kr.check([s], BILL, "aws", prices)
+    card = next(c for c in found["cards"] if c["rule_id"] == "k8s-graviton")
+    assert card["graviton"][0]["to"] == "m7g.xlarge" and card["graviton"][0]["nodes"] == 4
+    assert card["monthly_savings_nanos"] == 4 * 730 * 28_800_000 and not card["counted"]  # 4 nodes × 730 h × $0.0288
+    assert found["totals"]["monthly_savings_nanos"] == 200 * 10**9  # only the fewer-nodes card counts
+    assert next(c for c in kr.check([s], BILL, "aws")["cards"] if c["rule_id"] == "k8s-graviton")["monthly_savings_nanos"] is None  # no price, no amount
+    for n in s["nodes"]:
+        n["arch"] = "arm64"
+    assert not [c for c in kr.check([s], BILL, "aws", prices)["cards"] if c["rule_id"] == "k8s-graviton"]
+
+
+def test_daemonsets_taking_a_large_share_of_small_nodes_suggest_larger_nodes():
+    s = summary([container("shop", "Deployment", "api"), container("monitoring", "DaemonSet", "agent", cpu=800, p95=50, mem=GI, mem_max=200 * MI, pods=4)])
+    card = next(c for c in kr.check([s], BILL, "aws")["cards"] if c["rule_id"] == "k8s-node-size")
+    assert card["nodes"]["bigger"] == "m6i.2xlarge" and card["nodes"]["daemon_share"] == "20%" and not card["counted"]
+    assert "m6i.2xlarge" in card["change"]
+
+
+def test_nodes_that_ran_every_hour_for_a_week_point_to_a_commitment():
+    s = summary([container("shop", "Deployment", "api")])
+    assert not [c for c in kr.check([s], BILL, "aws")["cards"] if c["rule_id"] == "k8s-commitment"]  # no node history yet
+    s.update(node_hours=200, node_floor={"m6i.xlarge": 3})
+    card = next(c for c in kr.check([s], BILL, "aws")["cards"] if c["rule_id"] == "k8s-commitment")
+    assert card["title"] == "3 nodes ran in every hour for 200 hours" and "Compute Savings Plan" in card["action"]
+    assert card["monthly_savings_nanos"] is None and "$300.00" in card["why"]  # 3 of 4 nodes' cost
+
+
+def test_the_new_choices_are_confirmed_from_the_collector():
+    k = {"namespace": "shop", "kind": "Deployment", "workload": "web", "hpa": {"proposed": 2}}
+    lowered = {"containers": [dict(container("shop", "Deployment", "web"), autoscaler={"min": 2})], "nodes": []}
+    assert kube_decisions.shows("lower_min", k, lowered) is True
+    assert kube_decisions.shows("use_spot", {}, {"nodes": [{"spot": True}]}) is True
+    assert kube_decisions.shows("use_arm", {"graviton": [{"from": "m6i.xlarge"}]}, {"nodes": [{"instance_type": "m7g.xlarge"}]}) is True
+    assert kube_decisions.shows("larger_nodes", {"nodes": {"instance_type": "m6i.xlarge"}}, {"nodes": [{"instance_type": "m6i.xlarge"}]}) is False
+    rec = next(c for c in kr.check([summary([container("shop", "Deployment", "api", pods=3)])], BILL, "aws")["cards"] if c["rule_id"] == "k8s-spot")
+    assert made.family(rec) == "k8s_cluster" and [o["key"] for o in made.options(rec)["choices"]][0] == "use_spot"

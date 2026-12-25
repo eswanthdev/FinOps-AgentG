@@ -51,6 +51,21 @@ def shows(choice: str, k: dict, summary: dict) -> bool | None:
         return True
     if choice == "snapshot_delete":
         return not any(v.get("namespace") == k["namespace"] and v.get("claim") == k["workload"] for v in summary.get("volumes") or [])
+    if choice == "lower_min":
+        want = (k.get("hpa") or {}).get("proposed")
+        seen = [c for c in summary.get("containers") or [] if (c["namespace"], c["kind"], c["workload"]) == (k["namespace"], k["kind"], k["workload"])]
+        if not want or not seen or not (seen[0].get("autoscaler") or {}).get("min"):
+            return None
+        return seen[0]["autoscaler"]["min"] <= want
+    servers = [n for n in summary.get("nodes") or [] if n.get("compute") not in ("fargate", "autopilot", "virtual")]
+    if choice == "use_spot":
+        return None if not servers else any(n.get("spot") for n in servers)
+    if choice == "use_arm":
+        old = {r.get("from") for r in k.get("graviton") or []}
+        return None if not servers or not old else not any(n.get("instance_type") in old for n in servers)
+    if choice == "larger_nodes":
+        old = (k.get("nodes") or {}).get("instance_type")
+        return None if not servers or not old else not any(n.get("instance_type") == old for n in servers)
     if choice == "fewer_nodes":
         needed = (k.get("nodes") or {}).get("needed")
         return None if not needed else len(summary.get("nodes") or []) <= needed

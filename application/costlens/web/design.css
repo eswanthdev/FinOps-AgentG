@@ -360,3 +360,5 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; color:
 .ws-icon:has(img) { width: 76px; height: 76px; border-radius: 14px; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .ws-icon:has(img) { background: #fff; } }
 :root[data-theme="dark"] .ws-icon:has(img) { background: #fff; }
+.k8s-cloud + .k8s-cloud { margin-top: 32px; }
+.k8s-cloud-name { font-size: 18px; margin: 0 0 4px; }
