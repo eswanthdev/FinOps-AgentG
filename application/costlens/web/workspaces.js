@@ -7,8 +7,8 @@
   const el = (...a) => U().h(...a);
   const CLOUDS = ["aws", "azure", "gcp"];
   const ORDER = ["aws", "gcp", "azure"];  // EKS, GKE, AKS: the order the Kubernetes menu uses
-  const NAMES = { aws: "AWS", azure: "Azure", gcp: "Google Cloud", kubernetes: "Kubernetes", ai: "AI providers" };
-  const OWN = ["kubernetes", "ai"];  // workspaces of their own, across clouds
+  const NAMES = { aws: "AWS", azure: "Azure", gcp: "Google Cloud", kubernetes: "Kubernetes", ai: "AI providers", saas: "SaaS" };
+  const OWN = ["kubernetes", "ai", "saas"];  // workspaces of their own, across clouds
   const KINDS = { aws: "Amazon EKS", gcp: "Google GKE", azure: "Azure AKS" };
   const store = (area, key, value) => { try { if (value === null) window[area].removeItem(key); else window[area].setItem(key, value); } catch (e) { /* storage is optional */ } };
   const read = (area, key) => { try { return window[area].getItem(key); } catch (e) { return null; } };
@@ -63,7 +63,9 @@
     const svg = document.createElementNS(SVG, "svg");
     svg.setAttribute("viewBox", "0 0 48 48");
     svg.setAttribute("aria-hidden", "true");
-    const d = ws === "ai"
+    const d = ws === "saas"
+      ? ["M9 12h30v8H9z", "M9 24h30v8H9z", "M14 16h4", "M14 28h4", "M24 36v4", "M16 40h16"]
+      : ws === "ai"
       ? ["M24 7l3.6 9.4L37 20l-9.4 3.6L24 33l-3.6-9.4L11 20l9.4-3.6Z", "M36 31l1.5 3.5L41 36l-3.5 1.5L36 41l-1.5-3.5L31 36l3.5-1.5Z"]
       : ws === "kubernetes"
       ? ["M8 10h12v10H8z", "M28 10h12v10H28z", "M18 28h12v10H18z", "M14 20v4h20v-4", "M24 24v4"]
@@ -96,7 +98,7 @@
       });
       return;
     }
-    const list = found || ["aws", "azure", "gcp", "kubernetes", "ai"].map(w => ({ workspace: w, state: "unknown" }));
+    const list = found || ["aws", "azure", "gcp", "kubernetes", "ai", "saas"].map(w => ({ workspace: w, state: "unknown" }));
     page.replaceChildren(...[
       el("div", { class: "page-head" }, el("h2", { text: "Choose a workspace" })),
       el("div", { class: "ws-grid" }, list.map(d => {
@@ -256,5 +258,32 @@
   }
   function ai() { aiTab(read("sessionStorage", "costlens-ai-tab") || "overview"); }
 
-  window.CostLensWorkspaces = { current, wantsHome, doors, choose, mark, enter, leave, home, kubernetes, line, ai, aiTab, NAMES };
+  // ------------------------------------------------------------ the SaaS workspace
+  let saasTabNow = "overview";
+  const SAAS_TABS = [["overview", "Overview"], ["meters", "Meters"], ["elastic", "Elastic Cloud"], ["datadog", "Datadog"], ["snowflake", "Snowflake"],
+    ["mongodb", "MongoDB Atlas"], ["files", "Uploaded files"], ["connect", "Connect a vendor"]];
+  function saasNav() {
+    document.getElementById("k8sNav").replaceChildren(el("div", { class: "nav-label", text: "SaaS" }), ...SAAS_TABS.map(([key, label]) =>
+      el("button", { class: "nav-item" + (key === saasTabNow || (key === "files" && saasTabNow.startsWith("file-")) ? " active" : ""), type: "button",
+        "data-saas": key, text: label, "aria-current": key === saasTabNow ? "page" : null, onclick: () => saasTab(key) })));
+  }
+  function saasTab(key) {
+    saasTabNow = SAAS_TABS.some(([k]) => k === key) || /^file-[a-z0-9-]+$/.test(key) ? key : "overview";
+    store("sessionStorage", "costlens-saas-tab", saasTabNow);
+    saasNav();
+    document.getElementById("app").classList.remove("nav-open");
+    const known = SAAS_TABS.find(([k]) => k === saasTabNow);
+    document.getElementById("topbarTitle").textContent = known ? known[1] : "Uploaded file";
+    const page = document.getElementById("saasWorkspacePage");
+    let bar = document.getElementById("saasSampleBar");
+    if (!bar) { bar = el("div", { id: "saasSampleBar" }); page.parentNode.insertBefore(bar, page); }
+    bar.replaceChildren(...[saasTabNow !== "connect" && window.CostLensSaaS.sampleBar()].filter(Boolean));
+    if (saasTabNow === "connect") return window.CostLensSaaS.connect(page);
+    if (saasTabNow === "meters") return window.CostLensSaaS.meters(page);
+    if (saasTabNow === "files") return window.CostLensSaaS.files(page);
+    window.CostLensSaaS.page(page, saasTabNow === "overview" ? null : saasTabNow);
+  }
+  function saas() { saasTab(read("sessionStorage", "costlens-saas-tab") || "overview"); }
+
+  window.CostLensWorkspaces = { current, wantsHome, doors, choose, mark, enter, leave, home, kubernetes, line, ai, aiTab, saas, saasTab, NAMES };
 })();

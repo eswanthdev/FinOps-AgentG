@@ -39,7 +39,7 @@ from .workflow import api as workflow_api, access as workflow_access, storage as
 from .workflow import purchases, repositories
 
 WEB_DIR = Path(__file__).parent / "web"
-STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "explorer.js": "text/javascript", "topology.js": "text/javascript", "kpis.js": "text/javascript", "virtual.js": "text/javascript", "whatif.js": "text/javascript", "activity.js": "text/javascript", "aicost.js": "text/javascript", "kubernetes.js": "text/javascript", "workspaces.js": "text/javascript", "ai-providers.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
+STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "explorer.js": "text/javascript", "topology.js": "text/javascript", "kpis.js": "text/javascript", "virtual.js": "text/javascript", "whatif.js": "text/javascript", "activity.js": "text/javascript", "aicost.js": "text/javascript", "kubernetes.js": "text/javascript", "workspaces.js": "text/javascript", "ai-providers.js": "text/javascript", "saas.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
           "optimize.js": "text/javascript", "commitments.js": "text/javascript", "azure-commitments.js": "text/javascript", "gcp-commitments.js": "text/javascript", "govern.js": "text/javascript", "aws-anomalies.js": "text/javascript", "azure-anomalies.js": "text/javascript", "aws-budgets.js": "text/javascript", "budget-settings.js": "text/javascript",
           "investigate.js": "text/javascript", "azure.js": "text/javascript", "gcp.js": "text/javascript", "agent.js": "text/javascript", "workflow.js": "text/javascript",
           "onboarding.js": "text/javascript", "onboarding.css": "text/css", "users.js": "text/javascript", "actions.js": "text/javascript", "decisions.js": "text/javascript", "owner.css": "text/css",
@@ -92,7 +92,7 @@ def may_buy() -> bool:
 
 
 # The pages built for Google Cloud. Every other API reads AWS and is refused in the GCP workspace, so no AWS figure is shown there.
-GCP_PATHS = frozenset({"/api/status", "/api/gcp", "/api/ai-costs", "/api/kubernetes", "/api/kubernetes/changes", "/api/kubernetes/connect", "/api/kubernetes/connect/revoke", "/api/home", "/api/k8s/overview", "/api/ai-providers", "/api/ai-providers/refresh", "/api/ai-providers/people", "/api/ai-providers/optimize", "/api/topology", "/api/query", "/api/dimensions", "/api/ask", "/api/ask/stream", "/api/dashboard/plan",
+GCP_PATHS = frozenset({"/api/status", "/api/gcp", "/api/ai-costs", "/api/kubernetes", "/api/kubernetes/changes", "/api/kubernetes/connect", "/api/kubernetes/connect/revoke", "/api/home", "/api/k8s/overview", "/api/ai-providers", "/api/ai-providers/refresh", "/api/ai-providers/people", "/api/ai-providers/optimize", "/api/saas", "/api/saas/refresh", "/api/saas/upload", "/api/topology", "/api/query", "/api/dimensions", "/api/ask", "/api/ask/stream", "/api/dashboard/plan",
                        "/api/virtual-tags", "/api/virtual-tags/preview", "/api/virtual-tags/together", "/api/virtual-tags/suggest",
                        "/api/audit", "/api/users", "/api/whatif", "/api/whatif/sections", "/api/whatif/stopped", "/api/whatif/check", "/api/whatif/ask",
                        "/api/optimize", "/api/recommendations/reviews", "/api/recommendations/safety",
@@ -115,7 +115,7 @@ KUBE_BILL_SECONDS = 300
 
 
 # The providers' official icons for the first page, served only when someone has put the file in web/logos/: CostLens does not draw them.
-STATIC.update({f"logos/{w}.{x}": t for w in ("aws", "azure", "gcp", "kubernetes", "ai") for x, t in (("svg", "image/svg+xml"), ("png", "image/png"))
+STATIC.update({f"logos/{w}.{x}": t for w in ("aws", "azure", "gcp", "kubernetes", "ai", "saas") for x, t in (("svg", "image/svg+xml"), ("png", "image/png"))
                if (WEB_DIR / "logos" / f"{w}.{x}").is_file()})
 
 
@@ -451,7 +451,8 @@ def make_handler(db_path: str, source_label: str):
                 if host != self.headers.get("Host") and host.lower() not in extra_hosts:  # behind CloudFront the Host is the API's own name
                     raise ApiError(403, "Cross-origin requests are not allowed.")
             length = int(self.headers.get("Content-Length") or 0)
-            limit = 5 * 1024 * 1024 if urlparse(self.path).path in ("/api/workflow/change-previews", "/api/workflow/metrics") else MAX_BODY
+            limit = 5 * 1024 * 1024 if urlparse(self.path).path in ("/api/workflow/change-previews", "/api/workflow/metrics") else \
+                6 * 1024 * 1024 if urlparse(self.path).path == "/api/saas/upload" else MAX_BODY
             if length < 0 or length > limit:
                 raise ApiError(413, "Request body too large.")
             raw = self.rfile.read(length) if length else b"{}"
@@ -1066,7 +1067,7 @@ def make_handler(db_path: str, source_label: str):
                         read_operations = {"/api/query", "/api/dashboard/plan", "/api/virtual-tags/preview", "/api/whatif", "/api/whatif/check", "/api/whatif/ask", "/api/activity", "/api/activity/ask", "/api/ask", "/api/ask/stream", "/api/budgets/forecast", "/api/forecast", "/api/forecast/accuracy", "/api/recommendations/investigate", "/api/recommendations/ask", "/api/recommendations/safety", "/api/commitments/analysis", "/api/govern/ask"}
                         personal = ("/api/conversations", "/api/reports", "/api/memories", "/api/agent/runs/")
                         if path not in read_operations and not path.startswith(personal):
-                            context.require("admin" if path.startswith(("/api/budgets", "/api/cost-budgets", "/api/anomalies", "/api/govern", "/api/users", "/api/automations", "/api/kubernetes/connect", "/api/ai-providers/refresh")) else "write")
+                            context.require("admin" if path.startswith(("/api/budgets", "/api/cost-budgets", "/api/anomalies", "/api/govern", "/api/users", "/api/automations", "/api/kubernetes/connect", "/api/ai-providers/refresh", "/api/saas/refresh", "/api/saas/upload")) else "write")
                     # Legacy modules are being migrated to scoped providers. Fail closed
                     # for restricted users until a route enforces their exact scope.
                     if (not context.unrestricted or context.teams) and path == "/api/status":
@@ -1612,10 +1613,14 @@ def make_handler(db_path: str, source_label: str):
                 if path == "/api/home":  # the first page: which workspaces are connected (quick); ?workspace= adds that door's figures
                     self._user()
                     which = (parse_qs(urlparse(self.path).query).get("workspace") or [""])[0]
-                    if which and which not in (*clouds.CLOUDS, "kubernetes", "ai"):
-                        raise ApiError(400, "workspace must be aws, azure, gcp, kubernetes or ai")
+                    if which and which not in (*clouds.CLOUDS, "kubernetes", "ai", "saas"):
+                        raise ApiError(400, "workspace must be aws, azure, gcp, kubernetes, ai or saas")
 
                     def door(ws, figures):
+                        if ws == "saas":
+                            from .query import saas as saas_view
+                            found = saas_view.status(conn)
+                            return {"workspace": "saas", "name": "SaaS", "state": "connected" if any(v["state"] != "not_connected" for v in found) else "not_connected"}
                         if ws == "ai":
                             from .query import ai_providers as ai_view
                             found = ai_view.status(conn)
@@ -1634,10 +1639,28 @@ def make_handler(db_path: str, source_label: str):
                                 "kinds": sorted({r["kind"] for r in k8s["clusters"] if r["kind"]})}
                     if which:
                         return self._json(200, home_cached(("door", which), lambda: door(which, True)))
-                    return self._json(200, home_cached(("doors",), lambda: {"workspaces": [{**door(ws, False), "icon": logo(ws)} for ws in (*clouds.CLOUDS, "kubernetes", "ai")]}))
+                    return self._json(200, home_cached(("doors",), lambda: {"workspaces": [{**door(ws, False), "icon": logo(ws)} for ws in (*clouds.CLOUDS, "kubernetes", "ai", "saas")]}))
                 if path == "/api/k8s/overview":  # the Kubernetes workspace: every cluster in every cloud
                     self._user()
                     return self._json(200, kubernetes_everywhere(conn, db_path))
+                if path == "/api/saas":  # every SaaS vendor's spend down to the meter; ?sample=1 answers from the made-up sample instead
+                    from .query import saas as saas_view
+                    self._user()
+                    q = parse_qs(urlparse(self.path).query)
+                    days = int((q.get("days") or ["30"])[0]) if (q.get("days") or ["30"])[0] in ("7", "30", "60", "90") else 30
+                    which = (q.get("vendor") or [""])[0] or None
+                    if which and not re.fullmatch(r"[a-z0-9-]{1,60}", which):
+                        raise ApiError(400, "vendor is not a vendor name")
+                    sample = (q.get("sample") or [""])[0] == "1"
+                    if sample:
+                        from .ingest import saas_sample
+                    source_conn = saas_sample.connection() if sample else conn
+                    try:
+                        today = datetime.now(timezone.utc).date()
+                        return self._json(200, {"vendors": saas_view.status(source_conn), "view": saas_view.view(source_conn, days, today, which), "sample": sample})
+                    finally:
+                        if sample:
+                            source_conn.close()
                 if path in ("/api/ai-providers", "/api/ai-providers/people", "/api/ai-providers/optimize") and \
                         (parse_qs(urlparse(self.path).query).get("sample") or [""])[0] == "1":
                     # made-up data from its own database, behind the page's "Sample data" switch: never the operator's data
@@ -1739,6 +1762,24 @@ def make_handler(db_path: str, source_label: str):
                     authored_rules.save(conn, data["instruction"], key)
                     governance_inventory.augment(conn, report, workflow_access.CURRENT.get())
                     return self._json(200, {"authored_rules": self._rules(conn, report)})
+                if path == "/api/saas/refresh":  # read the SaaS vendors' billing now, with the keys the operator configured
+                    from .ingest import saas as saas_source
+                    if not any(saas_source.configured(v) for v in saas_source.VENDORS):
+                        raise ApiError(400, "No SaaS vendor key is set up on this site yet.")
+                    done = saas_source.refresh(conn, datetime.now(timezone.utc), full=True)
+                    orch.audit.record("saas.refreshed", {"user": user, "vendors": sorted(done)})
+                    return self._json(200, {"refreshed": done})
+                if path == "/api/saas/upload":  # an administrator's FOCUS export for a vendor CostLens has no reader for
+                    from .ingest import saas as saas_source
+                    text = data.get("csv")
+                    if not isinstance(text, str) or not isinstance(data.get("name"), str):
+                        raise ApiError(400, "Send the vendor's name and the FOCUS file's text.")
+                    try:
+                        done = saas_source.upload(conn, data["name"], text, datetime.now(timezone.utc))
+                    except saas_source.VendorError as e:
+                        raise ApiError(400, str(e)) from None
+                    orch.audit.record("saas.uploaded", {"user": user, "vendor": done["vendor"], "rows": done["rows"], "days": done["days"]})
+                    return self._json(200, {"uploaded": done})
                 if path == "/api/ai-providers/refresh":  # read the providers' reports now, with the admin keys the operator configured
                     from .ingest import ai_providers as ai_source
                     if not any(ai_source.configured(p) for p in ai_source.PROVIDERS):

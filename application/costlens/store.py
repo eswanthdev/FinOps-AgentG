@@ -454,6 +454,28 @@ CREATE TABLE IF NOT EXISTS ai_tool_summary (
     price_source TEXT,
     note TEXT
 );
+CREATE TABLE IF NOT EXISTS saas_costs (
+    vendor TEXT NOT NULL,
+    day TEXT NOT NULL,
+    product TEXT NOT NULL,
+    meter TEXT NOT NULL,
+    resource TEXT NOT NULL,
+    paid_from TEXT NOT NULL,
+    unit TEXT NOT NULL,
+    quantity REAL,
+    nanos INTEGER NOT NULL,
+    list_nanos INTEGER,
+    currency TEXT NOT NULL,
+    PRIMARY KEY (vendor, day, product, meter, resource, paid_from)
+);
+CREATE TABLE IF NOT EXISTS saas_vendors (
+    vendor TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    source TEXT NOT NULL,
+    refreshed_at TEXT,
+    error TEXT,
+    error_at TEXT
+);
 CREATE TABLE IF NOT EXISTS ai_tool_days (
     provider TEXT NOT NULL,
     day TEXT NOT NULL,

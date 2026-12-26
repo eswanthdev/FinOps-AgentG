@@ -22,7 +22,7 @@ def test_the_first_page_names_each_workspace_and_only_the_local_bill_is_connecte
     base = f"http://127.0.0.1:{httpd.server_address[1]}"
     try:
         doors = {d["workspace"]: d for d in get(base + "/api/home")["workspaces"]}
-        assert list(doors) == ["aws", "azure", "gcp", "kubernetes", "ai"]
+        assert list(doors) == ["aws", "azure", "gcp", "kubernetes", "ai", "saas"]
         assert doors["azure"]["state"] == "not_connected" and doors["gcp"]["state"] == "not_connected"
         assert doors["kubernetes"]["state"] == "not_connected" and doors["kubernetes"]["clusters"] == 0
         assert "month_to_date" not in doors["aws"]  # the quick answer has no figures

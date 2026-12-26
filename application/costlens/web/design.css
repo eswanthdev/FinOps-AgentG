@@ -123,8 +123,8 @@ input, select, textarea { accent-color: var(--accent); }
 #app[data-workspace="home"] #workspaceCrumb { display: none; }
 /* The first page and the Kubernetes workspace have no cloud menu: the first page has none, Kubernetes has its own. */
 #app[data-workspace="home"] :is(.aws-nav, #k8sNav, #historyWrap, #dataCard, #newChat, #visualizeTabs, #menuBtn),
-#app:is([data-workspace="kubernetes"], [data-workspace="ai"]) :is(.aws-nav, #historyWrap, #dataCard, #newChat, #visualizeTabs) { display: none; }
-#app:not([data-workspace="kubernetes"]):not([data-workspace="ai"]) #k8sNav { display: none; }
+#app:is([data-workspace="kubernetes"], [data-workspace="ai"], [data-workspace="saas"]) :is(.aws-nav, #historyWrap, #dataCard, #newChat, #visualizeTabs) { display: none; }
+#app:not([data-workspace="kubernetes"]):not([data-workspace="ai"]):not([data-workspace="saas"]) #k8sNav { display: none; }
 /* Until the page knows which workspace it opens (or the first page), it shows none: no AWS page flashes before the first page. */
 #app[data-workspace="loading"] :is(.view, .aws-nav, #historyWrap, #dataCard, #newChat, #visualizeTabs, #workspaceCrumb, #topbarTitle, .topbar-separator) { visibility: hidden; }
 .ws-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 16px; margin: 8px 0 28px; }
@@ -380,7 +380,7 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; color:
 .aip-movers { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 6px; font-size: 13.5px; }
 .aip-tool { font-size: 13px; }
 .aip-tool[data-idle="true"] { color: var(--ink-3); }
-@media (max-width: 560px) { #aiWorkspacePage .tbl { display: block; overflow-x: auto; white-space: nowrap; } }
+@media (max-width: 560px) { :is(#aiWorkspacePage, #saasWorkspacePage) .tbl { display: block; overflow-x: auto; white-space: nowrap; } }
 .aip-heat-block { margin-top: 16px; }
 .aip-heat-block h4 { margin: 0 0 2px; font-size: 14px; font-weight: 600; }
 .aip-heat { display: grid; grid-template-columns: 30px repeat(8, 16px); grid-auto-rows: 16px; gap: 3px; margin-top: 8px; }
@@ -402,8 +402,9 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; color:
 .aip-sample p { margin: 0; font-size: 13.5px; }
 .aip-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 14px; }
 .aip-actions p { margin: 0; }
-#aiSampleBar:not(:empty) { padding: 20px 36px 0; }
-#aiSampleBar .aip-sample { max-width: 1180px; margin: 0; }
-@media (min-width: 1600px) { #aiSampleBar:not(:empty) { padding-left: 52px; padding-right: 52px; } }
-@media (max-width: 1100px) { #aiSampleBar:not(:empty) { padding: 16px 24px 0; } }
-@media (max-width: 560px) { #aiSampleBar:not(:empty) { padding: 12px 16px 0; } }
+:is(#aiSampleBar, #saasSampleBar):not(:empty) { padding: 20px 36px 0; }
+:is(#aiSampleBar, #saasSampleBar) .aip-sample { max-width: 1180px; margin: 0; }
+@media (min-width: 1600px) { :is(#aiSampleBar, #saasSampleBar):not(:empty) { padding-left: 52px; padding-right: 52px; } }
+@media (max-width: 1100px) { :is(#aiSampleBar, #saasSampleBar):not(:empty) { padding: 16px 24px 0; } }
+@media (max-width: 560px) { :is(#aiSampleBar, #saasSampleBar):not(:empty) { padding: 12px 16px 0; } }
+.aip-kinds { flex-wrap: wrap; max-width: 100%; margin: 8px 0 4px; }

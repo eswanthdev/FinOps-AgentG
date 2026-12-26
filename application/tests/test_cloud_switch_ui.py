@@ -965,3 +965,24 @@ def test_the_ai_workspace_shows_sample_data_behind_its_switch_and_leaves_it(page
     page.get_by_role("button", name="Leave sample data").click()
     page.locator("#aiWorkspacePage", has_text="No AI provider is connected yet").wait_for()
     assert page.locator(".aip-sample").count() == 0
+
+
+def test_the_saas_workspace_shows_sample_data_by_meter_and_leaves_it(page, app_url):  # noqa: F811
+    page.goto(app_url)
+    page.wait_for_load_state("networkidle")
+    page.locator("#workspaceCrumb").click()
+    page.locator("#homePage .ws-card[data-workspace='saas']").click()
+    page.locator("#saasWorkspacePage", has_text="No SaaS vendor is connected yet").wait_for()
+    page.get_by_role("button", name="Look at sample data").click()
+    page.locator("#saasSampleBar .aip-sample", has_text="Sample data").wait_for()
+    page.locator("#saasWorkspacePage", has_text="Meters across vendors").wait_for()
+    page.evaluate("window.CostLensWorkspaces.saasTab('meters')")
+    page.locator("#saasWorkspacePage", has_text="Data transfer in every vendor").wait_for()
+    page.evaluate("window.CostLensWorkspaces.saasTab('elastic')")
+    page.locator("#saasWorkspacePage", has_text="Data inter-node").wait_for()
+    page.evaluate("window.CostLensWorkspaces.saasTab('connect')")
+    page.locator("#saasWorkspacePage", has_text="costlens/saas/snowflake").wait_for()
+    assert page.locator("#saasSampleBar .aip-sample").count() == 0
+    page.evaluate("window.CostLensWorkspaces.saasTab('overview')")
+    page.get_by_role("button", name="Leave sample data").click()
+    page.locator("#saasWorkspacePage", has_text="No SaaS vendor is connected yet").wait_for()
