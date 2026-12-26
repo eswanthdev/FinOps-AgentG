@@ -74,7 +74,8 @@
     return svg;
   }
   // The icons shipped with CostLens, drawn at once with the page: waiting for the workspace list would show outlines first.
-  const LOGOS = { aws: "logos/aws.png", azure: "logos/azure.png", gcp: "logos/gcp.png", kubernetes: "logos/kubernetes.png" };
+  const LOGOS = { aws: "logos/aws.png", azure: "logos/azure.png", gcp: "logos/gcp.png", kubernetes: "logos/kubernetes.png",
+                  ai: "logos/ai.png", saas: "logos/saas.png" };
   function icon(ws, official) {
     const path = official || LOGOS[ws];
     if (!path) return el("span", { class: "ws-icon" }, glyph(ws));
