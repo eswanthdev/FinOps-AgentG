@@ -439,3 +439,27 @@ def test_hours_from_an_earlier_read_stay_until_two_weeks_old(tmp_path):
              datetime(2026, 12, 18, 20, tzinfo=timezone.utc))
     src.save(conn, "openai", date(2026, 11, 25), date(2026, 12, 26), {"costs": [], "usage": [], "hours": one("2026-12-25"), "covers": {"hours": "2026-12-23T00"}}, NOW)
     assert conn.execute("SELECT COUNT(DISTINCT hour) FROM ai_provider_hours").fetchone()[0] == 48
+
+
+def test_sample_data_comes_from_its_own_database_and_never_from_the_operators(tmp_path, monkeypatch):
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    from costlens.server import serve
+    httpd = serve(str(tmp_path / "real.sqlite"), "127.0.0.1", 0)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    try:
+        with urllib.request.urlopen(base + "/api/ai-providers?days=30&sample=1") as r:
+            doc = json.loads(r.read())
+        assert doc["sample"] is True and doc["view"]["has_data"] and {p["state"] for p in doc["providers"]} == {"ok"}
+        assert [f["family"] for f in doc["insights"]["families"]][:2] == ["Claude", "GPT and o-series"] and doc["insights"]["heatmap"]
+        with urllib.request.urlopen(base + "/api/ai-providers/optimize?sample=1") as r:
+            kinds = {c["kind"] for c in json.loads(r.read())["cards"]}
+        assert {"idle_seats", "two_tools", "light_users", "plan_down", "spend_cap", "caching", "cheaper_model", "batch", "buy_through"} <= kinds
+        with urllib.request.urlopen(base + "/api/ai-providers/people?sample=1") as r:
+            assert len(json.loads(r.read())["people"]) > 100
+        with urllib.request.urlopen(base + "/api/ai-providers?days=30") as r:
+            assert not json.loads(r.read())["view"]["has_data"]  # the operator's database is untouched
+        real = connect(tmp_path / "real.sqlite")
+        assert real.execute("SELECT COUNT(*) FROM ai_provider_costs").fetchone()[0] == 0
+    finally:
+        httpd.shutdown()

@@ -397,3 +397,13 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; color:
 .aip-heats { display: flex; flex-wrap: wrap; gap: 8px 48px; }
 .aip-heat-block { max-width: 260px; }
 .aip-heat-key { margin-top: 14px; }
+.aip-sample { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 0 0 16px;
+  padding: 10px 14px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 8px; background: var(--surface); }
+.aip-sample p { margin: 0; font-size: 13.5px; }
+.aip-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 14px; }
+.aip-actions p { margin: 0; }
+#aiSampleBar:not(:empty) { padding: 20px 36px 0; }
+#aiSampleBar .aip-sample { max-width: 1180px; margin: 0; }
+@media (min-width: 1600px) { #aiSampleBar:not(:empty) { padding-left: 52px; padding-right: 52px; } }
+@media (max-width: 1100px) { #aiSampleBar:not(:empty) { padding: 16px 24px 0; } }
+@media (max-width: 560px) { #aiSampleBar:not(:empty) { padding: 12px 16px 0; } }

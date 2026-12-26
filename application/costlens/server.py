@@ -234,6 +234,25 @@ def workspace_tile(conn, cloud: str, source_label: str, figures: bool = True) ->
             "end": found.get("effective_end"), "change_pct": comparison.get("change_pct")}
 
 
+def ai_sample_answer(conn, path: str, q: dict) -> dict:
+    """The AI providers routes, answered from the sample database."""
+    from .ingest import ai_providers as ai_source, ai_sample
+    from .query import ai_providers as ai_view
+    today = datetime.now(timezone.utc).date()
+    days = int((q.get("days") or ["30"])[0]) if (q.get("days") or ["30"])[0] in ("7", "30", "60", "90") else 30
+    which = (q.get("provider") or [""])[0] or None
+    if which and which not in ai_source.PROVIDERS:
+        raise ApiError(400, "provider must be one of " + ", ".join(ai_source.PROVIDERS))
+    with clouds.bill("USD"):
+        if path.endswith("people"):
+            return {"people": ai_view.people(conn)[:2000]}
+        if path.endswith("optimize"):
+            return ai_view.recommendations(conn, today, ai_sample.COMMIT_CONTEXT)
+        providers = [{**p, "state": "ok"} for p in ai_view.status(conn)]
+        return {"providers": providers, "view": ai_view.view(conn, days, today, which), "tools": ai_view.tools(conn, today, which),
+                "insights": None if which else ai_view.insights(conn, days, today)}
+
+
 def ai_commit_context(conn, source_label: str) -> dict:
     """For the AI providers' "buy through what you already have" advice: the AWS credits used on the last 30 days of the AWS bill, and
     whether Azure is connected. Read only when there is direct API spend to move."""
@@ -1619,6 +1638,16 @@ def make_handler(db_path: str, source_label: str):
                 if path == "/api/k8s/overview":  # the Kubernetes workspace: every cluster in every cloud
                     self._user()
                     return self._json(200, kubernetes_everywhere(conn, db_path))
+                if path in ("/api/ai-providers", "/api/ai-providers/people", "/api/ai-providers/optimize") and \
+                        (parse_qs(urlparse(self.path).query).get("sample") or [""])[0] == "1":
+                    # made-up data from its own database, behind the page's "Sample data" switch: never the operator's data
+                    from .ingest import ai_sample
+                    self._user()
+                    sample = ai_sample.connection()
+                    try:
+                        return self._json(200, {**ai_sample_answer(sample, path, parse_qs(urlparse(self.path).query)), "sample": True})
+                    finally:
+                        sample.close()
                 if path == "/api/ai-providers":  # Anthropic and OpenAI spend from their organisation reports, in US dollars
                     from .query import ai_providers as ai_view
                     self._user()

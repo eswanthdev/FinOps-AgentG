@@ -3,6 +3,21 @@
 (function () {
   "use strict";
   const U = () => window.CostLensUI;
+  // sample data: made up, from its own database on the server, shown only while this switch is on
+  const SAMPLE_KEY = "costlens-ai-sample";
+  const sampleOn = () => { try { return sessionStorage.getItem(SAMPLE_KEY) === "1"; } catch (e) { return false; } };
+  function setSample(on) {
+    try { if (on) sessionStorage.setItem(SAMPLE_KEY, "1"); else sessionStorage.removeItem(SAMPLE_KEY); } catch (e) { /* the switch lasts this page only */ }
+    window.CostLensWorkspaces.ai();
+  }
+  const withSample = path => sampleOn() ? `${path}${path.includes("?") ? "&" : "?"}sample=1` : path;
+  const trySample = () => el("button", { class: "btn-ghost", type: "button", text: "Look at sample data", onclick: () => setSample(true) });
+  function sampleBar() {
+    if (!sampleOn()) return null;
+    return el("div", { class: "aip-sample", role: "status" },
+      el("p", {}, el("strong", { text: "Sample data. " }), "Made up to show what these pages do: none of it is your company's."),
+      el("button", { class: "btn-ghost", type: "button", text: "Leave sample data", onclick: () => setSample(false) }));
+  }
   const el = (...a) => U().h(...a);
   const NAMES = { anthropic: "Anthropic", openai: "OpenAI", github_copilot: "GitHub Copilot", m365_copilot: "Microsoft 365 Copilot", cursor: "Cursor" };
   const TOOLS = ["github_copilot", "m365_copilot", "cursor"];
@@ -69,7 +84,7 @@
     const token = holder._a = {};
     holder.replaceChildren(el("div", { class: "notice neutral", text: "Reading AI provider spend…" }));
     let r;
-    try { r = await U().api(`/api/ai-providers?days=${days}${provider ? "&provider=" + provider : ""}`); }
+    try { r = await U().api(withSample(`/api/ai-providers?days=${days}${provider ? "&provider=" + provider : ""}`)); }
     catch (e) {
       if (holder._a === token) holder.replaceChildren(el("div", { class: "notice error" }, el("div", { text: e.message }), el("button", { class: "btn-ghost", type: "button", text: "Retry", onclick: () => page(holder, provider) })));
       return;
@@ -86,11 +101,11 @@
     if (!v.has_data) {
       const none = shown.every(p => p.state === "not_connected");
       holder.replaceChildren(periods(redraw), statusLine(shown), el("div", { class: "azure-empty" },
-        el("p", { class: "azure-state", text: none ? `${provider ? NAMES[provider] : "No AI provider"} is not connected yet` : `No spend in the last ${days} days` }),
+        el("p", { class: "azure-state", text: none ? (provider ? `${NAMES[provider]} is not connected yet` : "No AI provider is connected yet") : `No spend in the last ${days} days` }),
         el("p", { class: "muted", text: none ? "Connect an organisation with an admin key: CostLens reads its cost and usage reports, never prompts or answers."
           : "The provider reported no cost for this period. Pick a longer period, or check the key reads the right organisation." }),
         none && TOOLS.includes(provider) ? el("p", { class: "muted", text: "CostLens reads who holds a seat and when they last used it; never what they asked." }) : null,
-        none ? el("button", { class: "btn", type: "button", text: "Connect a provider", onclick: () => window.CostLensWorkspaces.aiTab("connect") }) : null));
+        none ? el("div", { class: "aip-actions" }, el("button", { class: "btn", type: "button", text: "Connect a provider", onclick: () => window.CostLensWorkspaces.aiTab("connect") }), trySample()) : null));
       return;
     }
     window.CostCharts.setCurrency("USD");
@@ -140,7 +155,7 @@
     ins.seat_estimates.forEach(e => body.appendChild(el("tr", {}, el("td", { text: e.name }), el("td", { text: "Tool, seats" }),
       el("td", { class: "ai-num", text: e.monthly }), el("td", { class: "ai-num muted", text: e.price_source === "list" ? "a month, at list price" : "a month, estimate" }))));
     const cloudDays = days < 30 ? 30 : days;
-    ["aws", "azure", "gcp"].forEach(c => {  // each cloud's own AI bill, in its own currency: read from the cloud workspace, never added here
+    (sampleOn() ? [] : ["aws", "azure", "gcp"]).forEach(c => {  // each cloud's own AI bill, in its own currency: read from the cloud workspace, never added here
       const row = el("tr", { "data-cloud": c }, el("td", { text: CLOUD_NAMES[c] }), el("td", { text: "Cloud bill" }), el("td", { class: "ai-num muted", text: "Reading…" }), el("td", { class: "ai-num muted" }));
       body.appendChild(row);
       U().api(`/api/ai-costs?days=${cloudDays}`, { headers: { "X-CostLens-Cloud": c } }).then(f => {
@@ -217,12 +232,12 @@
     const token = holder._p = {};
     holder.replaceChildren(el("div", { class: "notice neutral", text: "Reading who holds which seat…" }));
     let r;
-    try { r = await U().api("/api/ai-providers/people"); } catch (e) { if (holder._p === token) holder.replaceChildren(el("div", { class: "notice error", text: e.message })); return; }
+    try { r = await U().api(withSample("/api/ai-providers/people")); } catch (e) { if (holder._p === token) holder.replaceChildren(el("div", { class: "notice error", text: e.message })); return; }
     if (holder._p !== token) return;
     if (!r.people.length) {
       holder.replaceChildren(el("div", { class: "azure-empty" }, el("p", { class: "azure-state", text: "No seats read yet" }),
         el("p", { class: "muted", text: "Connect GitHub Copilot, Microsoft 365 Copilot or Cursor to see who holds which seat and uses it." }),
-        el("button", { class: "btn", type: "button", text: "Connect a provider", onclick: () => window.CostLensWorkspaces.aiTab("connect") })));
+        el("div", { class: "aip-actions" }, el("button", { class: "btn", type: "button", text: "Connect a provider", onclick: () => window.CostLensWorkspaces.aiTab("connect") }), trySample())));
       return;
     }
     const several = r.people.filter(p => p.tools.length > 1).length;
@@ -248,11 +263,12 @@
     const token = holder._o = {};
     holder.replaceChildren(el("div", { class: "notice neutral", text: "Working out what to change…" }));
     let r;
-    try { r = await U().api("/api/ai-providers/optimize"); } catch (e) { if (holder._o === token) holder.replaceChildren(el("div", { class: "notice error", text: e.message })); return; }
+    try { r = await U().api(withSample("/api/ai-providers/optimize")); } catch (e) { if (holder._o === token) holder.replaceChildren(el("div", { class: "notice error", text: e.message })); return; }
     if (holder._o !== token) return;
     if (!r.cards.length) {
       holder.replaceChildren(el("div", { class: "azure-empty" }, el("p", { class: "azure-state", text: "Nothing to change yet" }),
-        el("p", { class: "muted", text: "Recommendations appear once providers and tools are connected and have a few days of data: idle and light seats, plans, people with two coding assistants, spend limits, prompt caching, smaller models, batch, and buying through the clouds." })));
+        el("p", { class: "muted", text: "Recommendations appear once providers and tools are connected and have a few days of data: idle and light seats, plans, people with two coding assistants, spend limits, prompt caching, smaller models, batch, and buying through the clouds." }),
+        el("div", { class: "aip-actions" }, trySample())));
       return;
     }
     const SEATS = ["idle_seats", "two_tools", "light_users", "plan_down"];
@@ -323,8 +339,9 @@
     holder.replaceChildren(...[
       el("p", { class: "ai-sub", text: "CostLens reads only the organisation's cost and usage reports. It never sees prompts, answers or who asked." }),
       el("div", { class: "aip-connect-list" }, cards),
+      el("div", { class: "aip-actions" }, el("p", { class: "muted", text: "Not ready to connect? Sample data shows what every page does, with made-up figures." }), trySample()),
     ]);
   }
 
-  window.CostLensAIProviders = { page, connect, people: peoplePage, optimize: optimizePage };
+  window.CostLensAIProviders = { page, connect, people: peoplePage, optimize: optimizePage, sampleBar, sampleOn };
 })();

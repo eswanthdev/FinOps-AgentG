@@ -246,6 +246,9 @@
     document.getElementById("app").classList.remove("nav-open");
     document.getElementById("topbarTitle").textContent = AI_TABS.find(([k]) => k === aiTabNow)[1];
     const page = document.getElementById("aiWorkspacePage");
+    let bar = document.getElementById("aiSampleBar");
+    if (!bar) { bar = el("div", { id: "aiSampleBar" }); page.parentNode.insertBefore(bar, page); }
+    bar.replaceChildren(...[aiTabNow !== "connect" && window.CostLensAIProviders.sampleBar()].filter(Boolean));
     if (aiTabNow === "connect") return window.CostLensAIProviders.connect(page);
     if (aiTabNow === "people") return window.CostLensAIProviders.people(page);
     if (aiTabNow === "optimize") return window.CostLensAIProviders.optimize(page);

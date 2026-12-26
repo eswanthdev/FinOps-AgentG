@@ -942,3 +942,26 @@ def test_gcp_commitments_show_what_is_held_and_the_purchase_form(page, app_url):
     for width in (1440, 390):
         page.set_viewport_size({"width": width, "height": 900})
         assert page.evaluate("document.documentElement.scrollWidth") <= width
+
+
+def test_the_ai_workspace_shows_sample_data_behind_its_switch_and_leaves_it(page, app_url):  # noqa: F811
+    page.goto(app_url)
+    page.wait_for_load_state("networkidle")
+    page.locator("#workspaceCrumb").click()
+    page.locator("#homePage .ws-card[data-workspace='ai']").click()
+    page.locator("#aiWorkspacePage", has_text="No AI provider is connected yet").wait_for()
+    assert page.locator(".aip-sample").count() == 0
+    page.get_by_role("button", name="Look at sample data").click()
+    page.locator(".aip-sample", has_text="Sample data").wait_for()
+    page.locator("#aiWorkspacePage", has_text="Every source").wait_for()
+    assert "Use over eight weeks" in page.locator("#aiWorkspacePage").inner_text()
+    page.evaluate("window.CostLensWorkspaces.aiTab('optimize')")
+    page.locator("#aiWorkspacePage", has_text="seats nobody used in 30 days").wait_for()
+    assert page.locator(".aip-sample").is_visible()
+    page.evaluate("window.CostLensWorkspaces.aiTab('connect')")  # connecting is about the real organisation: no sample bar there
+    page.locator("#aiWorkspacePage", has_text="Not ready to connect?").wait_for()
+    assert page.locator(".aip-sample").count() == 0
+    page.evaluate("window.CostLensWorkspaces.aiTab('overview')")
+    page.get_by_role("button", name="Leave sample data").click()
+    page.locator("#aiWorkspacePage", has_text="No AI provider is connected yet").wait_for()
+    assert page.locator(".aip-sample").count() == 0
