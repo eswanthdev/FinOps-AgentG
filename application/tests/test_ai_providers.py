@@ -134,7 +134,7 @@ def test_the_routes_show_the_workspace_and_only_an_administrator_reads_now(tmp_p
             doc = json.loads(r.read())
         assert doc["view"]["days"] == 7 and doc["view"]["has_data"] is False and [p["state"] for p in doc["providers"]] == ["not_connected"] * 5 and doc["tools"] == []
         with urllib.request.urlopen(base + "/api/home") as r:
-            assert json.loads(r.read())["workspaces"][-2] == {"workspace": "ai", "name": "AI providers", "state": "not_connected", "icon": None}
+            assert json.loads(r.read())["workspaces"][-2] == {"workspace": "ai", "name": "AI providers", "state": "not_connected", "icon": "logos/ai.png"}
         with pytest.raises(urllib.error.HTTPError) as e:
             urllib.request.urlopen(urllib.request.Request(base + "/api/ai-providers/refresh", data=b"{}", headers={"Content-Type": "application/json"}))
         assert e.value.code == 400  # no key set up

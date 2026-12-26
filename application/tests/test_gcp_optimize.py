@@ -50,6 +50,11 @@ def test_own_checks_find_what_costs_money_and_does_nothing():
     assert by_rule["gcp-ip-unused"]["counted"] is True and report["totals"]["costlens_rules"] == 4
     assert "free-trial" in report["method"]["Cost"] and "not read" in report["notes"]
     assert report["totals"]["potential_monthly_savings_usd"] == 64.0
+    # every one of these is idle: the Idle resources view shows them by kind of service, in rupees, adding up to the same total
+    from costlens.query import optimize_lake
+    idle = optimize_lake.view(report, "idle")
+    assert idle["currency"] == "INR" and idle["idle"]["resource_count"] == 4 and idle["idle"]["potential_monthly_savings_usd"] == 64.0
+    assert sum(round(x["potential_monthly_savings_usd"] * 100) for x in idle["idle_sections"]) == 6400
 
 
 def test_a_name_used_twice_is_not_priced_and_nothing_cheap_is_claimed():
@@ -82,6 +87,10 @@ def test_google_recommendations_are_counted_in_the_bill_currency():
     assert found["address"]["monthly_savings_usd"] is None and "USD" in found["address"]["savings_note"]
     assert len(report["recommendations"]) == 3 and report["totals"]["potential_monthly_savings_usd"] == 30.0
     assert report["totals"]["commitments"]["reservations_usd"] == commitment["monthly_savings_usd"]
+    # Google's idle disk and idle address are idle resources; the commitment is not
+    from costlens.query import optimize_lake
+    idle = optimize_lake.view(report, "idle")
+    assert sorted(r["type_id"].rsplit(".", 2)[-2] for r in idle["recommendations"]) == ["address", "disk"] and idle["idle"]["potential_monthly_savings_usd"] == 30.0
 
 
 def test_optimize_screens_and_safety_in_the_gcp_workspace(gcp):  # noqa: F811

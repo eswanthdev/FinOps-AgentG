@@ -183,7 +183,7 @@
   }
 
   // ------------------------------------------------------------ v2: AWS-native + CostLens rules (cloud data lake)
-  const v2 = { view: "overview", section: "", source: "all", component: "all", open: new Set(), cache: new Map(), mode: "service", group: "", app: "", safe: new Map(), shown: new Map(), tags: null, cloud: "aws" };
+  const v2 = { view: "overview", section: "", source: "all", component: "all", open: new Set(), cache: new Map(), mode: "service", group: "", app: "", idle: "", safe: new Map(), shown: new Map(), tags: null, cloud: "aws" };
   const APART = "\u0000";  // what belongs to no application: never the name of a business group
   const CACHE_MS = 5 * 60 * 1000;
   // The Azure report is in the bill's currency (often INR) and says so; the AWS report is in USD.
@@ -233,6 +233,8 @@
   function go(view, component, section) { v2.mode = "service"; v2.view = view; v2.source = "all"; v2.component = component || "all"; v2.section = section || ""; v2.open.clear(); render(); }
   // By application: the values of one business group. app is "" for the list, a name, or APART.
   function goApp(app, group) { v2.mode = "app"; v2.app = app || ""; if (group) remember(group); v2.open.clear(); render(); }
+  // Idle resources: "" for every kind of service, or one section such as "storage".
+  function goIdle(section) { v2.mode = "idle"; v2.idle = section || ""; v2.open.clear(); render(); }
   function remember(group) { v2.group = group; try { localStorage.setItem("costlens.optimize.group", group); } catch (e) { /* a private window: the choice lasts for this visit */ } }
   async function groups() {
     if (!v2.tags) v2.tags = (await U().api("/api/virtual-tags")).tags || [];
@@ -544,7 +546,8 @@
   const plural = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
   function modeBar() {
     const pick = (text, mode, run) => el("button", { type: "button", class: "opt-pick" + (v2.mode === mode ? " on" : ""), "aria-pressed": String(v2.mode === mode), text, onclick: run });
-    return el("div", { class: "opt-picks opt-mode", role: "group", "aria-label": "How to look at the savings" }, pick("By kind of service", "service", () => go("overview")), pick("By application", "app", () => goApp("")));
+    return el("div", { class: "opt-picks opt-mode", role: "group", "aria-label": "How to look at the savings" }, pick("By kind of service", "service", () => go("overview")), pick("By application", "app", () => goApp("")),
+      pick("Idle resources", "idle", () => goIdle("")));
   }
   function noGroups() {
     return [el("div", { class: "empty-pins" }, el("p", { text: "There are no applications yet." }),
@@ -632,6 +635,52 @@
         "An application is made of resources, so there is nothing to place them by.") : null];
   }
 
+  // ------------------------------------------------------------ idle resources: what costs money while doing nothing
+  function idleNav(s) {
+    const pill = (text, on, run, dot, n) => el("button", { type: "button", class: "opt-pick" + (on ? " on" : ""), "aria-pressed": String(on), onclick: run }, dot || null, text,
+      n ? el("span", { class: "count", text: String(n) }) : null);
+    return el("nav", { class: "opt-nav", "aria-label": "Idle resources by kind of service" }, el("div", { class: "opt-picks opt-inner", role: "group", "aria-label": "Kind of service" },
+      pill("All", !v2.idle, () => goIdle("")), (s.idle_sections || []).map(x => pill(x.name, v2.idle === x.id, () => goIdle(x.id), swatch(x.id), x.resource_count))));
+  }
+  function idleRow(x, run) {
+    const name = el("span", { class: "opt-service-name" }, run ? swatch(x.id) : null, el("b", { text: x.name }));
+    const parts = [name, el("span", { class: "opt-service-cost", text: money(x.monthly_cost_usd) }),
+      el("span", { class: "opt-service-recs", text: plural(x.resource_count, "resource") }),
+      el("strong", { text: x.potential_monthly_savings_usd ? "Save " + usd(x.potential_monthly_savings_usd) : "" })];
+    return run ? el("button", { type: "button", class: "opt-service opt-idle-row", dataset: { idle: x.id }, onclick: run }, parts) : el("div", { class: "opt-service opt-idle-row" }, parts);
+  }
+  function idleView(s) {
+    const all = s.idle || {}, x = s.section || all, items = s.recommendations || [], total = s.total_recommendations || items.length;
+    items.forEach(r => { if (!r.plain && r.rule_id && s.rule_plain) r.plain = s.rule_plain[r.rule_id]; });
+    if (!all.resource_count) return [el("div", { class: "empty-pins" }, el("p", { text: "Nothing idle found right now." }),
+      el("p", { class: "muted", text: "No server, disk, address, load balancer or other resource was found costing money while unused. The checks run again with each new bill and recommendation export." })),
+      idleHow(s)];
+    const safe = safeHero(items, total);
+    if (items.length) checkSafety(items, safe.fill);
+    const unpriced = x.unpriced_resources || 0;
+    return [
+      el("div", { class: "opt-hero" },
+        el("div", {}, el("span", { text: s.section ? `Idle ${s.section.name.toLowerCase().replace(/^ai$/, "AI")} costs` : "Idle resources cost" }), el("strong", { text: usd(x.monthly_cost_usd) }),
+          el("small", { text: `a month, ${plural(x.resource_count, "resource")}` + (unpriced > 0 ? `, ${unpriced} without a price` : "") })),
+        el("div", {}, el("span", { text: "You could save" }), el("b", { text: usd(x.potential_monthly_savings_usd) }), el("small", { text: "a month, already in the Optimize total" })),
+        items.some(r => r.counted) ? safe.blocks : null),
+      el("div", { class: "opt-sections one" }, el("section", { class: "opt-section-card", "aria-label": s.section ? "Kinds of resource" : "Kinds of service" },
+        s.section ? (x.kinds || []).map(k => idleRow(k)) : (s.idle_sections || []).map(k => idleRow(k, () => goIdle(k.id))))),
+      el("div", { class: "card" }, el("div", { class: "card-head" }, el("div", {}, el("div", { class: "card-title", text: "Idle resources" }),
+          el("div", { class: "card-range", text: total > items.length ? `The ${items.length} largest of ${total}` : "Largest saving first. A resource with several findings is counted once" }))),
+        recTable(items, true)),
+      idleHow(s)];
+  }
+  function idleHow(s) {
+    const where = gcp() ? "Google Recommender's idle recommendations and CostLens's own checks on Google's resource list"
+      : azure() ? "CostLens's own checks on the Azure resource list"
+      : "Cost Optimization Hub's stop and delete recommendations, and CostLens's own checks on the bill and the Compute Optimizer exports";
+    return U().how("What counts as idle", `A resource is idle when it costs money while nothing uses it: an idle or stopped server whose disks are still billed, a disk no server uses, an address nobody holds, a load balancer or gateway without traffic, a key or secret nobody calls, or an old snapshot. Found by ${where}.`,
+      "A server that is only larger than its load is not idle: it is under Compute, with the other changes.",
+      "These are the same recommendations as in the other views, shown together. Each resource counts once, so the saving here is already part of the Optimize total, never added to it.",
+      `The cost is what each resource cost in the last 30 days${(s.window || {}).end ? " to " + U().fmtDate(s.window.end) : ""}. Where the bill does not name a resource, its cost is the saving estimated for removing it.`);
+  }
+
   function serviceView(s) {
     if (azure()) return azureServiceView(s);
     const part = here(s).row && here(s).row.component ? here(s).row : null; // one part of EC2-Other, such as Disks
@@ -704,10 +753,10 @@
     page.appendChild(el("div", { class: "page-head opt-head" }, el("h2", { text: "Optimize" }), queueLink(),
       el("p", { class: "muted", text: `Where you can spend less. CostLens changes nothing in ${azure() ? word().cloud : "AWS"}.` })));
     page.appendChild(modeBar());  // each cloud reads its own business groups
-    const apps = v2.mode === "app";
-    page.appendChild(!apps ? nav(s) : s.tags.length ? appNav(s) : el("span", { hidden: true }));
+    const apps = v2.mode === "app", idle = v2.mode === "idle";
+    page.appendChild(idle ? idleNav(s) : !apps ? nav(s) : s.tags.length ? appNav(s) : el("span", { hidden: true }));
     if ((s.notes || []).length) page.appendChild(el("details", { class: "notice neutral opt-notes" }, el("summary", { text: `Data notes (${s.notes.length})` }), list(s.notes)));
-    const content = apps ? (!s.tags.length ? noGroups() : s.view === "applications" ? appsView(s, s.tags) : appView(s)) : s.view === "service" ? serviceView(s) : s.view === "section" ? sectionView(s) : overview(s);
+    const content = idle ? idleView(s) : apps ? (!s.tags.length ? noGroups() : s.view === "applications" ? appsView(s, s.tags) : appView(s)) : s.view === "service" ? serviceView(s) : s.view === "section" ? sectionView(s) : overview(s);
     page.appendChild(el("div", { class: "stack" }, content,
       el("details", { class: "calc panel" }, el("summary", { text: "Sources and method" }),
         gcp() ? el("div", { class: "calc-body" }, el("p", { class: "muted", text: "Recommendations come from Google Recommender and CostLens's own checks on Google's resource list, next to cost from the Cloud Billing export." }), dl([...Object.entries(s.method || {}),
@@ -728,7 +777,8 @@
     let s;
     let tags = [];
     try {
-      if (v2.enabled && v2.mode === "app") {
+      if (v2.enabled && v2.mode === "idle") s = await loadView(v2.idle ? "idle:" + v2.idle : "idle");
+      else if (v2.enabled && v2.mode === "app") {
         tags = await groups();
         s = !tags.length ? await loadView("overview") : await loadView(!v2.app ? "applications" : v2.app === APART ? "unplaced" : "application", { group: v2.group, value: v2.app === APART ? "" : v2.app });
         if (tags.length && v2.app) { const all = await loadView("applications", { group: v2.group }); s = Object.assign({}, s, { names: all.applications.map(a => a.name), has_apart: all.apart.recommendation_count > 0 }); }
@@ -736,6 +786,7 @@
       } else s = v2.enabled === false ? await U().api("/api/optimize?service="+encodeURIComponent(local.service)) : await loadView(v2.view);
     }
     catch (e) {
+      if (v2.mode === "idle" && v2.idle) { v2.idle = ""; return render(); }  // nothing idle is left in that kind of service
       if (v2.mode === "app" && v2.app) { v2.app = ""; v2.cache.clear(); v2.tags = null; return render(); }  // the application or its group was renamed or removed
       if (v2.view !== "overview" && /view/i.test(e.message)) { v2.view = "overview"; return render(); }
       page.textContent = ""; page.appendChild(el("div", { class: "notice error", text: e.message })); return;

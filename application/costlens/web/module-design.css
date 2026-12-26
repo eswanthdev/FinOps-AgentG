@@ -574,6 +574,12 @@ button.ai-line:focus-visible { outline: 2px solid var(--accent); outline-offset:
 @media (max-width: 900px) { .opt-sections { columns: 1; } }
 /* Optimize by application, and whether a recommendation is safe to act on. Ink only: colour is kept for kinds of cost. */
 .opt-mode { margin: 0 0 4px; }
+/* Idle resources: counts on the kind-of-service picks; kinds of resource are rows to read, not links. */
+.opt-pick .count { margin: 0; font-size: 12px; color: var(--ink-3); }
+.opt-pick.on .count { color: inherit; }
+.opt-idle-row .opt-service-name { display: inline-flex; align-items: center; gap: 8px; }
+div.opt-idle-row { cursor: default; }
+div.opt-idle-row:hover { background: none; }
 .opt-group { display: grid; gap: 6px; max-width: 320px; font-size: 13px; font-weight: 600; color: var(--ink-2); }
 .opt-app { grid-template-columns: minmax(0, 1fr) auto; padding-left: 14px; }
 .opt-app-bar { grid-column: 1 / -1; display: block; height: 6px; margin-top: 4px; border-radius: 3px; background: var(--line); overflow: hidden; }

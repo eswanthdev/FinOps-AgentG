@@ -1451,6 +1451,11 @@ def view(report, name="overview"):
     if report.get("state") != "ok":
         return report
     base = common(report)
+    if name == "idle" or name.startswith("idle:"):  # what costs money while doing nothing, by kind of service
+        from . import optimize_idle
+        found = optimize_idle.view(report, name[5:])
+        shown, rule_plain = _compact(found["recommendations"])
+        return _bounded({**base, **found, "recommendations": shown, "rule_plain": rule_plain}, "recommendations")
     if name in ("overview", "all", "") or name.startswith(("section:", "service:")):
         base["sections"] = optimize_sections.build(report)
     if name.startswith("section:"):

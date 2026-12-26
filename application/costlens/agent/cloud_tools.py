@@ -35,7 +35,7 @@ SPECS += [
 MODEL_SPECS = list(SPECS)
 SPECS += [
     {"name":"dashboard_optimization","description":"Optimize report from the data lake: AWS-native recommendations (Cost Optimization Hub, Compute Optimizer, Cost Explorer commitments) and CostLens catalogue rules. view: overview (services, totals, top items), commitments, or service:<key> such as service:ec2.","input_schema":{"type":"object","additionalProperties":False,"properties":{
-        "view":{"type":"string","description":"overview | commitments | section:<id> (compute, storage, network, databases, ai, monitoring, security, analytics, other) | service:<key> (for example service:ec2, service:rds, service:s3) | applications, application, unplaced (by business group; these need virtual)"},
+        "view":{"type":"string","description":"overview | commitments | idle (resources that cost money while unused: idle or stopped servers, unattached disks, unused addresses, quiet load balancers and gateways, old snapshots) | idle:<section id> | section:<id> (compute, storage, network, databases, ai, monitoring, security, analytics, other) | service:<key> (for example service:ec2, service:rds, service:s3) | applications, application, unplaced (by business group; these need virtual)"},
         "virtual":{"type":"object","description":"One business group, as {key: definition}: its values are the applications"},
         "value":{"type":"string","description":"For view application: the application, a value of the business group"}},"required":[]}},
     {"name":"dashboard_resource_costs","description":"What named resources cost on the bill over the last 30 days, and the application each is billed in. Read-only; up to 2000 resources.","input_schema":{"type":"object","additionalProperties":False,"properties":{
@@ -774,8 +774,8 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
         if name == "dashboard_optimization":
             from ..query import optimize_lake
             view = arguments.get("view") or "overview"
-            if not isinstance(view, str) or not re.fullmatch(r"overview|actions|commitments|governance|applications|application|unplaced|section:[a-z]{1,20}|service:[a-z0-9_]{1,40}", view):
-                raise ValueError("view must be overview, actions, commitments, governance, applications, application, unplaced, section:<id> or service:<key>")
+            if not isinstance(view, str) or not re.fullmatch(r"overview|actions|commitments|governance|applications|application|unplaced|idle|idle:[a-z]{1,20}|section:[a-z]{1,20}|service:[a-z0-9_]{1,40}", view):
+                raise ValueError("view must be overview, actions, commitments, governance, applications, application, unplaced, idle, idle:<id>, section:<id> or service:<key>")
             if getattr(backend, "source", "cur") == "azure":
                 from ..query import azure_optimize
                 # Actions, Commitments and Govern come later for Azure; the views by application read the Azure business groups

@@ -1200,7 +1200,7 @@ def make_handler(db_path: str, source_label: str):
                     self._user()
                     query = parse_qs(urlparse(self.path).query)
                     views = query.get("view") or ["service:" + s for s in query.get("service", []) if s != "all"] or ["overview"]
-                    if len(views) != 1 or not re.fullmatch(r"overview|commitments|governance|applications|application|unplaced|section:[a-z]{1,20}|service:[a-z0-9_]{1,40}", views[0]):
+                    if len(views) != 1 or not re.fullmatch(r"overview|commitments|governance|applications|application|unplaced|idle|idle:[a-z]{1,20}|section:[a-z]{1,20}|service:[a-z0-9_]{1,40}", views[0]):
                         raise ApiError(400, "Select one optimization view.")
                     if views[0] in ("applications", "application", "unplaced"):  # by application: the values of one business group
                         group, value = (query.get("group") or [""])[0], (query.get("value") or [""])[0]
