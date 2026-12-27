@@ -14,6 +14,8 @@ AZURE = {"read_at": "2026-12-27T10:00:00+00:00", "activity": [
     {"time": "2026-12-25T08:00:00", "resource": f"{RG}/Microsoft.Compute/virtualMachines/web-1", "operation": "Microsoft.Compute/virtualMachines/write", "kind": "changed", "caller": "asha@example.com"},
     {"time": "2026-12-24T07:00:00", "resource": f"{RG}/Microsoft.Compute/disks/old-data", "operation": "Microsoft.Compute/disks/delete", "kind": "deleted", "caller": "0b1c2d3e-0000-4000-8000-123456789abc"},
     {"time": "2026-12-23T07:00:00", "resource": f"{RG}/Microsoft.Storage/storageAccounts/files", "operation": "Microsoft.Storage/storageAccounts/listKeys/action", "kind": "action", "caller": "asha@example.com"},
+    {"time": "2026-12-23T06:00:00", "resource": f"{RG}/Microsoft.Web/sites/shop", "operation": "Microsoft.Web/sites/publishxml/action", "kind": "action", "caller": "asha@example.com"},
+    {"time": "2026-12-23T05:00:00", "resource": f"{RG}/Microsoft.Storage/storageAccounts/files", "operation": "Microsoft.Authorization/policies/auditIfNotExists/action", "kind": "action", "caller": "asha@example.com"},
     {"time": "2026-12-22T07:00:00", "resource": f"/subscriptions/{SUB}/resourceGroups/shop/providers/Microsoft.Resources/deployments/release-7", "operation": "Microsoft.Resources/deployments/write", "kind": "changed", "caller": "ravi@example.com"}]}
 PROJECT = "my-shop-123"
 GCP = {"read_at": "2026-12-27T10:00:00+00:00", "activity": [
@@ -31,7 +33,7 @@ def test_azure_operations_become_plain_changes_and_reads_are_left_out():
     found = cloud_activity.events(AZURE, "azure")
     assert [(e["who"], e["did"], e["what"][0], e["verb"]) for e in found] == [
         ("asha@example.com", "stopped (deallocated) the virtual machine", "web-1", "stopped"), ("asha@example.com", "created or changed the virtual machine", "web-1", "changed_or_created"),
-        ("an application (0b1c2d3e)", "deleted the disk", "old-data", "deleted"), ("ravi@example.com", "ran the deployment", "release-7", "deployed")]  # listing keys reads, it changes nothing
+        ("an application (0b1c2d3e)", "deleted the disk", "old-data", "deleted"), ("ravi@example.com", "ran the deployment", "release-7", "deployed")]  # listing keys, a publish profile and a policy audit change nothing
     assert found[0]["person"] and not found[2]["person"] and found[0]["account"] == SUB and found[0]["region"] == "resource group shop"
 
 

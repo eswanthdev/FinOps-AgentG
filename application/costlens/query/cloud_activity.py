@@ -29,7 +29,8 @@ THINGS = {
 }
 KINDS = {"created": ("created", "changed_or_created"), "deleted": ("deleted",), "stopped": ("stopped",), "deployed": ("deployed",), "logins": (), "changed": None}
 GUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
-READS = re.compile(r"^(list|get|read|validate|check|generate|search|query|export|preview|test)", re.I)
+# Actions that read or only check: listing keys, validating a deployment, Azure Policy's own audits, fetching a publish profile.
+READS = re.compile(r"^(list|get|read|validate|check|generate|search|query|export|preview|test|audit|publishxml|whatif)", re.I)
 _PAST = {"start": "started", "restart": "restarted", "deallocate": "stopped (deallocated)", "poweroff": "powered off", "stop": "stopped", "suspend": "suspended", "resume": "resumed", "redeploy": "redeployed",
          "swap": "swapped", "attach": "attached", "detach": "detached", "regeneratekey": "made a new key for", "failover": "failed over", "resize": "resized", "reset": "reset", "restore": "restored",
          "insert": "created", "create": "created", "delete": "deleted", "patch": "changed", "update": "changed", "add": "added", "remove": "removed", "enable": "enabled", "disable": "disabled", "undelete": "restored",
