@@ -26,6 +26,8 @@ GCP = {"read_at": "2026-12-27T10:00:00+00:00", "activity": [
     {"id": "e3", "time": "2026-12-24T09:00:00", "operation": "storage.buckets.delete", "service": "storage.googleapis.com", "resource": "projects/_/buckets/old-files", "caller": "ravi@example.com",
      "agent": "Mozilla/5.0 Cloud Console", "location": "us", "failed": "Bucket is not empty"},
     {"id": "e4", "time": "2026-12-23T09:00:00", "operation": "google.iam.admin.v1.CreateServiceAccount", "service": "iam.googleapis.com", "resource": f"projects/{PROJECT}/serviceAccounts/x", "caller": "ravi@example.com", "agent": "", "location": "", "failed": ""},
+    {"id": "n1", "time": "2026-12-23T08:30:00", "operation": "google.cloud.bigquery.v2.JobService.InsertJob", "service": "bigquery.googleapis.com", "resource": f"projects/{PROJECT}/jobs/j1", "caller": "costlens-reader@my-shop-123.iam.gserviceaccount.com", "agent": "", "location": "", "failed": ""},
+    {"id": "n2", "time": "2026-12-23T08:20:00", "operation": "iam.serviceAccounts.actAs", "service": "iam.googleapis.com", "resource": f"projects/{PROJECT}/serviceAccounts/x", "caller": "ravi@example.com", "agent": "", "location": "", "failed": ""},
     {"id": "e5", "time": "2026-12-23T08:00:00", "operation": "v1.compute.instances.setLabels", "service": "compute.googleapis.com", "resource": f"projects/{PROJECT}/zones/asia-south1-a/instances/web-1", "caller": "asha@example.com", "agent": "", "location": "", "failed": ""}]}
 
 

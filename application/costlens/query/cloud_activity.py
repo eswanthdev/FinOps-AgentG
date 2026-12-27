@@ -78,11 +78,15 @@ _AGENTS = ((r"terraform|opentofu", "Terraform"), (r"gcloud|google-cloud-sdk", "t
            (r"kube|gke|container-engine", "GKE"), (r"google-api-|googleapis|gl-python|gl-go|gl-java|grpc|gccl", "a script"))
 
 
+# Google records these in the same log, and they change nothing: running a query, and a program acting as a service account.
+GCP_NOISE = re.compile(r"(?i)jobservice\.insert(job)?$|\.actas$|operations\.\w*operation$")
+
+
 def _gcp(e: dict, n: int) -> dict | None:
     method, resource = str(e.get("operation") or ""), str(e.get("resource") or "")
     parts = method.split(".")
     last = parts[-1]
-    if not last or READS.match(last):
+    if not last or READS.match(last) or GCP_NOISE.search(method):
         return None
     if last[0].isupper():  # CreateServiceAccount, SetIamPolicy
         words = re.findall(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+", last)
