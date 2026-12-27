@@ -104,4 +104,4 @@ def test_the_google_audit_log_is_read_with_one_filter_and_keeps_no_request():
                       "caller": "asha@example.com", "agent": "gcloud", "location": "asia-south1-a", "failed": ""}]
     url, body = google.asked[0]
     assert url == "https://logging.googleapis.com/v2/entries:list" and body["resourceNames"] == ["projects/p"]
-    assert body["filter"] == 'logName="projects/p/logs/cloudaudit.googleapis.com%2Factivity" AND timestamp>="2026-11-27T00:00:00Z"' and len(google.asked) == 2
+    assert body["filter"] == 'logName="projects/p/logs/cloudaudit.googleapis.com%2Factivity" AND timestamp>="2026-11-27T00:00:00Z" AND NOT protoPayload.serviceName="k8s.io"' and len(google.asked) == 2

@@ -214,7 +214,8 @@ def activity(google: Google, project: str, now: datetime) -> list[dict]:
     A long-running operation writes a line when it starts and one when it ends; the first is kept. Kubernetes' own records are left out."""
     start = (now - timedelta(days=ACTIVITY_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
     body = {"resourceNames": [f"projects/{project}"], "orderBy": "timestamp desc", "pageSize": 1000,
-            "filter": f'logName="projects/{project}/logs/cloudaudit.googleapis.com%2Factivity" AND timestamp>="{start}"'}
+            # Kubernetes writes thousands of its own records here: Google leaves them out, so the pages hold the project's changes
+            "filter": f'logName="projects/{project}/logs/cloudaudit.googleapis.com%2Factivity" AND timestamp>="{start}" AND NOT protoPayload.serviceName="k8s.io"'}
     events = []
     for _ in range(ACTIVITY_PAGES):
         page = google.call(LOGGING, body)
