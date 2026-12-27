@@ -774,6 +774,13 @@ button.cause-step:hover { border-color: var(--ink-3); }
 .people-list small { color: var(--ink-2); }
 .people-off b { color: var(--ink-2); font-weight: 400; }
 .people-do { text-align: right; white-space: nowrap; }
+.people-ws { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; }
+.people-ws legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.people-ws label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.people-add .people-ws { flex: 1 1 100%; color: var(--ink-2); }
+.people-pick summary { cursor: pointer; }
+.people-pick[open] summary { margin-bottom: 8px; }
+.people-pick .people-ws { flex-direction: column; margin-bottom: 8px; }
 .people-do .btn { margin-left: 6px; }
 .people-none { color: var(--ink-2); }
 .people :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }

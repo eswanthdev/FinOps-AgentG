@@ -49,6 +49,9 @@ Paths are inside `application/`.
 - Money is integer nano-USD. Do not use floats for money; round half-even only for display.
 - Only validated `CostQuery` objects reach query engines. Never accept model-provided SQL.
 - Keep account, team, date, and source scopes operator-controlled.
+- Access is by workspace (owner's decision, 27 December 2026): a person opens only the workspaces an administrator ticked for them on the
+  People page, and sees the whole of each. `costlens/workflow/workspace_access.py` decides on every request; a new route for Kubernetes,
+  AI providers or SaaS must be placed in its `needed()`. An administrator always has every workspace.
 - UI inserts data with `textContent`; do not pass untrusted values to `innerHTML`.
 - Workers get a fixed allow-list of typed, bounded tools. Reject all other calls.
 - Never add overlapping savings claims. Keep estimated and realised savings separate.

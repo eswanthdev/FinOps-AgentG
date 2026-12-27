@@ -126,6 +126,13 @@ def switch(idp, pool_id: str, context, user_id, enabled) -> dict:
     return {"id": person["id"], "email": person["email"], "enabled": enabled}
 
 
+def may_change(idp, pool_id: str, context, user_id) -> dict:
+    """The person, if this signed-in person may change their access: not themselves, and an administrator only by an administrator."""
+    person = _person(idp, pool_id, context, user_id)
+    _may(context, person["role"])
+    return person
+
+
 def resend(idp, pool_id: str, context, user_id) -> dict:
     person = _person(idp, pool_id, context, user_id)
     _may(context, person["role"])

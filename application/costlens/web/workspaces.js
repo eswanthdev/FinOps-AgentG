@@ -35,6 +35,7 @@
   // Someone with one workspace goes straight in; with none or several, the first page.
   function choose(found, why) {
     if (why === "asked" || !found) return "home";  // a list that could not be read still shows every door
+    if (found.length === 1) return found[0].workspace;  // given one workspace only: straight in, connected or not
     const live = found.filter(d => LIVE.includes(d.state));
     return live.length === 1 ? live[0].workspace : "home";
   }

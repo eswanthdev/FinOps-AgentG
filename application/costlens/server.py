@@ -36,7 +36,7 @@ from .store import connect, utc_now
 from .agent import authored_rules, governance_inventory, policy_ledger
 from .workflow import enabled as workflow_enabled, stages as workflow_stages
 from .workflow import api as workflow_api, access as workflow_access, storage as workflow_storage
-from .workflow import purchases, repositories
+from .workflow import purchases, repositories, workspace_access
 
 WEB_DIR = Path(__file__).parent / "web"
 STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "explorer.js": "text/javascript", "topology.js": "text/javascript", "kpis.js": "text/javascript", "virtual.js": "text/javascript", "whatif.js": "text/javascript", "activity.js": "text/javascript", "aicost.js": "text/javascript", "kubernetes.js": "text/javascript", "workspaces.js": "text/javascript", "ai-providers.js": "text/javascript", "saas.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
@@ -1082,6 +1082,9 @@ def make_handler(db_path: str, source_label: str):
                 if cloud_app.enabled() and urlparse(self.path).path.startswith("/api/"):
                     self._user()
                 conn = self.conn = connect(db_path)
+                self.workspaces = workspace_access.WORKSPACES
+                if path.startswith("/api/") and workflow_access.CURRENT.get() is not None:  # access is by workspace: refused here, whatever the page asks
+                    self.workspaces = workspace_access.check(conn, workflow_access.CURRENT.get(), path, clouds.current(), self.command)
                 virtual_tags.CURRENT.set(virtual_tags.load(conn))
                 if path.startswith("/api/workflow/"):
                     if not workflow_enabled():
@@ -1175,6 +1178,8 @@ def make_handler(db_path: str, source_label: str):
                     if len(values)!=1:
                         raise QueryError("select one optimization service")
                     return values[0]
+                if path == "/api/status" and clouds.current() not in self.workspaces:  # asked by the first page and the own workspaces: only what they need
+                    return self._json(200, {"state": "no_access", "sign_out": login.enabled(), "workspaces": list(self.workspaces)})
                 if path == "/api/status":
                     try:
                         s = cloud_app.status() if cloud_app.enabled() else data_status(conn, source_label)
@@ -1329,8 +1334,11 @@ def make_handler(db_path: str, source_label: str):
                         return self._json(200, {"available": False, "users": [], "roles": list(workflow_access.ROLES)})
                     context.require("admin")
                     people = users.listing(users.client(), users.pool())
+                    given = workspace_access.stored(conn)
                     return self._json(200, {"available": True, "roles": list(workflow_access.ROLES), "can_grant_administrator": "owner" in workflow_access.ROLES[context.role],
-                                            "users": [{**{k: p[k] for k in ("id", "email", "role", "enabled", "waiting", "created")}, "you": context.user_id in (p["id"], p["sub"])} for p in people]})
+                                            "workspaces": [{"id": w, "name": workspace_access.NAMES[w]} for w in workspace_access.WORKSPACES],
+                                            "users": [{**{k: p[k] for k in ("id", "email", "role", "enabled", "waiting", "created")}, "you": context.user_id in (p["id"], p["sub"]),
+                                                       "workspaces": list(workspace_access.WORKSPACES if p["role"] == "administrator" else given.get(p["sub"], workspace_access.WORKSPACES))} for p in people]})
                 if path == "/api/govern/code/keys":  # the pipeline keys, without their secrets
                     self._user()
                     from .workflow import pipeline_keys
@@ -1615,6 +1623,8 @@ def make_handler(db_path: str, source_label: str):
                     which = (parse_qs(urlparse(self.path).query).get("workspace") or [""])[0]
                     if which and which not in (*clouds.CLOUDS, "kubernetes", "ai", "saas"):
                         raise ApiError(400, "workspace must be aws, azure, gcp, kubernetes, ai or saas")
+                    if which and which not in self.workspaces:
+                        raise PermissionError(workspace_access.refusal(which))
 
                     def door(ws, figures):
                         if ws == "saas":
@@ -1639,7 +1649,8 @@ def make_handler(db_path: str, source_label: str):
                                 "kinds": sorted({r["kind"] for r in k8s["clusters"] if r["kind"]})}
                     if which:
                         return self._json(200, home_cached(("door", which), lambda: door(which, True)))
-                    return self._json(200, home_cached(("doors",), lambda: {"workspaces": [{**door(ws, False), "icon": logo(ws)} for ws in (*clouds.CLOUDS, "kubernetes", "ai", "saas")]}))
+                    found = home_cached(("doors",), lambda: {"workspaces": [{**door(ws, False), "icon": logo(ws)} for ws in (*clouds.CLOUDS, "kubernetes", "ai", "saas")]})
+                    return self._json(200, {"workspaces": [d for d in found["workspaces"] if d["workspace"] in self.workspaces]})  # only the workspaces this person was given
                 if path == "/api/k8s/overview":  # the Kubernetes workspace: every cluster in every cloud
                     self._user()
                     return self._json(200, kubernetes_everywhere(conn, db_path))
@@ -1806,6 +1817,8 @@ def make_handler(db_path: str, source_label: str):
                     rec_id, service = data.get("recommendation_id"), data.get("service")
                     if not isinstance(rec_id, str) or not decisions.REC_ID.fullmatch(rec_id):
                         raise ApiError(400, "Choose a recommendation.")
+                    if clouds.current() not in self.workspaces and not decisions.is_k8s({"id": rec_id}):  # with Kubernetes alone, only its own cards
+                        raise PermissionError(workspace_access.refusal(clouds.current()))
                     now, today = utc_now(), reference_day(conn)
                     if path == "/api/decisions/ask-owner":  # email the owner a one-time link to confirm or keep
                         from . import mail_ses
@@ -1935,14 +1948,24 @@ def make_handler(db_path: str, source_label: str):
                         except Exception:  # noqa: BLE001
                             note = (note + " " if note else "") + "The email addresses could not be registered for alerts. Save again in a few minutes."
                     return self._json(200, {"id": saved["id"], "note": note})
-                if path in ("/api/users", "/api/users/role", "/api/users/enabled", "/api/users/resend"):
+                if path in ("/api/users", "/api/users/role", "/api/users/enabled", "/api/users/resend", "/api/users/workspaces"):
                     from .workflow import users
                     context = workflow_access.CURRENT.get()
                     if context is None or not users.available():
                         raise ApiError(501, "People are managed in the sign-in service of the hosted CostLens.")
                     idp, pool_id = users.client(), users.pool()
                     if path == "/api/users":
+                        chosen = workspace_access.clean(data["workspaces"]) if "workspaces" in data else None  # checked before anyone is added
                         done, event = users.invite(idp, pool_id, context, data.get("email"), data.get("role")), "users.invite"
+                        if chosen and data.get("role") != "administrator":
+                            sub = next((p["sub"] for p in users.listing(idp, pool_id) if p["id"] == done["id"]), "")
+                            if sub:
+                                done["workspaces"] = list(workspace_access.save(conn, sub, list(chosen), user))
+                    elif path.endswith("/workspaces"):  # which workspaces a person may open; the whole of each
+                        person = users.may_change(idp, pool_id, context, data.get("id"))
+                        if person["role"] == "administrator":
+                            raise ApiError(400, "An administrator always has every workspace. Change the role first.")
+                        done, event = {"id": person["id"], "email": person["email"], "workspaces": list(workspace_access.save(conn, person["sub"], data.get("workspaces"), user))}, "users.workspaces"
                     elif path.endswith("/role"):
                         done, event = users.change(idp, pool_id, context, data.get("id"), data.get("role")), "users.role"
                     elif path.endswith("/enabled"):

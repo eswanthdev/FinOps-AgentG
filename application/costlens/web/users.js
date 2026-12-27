@@ -20,6 +20,26 @@
     catch (e) { said(e.message, true); }
   }
 
+  // Which workspaces a person may open: the whole of each one. An administrator always has all of them.
+  const allOf = list => list.length === state.workspaces.length;
+  const named = list => allOf(list) ? "All workspaces" : state.workspaces.filter(w => list.includes(w.id)).map(w => w.name).join(", ");
+  function boxes(label, chosen) {
+    return h("fieldset", { class: "people-ws" }, h("legend", { text: label }), state.workspaces.map(w =>
+      h("label", {}, h("input", { type: "checkbox", value: w.id, checked: chosen.includes(w.id) }), " " + w.name)));
+  }
+  const ticked = holder => [...holder.querySelectorAll("input[type=checkbox]:checked")].map(b => b.value);
+  function workspaces(p, locked) {
+    if (p.role === "administrator" || locked) return h("small", { text: named(p.workspaces) });
+    const set = boxes("Workspaces " + p.email + " may open", p.workspaces);
+    const box = h("details", { class: "people-pick" }, h("summary", { text: named(p.workspaces) }), set,
+      h("button", { type: "button", class: "btn small", text: "Save workspaces", onclick: () => {
+        const chosen = ticked(set);
+        if (!chosen.length) return said("Choose at least one workspace. To stop someone's access altogether, use Stop sign-in.", true);
+        send("/api/users/workspaces", { id: p.id, workspaces: chosen }, r => `${r.email} can now open: ${named(r.workspaces)}.`);
+      } }));
+    return box;
+  }
+
   function row(p) {
     const locked = p.you || (p.role === "administrator" && !state.can_grant_administrator);
     const pick = h("select", { "aria-label": "Role of " + p.email, disabled: locked, onchange: e => send("/api/users/role", { id: p.id, role: e.target.value }, r => `${r.email} is now ${r.role}.`) },
@@ -28,6 +48,7 @@
     return h("tr", { class: p.enabled ? "" : "people-off" },
       h("td", {}, h("b", { text: p.email }), p.you ? h("small", { text: " you" }) : null),
       h("td", {}, p.role ? pick : h("small", { text: "no role" })),
+      h("td", {}, workspaces(p, locked)),
       h("td", {}, h("small", { text: !p.enabled ? "sign-in stopped" : p.waiting ? "invited, has not signed in" : "active" })),
       h("td", { class: "people-do" },
         p.waiting && !locked ? h("button", { type: "button", class: "btn small", text: "Send invitation again", onclick: () => send("/api/users/resend", { id: p.id }, r => `A new temporary password was emailed to ${r.email}.`) }) : null,
@@ -38,15 +59,20 @@
     const people = state.users.filter(p => p.email.includes(filter));
     const email = h("input", { id: "peopleEmail", type: "email", "aria-label": "Email of the person to add", placeholder: "name@company.com", autocomplete: "off" });
     const role = h("select", { id: "peopleRole", "aria-label": "Role for the new person" }, state.roles.filter(r => r !== "administrator" || state.can_grant_administrator).map(r => h("option", { value: r, text: r })));
-    const add = h("form", { class: "people-add", onsubmit: e => { e.preventDefault(); send("/api/users", { email: email.value, role: role.value }, r => `${r.email} was added as ${r.role}. The sign-in service emailed a temporary password.`); } },
-      email, role, h("button", { type: "submit", class: "btn primary", text: "Add person" }));
+    const give = boxes("Workspaces the new person may open", state.workspaces.map(w => w.id));
+    const add = h("form", { class: "people-add", onsubmit: e => { e.preventDefault();
+        const chosen = ticked(give);
+        if (!chosen.length) return said("Choose at least one workspace for the new person.", true);
+        send("/api/users", { email: email.value, role: role.value, workspaces: chosen }, r => `${r.email} was added as ${r.role}${r.workspaces ? ", for " + named(r.workspaces) : ""}. The sign-in service emailed a temporary password.`); } },
+      email, role, h("button", { type: "submit", class: "btn primary", text: "Add person" }), give);
     root().replaceChildren(h("div", { class: "people" },
       h("div", { class: "people-head" }, U().kpi ? U().kpi("People", String(state.users.length), `${state.users.filter(p => p.role === "administrator").length} administrators`) : h("h2", { text: `${state.users.length} people` }),
-        U().how ? U().how("How access works", ...state.roles.map(r => `${r}: ${WHAT[r]}.`), "A new person gets a temporary password by email from the sign-in service and chooses their own at first sign-in. CostLens never sees a password.", "Nobody can change their own access, and the last administrator cannot be removed.") : null),
+        U().how ? U().how("How access works", ...state.roles.map(r => `${r}: ${WHAT[r]}.`), "A new person gets a temporary password by email from the sign-in service and chooses their own at first sign-in. CostLens never sees a password.", "Nobody can change their own access, and the last administrator cannot be removed.",
+          "Workspaces: a person opens only the workspaces ticked for them, and sees the whole of each one. An administrator always has every workspace.") : null),
       h("div", { id: "peopleSaid", class: "notice neutral", role: "status", tabindex: "-1", hidden: true }),
       add,
       state.users.length > 5 ? h("input", { type: "search", class: "people-find", "aria-label": "Find a person", placeholder: "Find a person", value: filter, oninput: e => { filter = e.target.value.trim().toLowerCase(); shown = 5; draw(); document.querySelector(".people-find").focus(); } }) : null,
-      h("table", { class: "people-list" }, h("thead", {}, h("tr", {}, ["Person", "Role", "State", ""].map(t => h("th", { text: t })))), h("tbody", {}, people.slice(0, shown).map(row))),
+      h("table", { class: "people-list" }, h("thead", {}, h("tr", {}, ["Person", "Role", "Workspaces", "State", ""].map(t => h("th", { text: t })))), h("tbody", {}, people.slice(0, shown).map(row))),
       people.length > shown ? h("button", { type: "button", class: "btn small", text: `Show all ${people.length}`, onclick: () => { shown = people.length; draw(); } }) : null,
       people.length ? null : h("p", { class: "people-none", text: "Nobody matches." })));
   }

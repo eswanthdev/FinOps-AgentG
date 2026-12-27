@@ -228,7 +228,14 @@
       : "Numbers are computed by code from CUR line items. No AI model is used in this mode.";
   }
   async function loadStatus() {
-    try { state.status = await api("/api/status"); state.azureDown = null; state.gcpDown = null; $("signOut").hidden = !state.status.sign_out; }
+    try {
+      state.status = await api("/api/status"); state.azureDown = null; state.gcpDown = null; $("signOut").hidden = !state.status.sign_out;
+      if (state.status.state === "no_access") {  // this person was not given this cloud's workspace: nothing of it is shown
+        state.status = null;
+        if (["aws", "azure", "gcp"].includes($("app").dataset.workspace)) window.CostLensWorkspaces.leave();  // back to the first page, which lists theirs
+        return;
+      }
+    }
     catch (e) {
       state.status = null; $("dataCard").textContent = ""; $("dataCard").appendChild(h("div", { class: "notice error", text: e.message }));
       if (state.cloud === "azure") state.azureDown = e.message;  // the Azure workspace shows how to connect instead

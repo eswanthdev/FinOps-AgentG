@@ -14,6 +14,13 @@ CREATE TABLE IF NOT EXISTS cloud_items (
     PRIMARY KEY (kind, item_id)
 );
 
+CREATE TABLE IF NOT EXISTS user_workspaces (
+    user_id TEXT PRIMARY KEY,
+    workspaces TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    updated_by TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
