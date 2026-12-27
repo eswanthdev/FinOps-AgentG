@@ -90,7 +90,7 @@
       U().kpi("Median time", t.median_ms === null ? "—" : `${(t.median_ms / 1000).toFixed(1)} s`, `${t.repaired} needed a repair`),
       U().kpi("Tokens this month", d.tokens_this_month.toLocaleString(), `limit ${d.monthly_token_cap.toLocaleString()}`),
       U().kpi("Est. cost this month", d.cost_this_month_usd == null ? "Not configured" : usd(d.cost_this_month_usd),
-        d.pricing ? Object.keys(d.pricing.models).length + " model price(s) + Athena" : "set COSTLENS_MODEL_PRICES"),
+        d.pricing ? "model tokens + Athena, at list prices" : "no price for this model yet"),
       U().kpi("Feedback", `${t.thumbs_up} up / ${t.thumbs_down} down`, "from users")),
       el("div", { class: "notice neutral", text: d.cost_note })));
     if (!d.runs.length) return p.appendChild(empty("No agent runs yet."));

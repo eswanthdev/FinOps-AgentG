@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from pathlib import Path
 import logging
 import os
 import re
@@ -179,6 +180,7 @@ def prices() -> dict | None:
     COSTLENS_MODEL_PRICES: JSON {model_id: {label, input, output, cache_read, cache_write}};
     COSTLENS_DEFAULT_PRICE_MODEL prices runs recorded without a per-model breakdown.
     COSTLENS_MODEL_PRICE="input,output" is the older single-model form.
+    With none of them set, the AWS list price of the configured Bedrock model is used when it is in model_prices.json.
     """
     try:
         athena = float(os.environ.get("COSTLENS_ATHENA_PRICE_PER_TB", "5"))
@@ -187,6 +189,13 @@ def prices() -> dict | None:
             models = {model: _model_price(value) for model, value in json.loads(raw).items()}
             default = os.environ.get("COSTLENS_DEFAULT_PRICE_MODEL", "").strip()
             default = default if default in models else next(iter(models), None)
+        elif not os.environ.get("COSTLENS_MODEL_PRICE", "").strip():
+            # Nothing configured: AWS's list price for the model this site runs, when CostLens knows it (agent/model_prices.json).
+            listed = json.loads((Path(__file__).parent / "model_prices.json").read_text(encoding="utf-8"))["models"]
+            default = os.environ.get("COSTLENS_BEDROCK_MODEL", "").strip()
+            if default not in listed:
+                return None
+            models = {model: _model_price(value) for model, value in listed.items()}
         else:
             model_in, model_out = (float(v) for v in os.environ.get("COSTLENS_MODEL_PRICE", "").split(","))
             label = os.environ.get("COSTLENS_PRICE_MODEL_LABEL", "configured model")
@@ -311,7 +320,7 @@ def runs_summary(conn, limit: int = 50) -> dict:
     note = ("Estimated from measured tokens and Athena bytes at configured list prices per million input / output tokens "
             f"({rates}; cached input at the cache rates) and Athena ${price['athena_per_tb']:g} per TB with a 10 MB minimum per query. "
             "Not your AWS invoice: discounts, taxes and Lambda/AgentCore usage are not included." if price else
-            "Tokens are measured. Dollar cost is not shown because no model price is configured (COSTLENS_MODEL_PRICES).")
+            "Tokens are measured. Dollar cost is not shown because CostLens has no price for this site's model. An operator can set COSTLENS_MODEL_PRICES.")
     return {"cloud": clouds.current(), "last_30_days": {**t, "failed": t["runs"] - t["ok"], "median_ms": durations[len(durations) // 2] if durations else None},
             "tokens_this_month": tokens_this_month(conn), "monthly_token_cap": monthly_token_cap(), "runs": runs,
             "cost_this_month_usd": round(month_cost, 2) if month_cost is not None else None, "pricing": price, "cost_note": note}

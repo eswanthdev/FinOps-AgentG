@@ -1,0 +1,8 @@
+{
+  "source": "AWS Price List, AmazonBedrock, US East (N. Virginia), on-demand standard, read 27 December 2026. US dollars per million tokens.",
+  "models": {
+    "amazon.ergo-1.0": {"label": "Amazon Ergo 1.0", "input": 1.1, "output": 3.3, "cache_read": 0.033, "cache_write": 1.375},
+    "us.amazon.ergo-1.0": {"label": "Amazon Ergo 1.0", "input": 1.1, "output": 3.3, "cache_read": 0.033, "cache_write": 1.375},
+    "global.amazon.ergo-1.0": {"label": "Amazon Ergo 1.0 (global)", "input": 1.0, "output": 3.0, "cache_read": 0.03, "cache_write": 1.25}
+  }
+}

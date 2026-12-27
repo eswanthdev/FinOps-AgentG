@@ -142,3 +142,17 @@ def test_repair_preamble_is_removed_but_figures_are_kept():
     assert _strip_repair_preamble(kept) == kept
     plain = "October cost $142,732.38."
     assert _strip_repair_preamble(plain) == plain
+
+
+def test_with_nothing_configured_the_models_own_list_price_is_used(monkeypatch):
+    for name in ("COSTLENS_MODEL_PRICES", "COSTLENS_MODEL_PRICE", "COSTLENS_DEFAULT_PRICE_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("COSTLENS_BEDROCK_MODEL", "us.amazon.ergo-1.0")
+    cost = session.estimate(0, 0, [{"event": "handoff", "agent": "visualize", "model_usage": [
+        {"model": "us.amazon.ergo-1.0", "input_tokens": 1_000_000, "output_tokens": 1_000_000, "cache_read_tokens": 1_000_000, "cache_write_tokens": 1_000_000}]}])
+    assert cost["model_usd"] == 5.808 and cost["by_model"] == {"Amazon Ergo 1.0": 5.808}  # 1.10 + 3.30 + 0.033 + 1.375
+    assert session.estimate(8_000, 2_314, [])["model_usd"] == 0.0164  # a run recorded without a breakdown: the site's model
+    monkeypatch.setenv("COSTLENS_BEDROCK_MODEL", "some.model-nobody-priced")
+    assert session.prices() is None  # a model CostLens has no price for is never priced as another one
+    monkeypatch.setenv("COSTLENS_MODEL_PRICE", "2,4")
+    assert session.prices()["models"]["default"]["input"] == 2.0  # what an operator sets still wins
