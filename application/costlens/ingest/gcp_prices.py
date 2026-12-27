@@ -3,7 +3,8 @@
 Read once a day by the jobs function, as costlens-reader, from Google's public price catalogue (Cloud Billing Catalog API), for the
 regions the project uses and a few common ones, and kept in the lake (gcp/prices/compute.json). The web function reads only that
 file, so it never needs a Google identity for prices. Only on-demand prices are kept: committed use and Spot prices are left out, like
-the AWS and Azure list prices the check uses. Nothing is written to Google.
+the AWS and Azure list prices the check uses. Resource-based commitment prices for vCPU and memory (1 and 3 years) are kept apart, for
+the Purchase Analyzer: their share of the on-demand price is the commitment's discount. Nothing is written to Google.
 """
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ from .gcp_export import config, connect
 KEY = "gcp/prices/compute.json"
 CATALOG = "https://cloudbilling.googleapis.com/v1/services/6F81-5844-456A/skus"  # Compute Engine
 COMMON = ("us-central1", "us-east1", "europe-west1", "asia-south1", "asia-southeast1")
-MAX_PAGES, REFRESH_SECONDS, VERSION = 60, 23 * 3600, 2  # a new VERSION reads the catalogue again at the next run
+MAX_PAGES, REFRESH_SECONDS, VERSION = 60, 23 * 3600, 3  # a new VERSION reads the catalogue again at the next run
 # what a SKU is, from its description: (kind, series or disk type), on demand only
 CORE = re.compile(r"^(?P<series>[A-Z][0-9A-Z]*) (?:Predefined |AMD |Arm |Intel )?Instance Core running in ", re.I)
 RAM = re.compile(r"^(?P<series>[A-Z][0-9A-Z]*) (?:Predefined |AMD |Arm |Intel )?Instance Ram running in ", re.I)
@@ -26,6 +27,9 @@ RAM = re.compile(r"^(?P<series>[A-Z][0-9A-Z]*) (?:Predefined |AMD |Arm |Intel )?
 DISKS = (("pd-balanced", re.compile(r"^Balanced PD Capacity( in |$)", re.I)), ("pd-ssd", re.compile(r"^SSD backed PD Capacity( in |$)", re.I)),
          ("pd-standard", re.compile(r"^Storage PD Capacity( in |$)", re.I)))
 ADDRESS = re.compile(r"^Static Ip Charge( in |$)", re.I)
+# "Commitment v1: E2 Cpu in Americas for 1 Year"; N1's commitments name no series: "Commitment v1: Cpu in Americas for 3 Year"
+COMMIT = re.compile(r"^Commitment v\d+: (?:(?P<series>[A-Z][0-9A-Z]*) )?(?:AMD |Arm |Intel )?(?P<kind>Cpu|Ram) in ", re.I)
+TERMS = {"Commit1Yr": "1", "Commit3Yr": "3"}
 
 
 def _unit_price(sku: dict) -> Decimal | None:
@@ -49,9 +53,10 @@ def pick(skus: list[dict], regions: set[str], out: dict | None = None) -> dict:
     out = {} if out is None else out
     for sku in skus:
         category = sku.get("category") or {}
-        if category.get("usageType") != "OnDemand":
-            continue
         text = str(sku.get("description") or "")
+        commit = COMMIT.match(text) if category.get("usageType") in TERMS else None
+        if category.get("usageType") != "OnDemand" and not commit:
+            continue
         price = _unit_price(sku)
         if price is None:
             continue
@@ -59,6 +64,12 @@ def pick(skus: list[dict], regions: set[str], out: dict | None = None) -> dict:
             if region not in regions:
                 continue
             place = out.setdefault(region, {"core": {}, "ram": {}, "disk": {}, "address": None})
+            if commit:
+                kind = "core" if commit["kind"].lower() == "cpu" else "ram"
+                if (kind == "core" and unit_of(sku) == "h") or (kind == "ram" and unit_of(sku) in ("GiBy.h", "GBy.h")):
+                    held = place.setdefault("commit", {}).setdefault(TERMS[category["usageType"]], {"core": {}, "ram": {}})
+                    held[kind].setdefault((commit["series"] or "N1").upper(), str(price))
+                continue
             core, ram = CORE.match(text), RAM.match(text)
             if core and "Sole Tenancy" not in text and "Custom" not in text and unit_of(sku) == "h":
                 place["core"].setdefault(core["series"].upper(), str(price))

@@ -6,7 +6,9 @@
   it, and what it would have cost at pay-as-you-go prices.
 - What to buy: Azure's own savings plan and reservation recommendations, for each term and look-back period.
 - Purchase Analyzer: Azure simulates each hour of the look-back period for many hourly commitments; the analyzer shows that curve
-  and reads any amount on it. Between two simulated amounts it interpolates, and says so.
+  and reads any amount on it. Between two simulated amounts it interpolates, and says so. Azure makes no simulation when it saw too
+  little eligible use, so CostLens can also work it out itself (own_analysis): the savings plan applied to each day of the cost export,
+  the use with the largest discount first, with each meter's discount from Microsoft's retail price list (azure_prices).
 Nothing is bought or changed in Azure. Amounts stay in the currency Azure gives; amounts in different currencies are never added.
 """
 from __future__ import annotations
@@ -36,7 +38,8 @@ PAGES = {
     "sp_util": {"period": (tuple(PERIODS), "30d")},
     "sp_cov": {"period": (tuple(PERIODS), "30d"), "granularity": (GRANULARITIES, "DAILY")},
     "sp_recs": {"term": (TERMS, "P1Y"), "lookback": (LOOKBACKS, "Last30Days")},
-    "sp_analyzer": {"term": (TERMS, "P1Y"), "lookback": (LOOKBACKS, "Last30Days"), "hourly": (None, ""), "subscription": (None, "")},
+    "sp_analyzer": {"term": (TERMS, "P1Y"), "lookback": (LOOKBACKS, "Last30Days"), "hourly": (None, ""), "subscription": (None, ""),
+                    "engine": (("auto", "azure", "costlens"), "auto")},
     "ri_overview": {}, "ri_inventory": {},
     "ri_util": {"period": (tuple(PERIODS), "30d")},
     "ri_cov": {"period": (tuple(PERIODS), "30d"), "granularity": (GRANULARITIES, "DAILY")},
@@ -230,6 +233,72 @@ def analyze(doc: dict | None, term: str, lookback: str, hourly: str, subscriptio
     return {**out, "chosen": {**mix, "hourly": _money(chosen, "0.001"), "how": f"between the amounts Azure simulated ({amounts[i - 1]:f} and {amounts[i]:f} an hour)"}}
 
 
+LOOKBACK_DAYS = {"Last7Days": 7, "Last30Days": 30, "Last60Days": 60}
+MAX_METERS = 40  # meters priced from the price list, largest first; the rest are named as not priced
+
+
+def eligible_use(backend, start: date, end: date) -> list[dict]:
+    """Day by day, each meter of the services a savings plan can cover: what was paid at pay-as-you-go prices, and how it was paid."""
+    columns = backend._describe("azure")[0]
+    payg = "coalesce(nullif(payg_cost, ''), cost)" if "payg_cost" in columns else "cost"
+    pm = "lower(coalesce(pricing_model, ''))" if "pricing_model" in columns else "''"
+    where, params = backend._where(CostQuery.from_dict({"start": start.isoformat(), "end": end.isoformat(), "group_by": None}))
+    services = ", ".join(_literal(s) for s in SP_SERVICES)
+    sql = (f"SELECT substr(day, 1, 10) AS day, coalesce(service, '') AS service, coalesce(service_detail, '') AS detail, coalesce(meter, '') AS meter, "
+           f"lower(coalesce(location, '')) AS location, {pm} AS pm, CAST(SUM({backend._nanos(payg)}) AS VARCHAR) AS n FROM {backend._table('azure')} "
+           f"WHERE {where} AND currency = {_literal(backend.currency)} AND lower(coalesce(service, '')) IN ({services}) "
+           f"AND lower(coalesce(charge_type, '')) IN ('', 'usage') GROUP BY 1, 2, 3, 4, 5, 6")
+    rows, _ = backend._execute("azure", sql, params)
+    return [{**{k: r[k] or "" for k in ("day", "service", "detail", "meter", "location", "pm")}, "n": int(Decimal(r["n"] or 0))} for r in rows]
+
+
+def own_analysis(lines: list[dict], term: str, hourly: str, first: date, last: date, rates_for) -> dict:
+    """The savings plan applied by CostLens to each day of the cost export. rates_for(asks) gives each meter's discounts."""
+    from . import azure_prices
+    from . import commitment_sim as sim
+    keys = defaultdict(int)
+    for r in lines:
+        if r["pm"] in ("", "ondemand") and r["n"] > 0:
+            keys[(r["service"], r["detail"], r["meter"], r["location"])] += r["n"]
+    ranked = sorted(keys, key=lambda k: -keys[k])
+    found = rates_for([azure_prices.meter_ask(*k) for k in ranked[:MAX_METERS]])
+    status = dict(zip(ranked, found))  # {} has no savings plan price; None is not known (not asked, or the price list did not answer)
+    rate = {k: (f or {}).get(term) for k, f in status.items()}
+    name = lambda k: " ".join(x for x in (k[0], k[2]) if x)  # noqa: E731
+    listed = lambda ks: [{"meter": name(k), "on_demand": sim._units(Decimal(keys[k]))} for k in ks]  # noqa: E731
+    not_covered = listed([k for k, f in status.items() if f is not None and not f.get(term)])
+    unknown = listed([k for k in ranked if status.get(k) is None])
+    days = []
+    for day in sorted({r["day"] for r in lines}):
+        today_lines = [r for r in lines if r["day"] == day]
+        days.append({"day": day, "hours": 24,
+                     "lines": [(rate[k], r["n"]) for r in today_lines for k in [(r["service"], r["detail"], r["meter"], r["location"])] if r["pm"] in ("", "ondemand") and rate.get(k)],
+                     "covered_now": sum(r["n"] for r in today_lines if r["pm"] in ("savingsplan", "reservation"))})
+    base = {"engine": "costlens", "term": term, "first_day": first.isoformat(), "last_day": last.isoformat(), "hours": 24 * len(days), "subscription": "all subscriptions",
+            "subscriptions": [], "not_covered": not_covered, "not_priced": unknown,
+            "notes": [sim.DAILY_NOTE, "The discounts are Microsoft's public list rates for each meter. Prices agreed in a contract can differ.",
+                      "Microsoft gives the savings plan discount only to subscriptions under an Enterprise Agreement, a Microsoft Customer Agreement or a Microsoft Partner Agreement."]}
+    if not any(line for d in days for line in d["lines"]):
+        return {**base, "state": "none", "reason": "Nothing in the cost export of this period is use that an Azure savings plan for compute covers at a discount"
+                + (f" ({', '.join(x['meter'] for x in not_covered[:3])} have no savings plan price)." if not_covered else ".")}
+    step = Decimal(10**6)  # 0.001 an hour, the smallest amount shown
+    best = sim.best(days, step)
+    chosen = Decimal(hourly) * sim.NANO if hourly else best
+    out = {**base, "state": "ok", "cost_without_month": sim.point(sim.run(days, Decimal(0)), Decimal(0))["on_demand_month"],
+           "curve": [sim.point(f, c) for c, f in sim.curve(days, 16, step)],
+           "recommended": sim.point(sim.run(days, best), best) if best else {"hourly": 0.0, "savings_month": 0.0}}
+    if chosen is None:
+        return {**out, "chosen": None, "reason": "No hourly commitment would have saved money in this period."}
+    result = sim.run(days, chosen)
+    return {**out, "chosen": {**sim.point(result, chosen), "how": "chosen" if hourly else "the amount that saves the most"}, "days": sim.daily(result)}
+
+
+def newest_day(backend) -> date | None:
+    rows, _ = backend._execute("azure", f"SELECT max(substr(day, 1, 10)) AS day FROM {backend._table('azure')} WHERE currency = ?", [_literal(backend.currency)])
+    found = (rows or [{}])[0].get("day")
+    return date.fromisoformat(found) if found else None
+
+
 def _ri_rec(r: dict) -> dict:
     lookback_days = {"Last7Days": 7, "Last30Days": 30, "Last60Days": 60}.get(r.get("lookback"), 30)
     month = lambda v: _money(_dec(v) * Decimal(30) / Decimal(lookback_days) if _dec(v) is not None else None)  # noqa: E731 - Azure gives the look-back period
@@ -287,7 +356,18 @@ def page(backend, doc: dict | None, name: str, params: dict, today: date) -> dic
         recs = sorted((_ri_rec(r) for r in found), key=lambda r: -(r["savings_month"] or 0))
         return {**base, "recommendations": named(recs), "resource_types": types, "read": held_doc is not None, "advisor": _advisor(doc, "reserv")}
     if name == "sp_analyzer":
-        return {**base, **analyze(held_doc, params["term"], params["lookback"], params["hourly"], params["subscription"])}
+        has_azure = bool(_pick(held_doc, params["term"], params["lookback"]))
+        engine = params["engine"] if params["engine"] != "auto" else "azure" if has_azure else "costlens"
+        engines = (["azure"] if has_azure else []) + ["costlens"]
+        if engine == "azure":
+            return {**base, **analyze(held_doc, params["term"], params["lookback"], params["hourly"], params["subscription"]), "engine": "azure", "engines": engines}
+        from . import azure_prices
+        newest = newest_day(backend)
+        if newest is None:
+            return {**base, "state": "none", "reason": "The cost export has no cost in this currency yet.", "engine": "costlens", "engines": engines}
+        first = newest - timedelta(days=LOOKBACK_DAYS[params["lookback"]])  # the newest day is still being added to by Azure: left out
+        made = own_analysis(eligible_use(backend, first, newest), params["term"], params["hourly"], first, newest - timedelta(days=1), azure_prices.savings_plan_rates)
+        return {**base, **made, "currency": backend.currency, "engines": engines}
     # the overviews
     active = [r for r in rows if r["active"]]
     start, end = _days("30d", today)

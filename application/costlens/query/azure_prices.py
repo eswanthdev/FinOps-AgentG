@@ -64,7 +64,7 @@ def what_if_asks(wanted: list[dict]) -> list[dict | None]:
 
 
 def _filter(ask: dict) -> str | None:
-    region, size = ask.get("region"), ask.get("size")
+    region, size = ask.get("region"), ask.get("size") or ("-" if ask.get("what") == "azure_meter" else None)
     if not isinstance(region, str) or not REGION.fullmatch(region) or not isinstance(size, str) or not SIZE.fullmatch(size):
         return None
     q = lambda v: v.replace("'", "''")  # noqa: E731
@@ -81,12 +81,17 @@ def _filter(ask: dict) -> str | None:
         return f"serviceName eq 'Virtual Network' and productName eq 'IP Addresses' and {base}"
     if what == "azure_registry":
         return f"serviceName eq 'Container Registry' and skuName eq '{q(size)}' and {base}"
+    if what == "azure_meter":
+        service, meter = str(ask.get("service") or ""), str(ask.get("meter") or "")
+        if not SIZE.fullmatch(service) or not SIZE.fullmatch(meter):
+            return None
+        return f"serviceName eq '{q(service)}' and meterName eq '{q(meter)}' and {base}"
     return None
 
 
-def _pick(ask: dict, items: list[dict]) -> Decimal | None:
-    """The one price that fits: per hour (or per month for a disk tier, per day for a registry), pay-as-you-go, not Spot."""
-    what, size = ask["what"], ask["size"]
+def _fits(ask: dict, items: list[dict]) -> list[dict]:
+    """The price list items that are this ask: pay-as-you-go, not Spot, the right unit and operating system."""
+    what, size = ask["what"], ask.get("size") or ""
     fits = []
     for i in items:
         sku, product, meter, unit = (str(i.get(k) or "") for k in ("skuName", "productName", "meterName", "unitOfMeasure"))
@@ -102,6 +107,14 @@ def _pick(ask: dict, items: list[dict]) -> Decimal | None:
             fits.append(i)
         elif what == "azure_registry" and unit == "1/Day" and meter.lower() == f"{size.lower()} registry unit":
             fits.append(i)
+        elif what == "azure_meter" and meter.lower() == str(ask.get("meter") or "").lower() and (not ask.get("os") or ("windows" in product.lower()) == (ask["os"] == "windows")):
+            fits.append(i)
+    return fits
+
+
+def _pick(ask: dict, items: list[dict]) -> Decimal | None:
+    """The one price that fits: per hour (or per month for a disk tier, per day for a registry), pay-as-you-go, not Spot."""
+    fits = _fits(ask, items)
     prices = {Decimal(str(i["retailPrice"])) for i in fits if isinstance(i.get("retailPrice"), (int, float))}
     if len(prices) != 1:
         return None  # none, or several that do not agree: not priced rather than guessed
@@ -138,6 +151,56 @@ def prices(asks: list[dict], get=None) -> list[str | None]:
                 price = _pick(ask, items)
                 found = str(price) if price is not None else None
             except Exception:  # noqa: BLE001 - the price list did not answer: not priced
+                found = None
+            _CACHE[key] = (time.monotonic(), found)
+        out.append(found)
+    return out + [None] * (len(asks) - len(out))
+
+
+# ------------------------------------------------------------------ savings plan discounts, for the Purchase Analyzer
+PREVIEW = "2023-01-01-preview"  # savings plan prices come only with this version of the price list
+TERMS = {"1 Year": "P1Y", "3 Years": "P3Y", "3 Year": "P3Y"}
+
+
+def meter_ask(service: str, detail: str, meter: str, location: str) -> dict:
+    """A price list ask for one meter of the cost export: the plan or machine size when it is one, else the meter by its name."""
+    found = what_if_asks([{"service": service, "usage_type": meter, "operation": detail, "region": location}])[0]
+    return found or {"what": "azure_meter", "service": service, "meter": meter, "region": region(location),
+                     "os": "windows" if "windows" in str(detail).lower() else "linux" if "linux" in str(detail).lower() else ""}
+
+
+def savings_plan_rates(asks: list[dict], get=None) -> list[dict | None]:
+    """For each ask: {"P1Y": rate, "P3Y": rate} as Decimal fractions of the pay-as-you-go price that a savings plan takes off, from
+    Microsoft's retail price list. {} when the meter has no savings plan price (a savings plan does not cover it). None when the price
+    list did not answer or its items disagree: not known, never guessed."""
+    get = get or _get
+    out = []
+    for ask in asks[:MAX_ASKS]:
+        key = "sp:" + json.dumps(ask, sort_keys=True)
+        hit = _CACHE.get(key)
+        if hit and time.monotonic() - hit[0] < _CACHE_SECONDS:
+            out.append(hit[1])
+            continue
+        flt, found = _filter(ask), None
+        if flt:
+            url, items = f"{URL}?{urllib.parse.urlencode({'api-version': PREVIEW, 'currencyCode': 'USD', '$filter': flt})}", []
+            try:
+                for _ in range(MAX_PAGES):
+                    page = get(url)
+                    items += page.get("Items") or []
+                    url = page.get("NextPageLink")
+                    if not url or not str(url).startswith(URL):
+                        break
+                fits = [i for i in _fits(ask, items) if isinstance(i.get("retailPrice"), (int, float)) and i["retailPrice"] > 0]
+                rates: dict = {}
+                for i in fits:
+                    for plan in i.get("savingsPlan") or []:
+                        term = TERMS.get(str(plan.get("term") or ""))
+                        if term and isinstance(plan.get("unitPrice"), (int, float)):
+                            rates.setdefault(term, set()).add((1 - Decimal(str(plan["unitPrice"])) / Decimal(str(i["retailPrice"]))).quantize(Decimal("0.0001")))
+                if fits and all(len(v) == 1 for v in rates.values()):
+                    found = {term: v.pop() for term, v in rates.items()}
+            except Exception:  # noqa: BLE001 - the price list did not answer: not known
                 found = None
             _CACHE[key] = (time.monotonic(), found)
         out.append(found)

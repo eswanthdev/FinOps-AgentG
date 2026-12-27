@@ -6,8 +6,8 @@
   const U = () => window.CostLensUI;
   const K = () => window.CostLensCommitments.kit;
   const CACHE_MS = 5 * 60 * 1000;
-  const st = { page: "overview", params: {}, cache: new Map(), seq: 0, buy: {} };
-  const PAGES = [["overview", "Overview"], ["inventory", "Inventory"], ["recs", "Recommendations"], ["buy", "Purchase commitments"], ["cov", "Coverage report"]];
+  const st = { page: "overview", params: {}, cache: new Map(), seq: 0, buy: {}, an: { region: "", series: "", term: "1", lookback: "30d", vcpu: "", memory_gb: "" } };
+  const PAGES = [["overview", "Overview"], ["inventory", "Inventory"], ["recs", "Recommendations"], ["analyzer", "Purchase Analyzer"], ["buy", "Purchase commitments"], ["cov", "Coverage report"]];
   const OPTIONS = { period: [["7d", "Last 7 days"], ["30d", "Last 30 days"], ["90d", "Last 90 days"]], granularity: [["DAILY", "Daily"], ["MONTHLY", "Monthly"]] };
   const SYMBOLS = { USD: ["$", "en-US"], INR: ["₹", "en-IN"], EUR: ["€", "en-IE"], GBP: ["£", "en-GB"], JPY: ["¥", "ja-JP"] };
   const STATUS = { bought: "Bought", pending: "Google is creating it", refused: "Refused by Google", failed: "Failed", unknown: "Not known: look at Inventory", asked: "Sent" };
@@ -45,12 +45,12 @@
     const body = el("div", { class: "stack" }, el("div", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), "Reading Google's records…"));
     page.appendChild(body);
     let d;
-    try { d = await load(asked, st.params[asked]); }
+    try { d = await load(asked, asked === "cud_analyzer" ? Object.fromEntries(Object.entries(st.an).filter(([, v]) => v)) : st.params[asked]); }
     catch (e) { if (seq !== st.seq) return; body.textContent = ""; body.appendChild(el("div", { class: "notice error", text: e.message })); return; }
     if (seq !== st.seq) return;
     body.textContent = "";
     if (st.page === "cov") body.appendChild(selectors(d));
-    ({ overview, inventory, recs, buy, cov })[st.page](body, d);
+    ({ overview, inventory, recs, analyzer, buy, cov })[st.page](body, d);
     if (st.page !== "buy") body.appendChild(footer(d));
   }
 
@@ -118,6 +118,53 @@
       d.series, { file: "gcp-commitment-coverage", empty: "No VM use in this period." })));
   }
 
+  // ------------------------------------------------------------ Purchase Analyzer: Google has none, so CostLens works it out from the bill
+  function analyzer(body, d) {
+    const a = st.an, cur = d.currency, parts = d.parts || {}, core = parts.core || {}, ram = parts.ram || {};
+    const pick = (text, value, opts, on) => { const s = el("select", { "aria-label": text }, opts.map(([v, l]) => el("option", { value: v, text: l }))); s.value = value; s.addEventListener("change", () => on(s.value)); return el("label", { class: "ctl" }, text, s); };
+    const options = d.options || [];
+    const where = options.length ? pick("Machine series and region", `${d.region || options[0].region}|${d.series || options[0].series}`,
+      options.map(o => [`${o.region}|${o.series}`, `${o.series} in ${o.region} (${money(o.on_demand, cur)} on demand)`]), v => { [a.region, a.series] = v.split("|"); a.vcpu = ""; a.memory_gb = ""; render(); }) : null;
+    const vcpu = el("input", { type: "text", inputmode: "numeric", "aria-label": "vCPUs", value: a.vcpu || (core.state === "ok" ? String(core.amount) : ""), placeholder: "best" });
+    const memory = el("input", { type: "text", inputmode: "decimal", "aria-label": "Memory (GB)", value: a.memory_gb || (ram.state === "ok" ? String(ram.amount) : ""), placeholder: "best" });
+    const run = () => { a.vcpu = vcpu.value.trim(); a.memory_gb = memory.value.trim(); render(); };
+    [vcpu, memory].forEach(x => x.addEventListener("keydown", e => { if (e.key === "Enter") run(); }));
+    body.appendChild(K().card("Purchase Analyzer", "Try a resource-based commitment before buying. Google offers no analyzer, so CostLens applies the commitment to each day of your billing export, at Google's commitment price for the series.",
+      el("div", { class: "controls cm-controls" }, where,
+        pick("Term", a.term, [["1", "1 year"], ["3", "3 years"]], v => { a.term = v; a.vcpu = ""; a.memory_gb = ""; render(); }),
+        pick("Based on the past", a.lookback, [["7d", "7 days"], ["30d", "30 days"], ["60d", "60 days"]], v => { a.lookback = v; render(); }),
+        el("label", { class: "ctl" }, "vCPUs", vcpu), el("label", { class: "ctl" }, "Memory (GB)", memory),
+        el("button", { type: "button", class: "btn primary", text: "Analyze", onclick: run })),
+      el("p", { class: "muted", text: "Leave vCPUs or memory empty to see the amount that would have saved the most. Memory is bought in steps of 0.25 GB." })));
+    if (d.state !== "ok") { body.appendChild(K().empty("Nothing to analyze for this series and period.", d.reason)); return; }
+    const s = d.summary, unit = p => p.unit === "vCPU" ? "vCPUs" : "GB";
+    body.appendChild(K().card(`${d.series} in ${d.region}, ${a.term === "3" ? "3 years" : "1 year"}`, [core, ram].filter(p => p.state === "ok").map(p => `${p.amount} ${unit(p)}`).join(" and "), K().kpis([
+      ["Saving a month", money(s.savings_month, cur), `${pct(s.savings_pct)} less than on demand`, s.savings_month > 0 ? "down" : ""],
+      ["Commitment a month", money(s.commitment_month, cur), "billed for the whole term, used or not"],
+      ["Unused commitment a month", money(s.wastage_month, cur), `utilization ${pct(s.utilization_pct)}`],
+      ["Still on demand a month", money(s.on_demand_month, cur), `coverage ${pct(s.coverage_pct)}`]]),
+      K().table([{ label: "Resource", get: p => p.unit }, { label: "Amount", num: true, get: p => p.state === "ok" ? `${p.amount} ${unit(p)}` : "—" },
+        { label: "Saves the most", num: true, get: p => p.state === "ok" ? `${p.recommended} ${unit(p)}` : "—" },
+        { label: "Google's discount", num: true, get: p => p.state === "ok" ? pct(p.discount_pct) : "no price" },
+        { label: "Price an hour, committed", num: true, get: p => p.state === "ok" ? money(p.price, cur, 4) : "—" }, { label: "On demand", num: true, get: p => p.state === "ok" ? money(p.on_demand_price, cur, 4) : "—" },
+        { label: "Saving a month", num: true, get: p => p.state === "ok" ? money(p.result.savings_month, cur) : p.reason }, { label: "Coverage", num: true, get: p => p.state === "ok" ? pct(p.result.coverage_pct) : "—" },
+        { label: "Utilization", num: true, get: p => p.state === "ok" ? pct(p.result.utilization_pct) : "—" }], [core, ram].filter(p => p.unit), { file: "gcp-purchase-analyzer" }),
+      d.buyable && d.type ? el("div", { class: "card-foot" }, el("button", { type: "button", class: "btn", text: "Buy this commitment", onclick: () => {
+        st.buy.form = { project: "", region: d.region, plan: a.term === "3" ? "THIRTY_SIX_MONTH" : "TWELVE_MONTH", type: d.type, vcpu: core.state === "ok" ? String(core.amount) : "", memory_gb: ram.state === "ok" ? String(ram.amount) : "" };
+        st.buy.quote = null; st.buy.done = null; go("buy"); } })) : el("p", { class: "muted", text: `CostLens cannot buy a ${d.series} commitment; use the Google Cloud console.` })));
+    if (core.state === "ok" && (core.curve || []).length > 1) body.appendChild(K().card("Saving for each number of vCPUs", "Past the best one, vCPUs paid for and not used eat the saving",
+      K().bars(core.curve.map(p => ({ ...p, saving: Math.max(0, p.savings_month || 0), loss: Math.max(0, -(p.savings_month || 0)) })), [{ key: "saving", label: "Saving a month", color: 1 }, { key: "loss", label: "Loss a month", color: 3 }],
+        { labelOf: p => String(p.amount), axis: v => money(v, cur, 0), value: v => money(v, cur), legend: true })));
+    if ((d.days || []).length) body.appendChild(K().card("Day by day", `${day(d.first_day)} to ${day(d.last_day)}`, K().table([
+      { label: "Day", get: x => day(x.day), raw: x => x.day }, { label: "Commitment", num: true, get: x => money(x.commitment, cur), raw: x => x.commitment },
+      { label: "Still on demand", num: true, get: x => money(x.on_demand, cur), raw: x => x.on_demand }, { label: "Coverage now", num: true, get: x => pct(x.coverage_now_pct), raw: x => x.coverage_now_pct },
+      { label: "Coverage with this commitment", num: true, get: x => pct(x.coverage_pct), raw: x => x.coverage_pct }, { label: "Utilization", num: true, get: x => pct(x.utilization_pct), raw: x => x.utilization_pct }], d.days, { file: "gcp-purchase-analyzer-by-day" })));
+    U().how && body.appendChild(U().how("How the Purchase Analyzer works", `CostLens took the on-demand vCPU and memory use of ${d.series} in ${d.region} from your billing export, day by day from ${day(d.first_day)} to ${day(d.last_day)}, after the free tier and after any commitment you hold.`,
+      "A resource-based commitment pays for that many vCPUs and that much memory every hour at the commitment price, whether they are used or not. Use above it is paid on demand. vCPUs and memory are worked out apart, as Google bills them.",
+      "Google's discount is its commitment price against its on-demand price for this series and region, from its price catalogue. The on-demand price is the one your bill charged.",
+      ...(d.notes || []), "Sustained use discounts that some series get on use without a commitment are not counted, so for those series the real saving is lower. Nothing is bought."));
+  }
+
   function orderLines(o, s) {
     return el("dl", { class: "cm-order" }, [["Commitment", `Resource-based, ${s.series} machine series`], ["Project", o.project], ["Region", o.region], ["Term", s.term],
       ["vCPUs", String(s.vcpu)], ["Memory", `${s.memory_gb} GB`], ["Billing", "monthly, for the whole term"], ["Starts", "as soon as Google creates it"]]
@@ -130,6 +177,7 @@
     if (seq !== st.seq) return;
     const projects = info.projects || [];
     if (!b.form) b.form = { project: projects[0] || "", region: "", plan: "TWELVE_MONTH", type: "GENERAL_PURPOSE_E2", vcpu: "", memory_gb: "" };
+    if (!b.form.project) b.form.project = projects[0] || "";  // a form from the Purchase Analyzer names no project
     const f = b.form, set = (k, v) => { f[k] = v; b.quote = null; b.error = ""; render(); };
     const pick = (text, k, opts) => { const sel = el("select", { "aria-label": text }, opts.map(([v, l]) => el("option", { value: v, text: l }))); sel.value = f[k]; sel.addEventListener("change", () => set(k, sel.value)); return el("label", { class: "ctl" }, text, sel); };
     const field = (text, k, placeholder, mode) => { const input = el("input", { type: "text", "aria-label": text, value: f[k], placeholder, inputmode: mode || "text", autocomplete: "off" });

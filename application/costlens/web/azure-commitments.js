@@ -6,7 +6,7 @@
   const U = () => window.CostLensUI;
   const K = () => window.CostLensCommitments.kit;
   const CACHE_MS = 5 * 60 * 1000;
-  const st = { tab: "sp", page: { sp: "overview", ri: "overview" }, params: {}, cache: new Map(), seq: 0, analyzer: { term: "P1Y", lookback: "Last30Days", hourly: "", subscription: "" } };
+  const st = { tab: "sp", page: { sp: "overview", ri: "overview" }, params: {}, cache: new Map(), seq: 0, analyzer: { term: "P1Y", lookback: "Last30Days", hourly: "", subscription: "", engine: "auto" } };
   const PAGES = {
     sp: [["overview", "Overview"], ["inventory", "Inventory"], ["recs", "Recommendations"], ["analyzer", "Purchase Analyzer"], ["buy", "Purchase savings plans"], ["util", "Utilization report"], ["cov", "Coverage report"]],  // as on AWS
     ri: [["overview", "Overview"], ["inventory", "Inventory"], ["recs", "Recommendations"], ["buy", "Purchase reservations"], ["util", "Utilization report"], ["cov", "Coverage report"]],
@@ -159,22 +159,32 @@
     const amount = el("input", { type: "number", min: "0", step: "0.001", inputmode: "decimal", value: a.hourly || (d.chosen ? String(d.chosen.hourly) : ""), "aria-label": "Hourly commitment" });
     const run = () => { a.hourly = amount.value.trim(); render(); };
     amount.addEventListener("keydown", e => { if (e.key === "Enter") run(); });
+    const own = d.engine === "costlens", who = own ? "CostLens" : "Azure";
+    const engines = d.engines || [];
+    const pickEngine = engines.length > 1 ? (() => { const s = el("select", { "aria-label": "Worked out by" }, [["azure", "Azure, hour by hour"], ["costlens", "CostLens, from your cost export"]].map(([v, l]) => el("option", { value: v, text: l })));
+      s.value = d.engine; s.addEventListener("change", () => { a.engine = s.value; a.hourly = ""; render(); }); return el("label", { class: "ctl" }, "Worked out by", s); })() : null;
     const subs = d.subscriptions || [];
     const pickSub = subs.length > 1 ? (() => { const s = el("select", { "aria-label": "Subscription" }, subs.map(v => el("option", { value: v, text: v }))); s.value = d.subscription || subs[0]; s.addEventListener("change", () => { a.subscription = s.value; a.hourly = ""; render(); }); return el("label", { class: "ctl" }, "Subscription", s); })() : null;
-    body.appendChild(K().card("Purchase Analyzer", "Try an hourly commitment before buying. Azure simulated each hour of the period for many commitments; CostLens reads that curve.",
-      el("div", { class: "controls cm-controls" }, sel("term", "Term"), sel("lookback", "Based on the past"), pickSub,
-        el("label", { class: "ctl" }, `Hourly commitment (${d.currency || ""})`, amount), el("button", { type: "button", class: "btn primary", text: "Analyze", onclick: run }))));
-    if (d.state !== "ok") { body.appendChild(K().empty("Nothing to analyze for this term and period.", d.reason)); return; }
+    body.appendChild(K().card("Purchase Analyzer", own ? "Try an hourly commitment before buying. Azure made no simulation for this period, so CostLens applies the savings plan to each day of your cost export, with Microsoft's discount for each meter."
+        : "Try an hourly commitment before buying. Azure simulated each hour of the period for many commitments; CostLens reads that curve.",
+      el("div", { class: "controls cm-controls" }, pickEngine, sel("term", "Term"), sel("lookback", "Based on the past"), pickSub,
+        el("label", { class: "ctl" }, `Hourly commitment (${d.currency || ""})`, amount), el("button", { type: "button", class: "btn primary", text: "Analyze", onclick: run })),
+      own ? el("p", { class: "muted", text: "Leave the amount empty to see the commitment that would have saved the most." }) : null));
+    const leftOut = () => [(d.not_covered || []).length ? el("p", { class: "muted", text: `A savings plan does not cover: ${d.not_covered.map(x => `${x.meter} (${money(x.on_demand, d.currency)})`).join(", ")}.` }) : null,
+      (d.not_priced || []).length ? el("p", { class: "muted", text: `Not in this analysis, because Microsoft's price list gave no answer for them: ${d.not_priced.slice(0, 6).map(x => x.meter).join(", ")}${d.not_priced.length > 6 ? ` and ${d.not_priced.length - 6} more` : ""}.` }) : null].filter(Boolean);
+    if (d.state !== "ok") { body.appendChild(K().empty("Nothing to analyze for this term and period.", d.reason)); leftOut().forEach(x => body.appendChild(x)); return; }
     const c = d.chosen, rec = d.recommended, cur = d.currency;
-    if (c) body.appendChild(K().card(`A commitment of ${hourly(c.hourly, cur)}`, c.how === "simulated by Azure" ? "Simulated by Azure" : `Estimated ${c.how}`, K().kpis([
+    if (!c && d.reason) body.appendChild(el("div", { class: "notice neutral", text: d.reason }));
+    if (c) body.appendChild(K().card(`A commitment of ${hourly(c.hourly, cur)}`, own ? (c.how === "chosen" ? "Worked out by CostLens from your cost export" : "The amount that saves the most, worked out by CostLens")
+        : c.how === "simulated by Azure" ? "Simulated by Azure" : `Estimated ${c.how}`, K().kpis([
       ["Saving a month", money(c.savings_month, cur), `${pct(c.savings_pct)} of ${money(d.cost_without_month, cur)}`, c.savings_month > 0 ? "down" : ""],
       ["Commitment a month", money(c.commitment_month, cur), `${termText(d.term).toLowerCase()} term`],
       ["Unused commitment a month", money(c.wastage_month, cur), `utilization ${pct(c.utilization_pct)}`],
       ["Still pay-as-you-go a month", money(c.on_demand_month, cur), `coverage ${pct(c.coverage_pct)}`],
-      ["Recommended by Azure", hourly(rec.hourly, cur), `saves ${money(rec.savings_month, cur)} a month`],
+      [`Recommended by ${who}`, rec.hourly ? hourly(rec.hourly, cur) : "None", rec.hourly ? `saves ${money(rec.savings_month, cur)} a month` : "no amount saves money"],
     ]), c.note ? el("p", { class: "muted", text: c.note }) : null));
     const curve = d.curve || [];
-    body.appendChild(K().card("Saving for each hourly commitment", "Each bar is one amount Azure simulated; past the best one, unused commitment eats the saving",
+    body.appendChild(K().card("Saving for each hourly commitment", `Each bar is one amount ${who} worked out; past the best one, unused commitment eats the saving`,
       K().bars(curve.map(p => ({ ...p, saving: Math.max(0, p.savings_month || 0), loss: Math.max(0, -(p.savings_month || 0)) })),
         [{ key: "saving", label: "Saving a month", color: 1 }, { key: "loss", label: "Loss a month", color: 3 }],
         { labelOf: p => String(p.hourly), axis: v => money(v, cur, 0), value: v => money(v, cur), legend: true }),
@@ -183,6 +193,13 @@
         { label: "Coverage", num: true, get: p => pct(p.coverage_pct), raw: p => p.coverage_pct }, { label: "Utilization", num: true, get: p => pct(p.utilization_pct), raw: p => p.utilization_pct },
         { label: "Unused a month", num: true, get: p => money(p.wastage_month, cur), raw: p => p.wastage_month }], curve, { file: "azure-purchase-analyzer" }),
       el("div", { class: "card-foot" }, el("button", { type: "button", class: "btn", text: "Buy this commitment", onclick: () => { st.buy.form = null; st.buy.quote = null; go("sp", "buy"); } }))));
+    if (own && (d.days || []).length) body.appendChild(K().card("Day by day", `${day(d.first_day)} to ${day(d.last_day)}, with ${c ? hourly(c.hourly, cur) : "this commitment"}`, K().table([
+      { label: "Day", get: x => day(x.day), raw: x => x.day }, { label: "Commitment", num: true, get: x => money(x.commitment, cur), raw: x => x.commitment },
+      { label: "Still pay-as-you-go", num: true, get: x => money(x.on_demand, cur), raw: x => x.on_demand }, { label: "Coverage now", num: true, get: x => pct(x.coverage_now_pct), raw: x => x.coverage_now_pct },
+      { label: "Coverage with this plan", num: true, get: x => pct(x.coverage_pct), raw: x => x.coverage_pct }, { label: "Utilization", num: true, get: x => pct(x.utilization_pct), raw: x => x.utilization_pct }], d.days, { file: "azure-purchase-analyzer-by-day" })));
+    leftOut().forEach(x => body.appendChild(x));
+    if (own) { U().how && body.appendChild(U().how("How the Purchase Analyzer works", `CostLens took every day from ${day(d.first_day)} to ${day(d.last_day)} in your cost export, across all subscriptions, and applied the savings plan the way Microsoft does: each hour the commitment pays for eligible use at the savings plan price, the use with the largest discount first, until it is spent. The rest is paid at pay-as-you-go prices, and what is not spent is lost.`,
+      ...(d.notes || []), "The monthly figures scale the period's totals to 730 hours. Nothing is bought.")); return; }
     U().how && body.appendChild(U().how("How the Purchase Analyzer works", `Azure looked at every hour from ${day(d.first_day)} to ${day(d.last_day)} in subscription ${d.subscription} and worked out, for each commitment, what you would have paid with the savings plan, how much of it would have gone unused, and what would still have been paid at pay-as-you-go prices.`,
       "The monthly figures scale Azure's totals for the period to 730 hours. An amount between two that Azure simulated is a straight-line estimate between them.",
       "A savings plan is billed every hour whether it is used or not, so the best commitment is usually a little below your lowest steady usage."));

@@ -911,7 +911,7 @@ def test_gcp_commitments_show_what_is_held_and_the_purchase_form(page, app_url):
     from costlens.query import gcp_commitments as gc
     from tests.test_gcp_commitments import TODAY, bill, held_doc
     b, _ = bill()
-    pages = {name: gc.page(b, held_doc(), None, name, gc.validate(name, {}), TODAY) for name in gc.PAGES}
+    pages = {name: gc.page(b, held_doc(), None, name, gc.validate(name, {}), TODAY) for name in gc.PAGES if name != "cud_analyzer"}  # tests/test_commitment_analyzer.py
     purchases = {"enabled": True, "configured": True, "can_buy": True, "limit_vcpu": None, "projects": ["central-diode-518611-f5"],
                  "plans": {"TWELVE_MONTH": "1 year", "THIRTY_SIX_MONTH": "3 years"}, "types": {"GENERAL_PURPOSE_E2": "E2"}, "purchases": [], "setup": ""}
 
