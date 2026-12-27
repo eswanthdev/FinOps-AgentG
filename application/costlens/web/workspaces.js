@@ -219,21 +219,6 @@
     show(tab);
   }
 
-  // ------------------------------------------------------------ the Kubernetes tab inside a cloud workspace
-  async function line(holder) {
-    const cloud = U().state.cloud;
-    const token = holder._l = {};
-    holder.replaceChildren(el("div", { class: "notice neutral", text: "Reading this cloud's clusters…" }));
-    let clusters = [];
-    try { clusters = (await U().api("/api/kubernetes/connect")).clusters.filter(c => c.in_bill || c.nodes || c.last_report); } catch (e) { /* the way to the workspace still shows */ }
-    if (holder._l !== token) return;
-    const n = clusters.length, reporting = clusters.filter(c => c.reporting).length;
-    holder.replaceChildren(el("div", { class: "k8s-line" },
-      el("p", { text: n ? `${n} ${KINDS[cloud]} cluster${n === 1 ? "" : "s"} in ${NAMES[cloud]}, ${reporting} reporting. Their costs, nodes and what to change are in the Kubernetes workspace.`
-        : `No ${KINDS[cloud]} cluster connected. Clusters in every cloud are in the Kubernetes workspace.` }),
-      el("button", { class: "btn", type: "button", text: "Open the Kubernetes workspace", onclick: () => enter("kubernetes", n ? cloud : "connect") })));
-  }
-
   // ------------------------------------------------------------ the AI providers workspace
   let aiTabNow = "overview";
   const AI_TABS = [["overview", "Overview"], ["people", "People"], ["optimize", "Optimize"], ["anthropic", "Anthropic"], ["openai", "OpenAI"], ["github_copilot", "GitHub Copilot"],
@@ -287,5 +272,5 @@
   }
   function saas() { saasTab(read("sessionStorage", "costlens-saas-tab") || "overview"); }
 
-  window.CostLensWorkspaces = { current, wantsHome, doors, choose, mark, enter, leave, home, kubernetes, line, ai, aiTab, saas, saasTab, NAMES };
+  window.CostLensWorkspaces = { current, wantsHome, doors, choose, mark, enter, leave, home, kubernetes, ai, aiTab, saas, saasTab, NAMES };
 })();
