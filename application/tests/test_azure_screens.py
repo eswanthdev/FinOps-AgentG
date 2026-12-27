@@ -61,7 +61,7 @@ def test_ai_costs_read_the_ai_lines_of_the_export_in_rupees(azure):
     with clouds.bill(facts["currency"]):
         r = aicost.report(facts, 30, {SUB: "Sponsorship"})
     assert r["status"] == "ok" and r["cloud"] == "azure"
-    assert [(t["label"], t["value"]) for t in r["tiles"]] == [("AI cost", "₹640.00"), ("Model tokens", "₹240.00"), ("AI search", "₹400.00"), ("Cost with no owner", "₹400.00")]
+    assert [(t["label"], t["value"]) for t in r["tiles"]] == [("AI cost", "₹640.00"), ("Model tokens", "₹240.00"), ("Reserved model capacity", None), ("Cost with no owner", "₹400.00")]
     assert [(x["name"], x["cost"], x["share"]) for x in r["bill"]["rows"]] == [("Model tokens", "₹240.00", "38%"), ("AI search", "₹400.00", "62%")]  # 62.5% rounds to even
     people = {p["name"]: p for p in r["owners"]["rows"]}
     assert people["costlens-ai"]["owner"] == "web" and people["costlens-ai"]["what"] == "Model calls" and people["search1"]["what"] == "AI search"

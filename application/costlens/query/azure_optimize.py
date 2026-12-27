@@ -30,7 +30,9 @@ MAX_RECS = 2000
 
 # Kinds of Azure service (the cost export's service names), first match wins. Anything else is "other".
 SECTION_RULES = [
-    ("ai", r"openai|cognitive|foundry|machine learning|ai services|ai search|cognitive search|bot service"),
+    ("ai", r"openai|cognitive|foundry|machine learning|ai services|ai search|cognitive search|bot service|health bot|copilot studio|applied ai|"
+           r"document intelligence|form recognizer|content understanding|content safety|content moderator|video indexer|computer vision|custom vision|"
+           r"speech|translator|language understanding|immersive reader|anomaly detector|metrics advisor|personalizer"),
     ("security", r"key vault|defender|sentinel|security center|advanced threat|entra|active directory|ddos"),
     ("analytics", r"synapse|data factory|databricks|event hubs|stream analytics|data explorer|power bi|hdinsight|fabric|purview|analysis services"),
     ("databases", r"sql|cosmos|database for|redis|mariadb"),

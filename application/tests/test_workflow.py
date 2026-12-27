@@ -226,7 +226,7 @@ def test_run_cost_estimate_uses_configured_prices(fresh_conn, monkeypatch):
     from costlens.agent import session
     monkeypatch.delenv("COSTLENS_MODEL_PRICE", raising=False)
     assert session.estimate(1000, 1000, []) is None
-    assert "no model price is configured" in session.runs_summary(fresh_conn)["cost_note"]
+    assert "has no price for this site's model" in session.runs_summary(fresh_conn)["cost_note"]
     monkeypatch.setenv("COSTLENS_MODEL_PRICE", "4.40,22")
     monkeypatch.setenv("COSTLENS_ATHENA_PRICE_PER_TB", "5")
     trace = [{"event": "handoff", "agent": "visualize"},

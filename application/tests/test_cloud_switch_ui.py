@@ -324,8 +324,8 @@ def test_ai_costs_kpis_business_groups_and_topology_open_in_azure(page, app_url)
     tabs.get_by_role("button", name="AI costs").click()
     ai = page.locator("#aicostPage")
     ai.locator(".ai-tile").first.wait_for()
-    assert ai.locator(".ai-tile strong").all_inner_texts() == ["₹640.00", "₹240.00", "₹400.00", "₹400.00"]
-    assert ai.locator(".ai-topic").all_inner_texts() == ["What it pays for", "Owners"] and "From your Azure cost export" in ai.inner_text()
+    assert ai.locator(".ai-tile strong").all_inner_texts() == ["₹640.00", "₹240.00", "—", "₹400.00"]
+    assert ai.locator(".ai-topic").all_inner_texts() == ["What it pays for", "Models", "Services", "Reserved capacity", "Caching", "Owners"] and "From your Azure cost export" in ai.inner_text()
     ai.get_by_role("button", name="Owners").click()
     assert "Azure resource" in ai.locator("[data-section='owners'] thead").inner_text() and "costlens-ai" in ai.inner_text()
     if os.environ.get("SHOTS"):

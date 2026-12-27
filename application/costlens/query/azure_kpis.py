@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import date
 
 from .athena import _literal
-from .azure_aicost import AI
+from .azure_aicost import ai_sql
 from .kpis import MEASURES, _window, owner_tag, team_key
 from .model import CostQuery
 
@@ -24,7 +24,7 @@ def athena_facts(backend, today: date) -> dict:
     owned = (f"{backend._dimension(key)} <> {_literal(backend.virtual[made]['default'])}" if made else
              f"nullif({backend._dimension('tag:' + key)}, '') IS NOT NULL" if key else "false")
     n = backend._nanos("cost")
-    when = {"cost": "true", "billed": "true", "ai": f"regexp_like(coalesce(service, ''), {_literal('(?i)' + AI)})", "used": "true", "tagged": owned}
+    when = {"cost": "true", "billed": "true", "ai": ai_sql(), "used": "true", "tagged": owned}
     sums = ", ".join(f"CAST(coalesce(SUM(CASE WHEN {when[name]} THEN {n} END), 0) AS VARCHAR) AS {name}" if name in when else f"'0' AS {name}" for name in MEASURES)
     rows, evidence = backend._execute("azure", f"SELECT substr(day, 1, 10) AS day, {sums} FROM {backend._table('azure')} WHERE {where} AND currency = {_literal(backend.currency)} "
                                                f"GROUP BY 1 ORDER BY 1 LIMIT 200", params)
