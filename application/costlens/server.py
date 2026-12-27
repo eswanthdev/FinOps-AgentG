@@ -104,7 +104,7 @@ GCP_PATHS = frozenset({"/api/status", "/api/gcp", "/api/ai-costs", "/api/kuberne
                        "/api/govern", "/api/govern/suggestions", "/api/govern/ledger", "/api/govern/costs", "/api/govern/ask", "/api/govern/rules",
                        "/api/govern/rules/exception", "/api/govern/rules/exception/end", "/api/govern/rules/remove",
                        "/api/govern/code", "/api/govern/code/credit", "/api/govern/code/keys", "/api/govern/code/keys/revoke", "/api/govern/code/modes", "/api/repositories"})
-GCP_PREFIXES = ("/api/kpis", "/api/conversations", "/api/reports", "/api/memories", "/api/dashboards", "/api/virtual-tags/", "/api/users/")
+GCP_PREFIXES = ("/api/kpis", "/api/conversations", "/api/reports", "/api/memories", "/api/dashboards", "/api/virtual-tags/", "/api/users/", "/api/agent/runs/")
 
 
 ACCOUNT_FORMS = {"azure": r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "gcp": r"[a-z][a-z0-9-]{4,28}[a-z0-9]", "aws": r"\d{12}"}

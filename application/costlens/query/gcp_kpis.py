@@ -13,7 +13,8 @@ from .gcp_backend import NET
 from .kpis import MEASURES, _window, owner_tag, team_key
 from .model import CostQuery
 
-AI = r"Vertex AI|Gemini|Generative|AI Platform|Document AI|Cloud Vision|Speech|Translat|Natural Language|Dialogflow|Contact Center AI"
+AI = (r"Vertex AI|Gemini|Generative|AI Platform|Document AI|Cloud Vision|Speech|Translat|Natural Language|Dialogflow|Contact Center AI|"
+      r"Agent Builder|Discovery Engine|Agent Platform|Agent Engine|Video Intelligence|Recommendations AI|AutoML|Notebooks|Colab Enterprise")  # the AI costs page counts the same lines
 IDLE_IP = r"(?i)static ip charge|ip address on standby|unused (external|static) ip"
 
 

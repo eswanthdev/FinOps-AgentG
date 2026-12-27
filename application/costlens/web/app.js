@@ -1155,11 +1155,7 @@
     await loadDims();
     window.CostLensExplorer.refresh();
     refreshPinCount();
-    if (state.cloud === "gcp") {  // the counts below read modules not built for GCP yet
-      if (state.view === "chat") $("question").focus();
-      return;
-    }
-    if (state.cloud === "azure") {  // of the counts below, only Optimize has an Azure source so far
+    if (state.cloud === "azure" || state.cloud === "gcp") {  // of the counts below, only Optimize has an Azure or Google Cloud source so far
       window.CostLensOptimize.refreshCount();
       if (state.view === "chat") $("question").focus();
       return;

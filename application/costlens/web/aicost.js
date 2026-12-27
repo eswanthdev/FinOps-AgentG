@@ -8,8 +8,10 @@
   const ALL = [["bill", "What it pays for"], ["parts", "Agents"], ["idle", "Idle time"], ["answers", "Cost per answer"], ["cache", "Caching"], ["owners", "Owners"]];
   // Azure: models and services in place of AgentCore's agents; reserved capacity in place of agent runtimes. CostLens's own answers run on AWS.
   const AZURE = [["bill", "What it pays for"], ["models", "Models"], ["services", "Services"], ["idle", "Reserved capacity"], ["cache", "Caching"], ["owners", "Owners"]];
+  const GCP = AZURE.filter(([id]) => id !== "idle");  // Google Cloud: the bill cannot show whether capacity paid by the hour was used
   let SECTIONS = ALL;
   const az = r => r.cloud === "azure";
+  const cloudOf = r => ({ azure: "Azure", gcp: "Google Cloud" })[r.cloud] || "AWS";
   const azure = r => r.cloud === "azure" || r.cloud === "gcp";  // Azure and GCP: no agent runtimes; the bill's resources are the callers
   const gcp = r => r.cloud === "gcp";
   const STATE = { saving: ["Saving money", "st-on_track"], losing: ["Losing money", "st-failed"], even: ["No difference", "st-dismissed"], unknown: ["Not enough data", "st-dismissed"] };
@@ -29,13 +31,13 @@
 
   function bill(r) {
     const near = r.bill.around, rows = r.bill.rows;
-    KINDS = az(r) ? rows.map(x => x.id) : [];
+    KINDS = azure(r) ? rows.map(x => x.id) : [];
     const strip = el("div", { class: "ai-strip", "aria-hidden": "true" }, rows.filter(x => x.level > 0).map(x => { const s = el("i", { title: `${x.name}: ${x.cost}, ${x.share}` }); s.style.flexGrow = x.level; s.style.background = hue(x.id, rows.indexOf(x)); return s; }));
     return section("bill", "What the AI bill pays for", r.bill.ratio, strip,
       el("ul", { class: "ai-keys" }, rows.map((x, n) => el("li", { title: x.about }, dot(hue(x.id, n)), el("span", { text: x.name }), el("strong", { text: x.share }), el("small", { text: x.cost })))),
-      near.length ? el("div", { class: "ai-near" }, el("h4", { text: `Other ${az(r) ? "Azure" : "AWS"} cost around your AI apps` }), el("ul", { class: "ai-apps" }, near.map(a => el("li", {}, el("b", { text: a.app }), el("b", { class: "ai-num", text: a.cost }), el("small", { text: a.services.map(s => `${s.name} ${s.cost}`).join(", ") }), el("small", { text: (az(r) ? "AI resources: " : "Called by ") + a.callers.join(", ") }))))) : null,
-      gcp(r) ? how(rows.map(x => `${x.name}: ${x.about}`)) : az(r) ? how(rows.map(x => `${x.name}: ${x.about}`), near.length ? `The apps add ${r.bill.around_total}. These are not AI charges, so they are not in the AI cost. They are linked by name: the value of the ${r.bill.app_tag} appears in the name of the AI resource.`
-        : r.bill.app_tag ? `No value of the ${r.bill.app_tag} appears in the name of an AI resource, so no servers or databases can be linked yet.` : "Tag your Azure resources with app, or make a business group called App, to see the servers, databases and storage around each AI app.") : how(rows.map(x => `${x.name}: ${x.about}`), near.length ? `The apps add ${r.bill.around_total}. These are not AI charges, so they are not in the AI cost. They are linked by name: the value of the ${r.bill.app_tag} appears in the name of the app that calls the AI.`
+      near.length ? el("div", { class: "ai-near" }, el("h4", { text: `Other ${cloudOf(r)} cost around your AI apps` }), el("ul", { class: "ai-apps" }, near.map(a => el("li", {}, el("b", { text: a.app }), el("b", { class: "ai-num", text: a.cost }), el("small", { text: a.services.map(s => `${s.name} ${s.cost}`).join(", ") }), el("small", { text: (azure(r) ? "AI resources: " : "Called by ") + a.callers.join(", ") }))))) : null,
+      azure(r) ? how(rows.map(x => `${x.name}: ${x.about}`), near.length ? `The apps add ${r.bill.around_total}. These are not AI charges, so they are not in the AI cost. They are linked by name: the value of the ${r.bill.app_tag} appears in the name of the AI resource.`
+        : r.bill.app_tag ? `No value of the ${r.bill.app_tag} appears in the name of an AI resource, so no servers or databases can be linked yet.` : (gcp(r) ? "Label your Google Cloud resources with app" : "Tag your Azure resources with app") + ", or make a business group called App, to see the servers, databases and storage around each AI app.") : how(rows.map(x => `${x.name}: ${x.about}`), near.length ? `The apps add ${r.bill.around_total}. These are not AI charges, so they are not in the AI cost. They are linked by name: the value of the ${r.bill.app_tag} appears in the name of the app that calls the AI.`
         : r.bill.app_tag ? `No value of the ${r.bill.app_tag} appears in the name of an app that calls AI, so no servers or databases can be linked yet.` : "Tag your resources with app, or make a business group called App, to see the servers, databases and storage around each AI app."));
   }
 
@@ -166,21 +168,23 @@
 
   function models(r) {
     const m = r.models, title = "What each model costs";
-    if (!m) return section("models", title, "No model tokens were billed in this period.", how("Each model of Azure OpenAI and Foundry Models appears here as soon as its tokens are in your Azure bill."));
+    if (!m) return section("models", title, "No model tokens were billed in this period.", how(gcp(r) ? "Each Gemini or other Vertex AI model appears here as soon as its tokens are in your billing export." : "Each model of Azure OpenAI and Foundry Models appears here as soon as its tokens are in your Azure bill."));
     const cols = ["New prompt text", "Prompt text from cache", "Written text", "Total", "Share"];
     const [lines, more] = fold(m.rows.map(x => el("tr", {}, el("td", {}, el("b", { text: x.model }), x.where ? el("small", { text: x.where }) : null), [x.input, x.cached, x.output, x.cost, x.share].map(t => el("td", { class: "num", text: t })))), "models");
     return section("models", title, `Model tokens cost ${m.total}, ${m.share} of AI cost.`,
       el("div", { class: "ai-rows" }, m.rows.slice(0, FEW).map(x => el("div", { class: "ai-row" }, el("div", { class: "ai-name" }, el("b", { text: x.model })), bar(x.level, "tokens"), el("b", { class: "ai-num", text: x.cost }), el("span", { class: "ai-num muted", text: x.share })))),
       el("div", { class: "tbl-wrap" }, el("table", { class: "tbl ai-table" }, el("thead", {}, el("tr", {}, el("th", { text: "Model" }), cols.map(t => el("th", { class: "num", text: t })))), el("tbody", {}, lines))),
       more,
-      how("The model and the kind of token are read from the meter name in your Azure cost export.", "Reasoning tokens count as written text. Embedding tokens count as new prompt text."));
+      how(gcp(r) ? "The model and the kind of token are read from the SKU name in your Google Cloud billing export." : "The model and the kind of token are read from the meter name in your Azure cost export.",
+        gcp(r) ? "Thinking tokens count as written text. The cost of keeping a cache stored counts as prompt text from cache." : "Reasoning tokens count as written text. Embedding tokens count as new prompt text."));
   }
 
   function services(r) {
     const rows = r.services || [];
-    return section("services", "Every AI service in your bill", `${plural(rows.length, "Azure AI service")} charged in this period.`,
+    return section("services", "Every AI service in your bill", `${plural(rows.length, cloudOf(r) + " AI service")} charged in this period.`,
       el("div", { class: "ai-group" }, rows.map(x => el("details", { class: "ai-open ai-part" }, el("summary", {}, el("span", { class: "ai-row" }, el("span", { class: "ai-name" }, el("b", { text: x.name }), el("small", { text: x.about })), bar(x.level, ""), el("b", { class: "ai-num", text: x.cost }), el("span", { class: "ai-num muted", text: x.share }))), subparts(x, {})))),
-      how("A line of your Azure bill counts as AI when its service is Azure OpenAI or Foundry Models, a Foundry tool (Vision, Face, Speech, Language, Translator, Document Intelligence, Content Understanding, Content Safety, Video Indexer), AI Search, Machine Learning, Bot Service or Copilot Studio.",
+      gcp(r) ? how("A line of your Google Cloud bill counts as AI when its service is Vertex AI (Gemini and other models, Agent Platform, Vertex AI Search, training, endpoints, notebooks), Document AI, Cloud Vision, Video Intelligence, Speech-to-Text, Text-to-Speech, Cloud Translation, Natural Language, Dialogflow or Contact Center AI.",
+        "A new service appears here by itself, as soon as it is in the bill.") : how("A line of your Azure bill counts as AI when its service is Azure OpenAI or Foundry Models, a Foundry tool (Vision, Face, Speech, Language, Translator, Document Intelligence, Content Understanding, Content Safety, Video Indexer), AI Search, Machine Learning, Bot Service or Copilot Studio.",
         "Virtual machines of a Machine Learning workspace count too, and so do models of other companies bought through Azure Marketplace, when their meter counts tokens.", "A new service appears here by itself, as soon as it is in the bill."));
   }
 
@@ -231,7 +235,8 @@
           el("div", {}, el("dt", { text: "Prompt cost with cache" }), el("dd", { text: c.paid })), el("div", {}, el("dt", { text: "Without cache" }), el("dd", { text: c.plain })),
           el("div", {}, el("dt", { text: "Text reused" }), el("dd", { text: c.reused }))),
         c.recent && c.recent.length > 1 ? el("p", { class: "ai-sub", text: "Reused by day: " + c.recent.map(d => `${U().fmtDate(d.day)} ${d.reused}`).join(", ") }) : null))),
-      how(az(r) ? "Azure charges less for prompt text that it has seen shortly before. The saving is measured against the price of new prompt text for the same model in your own bill."
+      how(gcp(r) ? "Google charges less for prompt text read from a cache, and charges for keeping a cache stored. Both are set against the price of new prompt text for the same model in your own bill."
+        : az(r) ? "Azure charges less for prompt text that it has seen shortly before. The saving is measured against the price of new prompt text for the same model in your own bill."
         : "Storing text for reuse costs more than sending it once. It pays off only when the same text is read again. Prices come from your own bill."));
   }
 
@@ -275,7 +280,7 @@
     function draw(r) {
       const periods = el("div", { class: "ai-periods", role: "group", "aria-label": "Period" }, PERIODS.map(d => el("button", { class: "ai-period" + (d === days ? " active" : ""), type: "button", "aria-pressed": String(d === days), text: `${d} days`, onclick: () => { days = d; load(); } })));
       if (r.status !== "ok") { holder.replaceChildren(el("div", { class: "ai-page" }, periods, el("div", { class: "notice neutral", text: r.reason }))); return; }
-      SECTIONS = az(r) ? AZURE : gcp(r) ? ALL.filter(([id]) => id === "bill" || id === "owners") : ALL;
+      SECTIONS = az(r) ? AZURE : gcp(r) ? GCP : ALL;
       if (!SECTIONS.some(([id]) => id === topic)) topic = "bill";
       const boxes = opts.only ? [DRAW[opts.only](r)] : SECTIONS.map(([id]) => DRAW[id](r));
       const pick = id => { topic = id; SECTIONS.forEach(([s], i) => { boxes[i].hidden = s !== id; topics.children[i].setAttribute("aria-pressed", String(s === id)); }); };

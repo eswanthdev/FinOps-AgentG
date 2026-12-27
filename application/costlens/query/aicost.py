@@ -56,8 +56,16 @@ AZURE_FIXED = ("reserved", "hosting")  # charged by the hour, used or not
 # Google Cloud (query/gcp_aicost.py): the kinds its export can tell apart.
 GCP_KINDS = {
     "tokens": ("Model tokens", "Text, images and audio sent to and written by Gemini and other models on Vertex AI."),
-    "search": ("AI search and agents", "Vertex AI Search, Agent Builder and Discovery Engine."),
-    "other": ("Other AI services", "Vertex AI training and prediction, Document AI, Vision, Speech, Translation and Natural Language."),
+    "reserved": ("Reserved model capacity", "Provisioned throughput. It is charged for as long as it is ordered, used or not."),
+    "serving": ("Models kept deployed", "Endpoints and prediction nodes of your own models on Vertex AI. They are charged for every hour they run."),
+    "training": ("Training and notebooks", "Training, tuning, pipelines, AutoML, Workbench and Colab Enterprise."),
+    "agents": ("Agents", "Agent Platform (Agent Engine), Dialogflow and Contact Center AI."),
+    "search": ("AI search", "Vertex AI Search, Agent Builder and Discovery Engine."),
+    "vision": ("Vision", "Cloud Vision, Video Intelligence and image or video models."),
+    "speech": ("Speech", "Speech-to-Text and Text-to-Speech."),
+    "language": ("Language and translation", "Cloud Translation and Natural Language."),
+    "documents": ("Documents", "Document AI."),
+    "other": ("Other AI services", "Any other Google Cloud AI charge."),
 }
 
 
@@ -247,9 +255,27 @@ def azure_token_line(meter: str) -> dict | None:
     return {"kind": kind, "model": model, "group": (place, model, "", tier)}
 
 
+_GCP_STOP = re.compile(r"(?i)\b(global|regional|text|image|audio|video|input|output|cached?|caching|batch|priority|flex|long|short|thinking|tokens?|characters?|predictions?)\b")
+
+
+def gcp_token_line(sku: str) -> dict | None:
+    """Model, kind of token and price group of a Vertex AI SKU: Gemini 3.8 Flash Global Text Input - Predictions."""
+    low = sku.lower()
+    cached = bool(re.search(r"cach", low))
+    if not re.search(r"input|output|token|character", low):
+        return None
+    kind = "cachestore" if cached and "storage" in low else "cacheread" if cached else "output" if "output" in low or "thinking" in low else "input"
+    stop = _GCP_STOP.search(sku)
+    model = (sku[:stop.start()] if stop else sku).strip(" -") or "Model"
+    form = next((f for f in ("text", "image", "audio", "video") if re.search(rf"\b{f}\b", low)), "")
+    place = "Global" if re.search(r"\bglobal\b", low) else ""
+    tier = "-".join(t for t in ("batch", "priority", "flex", "long") if re.search(rf"\b{t}\b", low))
+    return {"kind": kind, "model": model, "group": (place, model, form, tier)}
+
+
 def _priced(parts: dict, base: tuple[int, Decimal]) -> tuple[int, int, Decimal, Decimal]:
     """(cost of the prompt text, cost of the same text without a cache, text read from the cache, all prompt text)."""
-    paid = sum(parts.get(k, (0, 0))[0] for k in ("input", "cacheread", "cachewrite"))
+    paid = sum(parts.get(k, (0, 0))[0] for k in ("input", "cacheread", "cachewrite", "cachestore"))  # keeping a cache stored is paid too; it is no text
     read, text = Decimal(parts.get("cacheread", (0, 0))[1]), sum((Decimal(parts.get(k, (0, 0))[1]) for k in ("input", "cacheread", "cachewrite")), Decimal(0))
     plain = (text * Decimal(base[0]) / base[1]).quantize(Decimal(1), rounding=ROUND_HALF_EVEN)
     return paid, int(plain), read, text
@@ -267,10 +293,14 @@ def cache(usage: list[dict], line=token_line) -> list[dict]:
             for day, cost, amount in u["series"]:
                 was = g["days"].setdefault(day, {}).get(t["kind"], (0, Decimal(0)))
                 g["days"][day][t["kind"]] = (was[0] + cost, was[1] + Decimal(amount))
+    for key in [k for k, g in groups.items() if set(g["parts"]) == {"cachestore"}]:  # stored by the hour, so in a unit of its own: its cost joins the same model's text
+        home = next((g for k, g in groups.items() if k[:4] == key[:4] and "cachestore" not in g["parts"] and ("cacheread" in g["parts"] or "input" in g["parts"])), None)
+        if home:
+            home["parts"]["cachestore"] = (groups.pop(key)["parts"]["cachestore"][0], Decimal(0))
     out = []
     for g in groups.values():
         p = g["parts"]
-        if "cacheread" not in p and "cachewrite" not in p:
+        if "cacheread" not in p and "cachewrite" not in p and "cachestore" not in p:
             continue
         place = re.sub(r"^MP:|[-_]$", "", g["place"])
         row = {"model": g["model"], "place": place, "tier": g["tier"], "state": "unknown", "saved_nanos": 0}
@@ -290,14 +320,14 @@ def cache(usage: list[dict], line=token_line) -> list[dict]:
     return sorted(out, key=lambda r: (r["state"] == "unknown", -abs(r["saved_nanos"])))
 
 
-def models(usage: list[dict], total: int) -> dict | None:
-    """Azure: the token cost of each model, split into new prompt text, prompt text from the cache, and written text."""
+def models(usage: list[dict], total: int, line) -> dict | None:
+    """Azure and Google Cloud: the token cost of each model, split into new prompt text, prompt text from the cache, and written text."""
     found: dict = {}
     for u in usage:
-        t = azure_token_line(u["usage"])
+        t = line(u["usage"])
         if t:
             m = found.setdefault(t["model"] or "Model", {"input": 0, "cacheread": 0, "output": 0, "places": set()})
-            m[t["kind"]] += u["n"]
+            m["cacheread" if t["kind"] == "cachestore" else t["kind"]] += u["n"]
             m["places"].update(filter(None, [t["group"][0], t["group"][3].capitalize()]))
     if not found:
         return None
@@ -309,7 +339,7 @@ def models(usage: list[dict], total: int) -> dict | None:
 
 
 def services(lines: list[dict], total: int, kinds: dict) -> list[dict]:
-    """Azure: every AI service in the bill, with the meters it was charged by."""
+    """Azure and Google Cloud: every AI service in the bill, with the meters (SKUs) it was charged by."""
     found: dict = {}
     for s in lines:
         x = found.setdefault((s["service"], s["detail"]), {"n": 0, "kinds": {}, "meters": {}})
@@ -320,7 +350,7 @@ def services(lines: list[dict], total: int, kinds: dict) -> list[dict]:
     for (service, detail), x in sorted(found.items(), key=lambda p: -p[1]["n"]):
         meters = sorted(x["meters"].items(), key=lambda p: -p[1])
         rest = sum(n for _, n in meters[6:])
-        out.append({"id": f"{service}|{detail}", "name": service or "Azure AI", "about": ", ".join(filter(None, [detail if detail.lower() not in ("", "ai", service.lower()) else "", kinds[max(x["kinds"], key=x["kinds"].get)][0]])),
+        out.append({"id": f"{service}|{detail}", "name": service or "AI", "about": ", ".join(filter(None, [detail if detail.lower() not in ("", "ai", service.lower()) else "", kinds[max(x["kinds"], key=x["kinds"].get)][0]])),
                     "cost": money(x["n"]), "share": percent(x["n"], total) or "0%", "level": _level(x["n"], total),
                     "subs": [{"name": name or "No meter name", "cost": money(n), "share": percent(n, x["n"]) or "0%"} for name, n in meters[:6]]
                             + ([{"name": f"{len(meters) - 6} smaller meters", "cost": money(rest), "share": percent(rest, x["n"]) or "0%"}] if rest > 0 else [])})
@@ -333,7 +363,7 @@ def around(facts: dict) -> list[dict]:
     apps = {a["app"]: plain(a["app"]) for a in facts["apps"]}
     linked: dict = {}
     for w in facts["who"]:
-        if w["name"] in (NO_CALLER, "root user") or w["kind"] == "other":
+        if w["name"] in (NO_CALLER, "root user") or w["kind"] == "other" or (facts.get("cloud") == "gcp" and " in " in w["name"]):  # "Vertex AI in <project>" names no resource
             continue
         best = max((a for a, p in apps.items() if len(p) >= 4 and p in plain(w["name"])), key=lambda a: len(apps[a]), default=None)
         if best:
@@ -348,7 +378,7 @@ def around(facts: dict) -> list[dict]:
 def report(facts: dict, days: int, accounts: dict | None = None) -> dict:
     accounts = accounts or {}
     cloud = facts.get("cloud") or "aws"
-    fixed = {"aws": RUNNING, "azure": AZURE_FIXED}.get(cloud, ())  # the kinds that are charged by the hour, used or not
+    fixed = {"aws": RUNNING, "azure": AZURE_FIXED, "gcp": ("reserved", "serving")}.get(cloud, ())  # the kinds that are charged by the hour, used or not
     kinds = {"azure": AZURE_KINDS, "gcp": GCP_KINDS}.get(cloud, KINDS)
     total = sum(d["n"] for d in facts["days"])
     if total <= 0:
@@ -384,12 +414,13 @@ def report(facts: dict, days: int, accounts: dict | None = None) -> dict:
             owned[w["owner"]] = owned.get(w["owner"], 0) + w["n"]
     unowned = total - sum(owned.values())  # a caller outside the list counts as unowned: it cannot be shown to have an owner
     labels = {**{k: v[0] for k, v in kinds.items()}, "tokens": "Model calls", "memory": "Agent runtime", "tools": "Agent tools", "bedrock": "Bedrock", "other": "AI service", "search": "AI search"}
-    shown = lambda name, x: name if cloud == "azure" else service_name(name) if set(x["kinds"]) == {"other"} else agent_name(name) if "tokens" not in x["kinds"] and "bedrock" not in x["kinds"] else caller_name(name)  # noqa: E731
+    shown = lambda name, x: name if cloud != "aws" else service_name(name) if set(x["kinds"]) == {"other"} else agent_name(name) if "tokens" not in x["kinds"] and "bedrock" not in x["kinds"] else caller_name(name)  # noqa: E731
     people = [{"name": shown(name, x), "id": name,
                "account": accounts.get(account, account), "what": labels[max(x["kinds"], key=x["kinds"].get)], "owner": max(x["owners"], key=x["owners"].get) or None,
                "cost": money(x["n"]), "share": percent(x["n"], total), "level": _level(x["n"], total)} for (name, account), x in sorted(who.items(), key=lambda p: -p[1]["n"])]
 
-    caches = cache(facts["usage"], azure_token_line if cloud == "azure" else token_line)
+    line = {"azure": azure_token_line, "gcp": gcp_token_line}.get(cloud, token_line)
+    caches = cache(facts["usage"], line)
     known = [c for c in caches if c["state"] != "unknown"]
     saved = sum(c["saved_nanos"] for c in known)
     near = around(facts)
@@ -416,11 +447,9 @@ def report(facts: dict, days: int, accounts: dict | None = None) -> dict:
         {"id": "idle", "label": "Paid while idle", "value": money(idle) if running > 0 else None, "note": (f"{share['idle'] or '0%'} of the cost of keeping agents running" if idle > 0 else "No idle days found") if running > 0 else "No agent runtimes in this bill"},
         {"id": "unowned", "label": "Cost with no owner", "value": money(unowned), "note": f"{percent(unowned, total) or '0%'} of AI cost"},
     ]
-    if cloud == "azure":  # no agent runtimes on an Azure bill: what is paid by the hour is reserved capacity and fine-tuned models
-        tiles[2] = {"id": "fixed", "label": "Reserved model capacity", "value": money(running) if running > 0 else None,
+    if cloud != "aws":  # no agent runtimes on an Azure or Google Cloud bill: what is paid by the hour is reserved capacity and deployed models
+        tiles[2] = {"id": "fixed", "label": "Reserved model capacity" if cloud == "azure" else "Capacity paid by the hour", "value": money(running) if running > 0 else None,
                     "note": (f"{money(idle)} of it while not called" if idle > 0 else "Paid by the hour, used or not") if running > 0 else "None in this bill"}
-    if cloud == "gcp":  # no agent runtimes on a Google Cloud bill: AI search in place of idle time
-        tiles[2] = {"id": "search", "label": "AI search", "value": money(by_kind["search"]), "note": f"{percent(by_kind['search'], total) or '0%'} of AI cost"}
     return {
         "status": "ok", "days": days, "start": dates[0], "data_through": dates[-1], "lead": lead, "tiles": tiles, "cloud": cloud,
         "total_nanos": total, "total": money(total), "currency": facts.get("currency") or "USD",
@@ -433,7 +462,7 @@ def report(facts: dict, days: int, accounts: dict | None = None) -> dict:
                  "agents": [{"name": agent_name(a["name"]), "id": a["name"], "account": accounts.get(a["account"], a["account"]), "cost": money(a["n"]), "idle": money(a["idle"]), "days": a["days"], "idle_days": a["idle_days"],
                              "last": a["last"], "stopped": (last - date.fromisoformat(a["last"])).days >= 2, "level": _level(a["idle"], a["n"]),
                              **({"what": kinds[a["kind"]][0]} if a.get("kind") in kinds else {})} for a in facts["agents"] if a["n"] > 0]},
-        **({"models": models(facts["usage"], total), "services": services(facts.get("services") or [], total, kinds)} if cloud == "azure" else {}),
+        **({"models": models(facts["usage"], total, line), "services": services(facts.get("services") or [], total, kinds)} if cloud != "aws" else {}),
         "cache": {"rows": [{k: v for k, v in c.items() if k != "saved_nanos"} for c in caches], "saved": money(abs(saved)) if known else None, "state": "losing" if saved < 0 else "saving"},
         "owners": {"tag": owner, "unowned": money(unowned), "unowned_share": percent(unowned, total) or "0%", "rows": people[:15], "more": max(0, len(people) - 15), "unlisted": money(total - listed) if total - listed > 0 else None,
                    "teams": [{"name": k, "cost": money(n), "share": percent(n, total)} for k, n in sorted(owned.items(), key=lambda p: -p[1])[:10]]},
