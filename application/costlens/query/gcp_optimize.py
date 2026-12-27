@@ -48,8 +48,11 @@ SECTION_RULES = [
     ("compute", r"compute engine|kubernetes|gke|cloud run|functions|app engine|batch"),
 ]
 RECOMMENDER_SERVICE = {"compute": "Compute Engine", "cloudsql": "Cloud SQL", "resourcemanager": "Project"}
-CHECKED = {"compute engine", "cloud sql"}  # services Google's Recommender has cost findings for, among those CostLens reads
-CHECKS = {"compute engine"}  # services CostLens's own checks look at
+RECOMMENDER_SERVICE.update({"container": "Kubernetes Engine", "run": "Cloud Run", "storage": "Cloud Storage", "bigquery": "BigQuery"})
+CHECKED = {"compute engine", "cloud sql", "kubernetes engine", "cloud run", "cloud storage", "bigquery"}  # services Google's Recommender has cost findings for
+CHECKS = {"compute engine", "kubernetes engine", "cloud storage", "cloud sql", "cloud run", "networking", "cloud monitoring", "cloud logging"}  # CostLens's own checks
+MEASURED_DAYS = 14  # a usage figure counts only when Cloud Monitoring has at least this many days of it, as for Azure
+ONE = 1_000_000_000  # nano-units: one unit of the bill's currency, the least a bill-wide check reports
 COMMITMENTS = "Committed use discounts"
 # CostLens's own checks: resources that cost money and do nothing, found in Google's hourly resource list (ingest/gcp_resources)
 # and priced with the resource's own cost in the last 30 days of the billing export. A check fires only where the export shows a cost.
@@ -65,9 +68,60 @@ RULES = {
                          "Old snapshots are often forgotten backups, but some are kept on purpose", "medium", "Low", "Disk snapshot"),
     "gcp-vm-nonprod-hours": ("Non-production VM running all week", "Stop it outside working hours with an instance schedule, or move it to Spot",
                              "medium", "Read from the environment label; check nobody uses it at night", "low", "Low", "VM"),
+    # from Cloud Monitoring's figures (the hourly read keeps 30 days of them)
+    "gcp-vm-underused": ("VM almost idle", "Stop it, or move it to a smaller machine type", "medium",
+                         "From daily processor figures only; memory and disk activity are not read", "medium", "Low", "VM"),
+    "gcp-sql-idle": ("Cloud SQL instance nobody connects to", "Delete it after an export, or stop it", "high",
+                     "Cloud Monitoring counted no connection on any measured day", "medium", "Low", "Cloud SQL instance"),
+    "gcp-sql-underused": ("Cloud SQL instance almost idle", "Move it to a smaller machine type", "medium",
+                          "From daily processor figures only; memory is not read", "medium", "Medium", "Cloud SQL instance"),
+    "gcp-gke-nodes-underused": ("GKE cluster with nodes mostly idle", "Remove a node, or turn on the cluster autoscaler", "medium",
+                                "From the nodes' daily processor figures; pod requests are not read", "medium", "Medium", "GKE cluster"),
+    # from the resource's own settings (Cloud Asset Inventory) and the bill
+    "gcp-gke-no-autoscaling": ("GKE cluster with no autoscaling node pool", "Turn on the cluster autoscaler for its node pools, or move the workload to Autopilot", "medium",
+                               "Google reports no node pool with autoscaling; a fixed size may be on purpose", "low", "Low", "GKE cluster"),
+    "gcp-gke-nonprod-spot": ("Non-production GKE cluster on on-demand nodes", "Move its node pools to Spot VMs", "medium",
+                             "Read from the environment label; Spot nodes can be taken back at any time", "medium", "Medium", "GKE cluster"),
+    "gcp-bucket-no-lifecycle": ("Bucket without a lifecycle rule", "Add lifecycle rules that move old objects to a colder class and delete what is no longer needed, or turn on Autoclass",
+                                "medium", "Google reports no lifecycle rule and no Autoclass; how old the objects are is not read", "low", "Low", "Cloud Storage bucket"),
+    "gcp-bucket-multiregion-nonprod": ("Non-production bucket stored in several regions", "Move the data to a bucket in one region", "medium",
+                                       "Read from the environment label", "low", "Medium", "Cloud Storage bucket"),
+    "gcp-bucket-versions-kept": ("Bucket keeping every old version", "Add a lifecycle rule that deletes noncurrent versions", "medium",
+                                 "Object versioning is on and no rule removes old versions; how many there are is not read", "low", "Low", "Cloud Storage bucket"),
+    "gcp-sql-stopped": ("Stopped Cloud SQL instance still paying for storage", "Delete it after an export, or keep only a backup", "medium",
+                        "Its activation policy is NEVER; it may be kept on purpose", "medium", "Low", "Cloud SQL instance"),
+    "gcp-sql-nonprod-hours": ("Non-production Cloud SQL instance running all week", "Stop it outside working hours", "medium",
+                              "Read from the environment label; check nobody uses it at night", "low", "Low", "Cloud SQL instance"),
+    "gcp-sql-ha-nonprod": ("High availability for a non-production database", "Change its availability to a single zone", "medium",
+                           "Read from the environment label", "low", "Low", "Cloud SQL instance"),
+    "gcp-run-min-instances-nonprod": ("Non-production Cloud Run service with instances always kept warm", "Set its minimum instances to zero", "medium",
+                                      "Read from the environment label; the first request after a quiet spell will be slower", "low", "Low", "Cloud Run service"),
+    "gcp-lb-no-backends": ("Load balancer with no backends", "Delete the forwarding rule and what is left of the load balancer", "high",
+                           "Google reports no backend behind the forwarding rule", "low", "Low", "Forwarding rule"),
+    # from the bill alone: charges no single resource carries
+    "gcp-prometheus-samples": ("Paying for Prometheus samples", "Lengthen the scrape interval and filter out metrics nobody reads", "medium",
+                               "The bill shows the charge; which metrics are read is not known", "low", "Medium", "Project"),
+    "gcp-log-volume": ("Paying for log volume", "Add exclusion filters for logs nobody reads, such as debug and health-check lines", "medium",
+                       "The bill shows the charge; which logs are read is not known", "low", "Medium", "Project"),
+    "gcp-log-retention": ("Paying to keep logs longer than 30 days", "Lower the log buckets' retention to 30 days, or route old logs to Cloud Storage", "medium",
+                          "The bill shows a retention charge; logs may be kept for audit", "medium", "Low", "Project"),
 }
+BILL_RULES = {  # rule: (service in the bill, the SKUs it is about)
+    "gcp-prometheus-samples": ("cloud monitoring", re.compile(r"prometheus samples", re.I)),
+    "gcp-log-retention": ("cloud logging", re.compile(r"retention", re.I)),
+    "gcp-log-volume": ("cloud logging", re.compile(r"log (volume|storage)|logging storage|logs? ingest", re.I)),
+}
+NOT_RUNNING = "storage|backup|ip address|network|egress|disk|pd capacity"  # SKUs still billed while an instance is stopped
 _DOCS = "https://cloud.google.com/"
-LEARN = {"gcp-disk-unattached": _DOCS + "compute/docs/disks/delete-persistent-disk", "gcp-ip-unused": _DOCS + "compute/docs/ip-addresses/reserve-static-external-ip-address",
+LEARN = {"gcp-vm-underused": _DOCS + "compute/docs/instances/idle-vm-recommendations-overview", "gcp-sql-idle": _DOCS + "sql/docs/mysql/recommender-sql-idle",
+         "gcp-sql-underused": _DOCS + "sql/docs/mysql/recommender-sql-overprovisioned", "gcp-gke-nodes-underused": _DOCS + "kubernetes-engine/docs/concepts/cluster-autoscaler",
+         "gcp-gke-no-autoscaling": _DOCS + "kubernetes-engine/docs/concepts/cluster-autoscaler", "gcp-gke-nonprod-spot": _DOCS + "kubernetes-engine/docs/concepts/spot-vms",
+         "gcp-bucket-no-lifecycle": _DOCS + "storage/docs/lifecycle", "gcp-bucket-multiregion-nonprod": _DOCS + "storage/docs/locations",
+         "gcp-bucket-versions-kept": _DOCS + "storage/docs/object-versioning", "gcp-sql-stopped": _DOCS + "sql/pricing", "gcp-sql-nonprod-hours": _DOCS + "sql/docs/mysql/start-stop-restart-instance",
+         "gcp-sql-ha-nonprod": _DOCS + "sql/pricing", "gcp-run-min-instances-nonprod": _DOCS + "run/docs/configuring/min-instances",
+         "gcp-lb-no-backends": _DOCS + "load-balancing/docs/forwarding-rule-concepts", "gcp-prometheus-samples": _DOCS + "stackdriver/docs/managed-prometheus/cost-controls",
+         "gcp-log-volume": _DOCS + "stackdriver/docs/observability/pricing-optimize-and-monitor", "gcp-log-retention": _DOCS + "logging/docs/buckets",
+         "gcp-disk-unattached": _DOCS + "compute/docs/disks/delete-persistent-disk", "gcp-ip-unused": _DOCS + "compute/docs/ip-addresses/reserve-static-external-ip-address",
          "gcp-vm-stopped-disks": _DOCS + "compute/docs/instances/stop-start-instance", "gcp-snapshot-old": _DOCS + "compute/docs/disks/snapshots",
          "gcp-vm-nonprod-hours": _DOCS + "compute/docs/instances/schedule-instance-start-stop"}
 TITLES = {  # Google's recommenders, in plain words
@@ -77,6 +131,9 @@ TITLES = {  # Google's recommenders, in plain words
     "google.compute.image.IdleResourceRecommender": "Unused disk image", "google.compute.commitment.UsageCommitmentRecommender": "Committed use discount",
     "google.cloudsql.instance.IdleRecommender": "Idle Cloud SQL instance", "google.cloudsql.instance.OverprovisionedRecommender": "Cloud SQL instance larger than its load",
     "google.resourcemanager.projectUtilization.Recommender": "Project with little activity",
+    "google.container.DiagnosisRecommender": "GKE cluster finding", "google.run.service.CostRecommender": "Cloud Run service paying for idle processor",
+    "google.storage.bucket.SoftDeleteRecommender": "Bucket keeping deleted objects longer than needed",
+    "google.bigquery.capacityCommitments.Recommender": "BigQuery slot commitment", "google.bigquery.table.PartitionClusterRecommender": "BigQuery table to partition or cluster",
 }
 
 
@@ -195,19 +252,23 @@ class Report:
         rows_seen = {}
         for i in range(0, len(names), CHUNK):
             chunk = names[i:i + CHUNK]
-            rows = self._run(f"SELECT lower(resource_id) AS rid, lower(resource_name) AS name, coalesce(nullif(service, ''), '(no service)') AS service, "
-                             f"CAST(SUM({n}) AS VARCHAR) AS n FROM {self.backend._table('gcp')} WHERE day >= ? AND day < ? AND {where} "
-                             f"AND lower(resource_name) IN (" + ",".join("?" for _ in chunk) + ") GROUP BY 1, 2, 3",
+            # the bill names a VM both web-1 and projects/123/instances/web-1: the last part is the name
+            last = "regexp_extract(lower(resource_name), '[^/:]+$')"
+            rows = self._run(f"SELECT lower(resource_id) AS rid, {last} AS name, coalesce(nullif(service, ''), '(no service)') AS service, "
+                             f"CAST(SUM({n}) AS VARCHAR) AS n, CAST(SUM(CASE WHEN regexp_like(lower(sku), '{NOT_RUNNING}') THEN 0 ELSE {n} END) AS VARCHAR) AS run "
+                             f"FROM {self.backend._table('gcp')} WHERE day >= ? AND day < ? AND {where} "
+                             f"AND {last} IN (" + ",".join("?" for _ in chunk) + ") GROUP BY 1, 2, 3",
                              [*self._between(window), *params, *map(_literal, chunk)])
             for r in rows:
                 key = name_key(r["rid"] or "", r["name"] or "")
                 if key not in keys:
                     continue
-                seen = out.setdefault(key, {"nanos": 0, "by_service": {}})
+                seen = out.setdefault(key, {"nanos": 0, "run": 0, "by_service": {}})
                 rows_seen.setdefault(key, set()).add(r["rid"])
                 seen["nanos"] += int(Decimal(r["n"] or 0))
+                seen["run"] += int(Decimal(r.get("run") or r["n"] or 0))
                 seen["by_service"][r["service"]] = seen["by_service"].get(r["service"], 0) + int(Decimal(r["n"] or 0))
-        return {k: {"nanos": v["nanos"], "service": max(v["by_service"], key=lambda s: (v["by_service"][s], s))} for k, v in out.items()
+        return {k: {"nanos": v["nanos"], "run": v["run"], "service": max(v["by_service"], key=lambda s: (v["by_service"][s], s))} for k, v in out.items()
                 if len(rows_seen.get(k, ())) == 1}
 
     def _savings(self, a):
@@ -262,8 +323,16 @@ class Report:
         by_id = {r["id"]: r for r in items}
         found = []  # (rule, resource, resources whose cost is counted, what Google reports, saving)
         add = lambda rule, r, seen, saving="all", parts=None: found.append((rule, r, parts or [r], seen, saving))  # noqa: E731
+        low = lambda r: {k.lower(): str(v) for k, v in (r.get("labels") or {}).items()}  # noqa: E731
+        vms = [r for r in items if collection(r["id"]) == "instances"]
+
+        def measured(r, *names):
+            """The resource's usage figures, when Cloud Monitoring has enough days of each."""
+            load = r.get("load") or {}
+            return load if (load.get("days") or 0) >= MEASURED_DAYS and all(load.get(n) is not None for n in names) else None
+
         for r in items:
-            f, kind, labels = r.get("facts") or {}, collection(r["id"]), {k.lower(): str(v) for k, v in (r.get("labels") or {}).items()}
+            f, kind, labels = r.get("facts") or {}, collection(r["id"]), low(r)
             nonprod = any(NONPROD.match(labels.get(k, "")) for k in ("env", "environment", "stage", "tier"))
             if kind == "disks" and f.get("users") == 0:
                 days = _days_since(f.get("detached_at") or f.get("created"), self.today)
@@ -277,6 +346,7 @@ class Report:
                     add("gcp-snapshot-old", r, f"Taken {days} days ago" + (f", {f['size_gb']} GB stored" if f.get("size_gb") else "") + ".")
             elif kind == "instances":
                 state = str(f.get("state") or "").upper()
+                node = any(k.startswith("goog-gke-") or k.startswith("goog-k8s-") for k in labels)  # a GKE node: its cluster is checked, not the VM
                 if state in ("TERMINATED", "STOPPED", "SUSPENDED"):
                     parts = [by_id[x] for x in r.get("refs") or [] if x in by_id]
                     parts += [a for a in items if collection(a["id"]) == "addresses" and r["id"] in (a.get("refs") or [])]
@@ -284,19 +354,76 @@ class Report:
                         days = _days_since(f.get("stopped_at"), self.today)
                         add("gcp-vm-stopped-disks", r, f"State {state}" + (f" for {days} days" if days is not None else "")
                             + f"; {len(parts)} disk{'s' if len(parts) != 1 else ''} or address{'es' if len(parts) != 1 else ''} still billed.", parts=parts)
-                elif state == "RUNNING" and nonprod and f.get("scheduling") != "spot":
-                    add("gcp-vm-nonprod-hours", r, "Labelled as non-production and running all week.",
-                        saving=("share", NIGHTS, f"{int(NIGHTS * 100)}% of its cost: off 20:00 to 08:00 on working days and all weekend. Disks are still billed."))
+                elif state == "RUNNING" and not node:
+                    if nonprod and f.get("scheduling") != "spot":
+                        add("gcp-vm-nonprod-hours", r, "Labelled as non-production and running all week.",
+                            saving=("share", NIGHTS, f"{int(NIGHTS * 100)}% of its cost: off 20:00 to 08:00 on working days and all weekend. Disks are still billed."))
+                    load = measured(r, "cpu_avg", "cpu_max")
+                    if load and load["cpu_avg"] < 5 and load["cpu_max"] < 20:
+                        add("gcp-vm-underused", r, f"Processor {load['cpu_avg']:.1f}% on average and {load['cpu_max']:.1f}% at the busiest minute over {load['days']} days.",
+                            saving=("share", Decimal("0.5"), "Half of its cost: the next smaller size of a machine series is priced at half. Stopping it saves all of it."))
+            elif kind == "clusters" and not f.get("autopilot"):
+                nodes = [v for v in vms if low(v).get("goog-k8s-cluster-name") == (r.get("name") or "").lower()
+                         and low(v).get("goog-k8s-cluster-location", (r.get("location") or "").lower()) == (r.get("location") or "").lower()
+                         and str((v.get("facts") or {}).get("state") or "").upper() == "RUNNING"]
+                pools = f.get("pools") or []
+                if pools and not any(p.get("autoscaling") for p in pools):
+                    add("gcp-gke-no-autoscaling", r, f"{len(pools)} node pool{'s' if len(pools) != 1 else ''}, none with the cluster autoscaler"
+                        + (f"; {len(nodes)} node{'s' if len(nodes) != 1 else ''} running" if nodes else "") + ".", parts=[r, *nodes],
+                        saving=(None, "Not estimated: the autoscaler removes a node only when its pods fit on the others."))
+                steady = [v for v in nodes if low(v).get("goog-gke-node-pool-provisioning-model", "on-demand") == "on-demand" and (v.get("facts") or {}).get("scheduling") != "spot"]
+                if nonprod and steady:
+                    add("gcp-gke-nonprod-spot", r, f"Labelled as non-production; {len(steady)} on-demand node{'s' if len(steady) != 1 else ''}.", parts=steady,
+                        saving=("share", Decimal("0.6"), "60% of its on-demand nodes' cost: Google prices Spot VMs 60% to 91% below on demand."))
+                loads = [measured(v, "cpu_avg", "cpu_max") for v in nodes]
+                if len(nodes) > 1 and all(loads):
+                    avg, top = sum(x["cpu_avg"] for x in loads) / len(loads), max(x["cpu_max"] for x in loads)
+                    if avg < 20 and top < 60:
+                        add("gcp-gke-nodes-underused", r, f"{len(nodes)} nodes; processor {avg:.1f}% on average and {top:.1f}% at the busiest minute over "
+                            f"{min(x['days'] for x in loads)} days.", parts=nodes, saving=("share", Decimal(1) / Decimal(len(nodes)), f"One of its {len(nodes)} nodes."))
+            elif kind == "buckets":
+                if not f.get("lifecycle_rules") and not f.get("autoclass"):
+                    add("gcp-bucket-no-lifecycle", r, f"No lifecycle rule and no Autoclass" + (f"; {f['storage_class'].title()} storage" if f.get("storage_class") else "") + ".",
+                        saving=(None, "Not estimated: it depends on how old the objects are. Nearline, Coldline and Archive storage are priced below Standard."))
+                if nonprod and str(f.get("location_type") or "").lower() in ("multi-region", "dual-region"):
+                    add("gcp-bucket-multiregion-nonprod", r, f"Labelled as non-production, stored as {f['location_type']} in {r.get('location') or 'several regions'}.",
+                        saving=(None, "Not estimated: storage in one region is priced below multi-region and dual-region storage."))
+                if f.get("versioning") and not f.get("noncurrent_rule"):
+                    add("gcp-bucket-versions-kept", r, "Object versioning is on and no lifecycle rule deletes old versions.",
+                        saving=(None, "Not estimated: every old version is billed as its own object until a rule deletes it."))
+            elif kind == "sqlinstances":
+                tier = f.get("tier") or ""
+                if str(f.get("activation") or "").upper() == "NEVER":
+                    add("gcp-sql-stopped", r, "Stopped (activation policy NEVER)" + (f"; {f['disk_gb']} GB of storage still billed" if f.get("disk_gb") else "") + ".")
+                    continue
+                if nonprod and not f.get("replica"):
+                    add("gcp-sql-nonprod-hours", r, "Labelled as non-production and running all week.",
+                        saving=("run", NIGHTS, f"{int(NIGHTS * 100)}% of its processor and memory cost: stopped 20:00 to 08:00 on working days and all weekend. "
+                                               "Storage and addresses are still billed."))
+                    if str(f.get("availability") or "").upper() == "REGIONAL":
+                        add("gcp-sql-ha-nonprod", r, "Labelled as non-production, with high availability (a standby in a second zone).",
+                            saving=("run", Decimal("0.5"), "Half of its processor and memory cost: Google prices a high-availability instance at twice a single-zone one."))
+                quiet, load = measured(r, "connections_max"), measured(r, "cpu_avg", "cpu_max")
+                if quiet and quiet["connections_max"] == 0 and not f.get("replica"):
+                    add("gcp-sql-idle", r, f"No connection on any of {quiet['days']} days measured.")
+                elif load and load["cpu_avg"] < 5 and load["cpu_max"] < 20 and not re.search(r"micro|small", tier):
+                    add("gcp-sql-underused", r, f"{tier or 'Instance'}: processor {load['cpu_avg']:.1f}% on average and {load['cpu_max']:.1f}% at the busiest minute over {load['days']} days.",
+                        saving=("run", Decimal("0.5"), "Half of its processor and memory cost: half the vCPUs and memory are priced at half."))
+            elif kind == "services" and nonprod and (f.get("min_instances") or 0) > 0:
+                add("gcp-run-min-instances-nonprod", r, f"Labelled as non-production, with {f['min_instances']} instance{'s' if f['min_instances'] != 1 else ''} always kept warm.",
+                    saving=(None, "Not estimated: an idle minimum instance is billed all month, at the idle rate when it serves nothing."))
+            elif kind == "forwardingrules" and f.get("backends") == 0:
+                add("gcp-lb-no-backends", r, "No backend behind the forwarding rule" + (f" ({f['scheme'].lower().replace('_', ' ')})" if f.get("scheme") else "") + ".")
+        through, read = window["through"].isoformat(), (doc.get("read_at") or "")[:10]
+        recs = self.bill_checks(window, names, project, [r for r in doc.get("resources") or [] if r.get("id")], through)
         if not found:
-            return []
+            return recs
         # a disk or address flagged on its own is not counted again among a stopped VM's parts: savings never overlap
         alone = {r["id"] for rule, r, *_ in found if rule != "gcp-vm-stopped-disks"}
         found = [(rule, r, [x for x in parts if rule != "gcp-vm-stopped-disks" or x["id"] not in alone], seen, saving) for rule, r, parts, seen, saving in found]
         found = [f for f in found if f[2]]
         wanted = {name_key(x["id"], x.get("name") or "") for _, r, parts, _, _ in found for x in [*parts, r]}
         costs = self.resource_costs(window, wanted)
-        through, read = window["through"].isoformat(), (doc.get("read_at") or "")[:10]
-        recs = []
         for rule, r, parts, seen, saving in found:
             own = costs.get(name_key(r["id"], r.get("name") or ""))
             if rule == "gcp-vm-stopped-disks" and own and own["nanos"] >= PAISA:
@@ -307,20 +434,61 @@ class Report:
                 continue  # nothing billed for it in 30 days: nothing to claim
             if saving == "all":
                 save, note = nanos, "The resource's cost in the last 30 days of the billing export, after discounts" + (", its disks and addresses included" if parts != [r] else "") + "."
+            elif saving[0] in ("share", "run"):
+                base = nanos if saving[0] == "share" else sum(c.get("run", c["nanos"]) for c in priced)
+                if base < PAISA:
+                    continue  # the part this check is about costs nothing here
+                save, note = int((Decimal(base) * saving[1]).quantize(Decimal(1), ROUND_HALF_EVEN)), saving[2]
             else:
-                save, note = int((Decimal(nanos) * saving[1]).quantize(Decimal(1), ROUND_HALF_EVEN)), saving[2]
-            title, action, confidence, why, risk, effort, kind = RULES[rule]
+                save, note = None, saving[1]
             service = max(((c["service"], c["nanos"]) for c in priced), key=lambda x: (x[1], x[0]))[0]
-            recs.append({
-                "id": f"gcprule-{rule}-{hashlib.sha256(r['id'].encode()).hexdigest()[:16]}", "service": service_key(service), "section": section_of(service),
+            usage = rule in ("gcp-vm-underused", "gcp-sql-idle", "gcp-sql-underused", "gcp-gke-nodes-underused")
+            recs.append(self._rec(rule, r["id"], r.get("name") or r["id"].rsplit("/", 1)[-1], "|".join(name_key(r["id"], r.get("name") or "")), r.get("location") or "",
+                                  service, nanos, save, note, f"{seen} Google Cloud resource list{' and Cloud Monitoring' if usage else ''}, read on {read}. Cost from the 30 days to {through}.",
+                                  ["Google Cloud resource list", *(["Cloud Monitoring"] if usage else []), "Cloud Billing export"], read or through, project, names))
+        return recs
+
+    def _rec(self, rule, rid, name, key, region, service, nanos, save, note, logic, evidence, evaluated, project, names):
+        title, action, confidence, why, risk, effort, kind = RULES[rule]
+        return {"id": f"gcprule-{rule}-{hashlib.sha256(rid.encode()).hexdigest()[:16]}", "service": service_key(service), "section": section_of(service),
                 "kind": "resource", "source_type": "costlens_rule", "rule_id": rule, "recommendation_source": f"CostLens rule {rule}",
-                "evidence_source": ["Google Cloud resource list", "Cloud Billing export"], "title": title, "action": action,
-                "logic": f"{seen} Google Cloud resource list, read on {read}. Cost from the 30 days to {through}.",
-                "resource_id": r.get("name") or r["id"].rsplit("/", 1)[-1], "resource_arn": r["id"], "resource_key": "|".join(name_key(r["id"], r.get("name") or "")),
-                "resource_type": kind, "account_id": project, "account": names.get(project, project), "region": r.get("location") or "",
-                "current": None, "recommended": None, "current_monthly_cost_usd": _units(nanos), "monthly_savings_usd": _units(save), "savings_note": note,
-                "impact": None, "confidence": confidence, "confidence_reason": why, "risk": risk, "effort": effort, "component": None,
-                "learn_more": LEARN.get(rule), "type_id": None, "last_evaluated": read or through, "counted": False, "overlaps": []})
+                "evidence_source": evidence, "title": title, "action": action, "logic": logic,
+                "resource_id": name, "resource_arn": rid, "resource_key": key,
+                "resource_type": kind, "account_id": project, "account": names.get(project, project), "region": region,
+                "current": None, "recommended": None, "current_monthly_cost_usd": _units(nanos), "monthly_savings_usd": None if save is None else _units(save),
+                "savings_note": note, "impact": None, "confidence": confidence, "confidence_reason": why, "risk": risk, "effort": effort, "component": None,
+                "learn_more": LEARN.get(rule), "type_id": None, "last_evaluated": evaluated, "counted": False, "overlaps": []}
+
+    def bill_checks(self, window, names, project, resources, through):
+        """Checks on charges no single resource carries (BILL_RULES): the project's own lines for a service, by SKU."""
+        where, params = self._scope()
+        n = self.backend._nanos(REAL)
+        services = sorted({service for service, _ in BILL_RULES.values()})
+        rows = self._run(f"SELECT lower(coalesce(service, '')) AS service, coalesce(sku, '') AS sku, CAST(SUM({n}) AS VARCHAR) AS n FROM {self.backend._table('gcp')} "
+                         f"WHERE day >= ? AND day < ? AND {where} AND {PROJECT} = ? AND lower(coalesce(service, '')) IN (" + ",".join("?" for _ in services) + ") GROUP BY 1, 2",
+                         [*self._between(window), *params, _literal(project), *map(_literal, services)])
+        spent = {}
+        for row in rows:
+            rule = next((k for k, (service, sku) in BILL_RULES.items() if row.get("service") == service and sku.search(row.get("sku") or "")), None)
+            if rule:
+                spent[rule] = spent.get(rule, 0) + int(Decimal(row["n"] or 0))
+        long_kept = sorted((f"{r.get('name')} ({r['facts']['retention_days']} days)" for r in resources if collection(r["id"]) == "logbuckets"
+                            and ((r.get("facts") or {}).get("retention_days") or 0) > 30))
+        clusters = sorted(str(r.get("name")) for r in resources if collection(r["id"]) == "clusters" and str(r.get("type") or "").startswith("container."))
+        said = {"gcp-prometheus-samples": ("Prometheus samples are billed by the sample" + (f"; they come from GKE cluster{'s' if len(clusters) != 1 else ''} {', '.join(clusters[:3])}" if clusters else "") + ".",
+                                           "Not estimated: Google counts a sample at every scrape, so going from a 30 to a 60 second interval halves them."),
+                "gcp-log-volume": ("Log volume above the free 50 GiB a project a month is billed by the GiB.", "Not estimated: it depends on which logs are excluded."),
+                "gcp-log-retention": ("Logs kept past the 30 days included are billed by the GiB each month" + (f"; kept longer: {', '.join(long_kept[:3])}" if long_kept else "") + ".",
+                                      "The retention charge in the 30 days: logs kept 30 days carry none.")}
+        recs = []
+        for rule, nanos in sorted(spent.items()):
+            if nanos < (PAISA if rule == "gcp-log-retention" else ONE):
+                continue
+            service = next(s for s in ("Cloud Monitoring", "Cloud Logging") if s.lower() == BILL_RULES[rule][0])
+            seen, note = said[rule]
+            recs.append(self._rec(rule, f"//cloudresourcemanager.googleapis.com/projects/{project}#{rule}", names.get(project, project), f"{project}|{rule}", "", service, nanos,
+                                  nanos if rule == "gcp-log-retention" else None, note, f"{seen} Cloud Billing export, the 30 days to {through}.",
+                                  ["Cloud Billing export"], through, project, names))
         return recs
 
     @staticmethod
@@ -395,8 +563,9 @@ class Report:
             "checks": [{"id": k, "title": v[0], "action": v[1], "resource": v[6]} for k, v in RULES.items()],
             "notes": list(dict.fromkeys(self.notes)),
             "method": {"Source": "Google's Recommender (idle VMs, disks, addresses and images, VM and Cloud SQL sizes, committed use discounts), read every hour by the CostLens jobs function.",
-                       "CostLens checks": f"Resources that cost money and do nothing (unused disks and static addresses, stopped VMs still paying for disks, snapshots "
-                                          f"older than {OLD_SNAPSHOT_DAYS} days) and non-production VMs running all week, found in the resource list Google gives every hour.",
+                       "CostLens checks": f"{len(RULES)} checks on Compute Engine, GKE, Cloud Storage, Cloud SQL, Cloud Run, load balancers, logging and monitoring: resources "
+                                          f"that cost money and do nothing, settings that cost more than needed, and VMs, nodes and databases that Cloud Monitoring shows almost "
+                                          f"idle over at least {MEASURED_DAYS} days. Found in the resource list and settings Google gives every hour; nothing is read from inside a resource.",
                        "Cost": f"The Cloud Billing export for the 30 days to {window['through'].isoformat()}, in {self.currency}, after sustained use and committed use "
                                "discounts and before promotional and free-trial credits.",
                        "Savings": "Google's estimate, or for a CostLens check the resource's own cost in the 30 days. Each resource counts once (largest estimate). "

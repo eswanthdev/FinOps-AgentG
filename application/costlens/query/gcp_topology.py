@@ -96,7 +96,7 @@ def project_of(resource: dict) -> str:
 def bill(backend, today: date) -> dict:
     """Cost of each billed resource in the last 30 days, in the bill's currency, by project and resource name."""
     n = backend._nanos("cost")
-    rows, _ = backend._execute("gcp", f"SELECT {PROJECT} AS project, lower(resource_name) AS name, lower(resource_id) AS resource, CAST(SUM({n}) AS VARCHAR) AS n "
+    rows, _ = backend._execute("gcp", f"SELECT {PROJECT} AS project, regexp_extract(lower(resource_name), '[^/:]+$') AS name, lower(resource_id) AS resource, CAST(SUM({n}) AS VARCHAR) AS n "
                                       f"FROM {backend._table('gcp')} WHERE day >= ? AND day < ? AND currency = ? AND {PROJECT} IN ("
                                       + ",".join("?" for _ in backend.scope.accounts) + ") AND coalesce(resource_id, '') <> '' GROUP BY 1, 2, 3 "
                                       f"ORDER BY SUM({n}) DESC LIMIT {backend.scope.max_rows}",
@@ -105,10 +105,22 @@ def bill(backend, today: date) -> dict:
     return {"resources": [{"project": r["project"], "name": r["name"] or "", "resource": r["resource"], "nanos": int(r["n"].split(".")[0])} for r in rows]}
 
 
+# the billing export names some kinds in the singular (…/zones/z/disk/123) where the resource list says disks: one word for both
+_KINDS = {"disk": "disks", "snapshot": "snapshots", "image": "images", "address": "addresses", "instance": "instances", "cluster": "clusters",
+          "bucket": "buckets", "forwardingrule": "forwardingrules", "service": "services"}
+
+
 def collection(resource_id: str) -> str:
-    """The kind part of a Google resource path: //compute.googleapis.com/projects/p/zones/z/instances/web-1 -> instances."""
+    """The kind part of a Google resource path: //compute.googleapis.com/projects/p/zones/z/instances/web-1 -> instances.
+    The same word whether the path comes from the resource list or the bill, and never the same word for two services' resources:
+    a Cloud SQL instance is sqlinstances, a log bucket logbuckets, a Cloud Storage bucket (//storage.googleapis.com/name) buckets."""
     parts = (resource_id or "").lower().rstrip("/").split("/")
-    return parts[-2] if len(parts) >= 2 else ""
+    host = parts[2] if len(parts) > 3 and parts[:2] == ["", ""] else ""
+    if host == "storage.googleapis.com":
+        return "buckets"
+    kind = _KINDS.get(parts[-2], parts[-2]) if len(parts) >= 2 else ""
+    return {"cloudsql.googleapis.com": {"instances": "sqlinstances"}, "sqladmin.googleapis.com": {"instances": "sqlinstances"},
+            "logging.googleapis.com": {"buckets": "logbuckets"}}.get(host, {}).get(kind, kind)
 
 
 def application(resource: dict) -> str:

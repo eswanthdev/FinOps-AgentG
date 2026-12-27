@@ -194,7 +194,7 @@ def test_resources_commitments_and_recommendations():
     found = gr.assets(google, "my-shop-123")
     assert [r["name"] for r in found] == ["web-1", "ip-1"]
     assert found[0]["attributes"] == {"machineType": "e2-medium"} and found[0]["labels"] == {"team": "shop"}
-    assert gr.places(found) == {"zone": ["asia-south1-a"], "region": ["asia-south1"], "global": ["global"]}
+    assert gr.places(found) == {"zone": ["asia-south1-a"], "region": ["asia-south1"], "global": ["global"], "wide": []}
     held = gr.commitments(google, "my-shop-123")
     assert held[0]["region"] == "asia-south1" and held[0]["resources"] == [{"type": "VCPU", "amount": "4"}]
     recs, errors = gr.recommendations(google, "my-shop-123", gr.places(found))

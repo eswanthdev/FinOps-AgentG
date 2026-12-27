@@ -38,6 +38,12 @@ RECOMMENDERS = {
     "google.cloudsql.instance.IdleRecommender": "region",
     "google.cloudsql.instance.OverprovisionedRecommender": "region",
     "google.resourcemanager.projectUtilization.Recommender": "global",
+    # the rest of Google's cost recommenders (docs: recommender/docs/recommenders); a place a recommender does not serve answers 400 or 404
+    "google.container.DiagnosisRecommender": ("zone", "region"),
+    "google.run.service.CostRecommender": "region",
+    "google.storage.bucket.SoftDeleteRecommender": ("global", "region", "wide"),
+    "google.bigquery.capacityCommitments.Recommender": ("wide", "region"),
+    "google.bigquery.table.PartitionClusterRecommender": ("wide", "region"),
 }
 _ZONE = re.compile(r"[a-z]+-[a-z]+\d+-[a-z]")
 _REGION = re.compile(r"[a-z]+-[a-z]+\d+")
@@ -138,6 +144,164 @@ def compute_facts(google: Google, project: str) -> dict:
     return out
 
 
+# ------------------------------------------------------------------ settings CostLens's own checks read (query/gcp_optimize.RULES)
+DETAIL_TYPES = ("storage.googleapis.com/Bucket", "sqladmin.googleapis.com/Instance", "container.googleapis.com/Cluster", "logging.googleapis.com/LogBucket",
+                "run.googleapis.com/Service")
+BALANCER_TYPES = "compute.googleapis.com/.*(ForwardingRule|BackendService|UrlMap|Target.*Proxy|TargetPool)"
+MAX_DETAIL_PAGES = 20
+
+
+def _listed(google: Google, project: str, types) -> list[dict]:
+    """Cloud Asset Inventory's assets.list with each resource's own settings (contentType RESOURCE). Read with Cloud Asset Viewer."""
+    import urllib.parse
+    found, token = [], None
+    for _ in range(MAX_DETAIL_PAGES):
+        query = [("contentType", "RESOURCE"), ("pageSize", "500"), *(("assetTypes", t) for t in types), *([("pageToken", token)] if token else [])]
+        page = google.call(f"{ASSETS}/projects/{project}/assets?" + urllib.parse.urlencode(query))
+        found += [a for a in page.get("assets") or [] if isinstance(a, dict)]
+        token = page.get("nextPageToken")
+        if not token:
+            break
+    return found
+
+
+def _int(value) -> int | None:
+    try:
+        return int(str(value).rstrip("s").split(".")[0])
+    except (TypeError, ValueError):
+        return None
+
+
+def detail_facts(kind: str, data: dict) -> dict | None:
+    """The few settings a cost check reads, from one resource as Google describes it. Names and settings only, never data or keys."""
+    if kind == "storage.googleapis.com/Bucket":
+        rules = [r for r in ((data.get("lifecycle") or {}).get("rule") or []) if isinstance(r, dict)]
+        old = ("isLive", "numNewerVersions", "daysSinceNoncurrentTime", "noncurrentTimeBefore")
+        return {"storage_class": _text(data.get("storageClass"), 30), "location_type": _text(data.get("locationType"), 20), "lifecycle_rules": len(rules),
+                "noncurrent_rule": any(k in (r.get("condition") or {}) for r in rules for k in old),
+                "versioning": bool((data.get("versioning") or {}).get("enabled")), "autoclass": bool((data.get("autoclass") or {}).get("enabled")),
+                "soft_delete_days": (_int((data.get("softDeletePolicy") or {}).get("retentionDurationSeconds")) or 0) // 86400}
+    if kind == "sqladmin.googleapis.com/Instance":
+        settings = data.get("settings") or {}
+        return {"state": _text(data.get("state"), 30), "tier": _text(settings.get("tier"), 60), "activation": _text(settings.get("activationPolicy"), 20),
+                "availability": _text(settings.get("availabilityType"), 20), "disk_gb": _int(settings.get("dataDiskSizeGb")), "edition": _text(settings.get("edition"), 30),
+                "engine": _text(data.get("databaseVersion"), 40), "replica": data.get("instanceType") == "READ_REPLICA_INSTANCE"}
+    if kind == "container.googleapis.com/Cluster":
+        pools = [p for p in data.get("nodePools") or [] if isinstance(p, dict)]
+        return {"autopilot": bool((data.get("autopilot") or {}).get("enabled")), "nodes": _int(data.get("currentNodeCount")), "status": _text(data.get("status"), 20),
+                "pools": [{"name": _text(p.get("name"), 60), "autoscaling": bool((p.get("autoscaling") or {}).get("enabled")),
+                           "spot": bool((p.get("config") or {}).get("spot") or (p.get("config") or {}).get("preemptible")),
+                           "machine_type": _text((p.get("config") or {}).get("machineType"), 40)} for p in pools[:20]]}
+    if kind == "logging.googleapis.com/LogBucket":
+        return {"retention_days": _int(data.get("retentionDays")), "state": _text(data.get("lifecycleState"), 20), "locked": bool(data.get("locked"))}
+    if kind == "run.googleapis.com/Service":
+        template = (data.get("spec") or {}).get("template") or data.get("template") or {}
+        notes = (template.get("metadata") or {}).get("annotations") or template.get("annotations") or {}
+        scaling = template.get("scaling") or {}
+        least = _int(notes.get("autoscaling.knative.dev/minScale")) if notes.get("autoscaling.knative.dev/minScale") is not None else _int(scaling.get("minInstanceCount"))
+        idle = [c.get("resources", {}).get("cpuIdle") for c in template.get("containers") or [] if isinstance(c, dict) and isinstance(c.get("resources"), dict)]
+        return {"min_instances": least or 0, "cpu_always": notes.get("run.googleapis.com/cpu-throttling") == "false" or (bool(idle) and idle[0] is False)}
+    return None
+
+
+def details(google: Google, project: str) -> dict:
+    """Asset ID -> {"facts": ...} for buckets, Cloud SQL instances, GKE clusters, log buckets and Cloud Run services."""
+    out = {}
+    for asset in _listed(google, project, DETAIL_TYPES):
+        data = (asset.get("resource") or {}).get("data")
+        facts = detail_facts(str(asset.get("assetType")), data) if isinstance(data, dict) else None
+        if facts is not None and asset.get("name"):
+            out[str(asset["name"])[:600]] = {"facts": facts}
+    return out
+
+
+def balancers(google: Google, project: str) -> dict:
+    """Asset ID of each load balancer forwarding rule -> {"facts": {"backends": how many backends it reaches, or None when it leads
+    somewhere CostLens does not follow (a bucket, a Private Service Connect service, a VPN gateway)}}."""
+    data = {}
+    for asset in _listed(google, project, (BALANCER_TYPES,)):
+        body = (asset.get("resource") or {}).get("data")
+        if isinstance(body, dict) and asset.get("name"):
+            data[str(asset["name"])] = (str(asset.get("assetType") or "").rsplit("/", 1)[-1], body)
+
+    def services(link, depth=0):
+        """Backend services behind a link, or None when one cannot be followed."""
+        kind, body = data.get(asset_id(link) or "", (None, None))
+        if kind is None or depth > 3:
+            return None
+        if kind.endswith("BackendService"):
+            return [body]
+        if kind.endswith("UrlMap"):
+            links = [body.get("defaultService")] + [m.get("defaultService") for m in body.get("pathMatchers") or []] \
+                + [r.get("service") for m in body.get("pathMatchers") or [] for r in m.get("pathRules") or []]
+            found = [services(x, depth + 1) for x in links if x]
+            return None if not found or any(f is None for f in found) else [b for f in found for b in f]
+        if "Proxy" in kind:
+            return services(body.get("urlMap") or body.get("service"), depth + 1)
+        return None
+
+    out = {}
+    for name, (kind, body) in data.items():
+        if not kind.endswith("ForwardingRule"):
+            continue
+        target = data.get(asset_id(body.get("target")) or "", (None, None))
+        if target[0] == "TargetPool":
+            count = len(target[1].get("instances") or [])
+        else:
+            behind = services(body.get("backendService") or body.get("target"))
+            count = None if behind is None else sum(len(b.get("backends") or []) for b in behind)
+        out[name[:600]] = {"facts": {"backends": count, "scheme": _text(body.get("loadBalancingScheme"), 30), "created": _text(body.get("creationTimestamp"), 40)}}
+    return out
+
+
+# ------------------------------------------------------------------ how busy VMs and databases were (Cloud Monitoring, read with Monitoring Viewer)
+MONITORING, LOAD_DAYS, LOAD_HOURS = "https://monitoring.googleapis.com/v3", 30, 6
+LOAD_METRICS = (("cpu_avg", "compute.googleapis.com/instance/cpu/utilization", "ALIGN_MEAN"), ("cpu_max", "compute.googleapis.com/instance/cpu/utilization", "ALIGN_MAX"),
+                ("cpu_avg", "cloudsql.googleapis.com/database/cpu/utilization", "ALIGN_MEAN"), ("cpu_max", "cloudsql.googleapis.com/database/cpu/utilization", "ALIGN_MAX"),
+                ("connections_max", "cloudsql.googleapis.com/database/network/connections", "ALIGN_MAX"))
+
+
+def _series(google: Google, project: str, metric: str, aligner: str, start: str, end: str) -> list[dict]:
+    import urllib.parse
+    found, token = [], None
+    for _ in range(10):
+        query = [("filter", f'metric.type="{metric}"'), ("interval.startTime", start), ("interval.endTime", end), ("aggregation.alignmentPeriod", "86400s"),
+                 ("aggregation.perSeriesAligner", aligner), ("pageSize", "1000"), *([("pageToken", token)] if token else [])]
+        page = google.call(f"{MONITORING}/projects/{project}/timeSeries?" + urllib.parse.urlencode(query))
+        found += page.get("timeSeries") or []
+        token = page.get("nextPageToken")
+        if not token:
+            break
+    return found
+
+
+def load(google: Google, project: str, now: datetime) -> dict:
+    """Asset ID -> {"days", "cpu_avg", "cpu_max", "connections_max"}: one figure a day for 30 days, as Cloud Monitoring measured it.
+    cpu figures are percentages; days is how many days have a figure. A VM is matched by zone and name, a database by its name."""
+    start, end = (now - timedelta(days=LOAD_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ"), now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    out = {}
+    for fact, metric, aligner in LOAD_METRICS:
+        for series in _series(google, project, metric, aligner, start, end):
+            labels, named = (series.get("resource") or {}).get("labels") or {}, (series.get("metric") or {}).get("labels") or {}
+            if metric.startswith("compute."):
+                key = f"//compute.googleapis.com/projects/{project}/zones/{labels.get('zone')}/instances/{named.get('instance_name')}" if named.get("instance_name") else None
+            else:
+                key = f"//cloudsql.googleapis.com/projects/{project}/instances/{str(labels.get('database_id') or '').split(':')[-1]}" if labels.get("database_id") else None
+            values = []
+            for point in series.get("points") or []:
+                value = point.get("value") or {}
+                number = value.get("doubleValue", value.get("int64Value"))
+                if number is not None:
+                    values.append(float(number))
+            if not key or not values:
+                continue
+            seen = out.setdefault(key, {"days": 0})
+            seen["days"] = max(seen["days"], len(values))
+            scale = 100 if fact.startswith("cpu") else 1
+            seen[fact] = round((sum(values) / len(values) if aligner == "ALIGN_MEAN" else max(values)) * scale, 2)
+    return out
+
+
 def commitments(google: Google, project: str) -> list[dict]:
     page = google.get(f"{COMPUTE}/projects/{project}/aggregated/commitments", maxResults=500)
     held = []
@@ -180,13 +344,14 @@ def places(resources: list[dict]) -> dict:
     """Zones and regions that hold resources, for the recommenders that are read per place."""
     zones = sorted({r["location"] for r in resources if r.get("location") and _ZONE.fullmatch(r["location"])})
     regions = sorted({z.rsplit("-", 1)[0] for z in zones} | {r["location"] for r in resources if r.get("location") and _REGION.fullmatch(r["location"])})
-    return {"zone": zones, "region": regions, "global": ["global"]}
+    wide = sorted({r["location"].lower() for r in resources if r.get("location") and re.fullmatch(r"[A-Za-z]{2,4}\d?", r["location"])})  # us, eu, asia, nam4
+    return {"zone": zones, "region": regions, "global": ["global"], "wide": wide}
 
 
 def recommendations(google: Google, project: str, where: dict) -> tuple[list[dict], list[str]]:
     found, errors, calls = [], [], 0
-    for recommender, kind in RECOMMENDERS.items():
-        for location in where.get(kind) or []:
+    for recommender, kinds in RECOMMENDERS.items():
+        for location in [x for kind in ((kinds,) if isinstance(kinds, str) else kinds) for x in where.get(kind) or []]:
             if calls >= MAX_RECOMMENDER_CALLS:
                 errors.append("stopped after reading recommendations in many places")
                 return found, errors
@@ -262,6 +427,32 @@ def run() -> dict:
                 r.update(extra)
     except GcpCallError as exc:
         errors.append("VM, disk and address details could not be read: " + ("the Compute Engine API is off" if exc.disabled else f"HTTP {exc.code}"))
+    for what, read in (("bucket, database, cluster and log settings", details), ("load balancer details", balancers)):
+        try:
+            found = read(google, project)
+            for r in resources:
+                if r["id"] in found and r.get("facts") is None:
+                    r.update(found[r["id"]])
+        except GcpError as exc:
+            errors.append(f"{what} could not be read: " + (f"HTTP {exc.code}" if isinstance(exc, GcpCallError) else str(exc)[:120]))
+    s3, owner = boto3.client("s3"), os.environ["COSTLENS_ACCOUNT"]
+    measured, measured_at = None, None
+    try:  # usage figures are read every few hours: the last copy is kept in between
+        before = json.loads(s3.get_object(Bucket=settings["bucket"], Key=INVENTORY_KEY, ExpectedBucketOwner=owner)["Body"].read())
+        if before.get("load_read_at") and datetime.now(timezone.utc) - datetime.fromisoformat(before["load_read_at"]) < timedelta(hours=LOAD_HOURS):
+            measured, measured_at = {r["id"]: r["load"] for r in before.get("resources") or [] if r.get("load")}, before["load_read_at"]
+    except Exception:  # noqa: BLE001 - no earlier copy, or it may not be read: measure now
+        pass
+    if measured is None:
+        try:
+            measured, measured_at = load(google, project, datetime.now(timezone.utc)), now
+        except GcpError as exc:
+            measured = {}
+            errors.append("usage figures could not be read: " + (str(exc)[:120] if not isinstance(exc, GcpCallError) else "the Cloud Monitoring API is off" if exc.disabled
+                                                                 else f"HTTP {exc.code}; costlens-reader needs Monitoring Viewer" if exc.code == 403 else f"HTTP {exc.code}"))
+    for r in resources:
+        if r["id"] in measured:
+            r["load"] = measured[r["id"]]
     try:
         held = commitments(google, project)
     except GcpCallError as exc:
@@ -273,10 +464,9 @@ def run() -> dict:
     except GcpCallError as exc:
         changes = []
         errors.append("the activity log could not be read: " + ("the Cloud Logging API is off" if exc.disabled else f"HTTP {exc.code}; costlens-reader needs Logs Viewer" if exc.code == 403 else f"HTTP {exc.code}"))
-    s3, owner = boto3.client("s3"), os.environ["COSTLENS_ACCOUNT"]
     s3.put_object(Bucket=settings["bucket"], Key=INVENTORY_KEY, ExpectedBucketOwner=owner, ContentType="application/json",
                   ServerSideEncryption="AES256", Body=json.dumps({"read_at": now, "project": project, "resources": resources,
-                                                                  "commitments": held, "activity": changes, "errors": errors}, sort_keys=True).encode())
+                                                                  "commitments": held, "activity": changes, "errors": errors, "load_read_at": measured_at}, sort_keys=True).encode())
     s3.put_object(Bucket=settings["bucket"], Key=RECOMMENDATIONS_KEY, ExpectedBucketOwner=owner, ContentType="application/json",
                   ServerSideEncryption="AES256", Body=json.dumps({"read_at": now, "project": project, "recommendations": recs,
                                                                   "errors": rec_errors}, sort_keys=True).encode())
