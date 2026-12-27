@@ -209,7 +209,9 @@ _VERBS = (("RunInstances", "started a new server"), ("ConsoleLogin", "signed in 
 
 
 def words(e: dict) -> str:
-    """CreateNatGateway -> created NAT gateway."""
+    """CreateNatGateway -> created NAT gateway. A change from another cloud's log brings its own words (cloud_activity)."""
+    if e.get("did"):
+        return e["did"]
     special = next((text for name, text in _VERBS if e["name"] == name), None)
     if special:
         return special

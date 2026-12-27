@@ -176,8 +176,8 @@ class Orchestrator:
         from . import aicost, boards, whatif
         from .. import cloud_app, clouds
         live = cloud_app.enabled()
-        azure = clouds.is_azure()  # the activity log, AI costs and what-if read AWS sources only
-        gcp = clouds.is_gcp()  # AI costs and what-if have GCP versions; the activity log reads AWS (CloudTrail) only
+        azure = clouds.is_azure()
+        gcp = clouds.is_gcp()  # AI costs, what-if and the activity log have Azure and GCP versions
         today = date.today() if live else engine.reference_date(self.conn)
         if data.get("query") is not None:
             plan = dashboard_plan.from_query(data["query"], str(data.get("title") or ""), data.get("asked"), str(data.get("subject") or ""), data.get("second"),
@@ -194,7 +194,7 @@ class Orchestrator:
                     previous = None
             question = str(data.get("question") or "")[:2000]
             seen = dashboard_plan.Seen.from_dict(data.get("seen"))
-            if live and not azure and not gcp:
+            if live:
                 from . import audit
                 known = audit.read(question, vocabulary, today, vocabulary.accounts, data.get("activity") if isinstance(data.get("activity"), dict) else None)
                 if known:
@@ -389,6 +389,9 @@ class Orchestrator:
         from . import audit, session
         question, today = str(data.get("question") or "").strip()[:2000], date.today()
         last = data.get("last") if isinstance(data.get("last"), dict) and isinstance(data["last"].get("filters"), dict) else None
+        from .. import clouds
+        if clouds.is_azure() or clouds.is_gcp():
+            return self._cloud_activity(question, last, data, user_id, today)
         if not cloud_app.enabled():
             return {"status": "unavailable", "lead": "Activity needs a connected AWS account with an organisation trail.", "changes": []}
         names = cloud_app.account_names()
@@ -427,6 +430,54 @@ class Orchestrator:
             out["conversation_id"] = conversation
         self.audit.record("activity", {"kind": filters["kind"], "changes": len(changes)})
         out["_titles"] = titles
+        return out
+
+    def _cloud_activity(self, question: str, last, data: dict, user_id: str, today: date) -> dict:
+        """Who did what in Azure or Google Cloud, from the copy the hourly job keeps of the cloud's own activity log. Read-only."""
+        from .. import cloud_app, clouds
+        from ..query import audit as records
+        from ..query import azure_topology, cloud_activity, gcp_topology
+        from . import audit, session
+        cloud, name = clouds.current(), clouds.name()
+        log = "Azure Activity Log" if cloud == "azure" else "Google Cloud Admin Activity audit log"
+        if not cloud_app.enabled():
+            return {"status": "unavailable", "lead": f"Activity needs {name} connected to this CostLens.", "changes": []}
+        doc, why = azure_topology.load() if cloud == "azure" else gcp_topology.load()
+        if doc is None:
+            return {"status": "unavailable", "lead": why or f"The {log} has not been read yet. The jobs function reads it every hour.", "changes": []}
+        if "activity" not in doc:
+            return {"status": "unavailable", "lead": f"The {log} has not been read yet. The jobs function reads it every hour.", "changes": []}
+        vocabulary = cloud_app.vocabulary()
+        names = dict(vocabulary.accounts) if isinstance(vocabulary.accounts, dict) else {}
+        wanted = audit.read(question, vocabulary, today, names, last) or {"filters": {"kind": "changed", "start": (today - timedelta(days=7)).isoformat()}, "named": [], "any_time": False}
+        filters = {k: v for k, v in wanted["filters"].items() if k not in ("accounts", "regions")}
+        found = cloud_activity.search(doc, cloud, filters, today)
+        changes = records.group(found, {}, names)
+        people = sorted({c["who"] for c in changes if c["person"]})
+        since = max(date.fromisoformat(filters.get("start") or today.isoformat()), today - timedelta(days=cloud_activity.KEPT_DAYS))
+        period = f"in the last {cloud_activity.KEPT_DAYS} days" if wanted["any_time"] else f"since {since.day} {since:%B %Y}"
+        if filters.get("kind") == "logins":
+            lead = f"Sign-ins are not in the {log}, so they cannot be shown here."
+        elif not changes:
+            lead = f"I found no matching change {period}."
+        elif (wanted["named"] or filters.get("thing") and len(changes) <= 3) and filters["kind"] in ("created", "deleted", "deployed", "stopped"):
+            lead = records.sentence(min(changes, key=lambda c: c["time"]) if filters["kind"] == "created" else changes[0]) + "."
+        else:
+            lead = f"{len(changes)} change{'s' if len(changes) != 1 else ''} {period}" + (f", by {', '.join(people[:4])}{f' and {len(people) - 4} more' if len(people) > 4 else ''}." if people else ", all by applications or the cloud itself.")
+        notes = [f"Only the newest {len(found['events'])} of {found['hits']} records are used. Ask for a shorter period or a name."] if found["hits"] > len(found["events"]) else []
+        if cloud == "azure" and filters.get("kind") == "created" and changes:
+            notes.append("Azure's log does not tell a new resource from a changed one, so every write is listed. The oldest one in the period is the likely creation.")
+        notes += [str(e)[:200] for e in (doc.get("errors") or []) if "activity" in str(e).lower()][:1]
+        out = {"status": "ok", "question": question, "lead": lead, "notes": notes, "changes": [{**{k: v for k, v in c.items() if k != "ids"}, "parts": [], "more": 0} for c in changes[:100]],
+               "total": len(changes), "filters": filters, "named": wanted["named"], "any_time": wanted["any_time"], "accounts": len(found["accounts"]), "talk": False, "cloud": cloud,
+               "coverage": f"From the {log}, read every hour: the successful changes of the last {cloud_activity.KEPT_DAYS} days, the newest 2,000 at most. Last read {str(doc.get('read_at') or '')[:16].replace('T', ' ')} UTC."
+                           if cloud == "azure" else f"From the {log}, read every hour: the changes of the last {cloud_activity.KEPT_DAYS} days, the newest 2,000 at most. Last read {str(doc.get('read_at') or '')[:16].replace('T', ' ')} UTC."}
+        if question and data.get("save") is not False:
+            conversation = session.ensure_conversation(self.conn, user_id, str(data.get("conversation_id") or "") or None, question)
+            session.add_message(self.conn, conversation, "user", question)
+            session.add_message(self.conn, conversation, "assistant", lead)
+            out["conversation_id"] = conversation
+        self.audit.record("activity", {"kind": filters["kind"], "changes": len(changes), "cloud": cloud})
         return out
 
     def ask_activity(self, data: dict, user_id: str = "local") -> dict:

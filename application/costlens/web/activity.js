@@ -11,7 +11,7 @@
 
   async function render(holder, question, opts) {
     opts = opts || {};
-    holder.replaceChildren(waiting("Reading the activity records of every account…"));
+    holder.replaceChildren(waiting(U().state.cloud === "azure" || U().state.cloud === "gcp" ? "Reading the activity log…" : "Reading the activity records of every account…"));
     let r;
     try { r = await U().api("/api/activity", { method: "POST", body: { question, last: opts.last || null, conversation_id: U().state.conversationId } }); }
     catch (e) { holder.replaceChildren(el("div", { class: "notice error" }, el("div", { text: e.message }), el("button", { class: "btn-ghost", type: "button", text: "Retry", onclick: () => render(holder, question, opts) }))); return; }
@@ -31,7 +31,7 @@
       send.disabled = false;
       spot.lastChild.replaceWith(written(text));
     };
-    const live = U().state.status && U().state.status.model && U().state.status.model.mode === "model";
+    const live = r.talk !== false && U().state.status && U().state.status.model && U().state.status.model.mode === "model";  // Azure and Google Cloud: the list, without the written analysis
     let all = false;
     const paint = () => {
       const rows = all ? r.changes : r.changes.slice(0, ROWS), rest = r.changes.length - rows.length;

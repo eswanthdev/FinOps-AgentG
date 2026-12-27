@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from .gcp_export import GcpCallError, GcpError, Google, config, connect
@@ -204,8 +204,41 @@ def recommendations(google: Google, project: str, where: dict) -> tuple[list[dic
     return found, errors[:20]
 
 
+LOGGING, ACTIVITY_DAYS, MAX_ACTIVITY, ACTIVITY_PAGES = "https://logging.googleapis.com/v2/entries:list", 30, 2000, 4
+
+
+def activity(google: Google, project: str, now: datetime) -> list[dict]:
+    """Google's Admin Activity audit log of the last 30 days: who created, changed or deleted what, and when. Read with Logs Viewer.
+
+    Only the caller, the method, the resource, the place, the calling program and an error message are kept: no request and no address.
+    A long-running operation writes a line when it starts and one when it ends; the first is kept. Kubernetes' own records are left out."""
+    start = (now - timedelta(days=ACTIVITY_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    body = {"resourceNames": [f"projects/{project}"], "orderBy": "timestamp desc", "pageSize": 1000,
+            "filter": f'logName="projects/{project}/logs/cloudaudit.googleapis.com%2Factivity" AND timestamp>="{start}"'}
+    events = []
+    for _ in range(ACTIVITY_PAGES):
+        page = google.call(LOGGING, body)
+        for item in page.get("entries") or []:
+            load = item.get("protoPayload") if isinstance(item.get("protoPayload"), dict) else {}
+            operation = item.get("operation") if isinstance(item.get("operation"), dict) else {}
+            method = _text(load.get("methodName"), 160)
+            if not method or load.get("serviceName") == "k8s.io" or (operation.get("last") and not operation.get("first")):
+                continue
+            labels = (item.get("resource") or {}).get("labels") if isinstance((item.get("resource") or {}).get("labels"), dict) else {}
+            status = load.get("status") if isinstance(load.get("status"), dict) else {}
+            events.append({"id": _text(item.get("insertId"), 80), "time": str(item.get("timestamp") or "")[:19], "operation": method, "service": _text(load.get("serviceName"), 80),
+                           "resource": _text(load.get("resourceName"), 400) or "", "caller": _text((load.get("authenticationInfo") or {}).get("principalEmail"), 160) or "",
+                           "agent": _text((load.get("requestMetadata") or {}).get("callerSuppliedUserAgent"), 120) or "",
+                           "location": _text(labels.get("zone") or labels.get("location") or labels.get("region"), 60) or "",
+                           "failed": _text(status.get("message"), 200) or "" if status.get("code") else ""})
+        if not page.get("nextPageToken") or len(events) >= MAX_ACTIVITY:
+            break
+        body["pageToken"] = page["nextPageToken"]
+    return events[:MAX_ACTIVITY]
+
+
 def run() -> dict:
-    """The scheduled step: read the inventory, commitments and recommendations, write two files."""
+    """The scheduled step: read the inventory, commitments, recommendations and the activity log, write two files."""
     import boto3
     settings = config()
     google = connect(settings)
@@ -234,11 +267,16 @@ def run() -> dict:
         held = []
         errors.append("commitments could not be read: " + ("the Compute Engine API is off" if exc.disabled else f"HTTP {exc.code}"))
     recs, rec_errors = recommendations(google, project, places(resources))
+    try:
+        changes = activity(google, project, datetime.now(timezone.utc))
+    except GcpCallError as exc:
+        changes = []
+        errors.append("the activity log could not be read: " + ("the Cloud Logging API is off" if exc.disabled else f"HTTP {exc.code}; costlens-reader needs Logs Viewer" if exc.code == 403 else f"HTTP {exc.code}"))
     s3, owner = boto3.client("s3"), os.environ["COSTLENS_ACCOUNT"]
     s3.put_object(Bucket=settings["bucket"], Key=INVENTORY_KEY, ExpectedBucketOwner=owner, ContentType="application/json",
                   ServerSideEncryption="AES256", Body=json.dumps({"read_at": now, "project": project, "resources": resources,
-                                                                  "commitments": held, "errors": errors}, sort_keys=True).encode())
+                                                                  "commitments": held, "activity": changes, "errors": errors}, sort_keys=True).encode())
     s3.put_object(Bucket=settings["bucket"], Key=RECOMMENDATIONS_KEY, ExpectedBucketOwner=owner, ContentType="application/json",
                   ServerSideEncryption="AES256", Body=json.dumps({"read_at": now, "project": project, "recommendations": recs,
                                                                   "errors": rec_errors}, sort_keys=True).encode())
-    return {"resources": len(resources), "commitments": len(held), "recommendations": len(recs), "errors": errors + rec_errors}
+    return {"resources": len(resources), "commitments": len(held), "recommendations": len(recs), "activity": len(changes), "errors": errors + rec_errors}
