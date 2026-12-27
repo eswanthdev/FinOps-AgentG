@@ -10,7 +10,7 @@
   const monthName = m => MONTHS[+m.slice(5) - 1];
   const azure = r => r && r.cloud === "azure";
   const gcp = r => r && r.cloud === "gcp";
-  const other = r => azure(r) || gcp(r);  // Azure and GCP: the bill's own currency, their own KPI list, no goals in words yet
+  const other = r => azure(r) || gcp(r);  // Azure and GCP: the bill's own currency and their own KPI list
   const STATUS = { met: ["On target", "st-on_track"], missed: ["Off target", "st-failed"], no_target: ["", ""], no_data: ["Not enough data", "st-dismissed"] };
 
   function trend(k) {
@@ -55,7 +55,8 @@
 
   // ---------------------------------------------------------------- the KPI list: tracker and goals
   let tab = "score", data = null;
-  const amount = s => s.unit === "$" ? "$" + s.goal : s.goal + "%";  // goals people write can be dollars a month
+  const sign = () => (data && data.tracker && data.tracker.sign) || "$";  // the currency of the bill
+  const amount = s => s.unit === "$" ? sign() + s.goal : s.goal + "%";  // goals people write can be an amount a month
   const goalText = s => s.goal === null ? "–" : (s.better === "min" ? "≥ " : "≤ ") + amount(s);
   const sayGoal = s => s.goal === null ? "no goal" : `${s.better === "min" ? "at least" : "at most"} ${amount(s)}${s.unit === "$" ? " a month" : ""}`;
 
@@ -165,7 +166,7 @@
       const start = s.goal === null ? s.default : s.goal;
       const slide = dollars ? null : el("input", { type: "range", min: "0", max: "100", step: "1", value: start, "aria-label": `${s.name} goal` });
       const box = el("input", { type: "number", inputmode: "decimal", min: "0", ...(dollars ? {} : { max: "100" }), step: mine ? "0.01" : "1", value: start,
-        "aria-label": dollars ? `${s.name} goal in dollars a month` : `${s.name} goal in percent` });
+        "aria-label": dollars ? `${s.name} goal in ${sign() === "$" ? "dollars" : "the bill's currency"} a month` : `${s.name} goal in percent` });
       const state = el("small", { class: "kg-state", role: "status" });
       const say = () => { state.textContent = (!now ? "" : now.value ? `${monthName(t.months[full].month)}: ${now.value}. ` : s.missing ? s.missing + " " : `${monthName(t.months[full].month)}: ${now.note ? "less than 1 cent" : "not used"}. `)
         + (mine ? "Your goal." : s.goal === s.default ? `${t.defaults}.` : `${t.defaults}: ${s.default}%.`); };
@@ -183,14 +184,14 @@
       box.disabled = !r.can_edit;
       say();
       return el("div", { class: "kg-row", "data-goal": s.id }, el("div", { class: "kg-name" }, el("b", { text: s.name }), el("small", { text: s.better === "min" ? "At least" : "At most" })),
-        slide || el("span"), el("span", { class: "kg-box" }, dollars ? "$" : null, box, dollars ? null : "%"), state,
+        slide || el("span"), el("span", { class: "kg-box" }, dollars ? sign() : null, box, dollars ? null : "%"), state,
         el("small", { class: "kg-how", text: mine ? s.formula : `${s.formula} Saving rate: ${s.saving}` }));
     };
     const reset = el("button", { class: "btn-ghost", type: "button", text: other(r) ? "Back to the defaults" : "Back to AWS defaults", onclick: async () => {
       if (reset.dataset.sure !== "1") { reset.dataset.sure = "1"; reset.textContent = "Reset all goals for everybody?"; return; }
       try { await U().api("/api/kpis", { method: "POST", body: { reset: true } }); U().toast(other(r) ? "All goals are back to the defaults" : "All goals are back to the AWS defaults"); await load(r.group); } catch (x) { U().toast(x.message); }
     } });
-    return [other(r) ? null : written(r), el("div", { class: "kc-summary" }, el("span", { text: r.can_edit ? "Move a slider or type a number. Goals are saved at once, for everybody." : "Only an operator or an administrator can change goals." }), r.can_edit ? reset : null),
+    return [written(r), el("div", { class: "kc-summary" }, el("span", { text: r.can_edit ? "Move a slider or type a number. Goals are saved at once, for everybody." : "Only an operator or an administrator can change goals." }), r.can_edit ? reset : null),
       ...[["Optimization", "Optimization KPIs"], ["Commitments", `Commitments: how much may stay at ${azure(r) ? "pay-as-you-go" : gcp(r) ? "on-demand (no commitment)" : "on-demand"} prices`]].map(([g, title]) => el("section", { class: "card kg" }, el("h3", { text: title }), t.specs.filter(s => s.group === g || g === "Optimization" && s.custom).map(row)))].filter(Boolean);
   }
 
@@ -198,7 +199,8 @@
   // what will be measured, then saves it. It is tracked with the AWS KPIs, under Your goals.
   function written(r) {
     const t = r.tracker, mine = t.specs.filter(s => s.custom), full = t.summary ? t.months.length - 2 : -1;
-    const field = el("textarea", { rows: "2", maxlength: "1200", id: "goalWords", placeholder: "For example: RDS should not run SQL Server. Or: keep S3 under $50 a month." });
+    const field = el("textarea", { rows: "2", maxlength: "1200", id: "goalWords", placeholder: azure(r) ? "For example: no Windows virtual machines. Or: keep Azure OpenAI under 5,000 a month."
+      : gcp(r) ? "For example: no N1 machines. Or: keep Vertex AI under 5,000 a month." : "For example: RDS should not run SQL Server. Or: keep S3 under $50 a month." });
     const make = el("button", { class: "btn", type: "submit", text: "Create goal" });
     const draft = el("div", { class: "kg-draft", "aria-live": "polite" });
     const create = async words => {

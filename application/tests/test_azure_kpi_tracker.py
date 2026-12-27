@@ -174,3 +174,54 @@ def test_a_bill_that_starts_this_month_is_scored_on_this_month_so_far(azure):
     assert r["summary"]["month"] == "2026-12" and r["summary"]["missed"] >= 1
     whole, _ = table(EXPORT)
     assert whole["rows"] and kpi_tracker.report(whole, {}, TODAY, {}, [], kit=akt)["summary"]["month"] == "2026-11"
+
+
+WINDOWS = {"name": "No Windows virtual machines", "measure": "share", "part": [{"field": "service", "op": "is", "value": "Virtual Machines"}, {"field": "subcategory", "op": "contains", "value": "Windows"}],
+           "whole": [{"field": "service", "op": "is", "value": "Virtual Machines"}], "better": "at_most", "target": "0"}
+APPS = {"name": "App Service under 2,000", "measure": "spend", "part": [{"field": "service", "op": "is", "value": "Azure App Service"}, {"field": "pricing", "op": "is", "value": "OnDemand"}], "better": "at_most", "target": "2000"}
+
+
+def test_goals_in_your_own_words_are_measured_on_the_azure_bill(azure):
+    from costlens.query import custom_goals
+    written = [{"id": 1, "spec": custom_goals.validate(WINDOWS, "azure"), "words": "no Windows VMs"}, {"id": 2, "spec": custom_goals.validate(APPS, "azure"), "words": "keep App Service under 2000"}]
+    facts = akt.athena_facts(lake_of(EXPORT), "", TODAY, written)
+    month = next(r for r in facts["rows"] if r["month"] == "2026-12")
+    assert month["g1_part"] > 0 and month["g1_whole"] > month["g1_part"] and month["g2_part"] > 0
+    with clouds.bill("INR"):
+        shown = kpi_tracker.report(facts, {}, TODAY, {}, written, kit=akt)
+        assert custom_goals.describe(written[1]["spec"]) == "Spend where service is Azure App Service and pricing is OnDemand: at most ₹2000 a month."
+    mine = {s["name"]: s for s in shown["specs"] if s.get("custom")}
+    assert shown["sign"] == "₹" and mine["App Service under 2,000"]["unit"] == "$" and mine["No Windows virtual machines"]["group"] == "Your goals"
+    cells = {k["id"]: k["cells"] for k in shown["groups"][0]["kpis"]}
+    last = [c for c in cells["goal1"] if c["value"]][-1]
+    assert last["met"] is False and last["value"].endswith("%") and [c for c in cells["goal2"] if c["value"]][-1]["value"].startswith("₹")
+    with pytest.raises(ValueError, match="Use only these fields"):  # an AWS field is no Azure field
+        custom_goals.validate({**WINDOWS, "part": [{"field": "engine", "op": "is", "value": "x"}]}, "azure")
+
+
+def test_the_model_is_told_the_fields_of_each_cloud_and_goals_stay_with_their_cloud(tmp_path):
+    from costlens import server
+    from costlens.agent import goal_language
+    from costlens.store import connect
+    from tests.test_custom_goals import Client
+    client = Client([{"type": "tool_use", "name": "define_goal", "input": WINDOWS}])
+    assert goal_language.translate("no Windows VMs", client, "azure")["part"][1]["field"] == "subcategory"
+    asked = client.asked[0]
+    assert "measured on the Azure bill" in asked[0] and "meter sub-category" in asked[0] and "AmazonRDS" not in asked[0]
+    assert asked[2][0]["input_schema"]["properties"]["part"]["items"]["properties"]["field"]["enum"][:3] == ["service", "subcategory", "meter"]
+    assert "Vertex AI" in goal_language.prompt("gcp") and "sku" in goal_language.spec("gcp")["input_schema"]["properties"]["part"]["items"]["properties"]["field"]["enum"]
+    assert goal_language.PROMPT == goal_language.prompt("aws") and "AmazonRDS" in goal_language.PROMPT
+    conn, seen = connect(str(tmp_path / "g.sqlite")), {}
+    for cloud in ("aws", "azure", "gcp"):
+        token = clouds.CLOUD.set(cloud)
+        try:
+            conn.execute("INSERT INTO kpi_goals(words, spec, created_by, created_at) VALUES (?,?,?,?)", (cloud, server.kept_goal({"name": cloud + " goal"}), "a", "now"))
+        finally:
+            clouds.CLOUD.reset(token)
+    for cloud in ("aws", "azure", "gcp"):
+        token = clouds.CLOUD.set(cloud)
+        try:
+            seen[cloud] = [(g["words"], g["spec"]) for g in server.written_goals(conn)]
+        finally:
+            clouds.CLOUD.reset(token)
+    assert seen == {c: [(c, {"name": c + " goal"})] for c in ("aws", "azure", "gcp")}

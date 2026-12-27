@@ -159,3 +159,16 @@ def test_topology_groups_a_project_by_label_and_prices_by_name():
     names = {t["name"] for t in found}
     assert "shop" in names and any(n.startswith("Unlabelled in ") for n in names)
     assert gcp_topology.build("other-project", doc, cost) == []
+
+
+def test_goals_in_your_own_words_are_measured_on_the_gcp_bill(gcp):
+    from costlens.query import custom_goals, gcp_kpi_tracker
+    spot = {"name": "30% of Compute Engine on Spot", "measure": "share", "part": [{"field": "service", "op": "is", "value": "Compute Engine"}, {"field": "pricing", "op": "is", "value": "Spot"}],
+            "whole": [{"field": "service", "op": "is", "value": "Compute Engine"}], "better": "at_least", "target": "30"}
+    b, seen = recorded()
+    facts = gcp_kpi_tracker.athena_facts(b, "", TODAY, [{"id": 7, "spec": custom_goals.validate(spot, "gcp")}])
+    sql = seen[0]
+    assert "lower(coalesce(CAST(svc AS VARCHAR), '')) = 'compute engine' AND lower(coalesce(CAST(pm AS VARCHAR), '')) = 'spot'" in sql and "AS g7_part" in sql and "AS g7_whole" in sql
+    assert "lower(coalesce(pricing_model, '')) AS pm" in sql and facts["rows"] == []
+    with pytest.raises(ValueError, match="Use only these fields"):
+        custom_goals.validate({**spot, "part": [{"field": "subcategory", "op": "is", "value": "x"}]}, "gcp")

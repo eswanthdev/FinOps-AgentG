@@ -101,10 +101,10 @@ GCP_PATHS = frozenset({"/api/status", "/api/gcp", "/api/ai-costs", "/api/kuberne
                        "/api/anomalies", "/api/anomalies/feedback", "/api/anomalies/alerts", "/api/anomalies/alerts/remove",
                        "/api/budgets", "/api/cost-budgets", "/api/cost-budgets/suggest", "/api/cost-budgets/delete", "/api/forecast", "/api/forecast/accuracy", "/api/gcp/sources", "/api/agent/runs",
                        "/api/decisions", "/api/decisions/options", "/api/decisions/approve", "/api/decisions/done", "/api/decisions/clear", "/api/decisions/ask-owner",
-                       "/api/govern", "/api/govern/suggestions", "/api/govern/ledger", "/api/govern/costs", "/api/govern/ask", "/api/govern/rules",
+                       "/api/govern", "/api/govern/suggestions", "/api/govern/suggestions/accept", "/api/govern/suggestions/dismiss", "/api/govern/ledger", "/api/govern/costs", "/api/govern/ask", "/api/govern/rules",
                        "/api/govern/rules/exception", "/api/govern/rules/exception/end", "/api/govern/rules/remove",
                        "/api/govern/code", "/api/govern/code/credit", "/api/govern/code/keys", "/api/govern/code/keys/revoke", "/api/govern/code/modes", "/api/repositories"})
-GCP_PREFIXES = ("/api/kpis", "/api/conversations", "/api/reports", "/api/memories", "/api/dashboards", "/api/virtual-tags/", "/api/users/", "/api/agent/runs/")
+GCP_PREFIXES = ("/api/kpi-goals", "/api/kpis", "/api/conversations", "/api/reports", "/api/memories", "/api/dashboards", "/api/virtual-tags/", "/api/users/", "/api/agent/runs/")
 
 
 ACCOUNT_FORMS = {"azure": r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "gcp": r"[a-z][a-z0-9-]{4,28}[a-z0-9]", "aws": r"\d{12}"}
@@ -340,6 +340,20 @@ def kpi_kit():
     """The KPI list of the cloud being used, and the prefix its targets are kept under."""
     from . import clouds
     return {"azure": (azure_kpi_tracker, "azure:"), "gcp": (gcp_kpi_tracker, "gcp:")}.get(clouds.current(), (kpi_tracker, ""))
+
+
+def written_goals(conn) -> list[dict]:
+    """The goals people wrote for the cloud this request is in. A goal keeps its cloud in its saved text; one without is an AWS goal."""
+    found = []
+    for r in conn.execute("SELECT id, spec, words FROM kpi_goals ORDER BY id"):
+        spec = json.loads(r["spec"])
+        if spec.pop("cloud", "aws") == clouds.current():
+            found.append({"id": r["id"], "spec": spec, "words": r["words"]})
+    return found
+
+
+def kept_goal(spec: dict) -> str:
+    return json.dumps(spec if clouds.current() == "aws" else {**spec, "cloud": clouds.current()})
 
 
 def gcp_path(path: str) -> bool:
@@ -694,8 +708,10 @@ def make_handler(db_path: str, source_label: str):
                                             "method": {"Resources": "Cloud Asset Inventory and Compute Engine: every resource, its labels and details, read hourly",
                                                        "Cost": "The Cloud Billing export, last 30 days, after discounts, in the bill's currency"}})
                 if path == "/api/govern/suggestions":
-                    return self._json(200, {"state": "ok", "suggestions": [], "read": [], "notes": [],
-                                            "rule": "Suggestions from the resources' own habits come to Google Cloud later. Write a policy above."})
+                    found = gcp_policy.suggestions(conn, doc)
+                    for offer in found["suggestions"]:
+                        offer["outliers"] = offer["outliers"][:5]
+                    return self._json(200, found)
                 if path == "/api/govern/ledger":
                     return self._json(200, policy_ledger.view(conn, {}, today, money, cloud="gcp"))
                 if path == "/api/govern/costs":
@@ -708,6 +724,18 @@ def make_handler(db_path: str, source_label: str):
                 raise ApiError(404, "Not found")
             if path == "/api/govern/ask":
                 return self._json(200, gcp_policy.ask(data.get("question"), conn, doc, money))
+            if path in ("/api/govern/suggestions/accept", "/api/govern/suggestions/dismiss"):
+                key = data.get("key")
+                offer = next((o for o in gcp_policy.suggestions(conn, doc)["suggestions"] if o["key"] == key), None) if isinstance(key, str) else None
+                if offer is None:
+                    raise ApiError(400, "This suggestion is no longer offered. Ask for the suggestions again.")
+                if path.endswith("/dismiss"):
+                    conn.execute("INSERT INTO gov_suggestions_dismissed VALUES (?, ?, ?) ON CONFLICT(rule_key) DO NOTHING", (key, user, utc_now()))
+                    orch.audit.record("govern.suggestion_dismissed", {"user": user, "rule_key": key[:300], "cloud": "gcp"})
+                    return self._json(200, {"dismissed": True})
+                authored_rules.save(conn, offer["instruction"], key)
+                orch.audit.record("govern.suggestion_accepted", {"user": user, "rule_key": key[:300], "cloud": "gcp"})
+                return self._json(200, {"authored_rules": rules()})
             if path == "/api/govern/rules":
                 instruction = data.get("instruction")
                 if not isinstance(instruction, str) or not 0 < len(instruction.strip()) <= 1200:
@@ -1555,19 +1583,19 @@ def make_handler(db_path: str, source_label: str):
                     if group and group != "account" and not re.fullmatch(r"v?tag:[A-Za-z0-9_:/.-]{1,128}", group):
                         raise ApiError(400, "Choose a group from the list.")
                     live = cloud_app.enabled()
-                    written = [{"id": r["id"], "spec": json.loads(r["spec"]), "words": r["words"]} for r in conn.execute("SELECT id, spec, words FROM kpi_goals ORDER BY id")]
+                    written = written_goals(conn)
                     context = workflow_access.CURRENT.get()
                     can_edit = context is None or "write" in workflow_access.ROLES[context.role]
                     if clouds.is_azure() or clouds.is_gcp():  # the own KPIs and the cloud's KPI list, in the bill's currency, with their own targets
                         if not live:
                             raise ApiError(400, f"The {clouds.name()} KPIs are read from the data lake, which is not connected here.")
                         kit, prefix = kpi_kit()
-                        facts, tracked = cloud_app.kpi_facts(group, [])
+                        facts, tracked = cloud_app.kpi_facts(group, written)
                         targets = {r["kpi"][len(prefix):]: r["target"] for r in conn.execute("SELECT kpi, target FROM kpi_targets WHERE kpi LIKE ?", (prefix + "%",))}
                         names = {a["value"]: a["label"] for a in cloud_app.cached_dimensions().get("account", [])} if group == "account" else {}
                         with clouds.bill(facts.get("currency")):
                             made = kpis.report(facts, targets, today)
-                            listed = kpi_tracker.report(tracked if tracked.get("rows") is not None else {"rows": []}, targets, today, names, [], kit=kit)
+                            listed = kpi_tracker.report(tracked if tracked.get("rows") is not None else {"rows": []}, targets, today, names, written, kit=kit)
                         return self._json(200, {**made, "tracker": listed, "group": group, "can_edit": can_edit})
                     facts, tracked = cloud_app.kpi_facts(group, written) if live else (kpis.local_facts(conn, today), {"rows": []})
                     names = ({a["value"]: a["label"] for a in cloud_app.cached_dimensions().get("account", [])} if live else engine.account_names(conn)) if group == "account" else {}
@@ -2364,8 +2392,6 @@ def make_handler(db_path: str, source_label: str):
                     conn.execute(f"DELETE FROM kpi_targets WHERE kpi IN ({','.join('?' * len(keys))})", keys)
                     orch.audit.record("kpi.goals_reset", {"user": user, "cloud": clouds.current()})
                     return self._json(200, {"goals": kit.GOALS})
-                if path.startswith("/api/kpi-goals") and (clouds.is_azure() or clouds.is_gcp()):
-                    raise ApiError(400, f"Goals in your own words are measured on the AWS bill. They are not available for {clouds.name()} yet.")
                 if path == "/api/kpi-goals/draft":
                     words = data.get("words")
                     if set(data) != {"words"} or not isinstance(words, str) or not 0 < len(words.strip()) <= 1200:
@@ -2384,23 +2410,23 @@ def make_handler(db_path: str, source_label: str):
                         spec = custom_goals.validate(data["goal"])
                     except ValueError as exc:
                         raise ApiError(400, str(exc)) from exc
-                    if conn.execute("SELECT count(*) FROM kpi_goals").fetchone()[0] >= custom_goals.MAX_GOALS:
+                    if len(written_goals(conn)) >= custom_goals.MAX_GOALS:
                         raise ApiError(400, f"There can be {custom_goals.MAX_GOALS} goals. Delete one first.")
-                    cur = conn.execute("INSERT INTO kpi_goals(words, spec, created_by, created_at) VALUES (?,?,?,?)", (data["words"].strip(), json.dumps(spec), user, utc_now()))
-                    orch.audit.record("kpi.goal_saved", {"id": cur.lastrowid, "name": spec["name"], "user": user})
+                    cur = conn.execute("INSERT INTO kpi_goals(words, spec, created_by, created_at) VALUES (?,?,?,?)", (data["words"].strip(), kept_goal(spec), user, utc_now()))
+                    orch.audit.record("kpi.goal_saved", {"id": cur.lastrowid, "name": spec["name"], "user": user, "cloud": clouds.current()})
                     return self._json(201, {"id": cur.lastrowid, "goal": spec, "sentence": custom_goals.describe(spec)})
                 mine = re.match(r"^/api/kpi-goals/([0-9]{1,9})$", path)
                 if mine:  # a new target for a goal someone wrote; what it measures stays as written
                     if set(data) != {"target"} or not isinstance(data["target"], (str, int)) or isinstance(data["target"], bool):
                         raise ApiError(400, "Send the target.")
-                    saved = conn.execute("SELECT spec FROM kpi_goals WHERE id = ?", (int(mine.group(1)),)).fetchone()
+                    saved = next((g for g in written_goals(conn) if g["id"] == int(mine.group(1))), None)  # only a goal of this cloud's workspace
                     if saved is None:
                         raise ApiError(404, "That goal no longer exists.")
                     try:
-                        spec = custom_goals.validate({**json.loads(saved["spec"]), "target": str(data["target"]).strip()})
+                        spec = custom_goals.validate({**saved["spec"], "target": str(data["target"]).strip()})
                     except ValueError as exc:
                         raise ApiError(400, str(exc)) from exc
-                    conn.execute("UPDATE kpi_goals SET spec = ? WHERE id = ?", (json.dumps(spec), int(mine.group(1))))
+                    conn.execute("UPDATE kpi_goals SET spec = ? WHERE id = ?", (kept_goal(spec), int(mine.group(1))))
                     orch.audit.record("kpi.goal_target", {"id": int(mine.group(1)), "target": spec["target"], "user": user})
                     return self._json(200, {"id": int(mine.group(1)), "target": spec["target"], "goal": spec, "sentence": custom_goals.describe(spec)})
                 goal = re.match(r"^/api/kpis/([a-z0-9_]{1,40})$", path)
@@ -2480,8 +2506,8 @@ def make_handler(db_path: str, source_label: str):
                     return self._json(200, {"deleted": int(repo.group(1))})
                 written = re.match(r"^/api/kpi-goals/(\d{1,12})$", path)
                 if written:
-                    if clouds.is_azure():
-                        raise ApiError(400, "Goals in your own words are measured on the AWS bill. Delete them in the AWS workspace.")
+                    if not any(g["id"] == int(written.group(1)) for g in written_goals(conn)):  # only a goal of this cloud's workspace
+                        raise ApiError(404, "Goal not found")
                     if not conn.execute("DELETE FROM kpi_goals WHERE id = ?", (int(written.group(1)),)).rowcount:
                         raise ApiError(404, "Goal not found")
                     Orchestrator(conn).audit.record("kpi.goal_deleted", {"id": int(written.group(1)), "user": user})

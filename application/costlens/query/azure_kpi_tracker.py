@@ -14,6 +14,7 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 
+from . import custom_goals
 from .athena import _literal
 from .kpi_tracker import MAX_GROUPS, _months
 from .model import CostQuery
@@ -136,8 +137,10 @@ COUNTS = {"db_free": f"regexp_like(svc, {_literal(OPEN_DB)})", "db_count": f"(re
 NAMES = (*SUMS, *COUNTS, "snap_old")
 
 
-def athena_facts(backend, group: str, today: date) -> dict:
-    """One row for each group and month, in the bill's currency. Group is empty for the whole bill, or a dimension of the bill."""
+def athena_facts(backend, group: str, today: date, goals: list[dict] = ()) -> dict:
+    """One row for each group and month, in the bill's currency. Group is empty for the whole bill, or a dimension of the bill.
+    Goals are the ones people wrote, already checked: each adds its own sums to the same scan."""
+    own = custom_goals.sums(list(goals), CLOUD)
     months = _months(today)
     start, end = date.fromisoformat(months[0] + "-01"), date.fromordinal(today.toordinal() + 1)
     where, params = backend._where(CostQuery.from_dict({"start": start.isoformat(), "end": end.isoformat(), "group_by": group or None}))
@@ -149,11 +152,12 @@ def athena_facts(backend, group: str, today: date) -> dict:
     snapshot = "lower(coalesce(resource_id, '')) LIKE '%/microsoft.compute/snapshots/%'"
     b = (f"b AS (SELECT {grp} AS grp, substr(day, 1, 7) AS month, {text('service')} AS svc, {text('service_detail')} AS det, {text('meter')} AS mtr, "
          f"{text('resource_id')} AS res, {text('charge_type')} IN ('', 'usage') AS used, {text('pricing_model')} AS pm, {snapshot} AS snapshot, "
+         f"{text('location')} AS loc, {text('subscription_id')} AS sub, {text('resource_group')} AS rg, {text('resource_name')} AS rname, {text('charge_type')} AS chg, "
          f"{backend._nanos('cost')} AS am, {backend._nanos(payg)} AS ad FROM {backend._table('azure')} WHERE {where} AND {currency})")
     old_where, old_params = backend._where(CostQuery(start=date(start.year - 1, start.month, 1), end=end, group_by=None))  # a year before, for the age of snapshots
     first = f"h AS (SELECT lower(resource_id) AS res, min(substr(day, 1, 10)) AS first FROM {backend._table('azure')} WHERE {old_where} AND {currency} AND {snapshot} GROUP BY 1)"
     total = lambda test, amount: f"coalesce(SUM(CASE WHEN {test} THEN {amount} ELSE 0 END), 0)"
-    sums = ", ".join([*(f"CAST({total(t, a)} AS VARCHAR) AS {n}" for n, (t, a) in SUMS.items()),
+    sums = ", ".join([*(f"CAST({total(t, a)} AS VARCHAR) AS {n}" for n, (t, a) in SUMS.items()), *(f"CAST({total(t, 'am')} AS VARCHAR) AS {n}" for n, t in own.items()),
                       *(f"CAST(count(DISTINCT CASE WHEN used AND {t} THEN res END) AS VARCHAR) AS {n}" for n, t in COUNTS.items())])
     sql = (f"WITH {b}, {first}, "
            f"g AS (SELECT grp FROM b GROUP BY 1 ORDER BY SUM(am) DESC, grp LIMIT {MAX_GROUPS}), "
@@ -164,7 +168,7 @@ def athena_facts(backend, group: str, today: date) -> dict:
            f"FROM t JOIN g ON t.grp = g.grp LEFT JOIN s ON t.grp = s.grp AND t.month = s.month ORDER BY t.grp, t.month LIMIT {MAX_GROUPS * len(months)}")
     rows, evidence = backend._execute("azure", sql, [*params, *old_params, *old_params])
     whole = lambda text: int(Decimal(text or "0"))
-    return {"rows": [{"group": r["grp"], "month": r["month"], **{n: whole(r[n]) for n in NAMES}} for r in rows],
+    return {"rows": [{"group": r["grp"], "month": r["month"], **{n: whole(r[n]) for n in (*NAMES, *own)}} for r in rows],
             "oldest": (rows[0]["billed"] or "")[:10] if rows else None, "priced": any(int(r["priced_rows"] or 0) for r in rows),
             "evidence": [evidence], "cloud": CLOUD, "currency": backend.currency}
 

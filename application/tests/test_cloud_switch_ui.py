@@ -348,7 +348,8 @@ def test_ai_costs_kpis_business_groups_and_topology_open_in_azure(page, app_url)
     assert "Commitments: share still at pay-as-you-go prices" in kp.inner_text() and "₹" in kp.locator(".kt-spend").first.inner_text() and "AWS" not in kp.inner_text()
     kp.get_by_role("tab", name="Goals").click()
     kp.locator(".kg-row").first.wait_for()
-    assert "Back to the defaults" in kp.inner_text() and "Your goals" not in kp.inner_text() and "AWS" not in kp.inner_text()
+    assert "Back to the defaults" in kp.inner_text() and "Your goals" in kp.inner_text() and "AWS" not in kp.inner_text()
+    assert "no Windows virtual machines" in kp.locator("#goalWords").get_attribute("placeholder")  # goals in your own words, in Azure's words
     kp.get_by_role("tab", name="Scorecard").click()
     # Business groups: open, with Azure fields
     tabs.get_by_role("button", name="Business groups").click()

@@ -727,23 +727,27 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             if not isinstance(group, str) or group and group != "account" and not group.startswith(("tag:", "vtag:")):
                 raise ValueError("unknown group")
             tags = json.dumps(made.virtual, sort_keys=True)
-            if getattr(backend, "source", "cur") == "gcp":  # the own KPIs and the KPI list from the Google Cloud export
-                from ..query import gcp_kpi_tracker, gcp_kpis
-                own = _cached(backend, name + tags, lambda: {"status": "ok", "facts": gcp_kpis.athena_facts(made, today)})
-                tracker = _cached(backend, name + "tracker" + json.dumps(group) + tags, lambda: {"status": "ok", "facts": gcp_kpi_tracker.athena_facts(made, group, today)})
-                return {"status": "ok", "facts": own["facts"], "tracker": tracker["facts"]}
-            if getattr(backend, "source", "cur") == "azure":  # the own KPIs from the Azure export; the AWS KPI list has no Azure version
-                from ..query import azure_kpi_tracker, azure_kpis
-                own = _cached(backend, name + tags, lambda: {"status": "ok", "facts": azure_kpis.athena_facts(made, today)})
-                tracker = _cached(backend, name + "tracker" + json.dumps(group) + tags, lambda: {"status": "ok", "facts": azure_kpi_tracker.athena_facts(made, group, today)})
-                return {"status": "ok", "facts": own["facts"], "tracker": tracker["facts"]}
-            with ThreadPoolExecutor(1) as side:  # both read the same bill, side by side
-                own = side.submit(_cached, backend, name + tags, lambda: {"status": "ok", "facts": kpis.athena_facts(made, today)})
+            def goals_for(cloud):  # the goals people wrote, checked again here against this cloud's fields: only checked goals reach the bill
                 from ..query import custom_goals
                 raw = arguments.get("goals") or []
                 if not isinstance(raw, list) or len(raw) > custom_goals.MAX_GOALS or any(not isinstance(g, dict) or set(g) != {"id", "spec"} or not isinstance(g["id"], int) or isinstance(g["id"], bool) or not 0 < g["id"] < 10**9 for g in raw):
                     raise ValueError("invalid goals")
-                written = [{"id": g["id"], "spec": custom_goals.validate(g["spec"])} for g in raw]  # checked again here: only checked goals reach the bill
+                return [{"id": g["id"], "spec": custom_goals.validate(g["spec"], cloud)} for g in raw]
+            if getattr(backend, "source", "cur") == "gcp":  # the own KPIs and the KPI list from the Google Cloud export
+                from ..query import gcp_kpi_tracker, gcp_kpis
+                written = goals_for("gcp")
+                own = _cached(backend, name + tags, lambda: {"status": "ok", "facts": gcp_kpis.athena_facts(made, today)})
+                tracker = _cached(backend, name + "tracker" + json.dumps(group) + tags + json.dumps(written, sort_keys=True), lambda: {"status": "ok", "facts": gcp_kpi_tracker.athena_facts(made, group, today, written)})
+                return {"status": "ok", "facts": own["facts"], "tracker": tracker["facts"]}
+            if getattr(backend, "source", "cur") == "azure":  # the own KPIs from the Azure export; the AWS KPI list has no Azure version
+                from ..query import azure_kpi_tracker, azure_kpis
+                written = goals_for("azure")
+                own = _cached(backend, name + tags, lambda: {"status": "ok", "facts": azure_kpis.athena_facts(made, today)})
+                tracker = _cached(backend, name + "tracker" + json.dumps(group) + tags + json.dumps(written, sort_keys=True), lambda: {"status": "ok", "facts": azure_kpi_tracker.athena_facts(made, group, today, written)})
+                return {"status": "ok", "facts": own["facts"], "tracker": tracker["facts"]}
+            with ThreadPoolExecutor(1) as side:  # both read the same bill, side by side
+                own = side.submit(_cached, backend, name + tags, lambda: {"status": "ok", "facts": kpis.athena_facts(made, today)})
+                written = goals_for("aws")
                 tracker = _cached(backend, name + "tracker" + json.dumps(group) + tags + json.dumps(written, sort_keys=True),
                                   lambda: {"status": "ok", "facts": kpi_tracker.athena_facts(made, group, today, written)})
                 return {"status": "ok", "facts": own.result()["facts"], "tracker": tracker["facts"]}

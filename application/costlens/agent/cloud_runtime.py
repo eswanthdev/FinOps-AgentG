@@ -174,7 +174,8 @@ def _invoke(payload: dict, *, tools=None, client=None):
         if not isinstance(instruction, str) or not 0 < len(instruction.strip()) <= 1200:
             raise ValueError("Invalid goal")
         try:
-            result = {"goal": goal(instruction, client or make_client())}
+            from ..clouds import current as cloud_now
+            result = {"goal": goal(instruction, client or make_client(), cloud_now())}
         except ValueError as exc:
             result = {"clarification": str(exc)}
         return {"status": "ok", "result": result}

@@ -199,7 +199,7 @@ def report(facts: dict, targets: dict[str, str | None], today: date, labels: dic
         by_group.setdefault(r["group"], {})[r["month"]] = r
     oldest = (facts.get("oldest") or "")[:7]
     age = lambda month: (int(month[:4]) - int(oldest[:4])) * 12 + int(month[5:]) - int(oldest[5:]) if oldest else 0
-    every = (*NAMES, *custom_goals.sums(list(written)))  # the AWS KPIs' sums, then each written goal's
+    every = (*NAMES, *custom_goals.sums(list(written), getattr(kit, "CLOUD", "aws")))  # the KPI list's sums, then each written goal's
     empty = dict.fromkeys(every, 0)
     groups = []
     for name, rows in sorted(by_group.items(), key=lambda p: -sum(r["spend"] for r in p[1].values())):
@@ -238,4 +238,4 @@ def report(facts: dict, targets: dict[str, str | None], today: date, labels: dic
             + [{"id": f"goal{g['id']}", "name": g["spec"]["name"], "group": "Your goals", "better": "min" if g["spec"]["better"] == "at_least" else "max", "default": g["spec"]["target"],
                 "goal": g["spec"]["target"], "unit": "%" if g["spec"]["measure"] == "share" else "$", "formula": custom_goals.describe(g["spec"]), "saving": None, "behind": None, "missing": None,
                 "custom": g["id"], "words": g.get("words", "")} for g in written],
-            "groups": groups, "summary": {"month": last, **counts} if len(groups) == 1 else None}
+            "groups": groups, "summary": {"month": last, **counts} if len(groups) == 1 else None, "sign": custom_goals.sign()}

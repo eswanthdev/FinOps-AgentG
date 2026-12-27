@@ -241,6 +241,51 @@ def results(conn, doc: dict | None, detail: bool = False, today=None, why: str |
     return out
 
 
+# kind -> facts worth a policy, in the direction that can be right (policy_suggestions.FACTS). From Google's own guidance: a static
+# address that is only reserved, and a disk no VM uses, are paid for and unused; the rest are habits of this workspace's resources.
+SUGGEST = {
+    "compute_disk": [dict(field="attached", good=True, does="are attached to a VM", rule="that are not attached to a VM")],
+    "compute_address": [dict(field="status", good="IN_USE", does="are in use", rule="that are reserved and not in use")],
+    "compute_instance": [dict(field="machine_type", does="use the machine type {value}", rule="that do not use the machine type {value}"),
+                         dict(field="has_owner", good=True, does="have an owner label", rule="without an owner label")],
+    "storage_bucket": [dict(field="storage_class", does="use the storage class {value}", rule="that do not use the storage class {value}", fine=("STANDARD",)),
+                       dict(field="has_owner", good=True, does="have an owner label", rule="without an owner label")],
+    "sqladmin_instance": [dict(field="database_version", does="run {value}", rule="that do not run {value}"),
+                          dict(field="tier", does="use the tier {value}", rule="that do not use the tier {value}")],
+}
+
+
+def specs(conn) -> list[dict]:
+    out = []
+    for r in saved(conn):
+        try:
+            out.append(spec_of(r["rule_key"]))
+        except (ValueError, json.JSONDecodeError):
+            continue
+    return out
+
+
+def suggestions(conn, doc: dict | None) -> dict:
+    """Policies the Google Cloud resources' own habits suggest, without the ones saved or turned down (the AWS rules: policy_suggestions)."""
+    from . import policy_suggestions as found
+    if doc is None:
+        return {"state": "unavailable", "reason": "Google Cloud resources have not been read for policies yet.", "suggestions": []}
+    inventory: dict = {}
+    for r in doc.get("resources") or []:
+        inventory.setdefault(r["kind"], {"records": []})["records"].append({**_row(r), "text": _text(r)})
+    taken = [r["rule_key"] for r in conn.execute("SELECT rule_key FROM gov_authored_rules")] + [r["rule_key"] for r in conn.execute("SELECT rule_key FROM gov_suggestions_dismissed")]
+    covered = [(s["service"], a["field"]) for s in specs(conn) for group in s["any_of"] for a in group if "field" in a]
+    plural = lambda kind: words(kind)  # noqa: E731
+    what = {kind: (plural(kind)[:-1] if plural(kind).endswith("s") and not plural(kind).endswith("ss") else plural(kind), plural(kind)) for kind in inventory if kind != ANY}
+    offers = found.find(inventory, taken, covered, facts=SUGGEST, what=what, tagged=set(what), key_for=key_for)
+    for offer in offers:  # Google calls them labels
+        for field in ("instruction", "evidence"):
+            offer[field] = offer[field].replace("without the tag ", "without the label ").replace("have the tag ", "have the label ")
+    counts = [f"{len(info['records'])} {what[kind][len(info['records']) != 1]}" for kind, info in sorted(inventory.items()) if info["records"] and kind in what]
+    return {"state": "ok", "suggestions": offers, "read": counts, "notes": (doc.get("errors") or [])[:5],
+            "rule": f"A habit needs at least {found.MIN_RESOURCES} resources of a kind, and {round(found.SHARE * 10)} in 10 of them doing the same."}
+
+
 QUESTIONS = ["Which resources have no owner?", "Which resources break a policy?", "What do non-compliant resources cost?"]
 
 

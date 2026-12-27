@@ -59,3 +59,19 @@ def test_the_ledger_and_the_server_keep_gcp_apart():
     assert policy_ledger._cloud("gcp")[0] == "rule_key LIKE 'gcp1:%'" and "gcp1" in policy_ledger._cloud("aws")[0]
     assert {"/api/govern", "/api/govern/rules", "/api/govern/rules/remove"} <= server.GCP_PATHS
     assert {"/api/govern/code", "/api/repositories"} <= server.GCP_PATHS  # the code check reads google_ Terraform too
+
+
+def test_habits_of_the_google_resources_are_suggested_as_policies_in_googles_words():
+    from costlens.agent import gcp_policy
+    conn = db()
+    address = lambda n, status: {"id": f"//compute.googleapis.com/projects/{PROJECT}/regions/asia-south1/addresses/ip-{n}", "name": f"ip-{n}", "type": "compute.googleapis.com/Address",  # noqa: E731
+                                 "location": "asia-south1", "attributes": {"status": status}, "labels": {"team": "web"} if n else {}, "facts": {}, "refs": []}
+    inv = {"read_at": "2026-12-24T10:00:00Z", "resources": [address(n, "RESERVED" if n == 0 else "IN_USE") for n in range(10)]}
+    found = gcp_policy.suggestions(conn, gcp_policy.facts(inv, None, TODAY))
+    by = {o["instruction"]: o for o in found["suggestions"]}
+    idle = by["Mark static IP addresses that are reserved and not in use as non-compliant"]
+    assert idle["key"].startswith("gcp1:") and idle["outlier_count"] == 1 and idle["outliers"][0]["id"].endswith("/ip-0") and "9 of 10" in idle["evidence"]
+    assert "Mark static IP addresses without the label team as non-compliant" in by and found["read"] == ["10 static IP addresses"]
+    conn.execute("INSERT INTO gov_suggestions_dismissed VALUES (?, ?, ?)", (idle["key"], "a", "now"))
+    assert idle["key"] not in [o["key"] for o in gcp_policy.suggestions(conn, gcp_policy.facts(inv, None, TODAY))["suggestions"]]
+    assert gcp_policy.suggestions(conn, None)["state"] == "unavailable"
