@@ -137,6 +137,7 @@ input, select, textarea { accent-color: var(--accent); }
 .ws-icon svg { width: 56px; height: 56px; fill: none; stroke: var(--ink-2); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .ws-name { font-size: 14px; font-weight: 600; color: var(--ink-2); }
 .ws-card[data-state="not_connected"] .ws-icon { opacity: 0.4; }
+.ws-card[data-state="not_connected"] .ws-icon:has(img) { opacity: 0.6; }  /* a picture at 0.4 is too pale to read */
 .ws-card[data-state="not_connected"] .ws-name { color: var(--ink-3); }
 .k8s-line { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; }
 .k8s-line p { margin: 0; max-width: 640px; }
