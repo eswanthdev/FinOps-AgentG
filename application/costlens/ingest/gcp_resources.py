@@ -340,8 +340,13 @@ def _recommendation(item: dict, recommender: str, location: str) -> dict:
             "refreshed": _text(item.get("lastRefreshTime"), 40), "resources": [_text(t, 600) for t in targets]}
 
 
+PLACED = re.compile(r"(compute\.googleapis\.com/(Instance|Disk|Address|Image|InstanceGroupManager|Commitment|Reservation)|(sqladmin|container|run|storage|bigquery)\.googleapis\.com/.+)$")
+
+
 def places(resources: list[dict]) -> dict:
-    """Zones and regions that hold resources, for the recommenders that are read per place."""
+    """Zones and regions that hold resources a recommender looks at, for the recommenders that are read per place. A default network has
+    a subnet in every region: those are not places to ask about."""
+    resources = [r for r in resources if PLACED.match(r.get("type") or "")]
     zones = sorted({r["location"] for r in resources if r.get("location") and _ZONE.fullmatch(r["location"])})
     regions = sorted({z.rsplit("-", 1)[0] for z in zones} | {r["location"] for r in resources if r.get("location") and _REGION.fullmatch(r["location"])})
     wide = sorted({r["location"].lower() for r in resources if r.get("location") and re.fullmatch(r"[A-Za-z]{2,4}\d?", r["location"])})  # us, eu, asia, nam4

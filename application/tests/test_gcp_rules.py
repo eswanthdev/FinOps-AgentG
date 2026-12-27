@@ -106,6 +106,7 @@ BILL = [  # service, SKU, the bill's resource ID, the bill's resource name, cost
     (CE, "E2 Instance Core running in Virginia", f"//compute.googleapis.com/projects/{N}/zones/us-east4-a/instances/902", f"projects/{N}/instances/gke-shop-pool-b", "201"),
     ("Kubernetes Engine", "Zonal Kubernetes Clusters", f"//container.googleapis.com/projects/{PROJECT}/locations/us-east4-a/clusters/shop", "shop", "600"),
     (CE, "E2 Instance Core running in Americas", f"//compute.googleapis.com/projects/{N}/zones/us-central1-f/instances/903", f"projects/{N}/instances/batch-1", "100"),
+    ("Networking", "Network Private Service Connect Google Managed Service GKE Consumer Data Processing Primary", f"//container.googleapis.com/projects/{N}/locations/us-east4-a/clusters/shop", "shop", "0"),  # the same cluster, by project number
     ("Cloud Storage", "Standard Storage US Multi-region", "//storage.googleapis.com/projects/_/buckets/logs-archive", "logs-archive", "80"),
     ("Cloud SQL", "Cloud SQL for PostgreSQL: Regional - vCPU in Americas", f"//cloudsql.googleapis.com/projects/{PROJECT}/instances/orders-dev", f"{PROJECT}:orders-dev", "300"),
     ("Cloud SQL", "Cloud SQL for PostgreSQL: Regional - Standard storage in Americas", f"//cloudsql.googleapis.com/projects/{PROJECT}/instances/orders-dev", f"{PROJECT}:orders-dev", "60"),
@@ -261,3 +262,12 @@ def test_the_hourly_read_adds_settings_and_usage_and_keeps_going_when_one_is_ref
     again = put[gr.INVENTORY_KEY]
     assert {r["name"]: r.get("load") for r in again["resources"]}["batch-1"] == {"days": 1, "cpu_avg": 2.0, "cpu_max": 9.0} and again["load_read_at"] == doc["load_read_at"]
     assert not any("monitoring.googleapis.com" in u for u in google.urls[calls:])
+
+
+def test_recommenders_are_asked_only_where_their_resources_are():
+    net = [{"type": "compute.googleapis.com/Subnetwork", "location": f"us-west{i}"} for i in range(1, 5)]
+    found = gr.places(net + [{"type": "compute.googleapis.com/Instance", "location": "us-east4-a"}, {"type": "storage.googleapis.com/Bucket", "location": "us"},
+                             {"type": "run.googleapis.com/Service", "location": "europe-west1"}])
+    assert found == {"zone": ["us-east4-a"], "region": ["europe-west1", "us-east4"], "global": ["global"], "wide": ["us"]}
+    calls = sum(len([x for kind in ((kinds,) if isinstance(kinds, str) else kinds) for x in found[kind]]) for kinds in gr.RECOMMENDERS.values())
+    assert calls < gr.MAX_RECOMMENDER_CALLS / 4

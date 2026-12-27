@@ -264,7 +264,7 @@ class Report:
                 if key not in keys:
                     continue
                 seen = out.setdefault(key, {"nanos": 0, "run": 0, "by_service": {}})
-                rows_seen.setdefault(key, set()).add(r["rid"])
+                rows_seen.setdefault(key, set()).add(re.sub(r"/projects/[^/]+/", "/projects/_/", r["rid"] or ""))  # one resource, by project ID or number
                 seen["nanos"] += int(Decimal(r["n"] or 0))
                 seen["run"] += int(Decimal(r.get("run") or r["n"] or 0))
                 seen["by_service"][r["service"]] = seen["by_service"].get(r["service"], 0) + int(Decimal(r["n"] or 0))
@@ -441,7 +441,7 @@ class Report:
                 save, note = int((Decimal(base) * saving[1]).quantize(Decimal(1), ROUND_HALF_EVEN)), saving[2]
             else:
                 save, note = None, saving[1]
-            service = max(((c["service"], c["nanos"]) for c in priced), key=lambda x: (x[1], x[0]))[0]
+            service = "Kubernetes Engine" if rule.startswith("gcp-gke-") else max(((c["service"], c["nanos"]) for c in priced), key=lambda x: (x[1], x[0]))[0]
             usage = rule in ("gcp-vm-underused", "gcp-sql-idle", "gcp-sql-underused", "gcp-gke-nodes-underused")
             recs.append(self._rec(rule, r["id"], r.get("name") or r["id"].rsplit("/", 1)[-1], "|".join(name_key(r["id"], r.get("name") or "")), r.get("location") or "",
                                   service, nanos, save, note, f"{seen} Google Cloud resource list{' and Cloud Monitoring' if usage else ''}, read on {read}. Cost from the 30 days to {through}.",
