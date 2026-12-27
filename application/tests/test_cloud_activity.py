@@ -83,6 +83,37 @@ def test_a_question_is_answered_from_the_clouds_own_log(cloud, doc, question, le
     assert nothing["changes"] == [] and nothing["lead"].startswith("I found no matching change")
 
 
+@pytest.mark.parametrize("cloud, doc, question, total, note", [
+    ("azure", AZURE, "who created the resources in my azure subscription?", 1, "Azure's log does not tell"),  # azure and subscription name no resource: every write is listed
+    ("azure", AZURE, "what changed today?", 4, "Nothing matched in the days you asked about"),  # nothing today: the 30 days the copy holds
+    ("gcp", GCP, "who created the most expensive resources in google cloud", 2, None),
+    ("gcp", GCP, "who created nothing-9?", 0, None)])  # a name that is in no record stays a name
+def test_plain_words_are_not_taken_for_names_and_an_empty_period_is_widened(cloud, doc, question, total, note, fresh_conn, monkeypatch):
+    from costlens import cloud_app
+    from costlens.agent.interpreter import Vocabulary
+    from costlens.agent.orchestrator import Orchestrator
+    from costlens.query import azure_topology, gcp_topology
+    monkeypatch.setattr(cloud_app, "enabled", lambda: True)
+    monkeypatch.setattr(cloud_app, "vocabulary", lambda: Vocabulary(services=[], accounts={}, regions=[], usage_types=[], tags={}))
+    monkeypatch.setattr(azure_topology, "load", lambda: (AZURE, None))
+    monkeypatch.setattr(gcp_topology, "load", lambda: (GCP, None))
+    monkeypatch.setattr("costlens.agent.orchestrator.date", type("D", (date,), {"today": classmethod(lambda cls: TODAY)}))
+    token = clouds.CLOUD.set(cloud)
+    try:
+        r = Orchestrator(fresh_conn).activity({"question": question, "save": False})
+    finally:
+        clouds.CLOUD.reset(token)
+    assert r["total"] == total and (note is None or any(n.startswith(note) for n in r["notes"]))
+
+
+@pytest.mark.parametrize("question", ["resources created by whom", "tell me the creator of the storage account", "which resources were created by monika", "show created by for all resources"])
+def test_more_ways_to_ask_who_made_something(question):
+    from costlens.agent import audit as reader
+    from costlens.agent.interpreter import Vocabulary
+    assert reader.read(question, Vocabulary(services=[], accounts={}, regions=[], usage_types=[], tags={}), TODAY, {})["filters"]["kind"] == "created"
+    assert reader.read("what is the cost of resources created by team web", Vocabulary(services=[], accounts={}, regions=[], usage_types=[], tags={}), TODAY, {}) is None  # a cost question stays one
+
+
 def test_the_google_audit_log_is_read_with_one_filter_and_keeps_no_request():
     from costlens.ingest import gcp_resources
 

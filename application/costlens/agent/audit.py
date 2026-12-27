@@ -15,7 +15,8 @@ _DONE = (r"(?:creat\w+|made|make|deploy\w*|launch\w*|start\w*|delet\w+|remov\w+|
 ASKS = (rf"\bwho(?:'s| has| have| had| is| was)? (?:\w+ ){{0,2}}{_DONE}\b|\b(?:by whom|whodunn?it)\b|\bwho (?:logged|signed|log|sign)\b|"
         rf"\bwhen (?:was|were|did|is)\b.*\b{_DONE}\b|\bwhat (?:has |have |was |were |did |is |are |all )?(?:\w+ ){{0,3}}(?:deployed|created|deleted|removed|launched|changed|modified|changes?|deploy|delete|create)\b|"
         r"\b(?:show|list|give|tell|see|any)\b.*\b(?:changes?|deployments?|activity|logins?|sign-?ins?|audit)\b|\bwhich (?:user|person|role|team member|stack)\b.*\b" + _DONE + r"\b|"
-        r"\b(?:audit (?:log|trail|history)|cloud ?trail (?:logs?|events?|history)|deployment history|activity log|recent (?:changes|deployments|activity))\b")
+        r"\b(?:created|deleted|removed|changed|modified|deployed|launched|stopped|provisioned) by\b|\bcreators?\b|"
+                r"\b(?:audit (?:log|trail|history)|cloud ?trail (?:logs?|events?|history)|deployment history|activity log|recent (?:changes|deployments|activity))\b")
 _COST = r"\b(?:costs?|spend\w*|bills?|charges?|expens\w*|invoice\w*|budget\w*|price|savings?|forecast)\b"
 _THING = (("load balancer", r"load ?balancers?|\balbs?\b|\belbs?\b|\bnlbs?\b"), ("public IP", r"public ?ips?|elastic ?ips?|ip address(?:es)?"), ("NAT gateway", r"\bnat(?: gateways?)?\b"), ("server", r"\b(?:servers?|instances?|machines?|vms?|ec2)\b"),
           ("disk", r"\b(?:disks?|volumes?|ebs)\b"), ("snapshot", r"\bsnapshots?\b"), ("bucket", r"\b(?:buckets?|s3)\b"), ("database", r"\b(?:databases?|rds|tables?|dynamodb)\b"), ("function", r"\b(?:functions?|lambdas?)\b"),

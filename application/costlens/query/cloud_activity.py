@@ -34,13 +34,14 @@ READS = re.compile(r"^(list|get|read|validate|check|generate|search|query|export
 _PAST = {"start": "started", "restart": "restarted", "deallocate": "stopped (deallocated)", "poweroff": "powered off", "stop": "stopped", "suspend": "suspended", "resume": "resumed", "redeploy": "redeployed",
          "swap": "swapped", "attach": "attached", "detach": "detached", "regeneratekey": "made a new key for", "failover": "failed over", "resize": "resized", "reset": "reset", "restore": "restored",
          "insert": "created", "create": "created", "delete": "deleted", "patch": "changed", "update": "changed", "add": "added", "remove": "removed", "enable": "enabled", "disable": "disabled", "undelete": "restored",
-         "set": "set", "move": "moved", "import": "imported", "deploy": "deployed", "publish": "published", "upgrade": "upgraded", "rollback": "rolled back", "cancel": "cancelled", "run": "ran", "execute": "ran"}
+         "set": "set", "move": "moved", "import": "imported", "deploy": "deployed", "publish": "published", "upgrade": "upgraded", "rollback": "rolled back", "cancel": "cancelled", "run": "ran", "execute": "ran", "enroll": "enrolled", "assign": "assigned", "grant": "granted", "revoke": "revoked", "rotate": "rotated"}
 
 
 def _split(name: str) -> str:
     """virtualMachines -> virtual machine; forwardingRules -> forwarding rule."""
     words = " ".join(p.lower() for p in re.findall(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+", name))
-    return re.sub(r"ies$", "y", words) if words.endswith("ies") else re.sub(r"(?<=[a-z])(?<!s)s$", "", words)
+    words = re.sub(r"(?<=[a-z]{3})service$", "", words) or words  # tableservice.insert is about a table
+    return re.sub(r"ies$", "y", words) if words.endswith("ies") else re.sub(r"sses$", "ss", words) if words.endswith("sses") else re.sub(r"(?<=[a-z])(?<!s)s$", "", words)
 
 
 def _azure(e: dict, n: int) -> dict | None:
@@ -93,6 +94,7 @@ def _gcp(e: dict, n: int) -> dict | None:
         word, noun = words[0].lower(), " ".join(w.lower() if not (w.isupper() and len(w) > 1) else w for w in words[1:]) or _split(parts[-2] if len(parts) > 1 else "")
     else:  # compute.instances.insert, storage.buckets.create, compute.instances.setLabels
         words = re.findall(r"[A-Z]?[a-z]+|[A-Z]+|\d+", last)
+        words = words[1:] if words[0].lower() == "bulk" and len(words) > 1 else words  # bulkInsert makes several at once
         word, extra = words[0].lower(), " ".join(w.lower() for w in words[1:])
         noun = (extra + " of the " if extra else "") + _split(parts[-2] if len(parts) > 1 else "")
     verb = ("created" if word in ("insert", "create") else "deleted" if word == "delete" else "stopped" if word in ("stop", "suspend") else
@@ -122,6 +124,17 @@ def validate(raw, today: date) -> dict:
     if not isinstance(raw, dict):
         raise QueryError("unknown activity filter")
     return audit.validate({**{k: v for k, v in raw.items() if k not in ("accounts", "regions")}}, today)
+
+
+# Words for the cloud itself and its containers: every resource ID holds them, so they name no resource.
+PLACES = frozenset("azure microsoft google gcp aws cloud clouds subscription subscriptions project projects resource resources group groups tenant portal console account accounts provider providers zone zones region regions global".split())
+
+
+def known_names(doc: dict | None, cloud: str, names: list[str]) -> list[str]:
+    """The words of a question that can name a resource here: one that appears in the log, or one that looks like a name (web-1, files2).
+    A plain word that names nothing in the log (azure, subscription, expensive) is not a name."""
+    ids = [i for e in events(doc, cloud) for i in e["ids"]]
+    return [n for n in names if n not in PLACES and (any(n in i for i in ids) or re.search(r"[\d._-]", n))]
 
 
 def search(doc: dict | None, cloud: str, filters: dict, today: date) -> dict:

@@ -451,7 +451,15 @@ class Orchestrator:
         names = dict(vocabulary.accounts) if isinstance(vocabulary.accounts, dict) else {}
         wanted = audit.read(question, vocabulary, today, names, last) or {"filters": {"kind": "changed", "start": (today - timedelta(days=7)).isoformat()}, "named": [], "any_time": False}
         filters = {k: v for k, v in wanted["filters"].items() if k not in ("accounts", "regions")}
+        filters["names"] = cloud_activity.known_names(doc, cloud, [n.lower() for n in filters.get("names") or []])
+        wanted = {**wanted, "named": [n for n in wanted["named"] if n.lower() in filters["names"]]}
         found = cloud_activity.search(doc, cloud, filters, today)
+        widened = False
+        if not found["events"] and filters.get("kind") != "logins" and date.fromisoformat(filters.get("start") or today.isoformat()) > today - timedelta(days=cloud_activity.KEPT_DAYS):
+            # nothing in the days asked for: the copy holds 30 days, so look at all of them and say so
+            filters = {**filters, "start": (today - timedelta(days=cloud_activity.KEPT_DAYS)).isoformat(), "end": (today + timedelta(days=1)).isoformat()}
+            found = cloud_activity.search(doc, cloud, filters, today)
+            widened = bool(found["events"])
         changes = records.group(found, {}, names)
         people = sorted({c["who"] for c in changes if c["person"]})
         since = max(date.fromisoformat(filters.get("start") or today.isoformat()), today - timedelta(days=cloud_activity.KEPT_DAYS))
@@ -465,6 +473,8 @@ class Orchestrator:
         else:
             lead = f"{len(changes)} change{'s' if len(changes) != 1 else ''} {period}" + (f", by {', '.join(people[:4])}{f' and {len(people) - 4} more' if len(people) > 4 else ''}." if people else ", all by applications or the cloud itself.")
         notes = [f"Only the newest {len(found['events'])} of {found['hits']} records are used. Ask for a shorter period or a name."] if found["hits"] > len(found["events"]) else []
+        if widened:
+            notes.append(f"Nothing matched in the days you asked about, so this shows the last {cloud_activity.KEPT_DAYS} days.")
         if cloud == "azure" and filters.get("kind") == "created" and changes:
             notes.append("Azure's log does not tell a new resource from a changed one, so every write is listed. The oldest one in the period is the likely creation.")
         notes += [str(e)[:200] for e in (doc.get("errors") or []) if "activity" in str(e).lower()][:1]
