@@ -700,7 +700,24 @@ def ask_recommendation(conn, recommendation_id, question, user_id):
     return reviews.save_question(conn, user_id, recommendation_id, question, result, run_id)
 
 
-def ask(conn,question,previous,user_id,conversation,past,on_event=None):
+def anomaly_detail(conn, anomaly_id):
+    """The one finding whose root cause the user asked for, as text for the agent; CloudUnavailable with the reason when it cannot be read."""
+    from . import clouds
+    if clouds.is_azure() or clouds.is_gcp():
+        from . import azure_anomalies
+        try:
+            with azure_anomalies.using("gcp" if clouds.is_gcp() else "azure"):
+                return azure_anomalies.detail(conn, anomaly_id)
+        except azure_anomalies.AlertError as exc:
+            raise CloudUnavailable(str(exc)) from exc
+    from . import aws_anomalies
+    try:
+        return aws_anomalies.backend().detail(anomaly_id)
+    except aws_anomalies.AnomalyError as exc:
+        raise CloudUnavailable(str(exc)) from exc
+
+
+def ask(conn,question,previous,user_id,conversation,past,on_event=None,anomaly_id=None):
     from .agent import session
     if session.tokens_this_month(conn)>=session.monthly_token_cap():
         raise CloudUnavailable("The monthly model limit has been reached. No model request was made.")
@@ -724,15 +741,19 @@ def ask(conn,question,previous,user_id,conversation,past,on_event=None):
     else:
         known = architecture.brief(conn)
     found = ""
-    if clouds.is_azure():  # what the hourly anomaly check found, so "why did it go up?" starts from it
+    if clouds.is_azure() or clouds.is_gcp():  # what the hourly anomaly check found, so "why did it go up?" starts from it
         from . import azure_anomalies
         try:
-            found = azure_anomalies.brief(conn)
+            with azure_anomalies.using("gcp" if clouds.is_gcp() else "azure"):
+                found = azure_anomalies.brief(conn)
         except Exception:  # noqa: BLE001 - the question is answered without them
             found = ""
+    chosen = anomaly_detail(conn, anomaly_id) if anomaly_id else ""  # Root cause on the Anomalies page: the finding to explain
     if on_event:
         from .agent.coordinator import plan
-        if clouds.is_azure():
+        if chosen:
+            on_event({"type":"step","text":"Reading the anomaly and the bill around it…"})
+        elif clouds.is_azure():
             on_event({"type":"step","text":"Investigating the Azure cost export…"})
         elif clouds.is_gcp():
             on_event({"type":"step","text":"Investigating the Google Cloud billing export…"})
@@ -742,7 +763,7 @@ def ask(conn,question,previous,user_id,conversation,past,on_event=None):
     started = time.monotonic()
     try:
         response = Client().invoke("ask",question=question,previous=previous,history=past,notes=notes,**({"architecture":known} if known else {}),
-                                   **({"anomalies":found} if found else {}))
+                                   **({"anomalies":found} if found else {}),**({"anomaly":chosen} if chosen else {}))
     except CloudUnavailable:
         session.record_run(conn,user_id,conversation,"AgentCore scoped investigator",question,
             {"status":"failed", "usage_complete":False, "note":"Remote execution failed; usage could not be recovered."}, int((time.monotonic()-started)*1000))

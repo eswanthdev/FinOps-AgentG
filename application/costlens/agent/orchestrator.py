@@ -772,7 +772,7 @@ class Orchestrator:
         return f"Set up a {period} budget of ${dollars:,}{scope} and alert me at 80% and 100%"
 
     def ask(self, question: str, previous: dict | None = None, *, user_id: str = "local", conversation_id: str | None = None,
-            on_event=None) -> dict:
+            on_event=None, anomaly_id: str | None = None) -> dict:
         """Answer inside a saved conversation. An empty question is answered but not saved."""
         from . import session
         question = (question or "")[:2000]
@@ -781,12 +781,12 @@ class Orchestrator:
         conversation = session.ensure_conversation(self.conn, user_id, conversation_id, question)
         past = session.history(self.conn, user_id, conversation)
         session.add_message(self.conn, conversation, "user", question)
-        response = self._answer(question, previous, user_id, conversation, past, on_event)
+        response = self._answer(question, previous, user_id, conversation, past, on_event, anomaly_id)
         session.add_message(self.conn, conversation, "assistant", str(response.get("message") or ""), response.get("run_id"))
         response["conversation_id"] = conversation
         return response
 
-    def _answer(self, question: str, previous: dict | None, user_id: str, conversation: str, past: list[dict], on_event) -> dict:
+    def _answer(self, question: str, previous: dict | None, user_id: str, conversation: str, past: list[dict], on_event, anomaly_id: str | None = None) -> dict:
         """Use the investigator when a model is configured. Budget creation stays on its reviewed preview flow."""
         from .. import budgets
         from . import investigator, session
@@ -801,7 +801,7 @@ class Orchestrator:
                     "interpretation": {"status": "ok", "module": "memory", "understood": [], "assumptions": [], "query": None}}
         from .. import cloud_app
         if cloud_app.enabled():
-            return cloud_app.ask(self.conn,question,previous,user_id,conversation,past,on_event)
+            return cloud_app.ask(self.conn,question,previous,user_id,conversation,past,on_event,anomaly_id=anomaly_id)
         if budgets.is_budget_request(question):
             return self._ask_deterministic(question, previous)
         client = investigator.make_client()

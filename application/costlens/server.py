@@ -98,7 +98,7 @@ GCP_PATHS = frozenset({"/api/activity", "/api/status", "/api/gcp", "/api/ai-cost
                        "/api/optimize", "/api/recommendations/reviews", "/api/recommendations/safety", "/api/recommendations/investigate", "/api/recommendations/ask", "/api/recommendations/outcome",
                        "/api/commitments", "/api/commitments/purchases", "/api/commitments/quote", "/api/commitments/buy",
                        "/api/automations", "/api/automations/delete", "/api/automations/preview", "/api/automations/check",
-                       "/api/anomalies", "/api/anomalies/feedback", "/api/anomalies/alerts", "/api/anomalies/alerts/remove",
+                       "/api/anomalies", "/api/anomalies/feedback", "/api/anomalies/alerts", "/api/anomalies/alerts/remove", "/api/anomalies/monitors", "/api/anomalies/monitors/remove",
                        "/api/budgets", "/api/cost-budgets", "/api/cost-budgets/suggest", "/api/cost-budgets/delete", "/api/forecast", "/api/forecast/accuracy", "/api/gcp/sources", "/api/agent/runs",
                        "/api/decisions", "/api/decisions/options", "/api/decisions/approve", "/api/decisions/done", "/api/decisions/clear", "/api/decisions/ask-owner",
                        "/api/govern", "/api/govern/suggestions", "/api/govern/suggestions/accept", "/api/govern/suggestions/dismiss", "/api/govern/ledger", "/api/govern/costs", "/api/govern/ask", "/api/govern/rules",
@@ -503,9 +503,20 @@ def make_handler(db_path: str, source_label: str):
             cloud = "gcp" if clouds.is_gcp() else "azure"  # the Google Cloud workspace uses the same method on its own findings and alerts
             currency = cloud_app.gcp_currency() if cloud == "gcp" else cloud_app.azure_currency()
 
+            def options():
+                """What a new monitor can watch: the workspace's subscriptions or projects, tag or label keys, and business groups."""
+                from .query import virtual_tags
+                try:
+                    scope = cloud_app.backend().scope
+                except cloud_app.CloudUnavailable:
+                    return {}
+                names = dict(getattr(scope, "account_names", None) or {})
+                return {"accounts": [{"id": a, "name": names.get(a) or a} for a in scope.accounts], "tag_keys": sorted(scope.tag_keys),
+                        "groups": {key: virtual_tags.values(d) for key, d in virtual_tags.CURRENT.get().items()}}
+
             def page():
                 with found.using(cloud):
-                    return found.summary(conn, currency, bool(mail_ses.sender()))
+                    return found.summary(conn, currency, bool(mail_ses.sender()), options())
             if data is None:
                 if path != "/api/anomalies":
                     raise ApiError(404, "Not found")
@@ -513,11 +524,11 @@ def make_handler(db_path: str, source_label: str):
             now = datetime.now(timezone.utc).isoformat(timespec="seconds")
             try:
                 with found.using(cloud):
-                    return self._azure_anomalies_change(conn, path, data, user, orch, found, now, page)
+                    return self._azure_anomalies_change(conn, path, data, user, orch, found, now, page, options)
             except found.AlertError as exc:
                 raise ApiError(400, str(exc)) from exc
 
-        def _azure_anomalies_change(self, conn, path, data, user, orch, found, now, page):
+        def _azure_anomalies_change(self, conn, path, data, user, orch, found, now, page, options=dict):
             """One change to the findings or alerts of the workspace's cloud (found.using is set by the caller)."""
             cloud = found._p()["cloud"]
             if path == "/api/anomalies/feedback":
@@ -529,6 +540,15 @@ def make_handler(db_path: str, source_label: str):
             elif path == "/api/anomalies/alerts/remove":
                 found.remove_alert(conn, data.get("id"))
                 orch.audit.record(f"{cloud}.anomalies.alert_removed", {"id": data.get("id"), "user": user})
+            elif path == "/api/anomalies/monitors":  # a monitor made in CostLens; nothing is created in the cloud
+                can = options()
+                if not can:
+                    raise ApiError(409, "The bill has not been read yet, so there is nothing to watch.")
+                made = found.save_monitor(conn, data, can["tag_keys"], list(can["groups"]), [a["id"] for a in can["accounts"]], user or "", now)
+                orch.audit.record(f"{cloud}.anomalies.monitor", {"id": made, "dimension": str(data.get("dimension"))[:40], "user": user})
+            elif path == "/api/anomalies/monitors/remove":
+                found.remove_monitor(conn, data.get("id"))
+                orch.audit.record(f"{cloud}.anomalies.monitor_removed", {"id": str(data.get("id"))[:20], "user": user})
             else:
                 raise ApiError(404, "Not found")
             return self._json(200, {**page(), "read_only": False})
@@ -1054,7 +1074,8 @@ def make_handler(db_path: str, source_label: str):
                 self.wfile.flush()
             try:
                 response = orch.ask(data["question"], data.get("previous") if isinstance(data.get("previous"), dict) else None,
-                                    user_id=user, conversation_id=str(data.get("conversation_id") or "") or None, on_event=send)
+                                    user_id=user, conversation_id=str(data.get("conversation_id") or "") or None, on_event=send,
+                                    anomaly_id=data.get("anomaly_id") or None)
                 self._save()
                 send({"type": "done", "response": response})
             except (BrokenPipeError, ConnectionResetError):
@@ -2186,11 +2207,13 @@ def make_handler(db_path: str, source_label: str):
                     q = data.get("question")
                     if not isinstance(q, str):
                         raise ApiError(400, "question must be a string")
+                    if data.get("anomaly_id") not in (None, "") and not (isinstance(data["anomaly_id"], str) and re.fullmatch(r"[A-Za-z0-9-]{1,100}", data["anomaly_id"])):
+                        raise ApiError(400, "Choose an anomaly.")  # the root cause of one finding: Ask is given that finding
                     if path == "/api/ask/stream":
                         return self._stream_ask(orch, user, data)
                     prev = data.get("previous")
                     return self._json(200, orch.ask(q, prev if isinstance(prev, dict) else None, user_id=user,
-                                                    conversation_id=str(data.get("conversation_id") or "") or None))
+                                                    conversation_id=str(data.get("conversation_id") or "") or None, anomaly_id=data.get("anomaly_id") or None))
                 if path == "/api/memories":
                     try:
                         return self._json(201, session.add_memory(conn, user, str(data.get("text", ""))))

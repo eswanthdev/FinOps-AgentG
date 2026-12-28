@@ -123,6 +123,27 @@ CREATE TABLE IF NOT EXISTS cloud_anomaly_sent (
     PRIMARY KEY (alert_id, anomaly_id, recipient)
 );
 
+-- Cost monitors made in the Azure and Google Cloud workspaces, as AWS Cost Anomaly Detection has them (owner's request, 28 December 2026):
+-- by subscription or project, by tag or label, or by CostLens business group; each value on its own (managed) or a chosen few added up (custom).
+-- The built-in monitor, the whole bill by service, is not stored.
+CREATE TABLE IF NOT EXISTS cloud_anomaly_monitors (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cloud TEXT NOT NULL,
+    name TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    dimension TEXT NOT NULL,
+    vals TEXT NOT NULL DEFAULT '[]',
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+-- An alert that watches only some monitors; an alert with no rows here watches every monitor.
+CREATE TABLE IF NOT EXISTS cloud_anomaly_alert_monitors (
+    alert_id INTEGER NOT NULL,
+    monitor TEXT NOT NULL,
+    PRIMARY KEY (alert_id, monitor)
+);
+
 CREATE TABLE IF NOT EXISTS budgets (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,

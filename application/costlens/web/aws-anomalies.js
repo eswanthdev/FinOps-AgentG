@@ -44,8 +44,11 @@
     const key = input("Tag or category key");
     const values = input("Monitor values", "", { placeholder: "Comma-separated values or account IDs" });
     const keyField = field("Tag or category key", key);
-    const valuesField = field("Values to monitor (up to 10)", values);
+    const valuesField = field("Values to monitor", values);
+    const valuesHint = h("p", { class: "muted" });
     const update = () => {
+      // AWS: up to 10 linked accounts or tag values, added up; one cost category value
+      valuesHint.textContent = mode.value !== "CUSTOM" ? "" : dimension.value === "COST_CATEGORY" ? "One cost category value." : "Up to 10 values, watched as one total.";
       keyField.hidden = !["TAG", "COST_CATEGORY"].includes(dimension.value);
       valuesField.hidden = mode.value !== "CUSTOM";
       key.required = !keyField.hidden;
@@ -57,7 +60,7 @@
     dimension.addEventListener("change", update);
     update();
     return form("Create cost monitor", [field("Monitor name", name), field("Type", mode), field("Dimension", dimension),
-      keyField, valuesField, h("p", { class: "muted", text: "Linked account, tag and cost category monitors require an AWS management account. AWS applies monitor limits." })],
+      keyField, valuesField, valuesHint, h("p", { class: "muted", text: "AWS managed watches each value on its own; customer managed adds up the values you choose. Linked account, tag and cost category monitors require an AWS management account. AWS applies monitor limits." })],
       "/api/anomalies/monitors", () => ({ name: name.value, mode: mode.value, dimension: dimension.value,
         key: key.value, values: split(values.value) }), page);
   }
@@ -133,6 +136,12 @@
           });
           foot = h("div", { class: "card-foot" }, feedback, error);
         }
+        // Root cause: Ask is given this finding (AWS's root causes and amounts) and drills into the bill with the AI model.
+        const end = a.AnomalyEndDate || a.AnomalyStartDate;
+        const span = end && end !== a.AnomalyStartDate ? `from ${a.AnomalyStartDate} to ${end}` : `on ${a.AnomalyStartDate}`;
+        const why = h("button", { class: "btn primary", type: "button", text: "Root cause", title: "Open Ask with an AI analysis of this anomaly",
+          onclick: () => U().askAnomaly(`Why did ${a.DimensionValue || "my AWS cost"} rise ${span}? Find the root cause of this anomaly.`, a.AnomalyId) });
+        if (foot) foot.prepend(why); else foot = h("div", { class: "card-foot" }, why);
         rows.appendChild(h("article", { class: "card" },
           h("div", { class: "card-head" }, h("div", {}, h("div", { class: "card-title", text: a.DimensionValue || "Cost anomaly" }),
             h("div", { class: "card-range", text: a.AnomalyStartDate + " – " + (a.AnomalyEndDate || a.AnomalyStartDate) }))),
@@ -176,6 +185,9 @@
       const readOnly = data.read_only !== false;
       if (key === "monitors") {
         if (!readOnly) body.appendChild(monitorForm(page));
+        else body.appendChild(h("p", { class: "notice neutral", text: "AWS offers monitors by AWS services, linked accounts, cost allocation tags and cost categories, "
+          + "each AWS managed (every value on its own) or customer managed (chosen values added up). CostLens reads them all; creating them here is switched off "
+          + "for this site until an administrator allows CostLens to change anomaly settings in AWS. Until then, create them in the AWS console." }));
         for (const m of data.monitors) body.appendChild(h("div", { class: "card aws-monitor" },
           h("h3", { text: m.MonitorName }),
           h("p", { text: (m.MonitorDimension || "Customer managed") + " · Last evaluated " + (m.LastEvaluatedDate || "Awaiting AWS evaluation") }),

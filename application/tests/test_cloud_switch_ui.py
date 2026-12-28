@@ -654,9 +654,12 @@ def test_azure_anomalies_show_the_bill_findings_answers_and_alerts(page, app_url
                     az.set_feedback(conn, body["id"], body["feedback"], "amy", "2026-12-23T11:00:00+00:00")
                 elif path == "/api/anomalies/alerts":
                     az.save_alert(conn, body, "amy", "now")
+                elif path == "/api/anomalies/monitors":
+                    az.save_monitor(conn, body, ["team"], [], [SUB], "amy", "2026-12-28T10:00:00+00:00")
             except az.AlertError as exc:
                 return route.fulfill(status=400, content_type="application/json", body=json.dumps({"error": str(exc)}))
-        route.fulfill(status=200, content_type="application/json", body=json.dumps({**az.summary(conn, "INR", True), "read_only": False}))
+        options = {"accounts": [{"id": SUB, "name": "Sponsorship"}], "tag_keys": ["team"], "groups": {}}
+        route.fulfill(status=200, content_type="application/json", body=json.dumps({**az.summary(conn, "INR", True, options), "read_only": False}))
     page.route("**/api/anomalies*", answer)
     page.route("**/api/anomalies/**", answer)
     page.goto(app_url)
@@ -697,7 +700,33 @@ def test_azure_anomalies_show_the_bill_findings_answers_and_alerts(page, app_url
     box.get_by_role("tab", name="Email alerts (1)").wait_for()
     alert = box.locator("article.card", has_text="Team")
     assert "Right away · ₹1,000.00 or more above expected" in alert.inner_text() and "Nothing emailed yet" in alert.inner_text()
-    assert posted[-1][1]["amount"] == "1000" and posted[-1][1]["recipients"] == "amy@example.com"
+    assert posted[-1][1]["amount"] == "1000" and posted[-1][1]["recipients"] == "amy@example.com" and posted[-1][1]["monitors"] == []
+    # Cost monitors: the built-in one, and one by tag made here, as AWS has them
+    box.get_by_role("tab", name="Cost monitors (1)").click()
+    box.get_by_text("Every service in every subscription, each on its own").wait_for()
+    box.get_by_text("New monitor", exact=True).click()
+    box.get_by_label("Monitor name").fill("By team")
+    box.get_by_label("Monitor dimension").select_option("tag")
+    box.get_by_label("Monitor type").select_option("custom")
+    box.get_by_label("Tag values").fill("web, data")
+    box.get_by_role("button", name="Create monitor").click()
+    box.get_by_role("tab", name="Cost monitors (2)").wait_for()
+    assert posted[-1] == ("/api/anomalies/monitors", {"name": "By team", "dimension": "tag", "mode": "custom", "key": "team", "values": ["web", "data"]})
+    assert "Tag team: data, web, added up" in box.locator("[data-monitor='m1']").inner_text()
+    # Root cause: Ask opens with the question, and the AI analysis is asked for that finding
+    asks = []
+
+    def ask(route):
+        asks.append(json.loads(route.request.post_data))
+        done = {"type": "done", "response": {"kind": "investigation", "message": "P1 v3 on plan rose after a scale-up.", "trace": [], "evidence_queries": [], "suggestions": []}}
+        route.fulfill(status=200, content_type="application/x-ndjson", body=json.dumps(done) + "\n")
+    page.route("**/api/ask/stream", ask)
+    box.get_by_role("tab", name="Anomalies").click()
+    box.get_by_label("Which anomalies").select_option("all")
+    box.locator("[data-anomaly]").first.get_by_role("button", name="Root cause").click()
+    page.get_by_text("P1 v3 on plan rose after a scale-up.").wait_for()
+    assert asks[-1]["anomaly_id"] == found[0]["id"] and asks[-1]["question"].startswith("Why did Azure App Service in Sponsorship rise from")
+    assert "Find the root cause of this anomaly." in page.locator("#thread").inner_text()
     if os.environ.get("SHOTS"):
         box.screenshot(path=f"{os.environ['SHOTS']}/azure-anomalies-alerts.png")
 

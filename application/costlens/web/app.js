@@ -497,6 +497,18 @@
     scrollToBottom();
     try {
       const payload = { question, previous: state.previous, seen: state.seen, conversation_id: state.conversationId };
+      if (view && view.anomaly) { // Root cause on the Anomalies page: the AI model is given that finding and drills into the bill
+        state.whatif = null; state.activity = null;
+        delete payload.seen;
+        payload.anomaly_id = view.anomaly;
+        const resp = await askStream(payload, text => { const t = body.querySelector(".thinking"); if (t) t.lastChild.textContent = text; });
+        if (resp.conversation_id) state.conversationId = resp.conversation_id;
+        body.textContent = "";
+        asst.classList.add("msg-wide");
+        renderAssistant(body, resp);
+        userMsg.scrollIntoView({ behavior: "smooth", block: "start" });
+        return;
+      }
       const live = state.status && state.status.model.mode === "model";
       // Plan first: the dashboard builds from billing data and does not wait for, or depend on, the model.
       const plan = view && view.scenario ? { status: "whatif", scenario: view.scenario } : await api("/api/dashboard/plan", { method: "POST", body: view ? { query: view.query, title: question.replace(/^Why did (.*) change\?$/, "What changed in $1"), asked: view.asked } : { ...payload, whatif: state.whatif, activity: state.activity } }).catch(() => null);
@@ -570,7 +582,7 @@
     } catch (e) {
       body.textContent = "";
       body.appendChild(h("div", { class: "notice error" }, h("div", { text: e.message }),
-        h("button", { class: "btn-ghost", type: "button", text: "Retry", onclick: () => { asst.remove(); userMsg.remove(); state.history.pop(); ask(question); } })));
+        h("button", { class: "btn-ghost", type: "button", text: "Retry", onclick: () => { asst.remove(); userMsg.remove(); state.history.pop(); ask(question, view && view.anomaly ? view : undefined); } })));
     }
     userMsg.scrollIntoView({ behavior: "smooth", block: "start" });
   }
@@ -1183,8 +1195,10 @@
   }
 
   document.addEventListener("DOMContentLoaded", boot);
+  // A new conversation in Ask about one anomaly, answered with an AI root-cause analysis.
+  function askAnomaly(question, id) { newConversation(); return ask(question, { anomaly: id }); }
   window.CostLens = { ask, showView };
   window.CostLensCloud = { get: () => state.cloud, set: setCloud, name: cloudName, label: (dim, fallback) => state.cloud === "azure" && AZURE_LABELS[dim] || state.cloud === "gcp" && GCP_LABELS[dim] || fallback };
-  window.CostLensUI = { datePair, presets, groupOptions, downloadCsv, pin, saveDashboard, observeResize, h, api, toast, kpi, statusPill, fmtDate, fmtTs, localTimes, addDays, mountCard, showView, ask, openQuery, openConversation,
+  window.CostLensUI = { datePair, presets, groupOptions, downloadCsv, pin, saveDashboard, observeResize, h, api, toast, kpi, statusPill, fmtDate, fmtTs, localTimes, addDays, mountCard, showView, ask, askAnomaly, openQuery, openConversation,
                         state, icon, how, loadStatus, loadDims };
 })();

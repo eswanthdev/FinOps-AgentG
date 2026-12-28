@@ -69,3 +69,26 @@ def test_network_failure_is_reported_as_unavailable():
             raise error
     with pytest.raises(aws_anomalies.AnomalyError, match="request failed"):
         aws_anomalies.AWSAnomalies(Offline(), ACCOUNT).summary()
+
+
+def test_a_customer_managed_cost_category_monitor_watches_one_value():
+    backend = aws_anomalies.AWSAnomalies(AWS(), ACCOUNT)
+    with pytest.raises(aws_anomalies.AnomalyError, match="one cost category value"):
+        backend.monitor({"name": "Products", "mode": "CUSTOM", "dimension": "COST_CATEGORY", "key": "Product", "values": ["Shop", "Blog"]})
+
+
+def test_root_cause_detail_carries_aws_root_causes_and_amounts():
+    class Found(AWS):
+        def get_anomalies(self, **kwargs):
+            return {"Anomalies": [{"AnomalyId": "abc-1", "MonitorArn": ARN, "AnomalyStartDate": "2026-11-04", "AnomalyEndDate": "2026-11-04",
+                                   "DimensionValue": "Amazon Elastic Compute Cloud - Compute", "AnomalyScore": {"CurrentScore": 0, "MaxScore": 0.8},
+                                   "Impact": {"MaxImpact": 4.39, "TotalImpact": 4.39, "TotalActualSpend": 9.12, "TotalExpectedSpend": 4.73, "TotalImpactPercentage": 92.81},
+                                   "RootCauses": [{"Service": "Amazon Elastic Compute Cloud - Compute", "Region": "us-east-1", "LinkedAccount": ACCOUNT,
+                                                   "UsageType": "BoxUsage:t3.large", "Impact": {"Contribution": 4.1}}]}]}
+    backend = aws_anomalies.AWSAnomalies(Found(), ACCOUNT)
+    said = backend.detail("abc-1")
+    assert "Monitor: AWS services (AWS managed, by service)." in said and "Dates: 2026-11-04 to 2026-11-04." in said
+    assert "Impact: $4.39 above expected (92.81% more); actual $9.12 against expected $4.73" in said
+    assert "- service Amazon Elastic Compute Cloud - Compute, account 207423186978, region us-east-1, usage type BoxUsage:t3.large: $4.10 of the rise" in said
+    with pytest.raises(aws_anomalies.AnomalyError, match="not among the last 90 days"):
+        backend.detail("other")

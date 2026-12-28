@@ -79,8 +79,9 @@ class AWSAnomalies:
             operand = {"Key": key}
             if mode == "CUSTOM":
                 values = data.get("values")
-                if not isinstance(values, list) or not 1 <= len(values) <= 10:
-                    raise AnomalyError("Select one to ten monitor values.")
+                most = 1 if dimension == "COST_CATEGORY" else 10  # AWS: a customer managed cost category monitor watches one value
+                if not isinstance(values, list) or not 1 <= len(values) <= most:
+                    raise AnomalyError("Select one cost category value." if most == 1 else "Select one to ten monitor values.")
                 operand["Values"] = sorted(set(text(v, "monitor value") for v in values))
                 if dimension == "LINKED_ACCOUNT" and any(not re.fullmatch(r"\d{12}", v) for v in operand["Values"]):
                     raise AnomalyError("Linked accounts must be 12-digit account IDs.")
@@ -143,6 +144,40 @@ class AWSAnomalies:
                 if comparable == spec:
                     return {"SubscriptionArn": prior["SubscriptionArn"], "reused": True}
             return self.call("create_anomaly_subscription", AnomalySubscription=spec)
+
+    def detail(self, anomaly_id):
+        """One finding of the last 90 days, with its monitor and AWS's root causes, as text for the agent's root-cause analysis.
+        Amounts are AWS's own, in US dollars."""
+        anomaly_id = text(anomaly_id, "anomaly ID", 200)
+        today = datetime.now(timezone.utc).date()
+        interval = {"StartDate": (today-timedelta(days=89)).isoformat(), "EndDate": today.isoformat()}
+        found = next((a for a in self.pages("get_anomalies", "Anomalies", DateInterval=interval) if a.get("AnomalyId") == anomaly_id), None)
+        if not found:
+            raise AnomalyError("That anomaly is not among the last 90 days' findings. Refresh the page.")
+        monitor = next((m for m in self.pages("get_anomaly_monitors", "AnomalyMonitors") if m.get("MonitorArn") == found.get("MonitorArn")), {})
+        usd = lambda value: f"${Decimal(str(value)):,.2f}" if value not in (None, "") else "unknown"  # noqa: E731
+        impact = found.get("Impact") or {}
+        spec = monitor.get("MonitorSpecification")
+        lines = [f"Cloud: AWS. Anomaly id {anomaly_id}, found by AWS Cost Anomaly Detection.",
+                 f"Monitor: {monitor.get('MonitorName', 'unknown')} ({'AWS managed' if monitor.get('MonitorType') == 'DIMENSIONAL' else 'customer managed'}"
+                 + (f", by {monitor['MonitorDimension'].lower().replace('_', ' ')}" if monitor.get("MonitorDimension") else "") + ")"
+                 + (f"; it watches {spec}" if spec else "") + ".",
+                 f"What rose: {found.get('DimensionValue') or 'the monitored spend'}.",
+                 f"Dates: {str(found.get('AnomalyStartDate', ''))[:10]} to {str(found.get('AnomalyEndDate', ''))[:10] or 'still going'}.",
+                 f"Impact: {usd(impact.get('TotalImpact'))} above expected"
+                 + (f" ({impact['TotalImpactPercentage']}% more)" if impact.get("TotalImpactPercentage") is not None else "")
+                 + f"; actual {usd(impact.get('TotalActualSpend'))} against expected {usd(impact.get('TotalExpectedSpend'))}; largest day {usd(impact.get('MaxImpact'))} above.",
+                 f"Anomaly score: current {((found.get('AnomalyScore') or {}).get('CurrentScore'))}, highest {((found.get('AnomalyScore') or {}).get('MaxScore'))}.",
+                 "AWS's root causes, largest first:"]
+        causes = sorted(found.get("RootCauses") or [], key=lambda c: -float((c.get("Impact") or {}).get("Contribution") or 0))
+        for c in causes[:10]:
+            parts = [f"{k} {c[key]}" for k, key in (("service", "Service"), ("account", "LinkedAccount"), ("account name", "LinkedAccountName"),
+                                                     ("region", "Region"), ("usage type", "UsageType")) if c.get(key)]
+            lines.append("- " + ", ".join(parts) + (f": {usd(c['Impact']['Contribution'])} of the rise" if (c.get("Impact") or {}).get("Contribution") is not None else ""))
+        if not causes:
+            lines.append("- AWS gave none.")
+        lines.append(f"Feedback given: {found.get('Feedback') or 'none'}.")
+        return "\n".join(lines)[:6000]
 
     def feedback(self, data):
         if set(data) != {"id", "feedback"} or data["feedback"] not in ("YES", "NO", "PLANNED_ACTIVITY"):
