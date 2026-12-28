@@ -598,7 +598,7 @@ def test_azure_govern_shows_written_policies_over_azure_facts(page, app_url, tmp
     page.locator(".nav-item[data-view='govern']").click()
     gov = page.locator("#governPage")
     gov.get_by_text("Storage accounts must require TLS 1.2").first.wait_for()
-    assert gov.get_by_role("tab").all_inner_texts() == ["Policies", "Ledger", "Code"]
+    assert gov.get_by_role("tab").all_inner_texts() == ["Policies", "Non-compliant (1)", "Compliant (5)", "Ledger", "Code"]
     assert "Built-in policies" not in gov.inner_text() and page.locator("#soonPage").is_hidden()
     gov.get_by_text("₹250.00").first.wait_for()  # the non-compliant storage account's cost, in rupees
     gov.get_by_text("Storage accounts must require TLS 1.2").first.click()
@@ -610,6 +610,18 @@ def test_azure_govern_shows_written_policies_over_azure_facts(page, app_url, tmp
     gov.get_by_text("1 resource breaks at least one of the 1 written policy.").wait_for()
     if os.environ.get("SHOTS"):
         page.screenshot(path=f"{os.environ['SHOTS']}/azure-govern.png", full_page=True)
+    # every resource once, under its service: the non-compliant storage account with what it breaks and costs, the compliant one apart
+    gov.get_by_role("tab", name="Non-compliant (1)").click()
+    nc = gov.locator("#gov-panel-noncompliant")
+    nc.get_by_text("store0 (app, centralindia)").wait_for()
+    assert "Storage accounts" in nc.locator(".gov-by-service summary").inner_text() and "1 non-compliant" in nc.inner_text()
+    assert "Breaks: Storage accounts must require TLS 1.2" in nc.inner_text() and "₹250.00 in 30 days" in nc.inner_text()
+    if os.environ.get("SHOTS"):
+        page.screenshot(path=f"{os.environ['SHOTS']}/azure-govern-noncompliant.png", full_page=True)
+    gov.get_by_role("tab", name="Compliant (5)").click()
+    ok = gov.locator("#gov-panel-compliant")
+    ok.get_by_text("Passes: Storage accounts must require TLS 1.2").first.wait_for()
+    assert "store0" not in ok.inner_text() and "Storage accounts" in ok.inner_text()
     gov.get_by_role("tab", name="Ledger").click()
     page.wait_for_timeout(300)
     assert ("/api/govern/ledger", "azure") in seen

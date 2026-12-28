@@ -16,7 +16,7 @@ from collections import Counter
 from datetime import date, datetime, timezone
 
 from . import policy_language
-from .authored_rules import GCP as PREFIX, MAX_LISTED, OUTCOME, _exceptions
+from .authored_rules import GCP as PREFIX, MAX_LISTED, OUTCOME, _exceptions, listed
 
 ANY = "any_resource"
 OWNER_LABELS = ("owner", "createdby", "created_by", "team", "contact")
@@ -204,7 +204,8 @@ def results(conn, doc: dict | None, detail: bool = False, today=None, why: str |
             continue
         kind = spec["service"]
         rows = [(r, _row(r)) for r in resources if kind == ANY or r["kind"] == kind]
-        items = [dict(id=r["id"], account=row["account"], region=row["region"], text=_text(r), outcome=OUTCOME[policy_language.matches(row, spec)]) for r, row in rows]
+        items = [dict(id=r["id"], account=row["account"], region=row["region"], text=_text(r), kind=kind if kind != ANY else r["kind"],
+                      outcome=OUTCOME[policy_language.matches(row, spec)]) for r, row in rows]
         fields = sorted({a[k] for group in spec["any_of"] for a in group for k in ("field", "other_field") if k in a})
         known = {k for _, row in rows for k in row}
         missing = [f for f in fields if rows and f not in known]
@@ -225,12 +226,13 @@ def results(conn, doc: dict | None, detail: bool = False, today=None, why: str |
                 continue
             if place in active:
                 item["outcome"] = "excepted"
-                excepted.append(dict(id=item["id"], account=item["account"], region=item["region"], text=item["text"], **active[place]))
+                excepted.append(dict(id=item["id"], account=item["account"], region=item["region"], text=item["text"], kind=item["kind"], service=words(item["kind"]), **active[place]))
             else:
-                failed.append(dict(id=item["id"], account=item["account"], region=item["region"], text=item["text"], **({"ended": over[place]} if place in over else {})))
+                failed.append(dict(id=item["id"], account=item["account"], region=item["region"], text=item["text"], kind=item["kind"], service=words(item["kind"]), **({"ended": over[place]} if place in over else {})))
         compliant = [i["text"] for i in items if i["outcome"] == "compliant"]
         rule = dict(saved_row, failed=[i["text"] for i in failed], failed_items=failed, excepted=excepted, checked=len(items), unknown=unknown,
-                    passed=len(compliant), compliant=compliant[:MAX_LISTED], policy=spec, required_fields=fields, as_of=(doc or {}).get("read_at"),
+                    passed=len(compliant), compliant=compliant[:MAX_LISTED], compliant_items=listed(items, kind, words),
+                    kind=kind, service="resources of every kind" if kind == ANY else words(kind), policy=spec, required_fields=fields, as_of=(doc or {}).get("read_at"),
                     source="Google Cloud Asset Inventory and Compute Engine, read every hour", limitation=" ".join(notes) or None,
                     truncated=bool(doc) and doc.get("complete") is not True, total_observed=None,
                     status="awaiting_evidence" if doc is None or (rows and unknown == len(rows)) else "evaluated")

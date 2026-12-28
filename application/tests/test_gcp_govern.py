@@ -42,6 +42,8 @@ def test_a_policy_decides_each_resource_and_stays_in_its_workspace():
     authored_rules.save(conn, "Unattached disks are non-compliant", key)
     found = gcp_policy.results(conn, doc(), detail=True, today=TODAY)
     assert len(found) == 1 and [i["id"] for i in found[0]["failed_items"]] == [FREE_DISK] and found[0]["passed"] == 1
+    assert found[0]["failed_items"][0]["service"] == "persistent disks" and found[0]["service"] == "persistent disks"  # the Non-compliant tab groups by it
+    assert [(i["service"], i["kind"]) for i in found[0]["compliant_items"]] == [("persistent disks", "compute_disk")] and FREE_DISK not in [i["id"] for i in found[0]["compliant_items"]]
     assert authored_rules.results(conn, {"volume_checks": []}, today=TODAY) == []  # the AWS workspace does not see it
     from costlens.agent import azure_policy
     assert azure_policy.saved(conn) == []

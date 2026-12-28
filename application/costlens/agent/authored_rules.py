@@ -164,12 +164,35 @@ def results(conn, report, detail=False, today=None):
             else:
                 failed.append(dict(id=item["id"], account=item["account"], region=item["region"], **({"ended": over[place]} if place in over else {})))
         compliant = [_label(i) for i in items if i["outcome"] == "compliant"]
+        for i in failed + excepted:
+            i.update(kind=kind, service=service_words(kind))
         rule = dict(saved, failed=[_label(i) for i in failed], failed_items=failed, excepted=excepted, checked=len(items),
-                    unknown=sum(i["outcome"] == "unknown" for i in items), passed=len(compliant), compliant=compliant[:MAX_LISTED], **more)
+                    unknown=sum(i["outcome"] == "unknown" for i in items), passed=len(compliant), compliant=compliant[:MAX_LISTED],
+                    compliant_items=listed(items, kind, service_words), kind=kind, service=service_words(kind), **more)
         if detail:
             rule["resources"] = [dict(kind=kind, id=str(i["id"]), account=str(i["account"]), region=str(i["region"]), outcome=i["outcome"]) for i in items]
         rules.append(rule)
     return rules
+
+
+AWS_WORDS = {"ebs": "EBS volumes", "elb": "load balancers", "network_transfer": "data transfer", "cloudfront": "CloudFront distributions",
+             "elasticache": "ElastiCache clusters", "ecs": "ECS services", "eks": "EKS clusters", "efs": "EFS file systems"}
+
+
+def service_words(kind: str) -> str:
+    """The kind of an AWS resource as the Govern page names it: EBS volumes, S3 buckets, servers (EC2 instances)."""
+    from .policy_facts import KINDS
+    return AWS_WORDS.get(kind) or (KINDS[kind]["what"] if kind in KINDS else kind.replace("_", " "))
+
+
+def listed(items, kind, words, cap=MAX_LISTED) -> list[dict]:
+    """The compliant resources of one policy, with their place and service, as the Compliant tab lists them; the count stays complete."""
+    out = []
+    for i in items:
+        if i["outcome"] == "compliant" and len(out) < cap:
+            k = i.get("kind") or kind
+            out.append(dict(id=str(i["id"]), account=str(i["account"]), region=str(i["region"]), text=i.get("text") or _label(i), kind=k, service=words(k)))
+    return out
 
 
 def _label(item):

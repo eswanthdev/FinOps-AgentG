@@ -18,7 +18,7 @@ from collections import Counter
 from datetime import datetime, timezone
 
 from . import policy_language
-from .authored_rules import AZURE as PREFIX, MAX_LISTED, OUTCOME, _exceptions
+from .authored_rules import AZURE as PREFIX, MAX_LISTED, OUTCOME, _exceptions, listed
 from ..ingest.azure_facts import ANY, KEY, KINDS, USAGE, WORDS
 
 FACTS_PER_KIND, KINDS_IN_GUIDE = 70, 40
@@ -39,6 +39,11 @@ ends_with; these ignore upper and lower case. Compare words exactly as Azure wri
 qualifier, exception, threshold, period and unit. Never invent a threshold, value or resource. If the instruction is ambiguous,
 unrelated, or cannot be represented faithfully, ask for a clarification in plain text and do not call the tool. Never write the
 policy as text: call define_policy."""
+
+
+def service_words(kind: str) -> str:
+    """The kind of resource as the Govern page names it."""
+    return WORDS.get(kind, kind.replace("_", " "))
 
 
 def load(s3=None) -> tuple[dict | None, str | None]:
@@ -172,7 +177,8 @@ def results(conn, doc: dict | None, detail: bool = False, today=None, why: str |
         kind = spec["service"]
         mine = [r for r in resources if kind == ANY or r["kind"] == kind]
         rows = [(r, _row(r)) for r in mine]
-        items = [dict(id=r["id"], account=row["account"], region=row["region"], text=_text(r), outcome=OUTCOME[policy_language.matches(row, spec)]) for r, row in rows]
+        items = [dict(id=r["id"], account=row["account"], region=row["region"], text=_text(r), kind=kind if kind != ANY else r["kind"],
+                      outcome=OUTCOME[policy_language.matches(row, spec)]) for r, row in rows]
         fields = sorted({a[k] for group in spec["any_of"] for a in group for k in ("field", "other_field") if k in a})
         known = {k for _, row in rows for k in row}
         usage = [f for f in fields if USAGE.fullmatch(f)]
@@ -194,12 +200,13 @@ def results(conn, doc: dict | None, detail: bool = False, today=None, why: str |
                 continue
             if place in active:
                 item["outcome"] = "excepted"
-                excepted.append(dict(id=item["id"], account=item["account"], region=item["region"], text=item["text"], **active[place]))
+                excepted.append(dict(id=item["id"], account=item["account"], region=item["region"], text=item["text"], kind=item["kind"], service=service_words(item["kind"]), **active[place]))
             else:
-                failed.append(dict(id=item["id"], account=item["account"], region=item["region"], text=item["text"], **({"ended": over[place]} if place in over else {})))
+                failed.append(dict(id=item["id"], account=item["account"], region=item["region"], text=item["text"], kind=item["kind"], service=service_words(item["kind"]), **({"ended": over[place]} if place in over else {})))
         compliant = [i["text"] for i in items if i["outcome"] == "compliant"]
         rule = dict(saved_row, failed=[i["text"] for i in failed], failed_items=failed, excepted=excepted, checked=len(items), unknown=unknown,
-                    passed=len(compliant), compliant=compliant[:MAX_LISTED], policy=spec, required_fields=fields, as_of=read_at,
+                    passed=len(compliant), compliant=compliant[:MAX_LISTED], compliant_items=listed(items, kind, service_words),
+                    kind=kind, service="resources of every kind" if kind == ANY else service_words(kind), policy=spec, required_fields=fields, as_of=read_at,
                     source="Azure Resource Graph and Azure Monitor, read every hour", limitation=" ".join(notes) or None,
                     truncated=bool(doc) and doc.get("complete") is not True, total_observed=None,
                     status="awaiting_evidence" if doc is None or (rows and unknown == len(rows)) else "evaluated")
