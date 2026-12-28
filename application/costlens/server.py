@@ -95,7 +95,7 @@ def may_buy() -> bool:
 GCP_PATHS = frozenset({"/api/activity", "/api/status", "/api/gcp", "/api/ai-costs", "/api/kubernetes", "/api/kubernetes/changes", "/api/kubernetes/connect", "/api/kubernetes/connect/revoke", "/api/home", "/api/k8s/overview", "/api/ai-providers", "/api/ai-providers/refresh", "/api/ai-providers/people", "/api/ai-providers/optimize", "/api/saas", "/api/saas/refresh", "/api/saas/upload", "/api/topology", "/api/query", "/api/dimensions", "/api/ask", "/api/ask/stream", "/api/dashboard/plan",
                        "/api/virtual-tags", "/api/virtual-tags/preview", "/api/virtual-tags/together", "/api/virtual-tags/suggest",
                        "/api/audit", "/api/users", "/api/whatif", "/api/whatif/sections", "/api/whatif/stopped", "/api/whatif/check", "/api/whatif/ask",
-                       "/api/optimize", "/api/recommendations/reviews", "/api/recommendations/safety",
+                       "/api/optimize", "/api/recommendations/reviews", "/api/recommendations/safety", "/api/recommendations/investigate", "/api/recommendations/ask", "/api/recommendations/outcome",
                        "/api/commitments", "/api/commitments/purchases", "/api/commitments/quote", "/api/commitments/buy",
                        "/api/automations", "/api/automations/delete", "/api/automations/preview", "/api/automations/check",
                        "/api/anomalies", "/api/anomalies/feedback", "/api/anomalies/alerts", "/api/anomalies/alerts/remove",
@@ -1419,7 +1419,7 @@ def make_handler(db_path: str, source_label: str):
                             continue  # the other workspace's decision
                         found["reviews"].setdefault(d["recommendation_id"], {"investigation": None, "outcome": None})["decision"] = {
                             "choice": d["choice"], "label": d["choice_label"], "status": d["status"], "attention": decisions.attention(d, reference_day(conn))}
-                    return self._json(200, {**found, "investigation_available": cloud_app.enabled() and not clouds.is_gcp()})  # GCP investigations come next
+                    return self._json(200, {**found, "investigation_available": cloud_app.enabled()})
                 if cloud_app.enabled() and path in ("/api/optimize","/api/govern"):
                     raise ApiError(501,"This module is not connected to the cloud backend yet.")
                 if path == "/api/commitments/purchases" and clouds.is_azure():  # Azure savings plans ordered through CostLens

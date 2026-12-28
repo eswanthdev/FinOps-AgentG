@@ -235,6 +235,90 @@ def azure_playbook(resource_id: str) -> dict:
     return AZURE_PLAYBOOKS.get(m[1] if m else "", AZURE_GENERIC)
 
 
+GCP_DECIDE = DECIDE.replace("resource_facts says exists is false", "the facts say the resource no longer exists")
+GCP_GENERIC = {
+    "label": "Google Cloud resource",
+    "checks": [
+        "Start with the facts: does it still exist, its state and settings, what uses it and what it uses, its owner and environment labels.",
+        "Load: what Cloud Monitoring measured in the last 30 days, and on how many days. Fewer than 14 days is too few to call something idle.",
+        "The bill: what it cost each day and by SKU. Is the cost steady, falling or new?",
+        "Who created or changed it, from the audit records of the last 30 days. Older changes are not in them.",
+        "What the recommendation is worth a month, from the recommendation. A finding with no estimate is still a finding: say what decides it.",
+    ],
+    "limits": ["What runs inside the resource or what is stored in it is not read.", "Cloud Monitoring figures are read for VMs and Cloud SQL instances only."],
+    "verdict": ("Go ahead when the facts and the bill both support the change and nothing uses the resource. Check first when one named point must be "
+                "confirmed by its owner. Keep as it is when the facts speak against the change. " + GCP_DECIDE),
+}
+GCP_VM = {
+    "label": "Compute Engine VM",
+    "checks": [
+        "State: running, or stopped (TERMINATED: only its disks and addresses are still billed).",
+        "Processor load over 30 days: the average and the busiest minute, and on how many days it was measured.",
+        "Environment and owner labels. A non-production VM is a candidate for nights and weekends off or for Spot.",
+        "Is it a GKE node (used by a cluster)? Then the cluster decides, not the VM.",
+        "Who created or changed it, and what disks and addresses it uses.",
+    ],
+    "limits": ["Which programs run inside the VM is not visible from outside.", "Memory is measured only when the Ops Agent is installed; CostLens does not read it."],
+    "verdict": ("Go ahead when the load is almost nothing on at least 14 measured days, or the VM is stopped and only its disks cost money. Check first "
+                "when it is busy at set times, measured for too few days, or the change needs a restart. Keep as it is when the load is regular and high. " + GCP_DECIDE),
+}
+GCP_DISK = {
+    "label": "Compute Engine disk or snapshot",
+    "checks": ["Is the disk attached, and to which VM (used_by)? For a snapshot: how old is it and which disk is it of (uses)?",
+               "Its size and type, and what it costs each day.", "Is there a snapshot of the disk? Who made or detached it, and when?"],
+    "limits": ["What is stored on the disk is not visible.", "Reads and writes are not measured by CostLens."],
+    "verdict": "Go ahead when the disk is attached to nothing and its owner is known or a snapshot exists. Check first when no snapshot is known and nobody owns it. " + GCP_DECIDE,
+}
+GCP_CLUSTER = {
+    "label": "GKE cluster",
+    "checks": [
+        "Its node pools: how many, with or without the cluster autoscaler, on demand or Spot. How many nodes run (used_by).",
+        "The nodes' processor load is in their own facts: say only what the recommendation states about it.",
+        "The bill: the cluster fee by SKU, and whether Google's free tier credit pays for it. The nodes are billed as Compute Engine VMs.",
+        "Environment label: Spot nodes fit non-production and fault-tolerant workloads only.",
+        "Who created the cluster, and when.",
+    ],
+    "limits": ["Pod requests and what runs in the cluster are not read here; the Kubernetes workspace shows them when a collector is connected.",
+               "Whether pods would fit on fewer nodes is not known from outside."],
+    "verdict": ("Go ahead when the cluster is non-production or its nodes are steadily idle, and turning on the autoscaler cannot stop a workload. "
+                "Check first when workloads need a fixed size or cannot be interrupted. Keep as it is when the fixed size is on purpose. " + GCP_DECIDE),
+}
+GCP_BUCKET = {
+    "label": "Cloud Storage bucket",
+    "checks": ["Storage class, location type (region, dual-region, multi-region), lifecycle rules, Autoclass, versioning and soft delete.",
+               "The bill by SKU: storage, operations and data transfer. Is it growing?", "Environment and owner labels, and who created it."],
+    "limits": ["How old the objects are and how often they are read is not known.", "The number of old versions is not read."],
+    "verdict": "Go ahead when a lifecycle rule or Autoclass cannot delete data anyone needs. Check first when retention rules or audits may apply. " + GCP_DECIDE,
+}
+GCP_SQL = {
+    "label": "Cloud SQL instance",
+    "checks": ["State and activation policy (ALWAYS or NEVER), machine tier, availability (ZONAL or REGIONAL), storage size, replica or not.",
+               "Processor load and the most connections on any day over 30 days, and on how many days measured.",
+               "The bill by SKU: processor and memory stop when it is stopped; storage, backups and addresses do not.",
+               "Environment and owner labels. Who created or changed it."],
+    "limits": ["Which applications connect, and the queries they run, are not read.", "Memory use is not read."],
+    "verdict": ("Go ahead when nobody connected on at least 14 measured days, or it is non-production with high availability. Check first when "
+                "replicas, scheduled jobs or a restart are involved. Keep as it is when it is busy. " + GCP_DECIDE),
+}
+GCP_PROJECT = {
+    "label": "Google Cloud project charge",
+    "checks": ["The bill of the SKUs the finding is about: how much each day, and whether it is growing.",
+               "Which resources produce it, when the recommendation names them (a GKE cluster for Prometheus samples, log buckets kept long).",
+               "What the recommendation says is worth saving. With no estimate, say what decides it."],
+    "limits": ["Which metrics or logs anyone reads is not known.", "The charge is the project's: the bill does not split it by resource."],
+    "verdict": "Check first is the usual answer: the charge is real, and its owner must say which metrics or logs are needed. " + GCP_DECIDE,
+}
+GCP_PLAYBOOKS = {"instances": GCP_VM, "disks": GCP_DISK, "snapshots": GCP_DISK, "clusters": GCP_CLUSTER, "buckets": GCP_BUCKET, "sqlinstances": GCP_SQL}
+
+
+def gcp_playbook(resource_id: str) -> dict:
+    """By the kind of Google Cloud resource, read from its name."""
+    from ..query.gcp_topology import collection
+    if (resource_id or "").startswith("//cloudresourcemanager.googleapis.com/projects/"):
+        return GCP_PROJECT
+    return GCP_PLAYBOOKS.get(collection(resource_id or ""), GCP_GENERIC)
+
+
 def playbook(service: str, resource: str = "") -> dict:
     """By the kind of resource first: one service tab can hold servers, disks and snapshots."""
     kind = re.search(r"(?:^|/)(i|vol)-[0-9a-f]+$", resource or "")

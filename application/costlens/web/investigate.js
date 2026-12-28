@@ -68,18 +68,18 @@
   function tiles(f) {
     const load = f.load || {}, c = f.comparison, rows = [];
     const add = (label, value, below) => { if (value) rows.push(el("div", {}, el("dt", { text: label }), el("dd", {}, el("b", { text: value }), below ? el("span", { text: below }) : null))); };
-    const gone = f.exists === false, what = f.kind === "server" ? "Server" : f.kind === "disk" ? "Disk" : f.kind === "serverfarms" ? "App Service plan" : "Resource";
+    const gone = f.exists === false, what = f.kind === "server" ? "Server" : f.kind === "disk" ? "Disk" : f.kind === "serverfarms" ? "App Service plan" : f.cloud === "gcp" && f.kind ? title(f.kind) : "Resource";
     add(what, gone ? "Deleted" : f.state ? title(f.state) : f.exists ? "Exists" : "", gone && f.deleted_by ? "by " + person(f.deleted_by).join(", ") : f.name || f.resource);
     if (c) add("Size", `${c.from} to ${c.to}`, c.summary); else if (f.type) add("Size", f.type, f.size);
     if (load.cpu_average) add(load.cpu_name || "Processor", load.cpu_average + " on average", `Busiest ${load.busiest || "5 minutes"} ` + load.cpu_busiest_5_minutes);
     if (load.cpu_average && load.operations) add("Use", load.operations, load.speed);
     else if (load.operations) add("Use", load.operations, load.speed);
-    if (load.memory) add("Memory", /^Not measured/.test(load.memory) ? "Not measured" : load.memory.replace(/^Memory (in use|free): |\.$/g, ""), /^Not measured/.test(load.memory) ? (f.cloud === "azure" ? "Azure Monitor does not report it" : "Needs the CloudWatch agent") : "");
+    if (load.memory) add("Memory", /^Not measured/.test(load.memory) ? "Not measured" : load.memory.replace(/^Memory (in use|free): |\.$/g, ""), /^Not measured/.test(load.memory) ? (f.cloud === "azure" ? "Azure Monitor does not report it" : f.cloud === "gcp" ? "Needs the Ops Agent" : "Needs the CloudWatch agent") : "");
     if ((f.used_by || []).length) add("Used by", f.used_by.map(u => u.name + (u.state ? ` (${u.state.toLowerCase()})` : "")).join(", "));
     if (f.created_by) add("Made by", ...person(f.created_by));
     else if (f.last_changed_by) add("Last changed by", ...person(f.last_changed_by));
-    if (f.billed_30_days && f.cloud === "azure") add("Billed in 30 days", f.billed_30_days);
-    add("Owner", f.owner || "Not recorded", f.owner ? "" : "No owner tag on it");
+    if (f.billed_30_days && (f.cloud === "azure" || f.cloud === "gcp")) add("Billed in 30 days", f.billed_30_days);
+    if (f.kind !== "project") add("Owner", f.owner || "Not recorded", f.owner ? "" : f.cloud === "gcp" ? "No owner label on it" : "No owner tag on it");
     return el("dl", { class: "inv-facts" }, rows);
   }
   // Processor load per day: the busiest five minutes behind, the average in front.
@@ -108,6 +108,7 @@
   function suggestions(r, f) {
     const thing = f && f.kind === "server" ? "this server" : f && f.kind === "disk" ? "this disk" : f && f.kind === "serverfarms" ? "this plan" : "it", size = f && f.comparison ? f.comparison.to : "";
     if (f && f.cloud === "azure") return ["What breaks if we do this?", `Who changed ${thing} last?`, `Who is the owner of ${thing}?`, "How much does it cost us now?"];
+    if (f && f.cloud === "gcp") return f.kind === "project" ? ["Which SKUs make up this charge?", "Is it growing?", "What do we have to change to lower it?"] : ["What breaks if we do this?", `Who created ${thing}?`, `Who is the owner of ${thing}?`, "How much does it cost us now?"];
     return [size && f.kind === "server" ? `Will it get slower on ${size}?` : "What breaks if we do this?", `Who created ${thing}?`, `Who is the owner of ${thing}?`, f && f.kind === "server" ? "What do we have to do before the change?" : "How much does it cost us now?"];
   }
   function asking(r, ctx) {
@@ -118,7 +119,7 @@
     const asked = (question, body, open) => el("details", Object.assign({ class: "whatif-answer" }, open ? { open: "" } : {}), el("summary", { class: "whatif-q", text: question }), body);
     const show = (q, i, all) => log.append(asked(q.question, answer(q), i === all.length - 1)); // earlier questions stay folded
     const ask = async question => {
-      const wait = el("p", { class: "muted", text: `Checking ${ctx.cloud === "azure" ? "Azure" : "AWS"} and the bill…` }), spot = asked(question, wait, true);
+      const wait = el("p", { class: "muted", text: `Checking ${ctx.cloud === "azure" ? "Azure" : ctx.cloud === "gcp" ? "Google Cloud" : "AWS"} and the bill…` }), spot = asked(question, wait, true);
       log.append(spot); send.disabled = true;
       try {
         const q = await U().api("/api/recommendations/ask", { method: "POST", body: { recommendation_id: r.id, question } });
@@ -132,15 +133,15 @@
     return el("section", { class: "inv-ask" }, el("h4", { text: "Ask about it" }), log,
       el("div", { class: "inv-chips" }, suggestions(r, (ctx.review().investigation || {}).facts).map(q => el("button", { class: "btn-ghost", type: "button", text: q, onclick: () => go(q) }))),
       el("form", { class: "whatif-ask", onsubmit: e => { e.preventDefault(); go(field.value.trim()); } }, field, send),
-      el("p", { class: "muted", text: ctx.cloud === "azure" ? "Answered by AI from Azure's resource list, Azure Monitor, the Activity Log and the bill. It cannot change anything." : "Answered by AI from live AWS figures, the bill and the activity records. It cannot change anything." }));
+      el("p", { class: "muted", text: ctx.cloud === "azure" ? "Answered by AI from Azure's resource list, Azure Monitor, the Activity Log and the bill. It cannot change anything." : ctx.cloud === "gcp" ? "Answered by AI from Google's resource list, Cloud Monitoring, the audit records and the bill. It cannot change anything." : "Answered by AI from live AWS figures, the bill and the activity records. It cannot change anything." }));
   }
-  const USED = { azure_resource_facts: "Facts from Azure: state, what uses it, load and who changed it", azure_resource_usage: "The bill of this resource", recommendation_detail: "The recommendation", resource_facts: "Live facts from AWS: state, load, uses and who made it", resource_usage: "The bill of this resource", peer_resources: "Similar resources in the bill", bucket_profile: "S3 Storage Lens",
+  const USED = { gcp_resource_facts: "Facts from Google Cloud: state, what uses it, load and who changed it", gcp_resource_usage: "The bill of this resource", azure_resource_facts: "Facts from Azure: state, what uses it, load and who changed it", azure_resource_usage: "The bill of this resource", recommendation_detail: "The recommendation", resource_facts: "Live facts from AWS: state, load, uses and who made it", resource_usage: "The bill of this resource", peer_resources: "Similar resources in the bill", bucket_profile: "S3 Storage Lens",
     audit_events: "The activity records of all accounts", check_resource: "Live check of another resource", query_costs: "The bill", data_coverage: "Which days the bill covers" };
 
   function block(r, ctx) {
     const box = el("div", { class: "inv-box" });
     async function run(btn) {
-      btn.disabled = true; btn.textContent = `Checking ${ctx.cloud === "azure" ? "Azure" : "AWS"} and the bill… (up to 2 minutes)`;
+      btn.disabled = true; btn.textContent = `Checking ${ctx.cloud === "azure" ? "Azure" : ctx.cloud === "gcp" ? "Google Cloud" : "AWS"} and the bill… (up to 2 minutes)`;
       try {
         const res = await U().api("/api/recommendations/investigate", { method: "POST", body: { recommendation_id: r.id } });
         ctx.set({ investigation: res });
@@ -171,9 +172,9 @@
       if (!inv) {
         box.replaceChildren(el("h4", { text: "Is this safe, and is it worth it?" }), el("p", { class: "muted", text: ctx.cloud === "azure"
             ? "The agent checks whether it still exists in Azure, what uses it, how busy Azure Monitor measured it in the last 30 days, who changed it and what it costs, and then says what to do. It only reads."
+            : ctx.cloud === "gcp" ? "The agent checks whether it still exists in Google Cloud, what uses it, how busy Cloud Monitoring measured it in the last 30 days, who made or changed it and what it costs, and then says what to do. It only reads."
             : "The agent checks whether it still exists, how busy it was in the last 30 days, who made it and what it costs, and then says what to do. It only reads." }),
-          el("div", { class: "inv-actions" }, button || el("span", { class: "muted", text: ctx.info.error ? "Investigations are not available: " + ctx.info.error : ctx.cloud === "gcp" ? "Investigations of Google Cloud findings come next. The safety check above reads Google's resource list."
-          : `Investigations need a connected ${ctx.cloud === "azure" ? "Azure subscription" : "AWS account"}.` })), outcome(null));
+          el("div", { class: "inv-actions" }, button || el("span", { class: "muted", text: ctx.info.error ? "Investigations are not available: " + ctx.info.error : `Investigations need a connected ${ctx.cloud === "azure" ? "Azure subscription" : ctx.cloud === "gcp" ? "Google Cloud project" : "AWS account"}.` })), outcome(null));
         return;
       }
       const p = parts(inv.answer), f = inv.facts;

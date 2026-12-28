@@ -103,6 +103,13 @@ INVESTIGATION_SPECS = [
      "input_schema": {"type": "object", "additionalProperties": False, "properties": {
          "resource": {"type": "string", "description": "The full Azure resource ID, exactly as the recommendation gives it"},
          "days": {"type": "integer", "description": "Window, 7 to 90"}}, "required": ["resource", "days"]}},
+    {"name": "gcp_resource_facts", "description": "Facts of one Google Cloud resource from the hourly Google resource list: whether it still exists, its state, size and settings, what it uses and what uses it, owner and environment labels, the processor load and connections Cloud Monitoring measured over 30 days, and who created, changed or deleted it in the Cloud Audit Logs.",
+     "input_schema": {"type": "object", "additionalProperties": False, "properties": {
+         "resource": {"type": "string", "description": "The full Google Cloud resource name, exactly as the recommendation gives it"}}, "required": ["resource"]}},
+    {"name": "gcp_resource_usage", "description": "What one Google Cloud resource cost each day, by SKU, from the Cloud Billing export, with its labels. Amounts in the bill's currency, after committed and sustained use discounts.",
+     "input_schema": {"type": "object", "additionalProperties": False, "properties": {
+         "resource": {"type": "string", "description": "The full Google Cloud resource name, exactly as the recommendation gives it"},
+         "days": {"type": "integer", "description": "Window, 7 to 90"}}, "required": ["resource", "days"]}},
 ]
 SPECS += INVESTIGATION_SPECS
 from ..workflow.tools import SPECS as WORKFLOW_SPECS
@@ -125,7 +132,7 @@ AZURE_TOOLS = frozenset({"query_costs", "data_coverage", "dashboard_query", "das
 
 # Google Cloud starts with its bill only: the overview, the cost explorer and the data page. Every other tool reads AWS and is refused.
 GCP_TOOLS = frozenset({"dashboard_commitments", "dashboard_optimization", "dashboard_safety", "dashboard_sections", "dashboard_whatif", "query_costs", "data_coverage", "dashboard_query", "dashboard_dimensions", "dashboard_status", "dashboard_gcp", "dashboard_virtual",
-                       "dashboard_kpis", "dashboard_aicost", "dashboard_kubernetes", "dashboard_topology"})
+                       "dashboard_kpis", "dashboard_aicost", "dashboard_kubernetes", "dashboard_topology", "recommendation_detail", "gcp_resource_facts", "gcp_resource_usage"})
 
 
 def azure_specs() -> list[dict]:
@@ -196,6 +203,29 @@ def recommendation_detail(backend, recommendation_id):
                        if rule.get(k) not in (None, "", [], {})}
     return {"status": "ok", "recommendation": out, "report_window": report.get("window"),
             "note": "CostLens recommendations are proposals from billing and AWS evidence; nothing has been changed."}
+
+
+def gcp_recommendation_detail(backend, recommendation_id):
+    """A Google Cloud recommendation as Optimize shows it, with the check that produced it. Amounts in the bill's currency."""
+    if not isinstance(recommendation_id, str) or not _REC_ID.fullmatch(recommendation_id):
+        raise ValueError("invalid recommendation ID")
+    from ..query import gcp_optimize
+    report = gcp_optimize.report(backend)
+    if report.get("state") != "ok":
+        return {"status": "unavailable", "reason": report.get("reason", "No Google Cloud optimization evidence")}
+    rec = next((r for r in report["recommendations"] if r.get("id") == recommendation_id), None)
+    if rec is None:
+        return {"status": "not_found", "reason": "The recommendation is not in the current Optimize report (it may have been resolved)."}
+    out = {k: rec.get(k) for k in (*_REC_FIELDS, "impact", "learn_more") if rec.get(k) not in (None, "", [])}
+    for key in ("monthly_savings_usd", "current_monthly_cost_usd"):
+        if rec.get(key) is not None:
+            out[key.removesuffix("_usd") + "_display"] = backend.show(int(Decimal(str(rec[key])) * 1_000_000_000))
+        out.pop(key, None)
+    rule = gcp_optimize.RULES.get(rec.get("rule_id") or "")
+    if rule:
+        out["rule"] = {"id": rec["rule_id"], "title": rule[0], "action": rule[1], "confidence": rule[2], "why": rule[3], "risk": rule[4], "source": "CostLens check on the Google Cloud resource list"}
+    return {"status": "ok", "recommendation": out, "report_window": report.get("window"), "currency": report.get("currency"),
+            "note": "CostLens recommendations are proposals from the Cloud Billing export, the Google Cloud resource list and Google Recommender; nothing has been changed."}
 
 
 def azure_recommendation_detail(backend, recommendation_id):
@@ -922,7 +952,17 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
     if name == "recommendation_detail":
         if getattr(backend, "source", "cur") == "azure":
             return azure_recommendation_detail(backend, arguments["recommendation_id"])
+        if getattr(backend, "source", "cur") == "gcp":
+            return gcp_recommendation_detail(backend, arguments["recommendation_id"])
         return recommendation_detail(backend, arguments["recommendation_id"])
+    if name in ("gcp_resource_facts", "gcp_resource_usage"):
+        if getattr(backend, "source", "cur") != "gcp":
+            raise PermissionError("This reads Google Cloud only.")
+        from ..query import gcp_evidence, gcp_topology
+        doc, why = gcp_topology.load()
+        if name == "gcp_resource_facts":
+            return gcp_evidence.facts(doc, arguments["resource"], why)
+        return gcp_evidence.usage(backend, arguments["resource"], arguments["days"], doc)
     if name in ("azure_resource_facts", "azure_resource_usage"):
         if getattr(backend, "source", "cur") != "azure":
             raise PermissionError("This tool reads Azure only.")
