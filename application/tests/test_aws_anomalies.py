@@ -86,9 +86,39 @@ def test_root_cause_detail_carries_aws_root_causes_and_amounts():
                                    "RootCauses": [{"Service": "Amazon Elastic Compute Cloud - Compute", "Region": "us-east-1", "LinkedAccount": ACCOUNT,
                                                    "UsageType": "BoxUsage:t3.large", "Impact": {"Contribution": 4.1}}]}]}
     backend = aws_anomalies.AWSAnomalies(Found(), ACCOUNT)
-    said = backend.detail("abc-1")
+    said, opening = backend.detail("abc-1")
+    assert opening["filters"] == [{"dimension": "service", "values": ["AmazonEC2"]}, {"dimension": "account", "values": [ACCOUNT]}]
+    assert (opening["start"], opening["end"], opening["compare_start"], opening["group_by"]) == ("2026-11-04", "2026-11-05", "2026-11-03", "usage_type")
+    assert "here AmazonEC2." in said
     assert "Monitor: AWS services (AWS managed, by service)." in said and "Dates: 2026-11-04 to 2026-11-04." in said
     assert "Impact: $4.39 above expected (92.81% more); actual $9.12 against expected $4.73" in said
     assert "- service Amazon Elastic Compute Cloud - Compute, account 207423186978, region us-east-1, usage type BoxUsage:t3.large: $4.10 of the rise" in said
     with pytest.raises(aws_anomalies.AnomalyError, match="not among the last 90 days"):
         backend.detail("other")
+
+
+def test_root_cause_breakdown_runs_although_the_question_names_the_dates():
+    """Seen live on 28 December 2026: the question's dates pinned query_costs to them, so the breakdown against the days before was refused."""
+    from costlens.agent import cloud_runtime
+    from costlens.agent.investigator import ModelTurn
+    from costlens.azure_anomalies import breakdown
+    calls = []
+
+    class Tools:
+        def initialize(self):
+            return {}
+
+        def call(self, name, **arguments):
+            calls.append((name, arguments))
+            return {"status": "ok", "total_display": "$1.00"}
+
+    class Client:
+        model = "m"
+
+        def create(self, system, messages, tools):
+            return ModelTurn("end_turn", [{"type": "text", "text": "KMS rose with more requests."}])
+    opening = breakdown("2026-12-14", "2026-12-22", {"service": ["awskms"]}, "usage_type")
+    result = cloud_runtime.invoke({"operation": "ask", "question": "Why did AWS Key Management Service rise from 2026-12-14 to 2026-12-22? Find the root cause of this anomaly.",
+                                   "anomaly": "Impact: $4.39 above expected.", "anomaly_query": opening}, tools=Tools(), client=Client())
+    assert result["status"] == "ok" and calls[0] == ("query_costs", opening)
+    assert (opening["compare_start"], opening["compare_end"], opening["end"]) == ("2026-12-05", "2026-12-14", "2026-12-23")

@@ -7,7 +7,7 @@ from tests.test_ui import app_url, browser, page, pytestmark  # noqa: F401
 ARN = "arn:aws:ce::207423186978:anomalymonitor/example"
 SUMMARY = {"source": "aws_cost_anomaly_detection", "account": "207423186978", "interval": {"StartDate": "2026-11-29", "EndDate": "2026-12-28"},
            "monitors": [{"MonitorArn": ARN, "MonitorName": "Default-Services-Monitor", "MonitorType": "DIMENSIONAL", "MonitorDimension": "SERVICE"}],
-           "anomalies": [{"AnomalyId": "abc-1", "MonitorArn": ARN, "AnomalyStartDate": "2026-12-04", "AnomalyEndDate": "2026-12-05",
+           "anomalies": [{"AnomalyId": "abc-1", "MonitorArn": ARN, "AnomalyStartDate": "2026-12-04T00:00:00Z", "AnomalyEndDate": "2026-12-05T00:00:00Z",
                           "DimensionValue": "Amazon Elastic Compute Cloud - Compute",
                           "Impact": {"TotalImpact": 4.39, "TotalActualSpend": 9.12, "TotalExpectedSpend": 4.73},
                           "RootCauses": [{"Service": "Amazon Elastic Compute Cloud - Compute", "UsageType": "BoxUsage:t3.large", "Region": "us-east-1",

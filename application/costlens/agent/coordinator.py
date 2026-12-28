@@ -76,7 +76,9 @@ class ScopedTools:
     def __init__(self, backend, contract: AgentContract, question=""):
         self.backend = backend
         self.contract = contract
-        self.window = requested_window(question) if contract.name == "visualize" else None
+        from .investigator import ANOMALY
+        # Root cause names the anomaly's dates in its question, but the analysis must look at the days before it as well
+        self.window = requested_window(question) if contract.name == "visualize" and not ANOMALY.get() else None
         self.no_filters = contract.name == "visualize" and bool(re.search(r"\bno filters\b", question, re.I))
         self.question = question
 
@@ -238,7 +240,9 @@ def coordinate(question: str, execute, *, clock=time.monotonic, timeout_seconds=
     if state != "ok":
         from .investigator import BLOCKED
         blocked = any(o.get("note") == BLOCKED for o in outputs)
-        text += ("\n\n" if text else "") + (BLOCKED if blocked else "Some requested work could not be completed. No result was inferred for unavailable specialists.")
+        why = sorted({o["note"] for o in outputs if o.get("status") != "ok" and o.get("note")})  # say why, e.g. a time limit or rejected numbers
+        text += ("\n\n" if text else "") + (BLOCKED if blocked else "Some requested work could not be completed. No result was inferred for unavailable specialists."
+                                              + (" " + " ".join(why) if why else ""))
     return {"status": state, "kind": "investigation", "worker": "coordinator", "task_id": task_id,
             "message": text, "trace": trace, "evidence_queries": evidence[:6], "suggestions": [],
             "repaired": False, "agents": outputs, "seconds": round(last - started, 1),

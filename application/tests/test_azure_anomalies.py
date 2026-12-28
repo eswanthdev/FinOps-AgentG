@@ -345,7 +345,10 @@ def test_root_cause_gives_the_agent_one_finding_as_evidence(tmp_path):
     found, judged = az.find(rows(spikes={25: 1500}), TODAY, "INR", {SUB: "Sponsorship"})
     found[0].update(az.explain(found[0], [{"meter": "P1 v3", "resource": PLAN, "group": "app", "tags": "", "first": 1700 * R, "base": 14 * 200 * R}], []))
     az.keep(conn, found, judged, "2026-12-23T10:00:00+00:00")
-    said = az.detail(conn, found[0]["id"])
+    said, opening = az.detail(conn, found[0]["id"])
+    assert opening == {"kind": "variance", "start": "2026-12-18", "end": "2026-12-19", "compare_start": "2026-12-17", "compare_end": "2026-12-18",
+                       "metric": "unblended", "granularity": "total", "group_by": "usage_type", "top_n": 10, "credits": "exclude",
+                       "filters": [{"dimension": "account", "values": [SUB]}, {"dimension": "service", "values": ["Azure App Service"]}]}
     assert "Anomaly id " + found[0]["id"] in said and "What rose: Azure App Service in Sponsorship (subscription " + SUB + ")" in said
     assert "Impact: ₹1,500.00 above expected" in said and '{"account": ["' + SUB + '"], "service": ["Azure App Service"]}' in said
     assert "- P1 v3 on plan (resource group app): ₹1,500.00 more." in said and "(flagged)" in said and "Answer given on the page: none yet." in said
@@ -386,6 +389,7 @@ def test_ask_with_an_anomaly_passes_that_finding_to_the_agent(server, tmp_path, 
     status, answer, _ = call(server, "POST", "/api/ask", {"question": "Why did it rise?", "anomaly_id": found[0]["id"]}, H)
     assert status == 200 and answer["message"] == "P1 v3 rose."
     assert "Impact: ₹1,500.00 above expected" in asked[-1]["anomaly"] and "Monitor: Whole bill by service" in asked[-1]["anomalies"]
+    assert asked[-1]["anomaly_query"]["kind"] == "variance" and asked[-1]["anomaly_query"]["group_by"] == "usage_type"
     assert call(server, "POST", "/api/ask", {"question": "Why?", "anomaly_id": "0" * 16}, H)[0] in (400, 503)
     assert call(server, "POST", "/api/ask", {"question": "Why?", "anomaly_id": "bad id!"}, H)[0] == 400
     with az.using("gcp"):  # Google Cloud's agent is given its own findings too
@@ -406,3 +410,47 @@ def test_monitor_routes_create_and_remove(server, tmp_path, monkeypatch):  # noq
     assert [m["name"] for m in made["monitors"]] == ["Whole bill by service", "By team"]
     assert call(server, "POST", "/api/anomalies/monitors", {"name": "X", "mode": "managed", "dimension": "service"}, H)[0] == 400
     assert call(server, "POST", "/api/anomalies/monitors/remove", {"id": made["monitors"][1]["id"]}, H)[1]["monitors"][1:] == []
+
+
+
+def test_the_root_cause_run_starts_from_the_bill_breakdown(lake):
+    """The breakdown runs before the model's first turn, on the real Azure tools; a failed run says why."""
+    from costlens.agent import cloud_runtime
+    from costlens.agent import cloud_tools
+
+    class AzureTools:  # the live dispatch on the test export
+        def __init__(self, backend, *_):
+            self.backend = backend
+
+        def initialize(self):
+            return {}
+
+        def call(self, name, **arguments):
+            return cloud_tools.dispatch(self.backend, name, arguments)
+    from costlens.agent.investigator import ModelTurn
+    seen = []
+
+    class Client:
+        model = "test-model"
+
+        def create(self, system, messages, tools):
+            seen.append(messages)
+            return ModelTurn("end_turn", [{"type": "text", "text": "The P1 v3 meter on plan rose."}])
+    token = clouds.CLOUD.set("azure")
+    opening = az.breakdown("2026-12-18", "2026-12-18", {"account": [SUB], "service": ["Azure App Service"]}, "usage_type")
+    tools = AzureTools(lake, {"recommendations": []}, {})
+    result = cloud_runtime.invoke({"operation": "ask", "question": "Why did Azure App Service rise on 18 Dec? Find the root cause of this anomaly.",
+                                   "anomaly": "Impact: ₹1,500.00 above expected.", "anomaly_query": opening}, tools=tools, client=Client())
+    assert result["status"] == "ok" and "P1 v3" in result["message"]
+    first = seen[0]
+    assert first[1]["content"][0]["name"] == "query_costs" and first[1]["content"][0]["id"] == "anomaly_breakdown"
+    assert "P1 v3" in first[2]["content"][0]["content"] and not first[2]["content"][0].get("is_error")
+    with pytest.raises(ValueError):
+        cloud_runtime.invoke({"operation": "ask", "question": "Why?", "anomaly_query": {**opening, "kind": "explore"}}, tools=tools, client=Client())
+    clouds.CLOUD.reset(token)
+
+
+def test_a_specialist_that_fails_says_why():
+    from costlens.agent import coordinator
+    result = coordinator.coordinate("Why did it rise?", lambda contract: {"status": "failed", "note": "The investigation reached its time or token limit."})
+    assert "The investigation reached its time or token limit." in result["message"]

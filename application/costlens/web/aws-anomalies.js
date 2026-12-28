@@ -138,7 +138,8 @@
         }
         // Root cause: Ask is given this finding (AWS's root causes and amounts) and drills into the bill with the AI model.
         const end = a.AnomalyEndDate || a.AnomalyStartDate;
-        const span = end && end !== a.AnomalyStartDate ? `from ${a.AnomalyStartDate} to ${end}` : `on ${a.AnomalyStartDate}`;
+        const first = String(a.AnomalyStartDate || "").slice(0, 10), last = String(end || "").slice(0, 10);
+        const span = last && last !== first ? `from ${first} to ${last}` : `on ${first}`;
         const why = h("button", { class: "btn primary", type: "button", text: "Root cause", title: "Open Ask with an AI analysis of this anomaly",
           onclick: () => U().askAnomaly(`Why did ${a.DimensionValue || "my AWS cost"} rise ${span}? Find the root cause of this anomaly.`, a.AnomalyId) });
         if (foot) foot.prepend(why); else foot = h("div", { class: "card-foot" }, why);

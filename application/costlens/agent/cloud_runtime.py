@@ -133,13 +133,28 @@ def suggest_groups(tools, client=None, refine=False):
     return {"title": title, "default": definition["default"], "by": "ai", "changed": changed, **made}
 
 
+_OPENING = {"kind", "start", "end", "compare_start", "compare_end", "metric", "granularity", "group_by", "filters", "top_n", "credits"}
+
+
+def _opening_ok(query) -> bool:
+    """The root-cause breakdown is a query_costs input of a fixed shape, made by the application, never by the model."""
+    if query is None:
+        return True
+    return (isinstance(query, dict) and set(query) == _OPENING and query["kind"] == "variance"
+            and all(isinstance(query[k], str) and len(query[k]) <= 40 for k in _OPENING - {"filters", "top_n"})
+            and type(query["top_n"]) is int and isinstance(query["filters"], list) and len(query["filters"]) <= 4
+            and all(isinstance(f, dict) and set(f) == {"dimension", "values"} and isinstance(f["dimension"], str) and len(f["dimension"]) <= 120
+                    and isinstance(f["values"], list) and len(f["values"]) <= 10 and all(isinstance(v, str) and len(v) <= 200 for v in f["values"])
+                    for f in query["filters"]))
+
+
 def _invoke(payload: dict, *, tools=None, client=None):
     from .coordinator import active_contracts
     CONTRACTS = active_contracts()
     if not isinstance(payload, dict):
         raise ValueError("invocation must be an object")
     operation = payload.get("operation","ask")
-    allowed = {"ask":{"question","previous","operation","history","notes","architecture","anomalies","anomaly"},"health":{"operation"},
+    allowed = {"ask":{"question","previous","operation","history","notes","architecture","anomalies","anomaly","anomaly_query"},"health":{"operation"},
                "query":{"operation","query","virtual"},"virtual":{"operation","definition"},"sections":{"operation","account"},"stopped":{"operation"},"whatif":{"operation","filters","words","topic","section","kind","find","page","virtual"},"prices":{"operation","wanted"},"checks":{"operation","items","action","off","zone","lines","trails"},"names":{"operation","places"},"whatif_ask":{"operation","question","context","history"},"audit_ask":{"operation","question","context","history"},"audit":{"operation","filters"},"aicost":{"operation","days","virtual"},"kubernetes":{"operation","days"},"azure":{"operation","period"},"gcp":{"operation","period"},"dimensions":{"operation"},"status":{"operation"},"kpis":{"operation","virtual","group","goals"},"optimization":{"operation","view","virtual","value"},"safety":{"operation","ids"},"governance":{"operation"},"opportunities":{"operation","account"}}
     allowed["compile_policy"] = {"operation", "instruction"}
     allowed["resource_costs"] = {"operation", "resources", "virtual", "daily"}
@@ -267,8 +282,11 @@ def _invoke(payload: dict, *, tools=None, client=None):
         or any(not isinstance(note,str) or len(note)>300 for note in notes)
         or not isinstance(payload.get("architecture",""),str) or len(payload.get("architecture",""))>7000
         or not isinstance(payload.get("anomalies",""),str) or len(payload.get("anomalies",""))>4000
-        or not isinstance(payload.get("anomaly",""),str) or len(payload.get("anomaly",""))>6000):
+        or not isinstance(payload.get("anomaly",""),str) or len(payload.get("anomaly",""))>6000
+        or not _opening_ok(payload.get("anomaly_query"))):
         raise ValueError("invalid bounded conversation context")
+    # Root cause: the bill breakdown of the anomaly runs before the model's first turn, so the analysis starts from evidence
+    opening = [{"type": "tool_use", "id": "anomaly_breakdown", "name": "query_costs", "input": payload["anomaly_query"]}] if payload.get("anomaly_query") else None
     from .investigator import ANOMALIES, ANOMALY, ARCHITECTURE
     ARCHITECTURE.set(payload.get("architecture",""))
     ANOMALIES.set(payload.get("anomalies",""))
@@ -328,14 +346,14 @@ def _invoke(payload: dict, *, tools=None, client=None):
                     return investigate(conn, model_client, assigned, payload.get("previous"),
                                        tool_backend=ScopedTools(tools, contract, assigned), history=history, notes=notes,
                                        tool_specs=[{**spec, "strict": True} for spec in gcp_specs()],
-                                       max_seconds=max(0, deadline-time.monotonic()), initial_tools=None,
+                                       max_seconds=max(0, deadline-time.monotonic()), initial_tools=opening,
                                        reference_date=date.fromisoformat(os.environ.get("COSTLENS_REFERENCE_DATE") or date.today().isoformat()),
                                        system_prompt=gcp_prompt(contract))
                 if azure:  # the Azure specialist: the Azure bill only, described in Azure words
                     return investigate(conn, model_client, assigned, payload.get("previous"),
                                        tool_backend=ScopedTools(tools, contract, assigned), history=history, notes=notes,
                                        tool_specs=[{**spec, "strict": True} for spec in azure_specs()],
-                                       max_seconds=max(0, deadline-time.monotonic()), initial_tools=None,
+                                       max_seconds=max(0, deadline-time.monotonic()), initial_tools=opening,
                                        reference_date=date.fromisoformat(os.environ.get("COSTLENS_REFERENCE_DATE") or date.today().isoformat()),
                                        system_prompt=azure_prompt(contract))
                 return investigate(conn, model_client, assigned, payload.get("previous"),
@@ -344,7 +362,7 @@ def _invoke(payload: dict, *, tools=None, client=None):
                              max_seconds=max(0, deadline-time.monotonic()),
                              initial_tools=([{"type": "tool_use", "id": "required_evidence", "name": "list_opportunities", "input": {"account": ""}}]
                                 if contract.name == "optimize" else [{"type": "tool_use", "id": "required_evidence", "name": "dashboard_optimization", "input": {}}]
-                                if contract.name == "operate" else None),
+                                if contract.name == "operate" else opening if contract.name == "visualize" else None),
                              reference_date=date.fromisoformat(os.environ.get("COSTLENS_REFERENCE_DATE") or date.today().isoformat()),
                              system_prompt=SYSTEM_PROMPT + "\nYou are the " + contract.name + " specialist. " + contract.instruction +
                              "\nAnswer only the part of the user's request within your role. "

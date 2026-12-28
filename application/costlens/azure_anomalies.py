@@ -607,7 +607,18 @@ def brief(conn, limit: int = 8) -> str:
     return "\n".join(lines)[:4000]
 
 
-def detail(conn, anomaly_id: str) -> str:
+def breakdown(first: str, last: str, filters: dict, group_by: str) -> dict:
+    """A query_costs input that explains the rise: the anomaly's days against as many days just before it, by group_by.
+    Root cause runs it before the model's first turn, so the analysis starts from the bill."""
+    start, end = date.fromisoformat(first[:10]), date.fromisoformat(last[:10]) + timedelta(days=1)
+    span = max(1, (end - start).days)
+    return {"kind": "variance", "start": start.isoformat(), "end": end.isoformat(), "compare_start": (start - timedelta(days=span)).isoformat(),
+            "compare_end": start.isoformat(), "metric": "unblended", "granularity": "total", "group_by": group_by,
+            "filters": [{"dimension": k, "values": [str(v) for v in values]} for k, values in filters.items() if values], "top_n": 10,
+            "credits": "exclude"}
+
+
+def detail(conn, anomaly_id: str) -> tuple[str, dict]:
     """One finding as text for the agent's root-cause analysis: what rose, when, by how much, the days around it, its drivers and the change
     behind it, and the bill filters that select what it covers. Every amount is CostLens's own, from the bill."""
     if not re.fullmatch(r"[0-9a-f]{16}", str(anomaly_id or "")):
@@ -648,7 +659,7 @@ def detail(conn, anomaly_id: str) -> str:
     lines.append(f"Owner: {f.get('owner') or f['account']} ({f.get('owner_source') or _p()['account']}).")
     answer = {"": "none yet", "yes": "confirmed as an anomaly", "no": "not an anomaly", "planned": "planned activity"}.get(row["feedback"], row["feedback"])
     lines.append(f"Answer given on the page: {answer}.")
-    return "\n".join(lines)[:6000]
+    return "\n".join(lines)[:6000], breakdown(f["start"], f["end"], filters, "service" if f.get("filters") else "usage_type")
 
 
 def run(conn, backend, today: date, now: datetime, activity: list[dict] | None, send=None, site: str = "") -> dict:

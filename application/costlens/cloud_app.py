@@ -701,7 +701,8 @@ def ask_recommendation(conn, recommendation_id, question, user_id):
 
 
 def anomaly_detail(conn, anomaly_id):
-    """The one finding whose root cause the user asked for, as text for the agent; CloudUnavailable with the reason when it cannot be read."""
+    """The one finding whose root cause the user asked for, as (text for the agent, the bill query that starts the analysis);
+    CloudUnavailable with the reason when it cannot be read."""
     from . import clouds
     if clouds.is_azure() or clouds.is_gcp():
         from . import azure_anomalies
@@ -748,7 +749,7 @@ def ask(conn,question,previous,user_id,conversation,past,on_event=None,anomaly_i
                 found = azure_anomalies.brief(conn)
         except Exception:  # noqa: BLE001 - the question is answered without them
             found = ""
-    chosen = anomaly_detail(conn, anomaly_id) if anomaly_id else ""  # Root cause on the Anomalies page: the finding to explain
+    chosen, opening = anomaly_detail(conn, anomaly_id) if anomaly_id else ("", None)  # Root cause on the Anomalies page: the finding to explain
     if on_event:
         from .agent.coordinator import plan
         if chosen:
@@ -763,11 +764,15 @@ def ask(conn,question,previous,user_id,conversation,past,on_event=None,anomaly_i
     started = time.monotonic()
     try:
         response = Client().invoke("ask",question=question,previous=previous,history=past,notes=notes,**({"architecture":known} if known else {}),
-                                   **({"anomalies":found} if found else {}),**({"anomaly":chosen} if chosen else {}))
+                                   **({"anomalies":found} if found else {}),**({"anomaly":chosen,"anomaly_query":opening} if chosen else {}))
     except CloudUnavailable:
         session.record_run(conn,user_id,conversation,"AgentCore scoped investigator",question,
             {"status":"failed", "usage_complete":False, "note":"Remote execution failed; usage could not be recovered."}, int((time.monotonic()-started)*1000))
         raise
+    if chosen and response.get("status") not in (None, "ok"):  # the analysis did not finish: say why, and give what the check already found
+        response["message"] = (response.get("message") or "The AI analysis did not finish.").strip() + (
+            "\n\nWhat the anomaly check already found (not yet explained by the AI analysis):\n"
+            + "\n".join(line for line in chosen.splitlines() if line.startswith(("What rose", "Dates", "Impact", "- ", "Change found", "Owner"))))
     recorded = {**response,"answer":response["message"],"turns":len(response.get("trace",[]))+1}
     run_id = session.record_run(conn,user_id,conversation,"AgentCore · model gateway",question,recorded,int((time.monotonic()-started)*1000))
     response.update(run_id=run_id,memories_used=len(notes),result=None,

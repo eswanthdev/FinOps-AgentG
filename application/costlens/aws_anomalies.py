@@ -9,6 +9,27 @@ from threading import Lock
 _write_lock = Lock()
 
 
+# Cost Explorer's service names, as Cost Anomaly Detection gives them, and the CUR product code of each
+SERVICE_CODES = {
+    "AWS Key Management Service": "awskms", "Amazon Elastic Compute Cloud - Compute": "AmazonEC2", "EC2 - Other": "AmazonEC2",
+    "Amazon Elastic Block Store": "AmazonEC2", "Amazon Virtual Private Cloud": "AmazonVPC", "Amazon Simple Storage Service": "AmazonS3",
+    "Amazon Relational Database Service": "AmazonRDS", "AWS Lambda": "AWSLambda", "AmazonCloudWatch": "AmazonCloudWatch",
+    "Amazon CloudWatch": "AmazonCloudWatch", "Amazon Elastic Load Balancing": "AWSELB", "Elastic Load Balancing": "AWSELB",
+    "Amazon Elastic Container Service for Kubernetes": "AmazonEKS", "Amazon Elastic Kubernetes Service": "AmazonEKS",
+    "Amazon Elastic Container Service": "AmazonECS", "Amazon DynamoDB": "AmazonDynamoDB", "AWS Secrets Manager": "AWSSecretsManager",
+    "Amazon Route 53": "AmazonRoute53", "Amazon Bedrock": "AmazonBedrock", "AWS Glue": "AWSGlue", "Amazon Athena": "AmazonAthena",
+    "AWS CloudTrail": "AWSCloudTrail", "AWS Config": "AWSConfig", "Amazon API Gateway": "AmazonApiGateway", "AWS WAF": "awswaf",
+    "Amazon Simple Queue Service": "AWSQueueService", "Amazon Simple Notification Service": "AmazonSNS",
+    "Amazon EC2 Container Registry (ECR)": "AmazonECR", "Amazon Elastic Container Registry": "AmazonECR", "AWS Data Transfer": "AWSDataTransfer",
+    "Amazon OpenSearch Service": "AmazonES", "AWS Cost Explorer": "AWSCostExplorer", "Amazon ElastiCache": "AmazonElastiCache",
+    "Amazon Elastic File System": "AmazonEFS", "AWS Step Functions": "AWSStepFunctions", "Amazon Kinesis": "AmazonKinesis",
+    "Amazon CloudFront": "AmazonCloudFront", "CodeBuild": "CodeBuild", "AWS CodeBuild": "CodeBuild", "Amazon SageMaker": "AmazonSageMaker",
+    "Amazon QuickSight": "AmazonQuickSight", "AWS Systems Manager": "AWSSystemsManager", "Amazon GuardDuty": "AmazonGuardDuty",
+    "AWS Security Hub": "AWSSecurityHub", "Amazon Inspector": "AmazonInspectorV2", "Amazon Bedrock AgentCore": "AmazonBedrockAgentCore",
+    "AWS Backup": "AWSBackup", "Amazon EventBridge": "AWSEvents", "AWS Amplify": "AWSAmplify", "Amazon Cognito": "AmazonCognito",
+}
+
+
 class AnomalyError(ValueError):
     pass
 
@@ -146,8 +167,8 @@ class AWSAnomalies:
             return self.call("create_anomaly_subscription", AnomalySubscription=spec)
 
     def detail(self, anomaly_id):
-        """One finding of the last 90 days, with its monitor and AWS's root causes, as text for the agent's root-cause analysis.
-        Amounts are AWS's own, in US dollars."""
+        """One finding of the last 90 days, with its monitor and AWS's root causes, as text for the agent's root-cause analysis, and the
+        bill query that starts it (the anomaly's days against the days before, by usage type). Amounts are AWS's own, in US dollars."""
         anomaly_id = text(anomaly_id, "anomaly ID", 200)
         today = datetime.now(timezone.utc).date()
         interval = {"StartDate": (today-timedelta(days=89)).isoformat(), "EndDate": today.isoformat()}
@@ -177,7 +198,17 @@ class AWSAnomalies:
         if not causes:
             lines.append("- AWS gave none.")
         lines.append(f"Feedback given: {found.get('Feedback') or 'none'}.")
-        return "\n".join(lines)[:6000]
+        # Cost Anomaly Detection names services as Cost Explorer does; the bill's service dimension holds the product code
+        named = [found.get("DimensionValue"), *(c.get("Service") for c in causes)]
+        codes = sorted({SERVICE_CODES[n] for n in named if n in SERVICE_CODES})
+        accounts = sorted({c["LinkedAccount"] for c in causes if c.get("LinkedAccount")})
+        first = str(found.get("AnomalyStartDate", ""))[:10]
+        last = str(found.get("AnomalyEndDate") or "")[:10] or today.isoformat()
+        from .azure_anomalies import breakdown
+        query = breakdown(first, last, {"service": codes, "account": accounts}, "usage_type" if codes else "service")
+        lines.append("In the bill, the service dimension holds AWS product codes"
+                     + (f": here {', '.join(codes)}." if codes else "; find the code with query_costs grouped by service."))
+        return "\n".join(lines)[:6000], query
 
     def feedback(self, data):
         if set(data) != {"id", "feedback"} or data["feedback"] not in ("YES", "NO", "PLANNED_ACTIVITY"):
