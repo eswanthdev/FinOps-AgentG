@@ -122,3 +122,29 @@ def test_root_cause_breakdown_runs_although_the_question_names_the_dates():
                                    "anomaly": "Impact: $4.39 above expected.", "anomaly_query": opening}, tools=Tools(), client=Client())
     assert result["status"] == "ok" and calls[0] == ("query_costs", opening)
     assert (opening["compare_start"], opening["compare_end"], opening["end"]) == ("2026-12-05", "2026-12-14", "2026-12-23")
+
+
+def test_root_cause_has_a_larger_budget_than_a_plain_question():
+    from costlens.agent import cloud_runtime
+    from costlens.agent.investigator import ModelTurn
+    from costlens.azure_anomalies import breakdown
+    from costlens.workflow.operations import CURRENT_BUDGET
+    seen = []
+
+    class Tools:
+        def initialize(self):
+            return {}
+
+        def call(self, name, **arguments):
+            return {"status": "ok"}
+
+    class Client:
+        model = "m"
+
+        def create(self, system, messages, tools):
+            seen.append(CURRENT_BUDGET.get().limits["tokens"])
+            return ModelTurn("end_turn", [{"type": "text", "text": "It rose with more requests."}])
+    opening = breakdown("2026-12-14", "2026-12-22", {"service": ["awskms"]}, "usage_type")
+    cloud_runtime.invoke({"operation": "ask", "question": "Why did KMS rise?", "anomaly": "x", "anomaly_query": opening}, tools=Tools(), client=Client())
+    cloud_runtime.invoke({"operation": "ask", "question": "Why did KMS rise?"}, tools=Tools(), client=Client())
+    assert seen == [120000, 60000]

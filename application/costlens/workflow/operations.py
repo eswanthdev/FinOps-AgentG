@@ -21,9 +21,10 @@ class RunBudget:
     limits: dict = field(default_factory=lambda: dict(DEFAULT_LIMITS))
     used: dict = field(default_factory=lambda: {key: 0 for key in DEFAULT_LIMITS})
     uncertain: bool = False
+    ceiling: dict = field(default_factory=lambda: dict(DEFAULT_LIMITS))  # the most a run may be given; Root cause may be given more
 
     def __post_init__(self):
-        if set(self.limits) != set(DEFAULT_LIMITS) or any(type(v) is not int or not 0 <= v <= DEFAULT_LIMITS[k] for k, v in self.limits.items()):
+        if set(self.limits) != set(DEFAULT_LIMITS) or any(type(v) is not int or not 0 <= v <= self.ceiling[k] for k, v in self.limits.items()):
             raise ValueError("Invalid bounded request budget.")
 
     def consume(self, **values):

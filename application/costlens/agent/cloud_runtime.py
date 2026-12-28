@@ -32,7 +32,10 @@ def invoke(payload: dict, *, tools=None, client=None):
     context = from_wire(raw_context, os.environ.get("COSTLENS_WORKSPACE_ID")) if raw_context else None
     if os.environ.get("COSTLENS_REQUIRE_ACCESS_CONTEXT") == "true" and context is None and payload.get("operation") != "health":
         raise PermissionError("Trusted access context is required")
-    budget = RunBudget(payload.pop("_run_budget", DEFAULT_LIMITS))
+    limits = dict(DEFAULT_LIMITS)
+    if payload.get("operation") == "ask" and payload.get("anomaly_query"):  # Root cause drills into the bill: more steps than a plain question
+        limits = dict(ROOT_CAUSE_LIMITS)
+    budget = RunBudget(payload.pop("_run_budget", limits), ceiling=limits)
     context_token, budget_token = CURRENT.set(context), CURRENT_BUDGET.set(budget)
     from .investigator import ANOMALIES, ANOMALY, ARCHITECTURE
     asked = [(var, var.set("")) for var in (ANOMALIES, ANOMALY, ARCHITECTURE)]  # what one question was given never reaches the next run
@@ -133,6 +136,7 @@ def suggest_groups(tools, client=None, refine=False):
     return {"title": title, "default": definition["default"], "by": "ai", "changed": changed, **made}
 
 
+ROOT_CAUSE_LIMITS = {"model_calls": 10, "tool_calls": 24, "tokens": 120000}  # seen live: 60,000 tokens ran out before the answer
 _OPENING = {"kind", "start", "end", "compare_start", "compare_end", "metric", "granularity", "group_by", "filters", "top_n", "credits"}
 
 
