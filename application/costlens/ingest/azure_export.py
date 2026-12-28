@@ -25,6 +25,7 @@ from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
 
 API_VERSION = "2023-11-03"
 MAX_RUN_BYTES = 300 * 1024 * 1024  # one month of one export; well inside the jobs function's memory
+MAX_EXPORTS = 10  # export folders read, one per subscription
 COLUMNS = ("day", "billing_period", "subscription_id", "subscription_name", "resource_group", "location", "service",
            "service_detail", "meter", "resource_id", "resource_name", "charge_type", "publisher_type", "cost", "currency",
            "quantity", "unit", "tags", "pricing_model", "payg_cost")
@@ -73,13 +74,18 @@ def config(raw: str | None = None) -> dict:
     if not isinstance(found, dict) or set(found) - {"storage_account", "container", "prefix", "bucket", "key_prefix"}:
         raise AzureExportError("COSTLENS_AZURE has unknown settings")
     account, container = found.get("storage_account", ""), found.get("container", "")
-    prefix = found.get("prefix", "").strip("/")
+    # one export folder, or several separated by commas: one export per subscription, all in the same storage container
+    raw_prefixes = found.get("prefix", "")
+    prefixes = [x.strip().strip("/") for x in raw_prefixes.split(",")] if isinstance(raw_prefixes, str) else [None]
     bucket, key_prefix = found.get("bucket", ""), found.get("key_prefix", "azure/cost").strip("/")
-    if not _ACCOUNT.fullmatch(account) or not _CONTAINER.fullmatch(container) or not _PREFIX.fullmatch(prefix) or ".." in prefix:
+    if not _ACCOUNT.fullmatch(account) or not _CONTAINER.fullmatch(container) or not 1 <= len(prefixes) <= MAX_EXPORTS \
+            or any(x is None or not _PREFIX.fullmatch(x) or ".." in x for x in prefixes) or len(set(prefixes)) != len(prefixes) \
+            or (len(prefixes) > 1 and any(a != b and (a + "/").startswith(b + "/") for a in prefixes for b in prefixes)):
         raise AzureExportError("COSTLENS_AZURE storage account, container or prefix is not valid")
     if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", bucket) or not re.fullmatch(r"[A-Za-z0-9_/-]{1,200}", key_prefix):
         raise AzureExportError("COSTLENS_AZURE bucket or key prefix is not valid")
-    return {"storage_account": account, "container": container, "prefix": prefix + "/" if prefix else "",
+    folders = [x + "/" if x else "" for x in prefixes]
+    return {"storage_account": account, "container": container, "prefix": folders[0], "prefixes": folders,
             "bucket": bucket, "key_prefix": key_prefix}
 
 
@@ -314,30 +320,43 @@ def sync(blobs: AzureBlobs, s3, settings: dict, owner: str) -> dict:
         if getattr(exc, "response", {}).get("Error", {}).get("Code") not in ("NoSuchKey", "404"):
             raise
         state = {}
-    runs = latest_runs(blobs.list(settings["prefix"]), settings["prefix"])
-    if not runs:
+    by_month = {}  # month -> the newest run of each export folder
+    for prefix in settings.get("prefixes") or [settings["prefix"]]:
+        for month, run in latest_runs(blobs.list(prefix), prefix).items():
+            by_month.setdefault(month, []).append(run)
+    if not by_month:
         return {"months": 0, "copied": [], "note": "no export run has written files yet"}
     copied = []
-    for month, run in sorted(runs.items()):
-        mark = {"run": run["run"], "modified": run["modified"], "files": len(run["files"])}
+    for month, runs in sorted(by_month.items()):
+        marks = [{"run": run["run"], "modified": run["modified"], "files": len(run["files"])} for run in sorted(runs, key=lambda r: r["run"])]
+        mark = marks[0] if len(marks) == 1 else {"runs": marks}  # one export keeps the mark it always had, so nothing is copied again
         if state.get(month) == mark:
             continue
-        size = sum(b["size"] for b in run["files"])
-        if size > MAX_RUN_BYTES:
-            raise AzureExportError(f"the {month} export run is {size // 1_048_576} MB, above the {MAX_RUN_BYTES // 1_048_576} MB limit")
-        rows = []
-        for blob in run["files"]:
-            records, names = read_file(blob["name"], blobs.read(blob["name"]))
-            rows += normalise(records, names, run["run"])
-        rows = [r for r in rows if r["billing_period"] == month] or rows  # a run covers one month; keep stray days out
+        per_run = []
+        for run in runs:
+            size = sum(b["size"] for b in run["files"])
+            if size > MAX_RUN_BYTES:
+                raise AzureExportError(f"the {month} export run is {size // 1_048_576} MB, above the {MAX_RUN_BYTES // 1_048_576} MB limit")
+            got = []
+            for blob in run["files"]:
+                records, names = read_file(blob["name"], blobs.read(blob["name"]))
+                got += normalise(records, names, run["run"])
+            per_run.append((_modified(run["modified"]), run["run"], [r for r in got if r["billing_period"] == month] or got))  # a run covers one month
+        # two exports can cover the same subscription (a subscription's own and a billing account's): each subscription's rows come
+        # from the newest run that holds it, never from both, so no cost is counted twice
+        owner_of = {}
+        for modified, name, got in sorted(per_run, key=lambda x: (x[0], x[1])):
+            for sub in {r["subscription_id"] for r in got}:
+                owner_of[sub] = name
+        rows = [r for _, name, got in per_run for r in got if owner_of[r["subscription_id"]] == name]
         s3.put_object(**place, Key=f"{settings['key_prefix']}/{month}.parquet", Body=to_parquet(rows),
                       ContentType="application/vnd.apache.parquet", ServerSideEncryption="AES256")
         state[month] = mark
-        copied.append({"month": month, "rows": len(rows), "files": len(run["files"])})
+        copied.append({"month": month, "rows": len(rows), "files": sum(len(run["files"]) for run in runs)})
     if copied:
         s3.put_object(**place, Key=state_key, Body=json.dumps(state, sort_keys=True).encode(), ContentType="application/json",
                       ServerSideEncryption="AES256")
-    return {"months": len(runs), "copied": copied}
+    return {"months": len(by_month), "copied": copied}
 
 
 def run() -> dict:

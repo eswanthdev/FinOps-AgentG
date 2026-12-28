@@ -564,3 +564,34 @@ def test_each_cloud_keeps_its_own_cached_status(monkeypatch):
     finally:
         clouds.CLOUD.reset(token)
     assert cloud_app.status()["cloud"] == "aws"
+
+
+def csv_two(lines):
+    head = "UsageDateTime,PreTaxCost,Currency,SubscriptionGuid,SubscriptionName,ResourceGroup,MeterCategory,InstanceId\n"
+    return (head + "".join(lines)).encode()
+
+
+def test_two_subscriptions_exported_to_two_folders_both_land_in_the_month_without_counting_one_twice():
+    pq = pytest.importorskip("pyarrow.parquet")
+    a, b = "costlensstrg/CUR-costlens/", "costlensstrg/CUR-credits/"
+    sponsorship, credits = "a54bc50d-aed4-4161-811c-f62db29603ad", "11111111-2222-3333-4444-555555555555"
+    files = {a + "20261201-20261231/r1/part_0.csv": ("Fri, 18 Dec 2026 08:00:00 GMT", csv_two([f"12/01/2026,10,INR,{sponsorship},Sponsorship,costlens,Storage,/s/x/y/a\n"]))}
+    blobs, s3 = FakeBlobs(files), FakeS3()
+    one = ax.config(json.dumps({"storage_account": "costlensstrg", "container": "costlensstrg", "prefix": a, "bucket": "costlens-lake-azure-123456789012"}))
+    assert one["prefixes"] == [a] and one["prefix"] == a
+    ax.sync(blobs, s3, one, "123456789012")
+    first_mark = json.loads(s3.objects["azure/state.json"])["2026-12"]
+    both = ax.config(json.dumps({"storage_account": "costlensstrg", "container": "costlensstrg", "prefix": f"{a}, {b}", "bucket": "costlens-lake-azure-123456789012"}))
+    assert both["prefixes"] == [a, b]
+    assert ax.sync(blobs, s3, both, "123456789012")["copied"] == []  # the second folder is still empty: the month is not copied again
+    assert json.loads(s3.objects["azure/state.json"])["2026-12"] == first_mark
+    files[b + "20261201-20261231/q1/part_0.csv"] = ("Sat, 19 Dec 2026 08:00:00 GMT", csv_two([
+        f"12/02/2026,7,INR,{credits},Credits,aks-rg,Azure Kubernetes Service,/s/x/y/aks\n",
+        f"12/02/2026,99,INR,{sponsorship},Sponsorship,costlens,Storage,/s/x/y/a\n"]))  # this export also holds Sponsorship, and is newer
+    done = ax.sync(blobs, s3, both, "123456789012")
+    assert done == {"months": 1, "copied": [{"month": "2026-12", "rows": 2, "files": 2}]}
+    table = pq.read_table(io.BytesIO(s3.objects["azure/cost/2026-12.parquet"])).to_pylist()
+    assert sorted((r["subscription_id"], r["cost"]) for r in table) == [(credits, "7.0000000000"), (sponsorship, "99.0000000000")]  # Sponsorship once, from the newer run
+    for bad in (f"{a},{a}", "costlensstrg, costlensstrg/CUR-x", ",".join(f"p{i}" for i in range(11)), f"{a},../x"):
+        with pytest.raises(ax.AzureExportError):
+            ax.config(json.dumps({"storage_account": "costlensstrg", "container": "costlensstrg", "prefix": bad, "bucket": "costlens-lake-azure-123456789012"}))
