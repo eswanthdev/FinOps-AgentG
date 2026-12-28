@@ -1,5 +1,5 @@
-"""Govern in the AWS workspace: Policies, Non-compliant and Compliant (resources by service), Ledger, Code and Catalogue rules; no Violations
-or Guardrail drafts tabs. The real policy code decides made-up EBS volumes."""
+"""Govern in the AWS workspace: Policies, Non-compliant and Compliant (resources by service), Ledger and Code; no Violations,
+Guardrail drafts or Catalogue rules tabs. The real policy code decides made-up EBS volumes."""
 import json
 import os
 
@@ -35,7 +35,7 @@ def test_aws_govern_has_resource_tabs_by_service_and_no_violations_or_drafts(pag
     gov = page.locator("#governPage")
     gov.get_by_text("Mark all gp2 volumes as non-compliant").first.wait_for()
     tabs = gov.get_by_role("tab").all_inner_texts()
-    assert tabs == ["Policies", "Non-compliant (2)", "Compliant (1)", "Ledger", "Code", "Catalogue rules"]
+    assert tabs == ["Policies", "Non-compliant (2)", "Compliant (1)", "Ledger", "Code"]
     gov.get_by_role("tab", name="Non-compliant (2)").click()
     nc = gov.locator("#gov-panel-noncompliant")
     nc.get_by_text("vol-0aaa (207423186978, us-east-1)").wait_for()

@@ -5,7 +5,7 @@
   const local = { tab: "policies", readOnly: false };
   const STARTERS = ["Which spend has no owner?", "Draft a guardrail for GPUs in sandbox", "Show policy violations"];
   const AZURE_STARTERS = ["Which resources have no owner?", "Which resources break a policy?", "What do non-compliant resources cost?"];
-  // The Azure workspace: written policies over Azure's own facts; no AWS violations, drafts or catalogue rules
+  // The Azure workspace: written policies over Azure's own facts; no AWS built-in policies
   const azure = () => !!(window.CostLensCloud && ["azure", "gcp"].includes(window.CostLensCloud.get()));  // Azure and Google Cloud: written policies over their own facts
   const gcp = () => !!(window.CostLensCloud && window.CostLensCloud.get() === "gcp");
   const MOVE_TEXT = { in_review: "Send for review", approved: "Record approval", rejected: "Reject", draft: "Back to draft" };
@@ -524,8 +524,7 @@
       return;
     }
     page.appendChild(el("div", { class: "gov-overview", "aria-label": "Governance status" }, costMetric, brokenMetric, unknownMetric, savedMetric));
-    const tabs = [["policies", "Policies"], ["noncompliant", "Non-compliant"], ["compliant", "Compliant"], ["ledger", "Ledger"], ["code", "Code"]]
-      .concat(azure() ? [] : [["catalogue", "Catalogue rules"]]);
+    const tabs = [["policies", "Policies"], ["noncompliant", "Non-compliant"], ["compliant", "Compliant"], ["ledger", "Ledger"], ["code", "Code"]];
     const nav = el("div", { class: "gov-tabs", role: "tablist", "aria-label": "Governance views" });
     for (const [key, label] of tabs) {
       buttons[key] = el("button", { type: "button", role: "tab", id: "gov-tab-" + key, "aria-controls": "gov-panel-" + key,
@@ -538,10 +537,6 @@
     lastRules = s.authored_rules || [];
     panels.policies.append(el("div", { class: "gov-apps-head" }, savedHeading, suggest), suggested, authored.list, byApplication);
     if (!azure()) panels.policies.append(el("h3", { text: "Built-in policies" }), ...(s.policies.length ? s.policies.map(policyRow) : [el("p", { class: "gov-empty", text: "None are set up yet. Use New guardrail to write one." })]));
-    if (!azure()) {
-    panels.catalogue.appendChild(el("p", { class: "muted", text: "Loading catalogue rules…" }));
-    catalogueRules(panels.catalogue);
-    }
     drawSorted = c => { if (c !== undefined) lastCosts = c; sorted.draw(lastRules, lastCosts); };
     drawSorted(null);
     page.append(nav, ...Object.values(panels));
@@ -805,29 +800,6 @@ jobs:
   }
 
   // Governance rules from the optimization catalogue (DynamoDB rules table) and their findings, e.g. Compute Optimizer coverage.
-  async function catalogueRules(panel) {
-    let g;
-    try { g = await U().api("/api/optimize?view=governance"); }
-    catch (e) { panel.replaceChildren(el("p", { class: "gov-empty", text: "Catalogue rules are available with the cloud data lake: " + e.message })); return; }
-    if (g.view !== "governance") { panel.replaceChildren(el("p", { class: "gov-empty", text: "Catalogue rules are available with the cloud data lake." })); return; }
-    const findings = g.findings || [];
-    const services = Object.keys(g.rules_by_service || {}).sort();
-    const src = g.rules_source || {};
-    panel.replaceChildren(
-      el("p", { class: "muted", text: (src.type === "dynamodb" ? `Rules from DynamoDB table ${src.table}. ` : "Rules bundled with the code. ")
-        + "Governance rules (tagging, access, security, reporting, coverage) are kept out of Optimize savings." }),
-      el("h3", { text: `Findings (${findings.length})` }),
-      findings.length ? el("div", { class: "tbl-wrap" }, el("table", { class: "tbl" },
-        el("thead", {}, el("tr", {}, ["Finding", "Account", "Region", "Rule", "Evidence"].map(t => el("th", { text: t })))),
-        el("tbody", {}, findings.map(f => el("tr", {}, el("td", { text: f.title }), el("td", { text: f.account || "—" }), el("td", { text: f.region || "—" }),
-          el("td", {}, el("code", { text: f.rule_id || "" })), el("td", { class: "muted", text: f.logic })))))) : el("p", { class: "gov-empty", text: "No governance findings from the catalogue rules." }),
-      el("h3", { text: `Governance rules by service (${services.reduce((n, k) => n + g.rules_by_service[k].length, 0)})` }),
-      ...services.map(k => el("details", { class: "calc panel" }, el("summary", { text: `${k} (${g.rules_by_service[k].length})` }),
-        el("ul", { class: "opt-rules" }, g.rules_by_service[k].map(c => el("li", {}, el("code", { text: c.id }), " " + (c.title || c.action || ""),
-          c.condition ? el("div", { class: "muted", text: "Condition: " + c.condition }) : null,
-          el("div", { class: "muted", text: c.evaluated ? "Evaluated: " + (c.test || "") : (c.reason || "Not evaluated.") })))))));
-  }
-
   // Chat card, used in the Visualize thread and in the Govern page.
   function renderChat(body, resp, opts) {
     if (resp.workflow_read_only === true) local.readOnly = true;
