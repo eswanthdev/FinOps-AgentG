@@ -168,3 +168,29 @@ def test_maintenance_takes_only_version_ids():
         jobs.maintenance("x.sqlite", {"maintenance": "recover", "versions": [["../../etc", "b"]]})
     with pytest.raises(ValueError):
         jobs.maintenance("x.sqlite", {"maintenance": "drop everything"})
+
+
+def test_recovery_puts_parents_first_and_skips_what_no_longer_fits(tmp_path):
+    good = _copy()
+    good.execute("INSERT INTO conversations(id, user_id, title, created_at, updated_at) VALUES ('c1', 'u', 'Why is my bill higher', 't', 't')")
+    good.execute("INSERT INTO conversation_messages(conversation_id, role, text, created_at) VALUES ('c1', 'user', 'why?', 't')")
+    lost = recovery.victims(good, _copy())
+    assert list(lost) == ["conversation_messages", "conversations"]  # found in name order; they must be put back the other way round
+    target = sqlite3.connect(tmp_path / "now.sqlite", isolation_level=None)
+    target.execute("PRAGMA foreign_keys = ON")
+    target.executescript(SCHEMA)
+    migrate(target)
+    done = recovery.merge(target, [lost], apply=True)
+    assert done["skipped"] == {} and target.execute("SELECT COUNT(*) FROM conversation_messages").fetchone()[0] == 1
+
+
+def test_a_savepoint_rollback_stays_inside_the_shared_transaction(shared):
+    s3, _, open_state = shared
+    conn = open_state()
+    with transaction(conn):
+        pin(conn, "kept")
+        conn.execute("SAVEPOINT one")
+        pin(conn, "undone")
+        conn.execute("ROLLBACK TO one")
+        conn.execute("RELEASE one")
+    assert titles(open_state()) == ["kept"] and s3.puts == 1

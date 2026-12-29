@@ -198,7 +198,7 @@ class SharedConnection(sqlite3.Connection):
             cursor = super().execute(sql)
             self._inside, self._before = True, self.total_changes
             return cursor
-        if word.startswith("ROLLBACK"):
+        if word.startswith("ROLLBACK") and not re.match(r"\s*ROLLBACK\s+TO\b", sql, re.I):  # ROLLBACK TO a savepoint stays inside
             self._inside = False
             return super().execute(sql)
         if word.startswith("COMMIT"):

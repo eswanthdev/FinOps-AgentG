@@ -35,9 +35,21 @@ def _same(a: dict, b: dict, skip=()) -> bool:
     return all(a.get(k) == b.get(k) for k in set(a) | set(b) if k not in skip)
 
 
-def _order(tables):
-    parents = set(records.REFERENCES.values())
-    return sorted(tables, key=lambda t: (t not in parents, t))
+def _order(conn, tables):
+    """Parents before the records that point at them (foreign keys and REFERENCES)."""
+    needs = {t: {r[2] for r in conn.execute(f"PRAGMA foreign_key_list({t})")} | {p for (c, _), p in records.REFERENCES.items() if c == t}
+             for t in tables}
+    done: list[str] = []
+    def visit(t, path=()):
+        if t in done or t in path:
+            return
+        for parent in sorted(needs.get(t, ())):
+            if parent in needs:
+                visit(parent, path + (t,))
+        done.append(t)
+    for t in sorted(tables):
+        visit(t)
+    return done
 
 
 def merge(target, found: list[dict[str, list[dict]]], apply: bool) -> dict:
@@ -52,7 +64,7 @@ def merge(target, found: list[dict[str, list[dict]]], apply: bool) -> dict:
     for lost in found:
         for table, rows in lost.items():
             combined.setdefault(table, []).extend(rows)
-    for table in _order(combined):
+    for table in _order(target, [t for t in combined if t in have]):
         if table not in have:
             continue
         keys = records.primary_key(target, table)
@@ -84,21 +96,27 @@ def merge(target, found: list[dict[str, list[dict]]], apply: bool) -> dict:
     if not apply:
         return {"applied": False, "tables": report}
     from .store import transaction
+    skipped: dict[str, int] = {}
     with transaction(target):
-        for table, row in plan:
+        for n, (table, row) in enumerate(plan):
             fresh = row.pop("__new_id__", False)
             keys = records.primary_key(target, table)
             for (child, column), parent in records.REFERENCES.items():
                 if child == table and column in row and str(row[column]) in remap.get(parent, {}):
                     old = row[column]
                     row[column] = remap[parent][str(old)] if isinstance(old, int) else str(remap[parent][str(old)])
-            if fresh:
-                old = row.pop(keys[0])
-                cursor = target.execute(f"INSERT INTO {table} ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", list(row.values()))
-                remap.setdefault(table, {})[str(old)] = cursor.lastrowid
+            old = row.pop(keys[0]) if fresh else None
+            target.execute(f"SAVEPOINT r{n}")
+            try:  # one record that no longer fits (a constraint changed since) is skipped and counted, never the whole recovery
+                cursor = target.execute(f"INSERT OR IGNORE INTO {table} ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", list(row.values()))
+            except sqlite3.IntegrityError:
+                target.execute(f"ROLLBACK TO r{n}")
+                skipped[table] = skipped.get(table, 0) + 1
             else:
-                target.execute(f"INSERT OR IGNORE INTO {table} ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", list(row.values()))
-    return {"applied": True, "tables": report, "renumbered": {t: len(m) for t, m in remap.items()}}
+                if fresh and cursor.rowcount == 1:
+                    remap.setdefault(table, {})[str(old)] = cursor.lastrowid
+            target.execute(f"RELEASE r{n}")
+    return {"applied": True, "tables": report, "renumbered": {t: len(m) for t, m in remap.items()}, "skipped": skipped}
 
 
 def _label(row: dict) -> str:
