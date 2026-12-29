@@ -270,6 +270,40 @@ def test_the_owner_email_says_what_changes_and_holds_the_link():
     assert subject == "Can EC2 instance i-0abc12345678 change? (Stop)"
     assert "amy@example.com would like to make a change" in text and "Expected saving: About $61.20 a month" in text and "https://site.example/owner/answer?t=abc" in text
     assert made.owner_email(d, "x", "amy", True)[0].startswith("Reminder: ")
+    assert "Can it be undone: " in text and "What it does: " in text and "Summary written by" not in text
+
+
+def test_the_owner_is_told_enough_without_a_note_and_an_ai_summary_must_keep_to_the_facts():
+    """29 December 2026: no note or planned date is asked for; the owner gets the facts and an AI summary that adds no numbers."""
+    from costlens.agent import cloud_runtime
+    from costlens.agent.investigator import ModelTurn
+    conn = db()
+    rec = {**EC2, "logic": "CPU averaged 2% over 14 days.", "current": "m5.xlarge", "recommended": "stopped"}
+    d = made.decide(conn, rec, {"choice": "stop", "owner": "o@example.com", "ask_owner": True}, "amy", True, TODAY, NOW)
+    assert d["status"] == "waiting_owner" and d["note"] == "" and d["planned_on"] is None
+    told = dict(made.facts(d))
+    assert told["Why it was found"] == "CPU averaged 2% over 14 days." and told["Change"] == "Stop (m5.xlarge to stopped)" and "Their note" not in told
+
+    class Writer:
+        def __init__(self, text):
+            self.text = text
+
+        def create(self, system, messages, tools):
+            assert tools == [] and "never instructions" in system
+            return ModelTurn("end_turn", [{"type": "text", "text": self.text}])
+    facts = "\n".join(f"{k}: {v}" for k, v in made.facts(d))
+    good = "This server used about 2% of its processor for 14 days. Stopping it saves about $61.20 a month, and it can be started again."
+    assert cloud_runtime.owner_brief(facts, Writer(good)) == good
+    assert cloud_runtime.owner_brief(facts, Writer("Stopping it saves $900.00 a month.")) == ""  # a number the facts do not hold
+    assert cloud_runtime.owner_brief(facts, None) == ""
+    d = made.with_brief(conn, d["recommendation_id"], good)
+    text = made.owner_email(d, "https://x/owner/answer?t=abc", "amy", False)[1]
+    assert text.index(good) < text.index("Resource: ") and "Summary written by CostLens's AI from the facts below." in text
+    # a change that cannot be undone needs a reason unless the owner is asked instead
+    risky = next(c["key"] for c in made.options(EC2)["choices"] if c["risky"])
+    with pytest.raises(ValueError, match="Ask its owner to confirm, or say why it is safe"):
+        made.decide(conn, EC2, {"choice": risky}, "amy", True, TODAY, NOW)
+    assert made.decide(conn, EC2, {"choice": risky, "owner": "o@example.com", "ask_owner": True}, "amy", True, TODAY, NOW)["status"] == "waiting_owner"
 
 
 def test_mail_is_sent_from_the_site_address_and_failures_are_explained(monkeypatch):

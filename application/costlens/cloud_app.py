@@ -643,6 +643,15 @@ def commitments(page, params):
     return result["summary"]
 
 
+def owner_brief(facts):
+    """A short AI summary for a resource owner, made from the decision's facts; "" when the model cannot write one safely."""
+    try:
+        result = Client().invoke("owner_brief", facts=facts)
+    except Exception:  # noqa: BLE001 - the owner still gets the facts
+        return ""
+    return str(result.get("brief") or "") if isinstance(result, dict) else ""
+
+
 def compile_goal(instruction):
     """Words to a checked goal, or a question back when the words cannot be measured from the bill."""
     result = Client().invoke("compile_goal", instruction=instruction)

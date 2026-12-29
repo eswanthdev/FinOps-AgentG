@@ -254,10 +254,13 @@ class NovaModelClient:
         if self.prompt_cache:
             # The instructions and tool list repeat on every call; cache points make that prefix ~95% cheaper on reuse.
             system_blocks.append({"cachePoint": {"type": "default"}})
-            tool_blocks.append({"cachePoint": {"type": "default"}})
+            if specs:
+                tool_blocks.append({"cachePoint": {"type": "default"}})
+        if specs:  # Converse refuses an empty tool list: a call without tools sends none
+            extra["toolConfig"] = {"tools": tool_blocks}
         try:
             response = self.client.converse(modelId=self.model, system=system_blocks, messages=to_converse_messages(messages),
-                                            toolConfig={"tools": tool_blocks}, inferenceConfig=config, **extra)
+                                            inferenceConfig=config, **extra)
         except Exception as exc:  # noqa: BLE001 - API errors and SDK errors must all fall back
             raise ModelUnavailable(model_error(exc)) from exc
         return from_converse(response)

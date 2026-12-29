@@ -224,6 +224,11 @@ def test_applications_on_the_page(page):  # noqa: F811
     # a recommendation can be investigated and decided wherever it is shown, and the decision changes the answer at once
     assert "Open this service's tab" not in root.inner_text() and "Investigations need a connected AWS account." in root.locator(".opt-detail").inner_text()
     root.get_by_text("Record your decision").click()
+    fields = root.locator(".dec-fields")
+    fields.wait_for()  # no note or planned date on the way to approval (29 December 2026)
+    if not root.locator(".dec-choice.risky input:checked").count():
+        assert fields.locator("textarea").count() == 0
+    assert fields.get_by_label("Planned date").count() == 0 and "Planned for" not in fields.inner_text()
     root.locator('.dec-choice input[value="keep"]').check()  # the choices fit the resource; Keep needs a reason
     root.locator('.dec-fields textarea').fill("Needed at month-end.")
     root.get_by_role("button", name="Save decision").click()

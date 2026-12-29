@@ -893,14 +893,19 @@ def make_handler(db_path: str, source_label: str):
                 if conn is not None:
                     conn.close()
 
+        def _briefed(self, conn, decisions, saved: dict) -> dict:
+            """The AI summary the owner is sent, written once per decision from its facts; without it the owner gets the facts alone."""
+            if saved.get("brief") or not cloud_app.enabled():
+                return saved
+            brief = cloud_app.owner_brief("\n".join(f"{k}: {v}" for k, v in decisions.facts(saved)))
+            return decisions.with_brief(conn, saved["recommendation_id"], brief) if brief else saved
+
         def _owner_form(self, page, d, token, escape, problem: str) -> None:
             from .workflow import decisions
-            what = decisions.ONE.get(d["family"], "resource")
-            saving = f"about ${d['saving_nanos'] / 1e9:,.2f} a month" if d.get("saving_nanos") else "not estimated"
-            rows = [("Resource", f"{what} {d['resource_id']}"), ("Account and Region", f"{d['account'] or '–'}, {d['region'] or '–'}"),
-                    ("Change", d["choice_label"]), ("Expected saving", saving), ("Asked by", d.get("owner_asked_by") or d["decided_by"])] + ([("Their note", d["note"])] if d.get("note") else [])
+            rows = decisions.facts(d) + [("Asked by", d.get("owner_asked_by") or d["decided_by"])]
             facts = "".join(f"<dt>{escape(k)}</dt><dd>{escape(str(v))}</dd>" for k, v in rows)
-            return page(200, "Can this change go ahead?", f"<p>You are named as the owner of this resource. Nothing changes until you answer.</p><dl>{facts}</dl>",
+            brief = f'<p class="brief">{escape(d["brief"])}</p><p class="small">Summary written by CostLens\'s AI from the facts below.</p>' if d.get("brief") else ""
+            return page(200, "Can this change go ahead?", f"<p>You are named as the owner of this resource. Nothing changes until you answer.</p>{brief}<dl>{facts}</dl>",
                         f'<p class="problem" role="alert">{escape(problem)}</p>' if problem else "",
                         f'<form method="post" action="/owner/answer"><input type="hidden" name="t" value="{escape(token)}">'
                         '<label for="note">Reason <span>(needed if it should stay)</span></label><textarea id="note" name="note" rows="3" maxlength="1000"></textarea>'
@@ -1874,6 +1879,7 @@ def make_handler(db_path: str, source_label: str):
                         if not mail_ses.sender():
                             raise ApiError(400, "Email is not switched on for this site.")
                         saved, token = decisions.ask(conn, rec_id, user, now)
+                        saved = self._briefed(conn, decisions, saved)
                         link = f"{self._site()}/owner/answer?t={token}"
                         problem = mail_ses.send(saved["owner"], *decisions.owner_email(saved, link, user, False))
                         if problem:
@@ -1911,6 +1917,7 @@ def make_handler(db_path: str, source_label: str):
                         if saved["status"] == "waiting_owner":  # asked for: the owner's email goes now
                             from . import mail_ses
                             saved, token = decisions.ask(conn, rec_id, user, now)
+                            saved = self._briefed(conn, decisions, saved)
                             problem = mail_ses.send(saved["owner"], *decisions.owner_email(saved, f"{self._site()}/owner/answer?t={token}", user, False))
                             if problem:
                                 saved = {**saved, "mail_problem": problem + " The decision is kept; send it again from the logbook."}

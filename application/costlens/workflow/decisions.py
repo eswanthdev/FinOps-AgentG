@@ -390,8 +390,9 @@ def decide(conn, rec: dict, data: dict, user: str, may_approve: bool, today: dat
         raise ValueError("Say why. A " + ("kept resource" if key == "keep" else "wrong finding") + " needs a reason.")
     if key == "hand_off" and not owner:
         raise ValueError("Name the owner who should decide, by email address.")
-    if choice["risky"] and not note:
-        raise ValueError("This change cannot be undone or puts the service at risk. Say why it is safe.")
+    asking = data.get("ask_owner") is True and key not in ENDS and bool(owner)
+    if choice["risky"] and not note and not asking:  # asking the owner is the check instead (owner's decision, 29 December 2026)
+        raise ValueError("This change cannot be undone or puts the service at risk. Ask its owner to confirm, or say why it is safe.")
     review_on = _day(data.get("review_on"), "The review date", after=today) if key == "keep" else None
     if key == "keep" and not review_on:
         review_on = (today + timedelta(days=90)).isoformat()
@@ -420,7 +421,11 @@ def decide(conn, rec: dict, data: dict, user: str, may_approve: bool, today: dat
          "from_state": (old or {}).get("from_state") if old and old.get("resource_id") == resource_id(rec) else None,
          "ask_owner": ask_owner, "owner_state": "to_ask" if ask_owner else None, "owner_asked_at": None, "owner_asked_by": None, "owner_reminders": 0,
          "owner_answer_at": None, "owner_note": "", "owner_token_hash": None, "owner_token_expires": None, "approver_needed": bool(choice["risky"] and not may_approve),
-         "history": (old or {}).get("history", []), "updated_at": now}
+         "history": (old or {}).get("history", []), "updated_at": now,
+         # what the owner is told: what the change does, whether it can be undone, and why it was found, from the report
+         "does": str(choice.get("does") or "")[:400], "undo": str(choice.get("undo") or "")[:300],
+         "evidence": str(rec.get("logic") or rec.get("detail") or rec.get("reason") or "")[:800],
+         "current_setup": str(rec.get("current") or "")[:120], "target": str(rec.get("recommended") or "")[:120], "brief": ""}
     if is_k8s(rec):  # the cloud of the workspace it was decided in, and what the change is, for the collector to confirm it
         d["cloud"] = rec.get("cloud") if rec.get("cloud") in CLOUDS else "aws"
         d["k8s"] = {"cluster": str(rec.get("cluster") or "")[:100], "namespace": str(rec.get("namespace") or "")[:100], "kind": str(rec.get("kind") or "")[:40],
@@ -506,15 +511,36 @@ def reminders_due(conn, now: datetime) -> list[str]:
     return due
 
 
+def facts(d: dict) -> list[tuple[str, str]]:
+    """What the owner needs to decide, from the report: the resource, the change, its cost and saving, whether it can be undone, and why
+    it was found. The email, the owner's page and the AI summary are all made from these."""
+    usd = lambda n: f"${Decimal(n) / NANOS:,.2f} a month"  # noqa: E731
+    rows = [("Resource", f"{ONE.get(d['family'], 'resource')} {d['resource_id']}"), ("Account and Region", f"{d['account'] or '–'}, {d['region'] or '–'}"),
+            ("Change", d["choice_label"] + (f" ({d['current_setup']} to {d['target']})" if d.get("current_setup") and d.get("target") else ""))]
+    rows += [("What it does", d["does"])] if d.get("does") else []
+    rows += [("Costs now", usd(d["cost_before_nanos"]))] if d.get("cost_before_nanos") else []
+    rows.append(("Expected saving", "About " + usd(d["saving_nanos"]) if d.get("saving_nanos") else "Not estimated"))
+    rows.append(("Can it be undone", "No. It cannot be undone." if d.get("risky") else d.get("undo") or "Yes"))
+    rows += [("Why it was found", d["evidence"])] if d.get("evidence") else []
+    rows += [("Finding", d["title"])] if d.get("title") else []
+    rows += [("Their note", d["note"])] if d.get("note") else []
+    return rows
+
+
+def with_brief(conn, rec_id: str, brief: str) -> dict:
+    """Keep the AI summary for the owner, so reminders and the owner's page say the same."""
+    d = _row(conn, rec_id)
+    d["brief"] = str(brief or "")[:900]
+    return _put(conn, d)
+
+
 def owner_email(d: dict, link: str, asked_by: str, reminder: bool) -> tuple[str, str]:
-    """The email to the owner. Plain text: what changes, where, what it saves, and the one link to answer."""
+    """The email to the owner. Plain text: a short summary, then the facts it was made from, and the one link to answer."""
     what = ONE.get(d["family"], "resource")
-    saving = f"About ${Decimal(d['saving_nanos']) / NANOS:,.2f} a month" if d.get("saving_nanos") else "Not estimated"
-    lines = [("A reminder: " if reminder else "") + f"{asked_by} would like to make a change to a resource you own, and asks you first.", "",
-             f"Resource: {what} {d['resource_id']}", f"Account and Region: {d['account'] or '–'}, {d['region'] or '–'}",
-             f"Change: {d['choice_label']}", f"Expected saving: {saving}"]
-    if d.get("note"):
-        lines.append(f"Their note: {d['note']}")
+    lines = [("A reminder: " if reminder else "") + f"{asked_by} would like to make a change to a resource you own, and asks you first.", ""]
+    if d.get("brief"):
+        lines += [d["brief"], "(Summary written by CostLens's AI from the facts below.)", ""]
+    lines += [f"{k}: {v}" for k, v in facts(d)]
     lines += ["", "Answer here, with one click and an optional reason:", link, "",
               f"The link works once and for {OWNER_LINK_DAYS} days. Nothing changes until you answer.", "Sent by CostLens."]
     return (("Reminder: " if reminder else "") + f"Can {what} {d['resource_id']} change? ({d['choice_label']})")[:100], "\n".join(lines)

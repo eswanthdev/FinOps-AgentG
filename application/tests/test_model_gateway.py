@@ -156,3 +156,18 @@ def test_with_nothing_configured_the_models_own_list_price_is_used(monkeypatch):
     assert session.prices() is None  # a model CostLens has no price for is never priced as another one
     monkeypatch.setenv("COSTLENS_MODEL_PRICE", "2,4")
     assert session.prices()["models"]["default"]["input"] == 2.0  # what an operator sets still wins
+
+
+def test_a_converse_call_without_tools_sends_no_tool_list():
+    """Converse refuses an empty tool list; the owner's summary is written without tools."""
+    from costlens.agent.investigator import ConverseModelClient
+    sent = {}
+
+    class SDK:
+        def converse(self, **kwargs):
+            sent.update(kwargs)
+            return {"stopReason": "end_turn", "output": {"message": {"content": [{"text": "ok"}]}}, "usage": {}}
+    client = ConverseModelClient("eu-central-1", "eu.anthropic.claude-haiku-5-5")
+    client.client = SDK()
+    client.create("system", [{"role": "user", "content": "hi"}], [])
+    assert "toolConfig" not in sent and sent["system"][-1] == {"cachePoint": {"type": "default"}}

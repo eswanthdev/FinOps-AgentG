@@ -76,15 +76,18 @@
 
     function chooser() {
       const name = "dec-" + Math.random().toString(36).slice(2);
-      const d = found.decision || {}, note = h("textarea", { rows: "2", maxlength: "1000", "aria-label": "Note", placeholder: "Why, ticket, anything the next person should know" });
+      // No note or planned date on the way to approval (owner's decision, 29 December 2026): a reason is asked only where one is needed
+      const d = found.decision || {}, note = h("textarea", { rows: "2", maxlength: "1000", "aria-label": "Reason" });
       note.value = d.note || "";
       const owner = h("input", { type: "email", "aria-label": "Owner email", placeholder: "owner@company.com", value: d.owner || "" });
       const team = h("input", { "aria-label": "Team", placeholder: "Team", maxlength: "120", value: d.team || "" });
-      const planned = h("input", { type: "date", "aria-label": "Planned date", value: d.planned_on || "", min: new Date().toISOString().slice(0, 10) });
       const review = h("input", { type: "date", "aria-label": "Look again on", value: d.review_on || addDays(90) });
       const snooze = h("input", { type: "date", "aria-label": "Snooze until", value: d.snooze_until || addDays(30) });
       const said = h("p", { role: "status", class: "bg-said" }), save = h("button", { class: "btn", type: "submit", text: "Save decision" });
-      const askOwner = h("input", { type: "checkbox", disabled: !found.owner_mail }); askOwner.checked = !!d.ask_owner && d.owner_state !== "confirmed";
+      const askOwner = h("input", { type: "checkbox", disabled: !found.owner_mail }); askOwner.checked = !!found.owner_mail && d.owner_state !== "confirmed" && (!!d.ask_owner || !!d.owner);
+      let askTouched = false;
+      askOwner.addEventListener("change", () => { askTouched = true; });
+      owner.addEventListener("input", () => { if (!askTouched && found.owner_mail) { askOwner.checked = !!owner.value.trim(); fields(); } }); // naming the owner asks them
       let picked = found.choices.find(c => c.key === d.choice) || found.choices[0];
       const rows = found.choices.map(c => {
         const radio = h("input", { type: "radio", name, value: c.key, onchange: () => { picked = c; fields(); } }); radio.checked = c === picked;
@@ -95,18 +98,18 @@
       });
       const extra = h("div", { class: "dec-fields" });
       function fields() {
-        const k = picked.key, why = k === "keep" || k === "wrong" || picked.risky;
-        note.placeholder = k === "keep" ? "Why it stays (needed)" : k === "wrong" ? "What the finding got wrong (needed)" : picked.risky ? "Why this is safe (needed)" : "Why, ticket, anything the next person should know";
+        const k = picked.key, ends = ["keep", "snooze", "hand_off", "wrong"].includes(k);
+        const why = k === "keep" || k === "wrong" || (picked.risky && !(askOwner.checked && owner.value.trim())); // asking the owner replaces "why it is safe"
+        note.placeholder = k === "keep" ? "Why it stays" : k === "wrong" ? "What the finding got wrong" : "Why this is safe";
         note.required = why;
         owner.required = k === "hand_off" || (askOwner.checked && !["keep", "snooze", "hand_off", "wrong"].includes(k));
         extra.replaceChildren(...[
-          h("label", {}, why ? "Note (needed)" : "Note", note),
-          h("div", { class: "dec-two" }, h("label", {}, k === "hand_off" ? "Owner who should decide (needed)" : "Owner (gets a weekly email when it needs them)", owner), h("label", {}, "Team", team)),
+          why ? h("label", {}, "Reason (needed)", note) : null,
+          h("div", { class: "dec-two" }, h("label", {}, k === "hand_off" ? "Owner who should decide (needed)" : "Owner", owner), h("label", {}, "Team", team)),
           k === "keep" ? h("label", {}, "Look again on", review) : null, k === "snooze" ? h("label", {}, "Snooze until", snooze) : null,
-          !["keep", "snooze", "hand_off", "wrong"].includes(k) ? h("label", {}, "Planned for", planned) : null,
-          !["keep", "snooze", "hand_off", "wrong"].includes(k) ? h("label", { class: "dec-ask" }, askOwner, h("span", {}, h("b", { text: "Ask the owner to confirm first" }), " (optional)",
-            h("small", { text: found.owner_mail ? "CostLens emails the owner a one-time link with this change. Until they answer yes, it waits. If they say keep, it is kept with their reason."
-              : "Email is not switched on for this site." }))) : null,
+          !ends ? h("label", { class: "dec-ask" }, askOwner, h("span", {}, h("b", { text: "Ask the owner to confirm" }),
+            h("small", { text: found.owner_mail ? "CostLens emails the owner what changes, why, what it saves and whether it can be undone, with a summary written by its AI. "
+              + "Yes approves it here; no keeps it, with their reason." : "Email is not switched on for this site." }))) : null,
           picked.risky && !found.can_approve ? h("p", { class: "muted", text: "This change cannot be undone, so an approver or an administrator approves it before it is done." }) : null].filter(Boolean));
       }
       askOwner.addEventListener("change", fields);
@@ -115,8 +118,8 @@
         e.preventDefault(); save.disabled = true; said.textContent = "";
         const k = picked.key;
         try {
-          const saved = await U().api("/api/decisions", { method: "POST", body: Object.assign({}, ask, { choice: k, note: note.value, owner: owner.value.trim(), team: team.value.trim() },
-            k === "keep" ? { review_on: review.value } : {}, k === "snooze" ? { snooze_until: snooze.value } : {}, !["keep", "snooze", "hand_off", "wrong"].includes(k) && planned.value ? { planned_on: planned.value } : {},
+          const saved = await U().api("/api/decisions", { method: "POST", body: Object.assign({}, ask, { choice: k, note: note.required ? note.value : "", owner: owner.value.trim(), team: team.value.trim() },
+            k === "keep" ? { review_on: review.value } : {}, k === "snooze" ? { snooze_until: snooze.value } : {},
             !["keep", "snooze", "hand_off", "wrong"].includes(k) && askOwner.checked ? { ask_owner: true } : {}) });
           found.decision = saved; changing = false; onSaved(saved); draw();
           U().toast(saved.mail_problem || (saved.status === "waiting_owner" ? `Saved, and sent to ${saved.owner}` : "Decision saved: " + statusText(saved.status)));
