@@ -143,11 +143,23 @@ _RECOMMENDER_ACTION = (("MachineTypeRecommender", "type"), ("OverprovisionedReco
                        ("cloudsql.instance.IdleRecommender", "stop"), ("IdleResourceRecommender", "delete"))
 
 
+# A finding of a general bill check (gcp_optimize.SKU_TYPES) rests on the bill alone, so a person always looks first.
+BILL_CARE = {
+    "always_on": "The bill shows it running through weekends. Stopping it then is undone by starting it. Check nobody uses it at weekends.",
+    "non_prod_always_on": "The bill shows it running through weekends. Stopping it then is undone by starting it. Check nobody uses it at weekends.",
+    "non_prod_present": "A lower tier or setting has less capacity and fewer features. Check that this environment does not depend on them.",
+    "present": "The bill shows the charge, not why it is there. Ask the owner whether it is still needed.",
+}
+
+
 def checks(recs: list[dict], doc: dict | None, today: date | None = None) -> dict:
     """recommendation ID -> check, for safety.verdicts. A finding about a whole project or a commitment has no resource to check."""
     today = today or date.today()
     out = {}
     for r in recs:
+        if r.get("bill_check") in BILL_CARE:
+            out[r["id"]] = {"verdict": "care", "headline": BILL_CARE[r["bill_check"]], "facts": [], "steps": [], "unknown": []}
+            continue
         action = _ACTION.get(r.get("rule_id") or "") or next((a for key, a in _RECOMMENDER_ACTION if key in str(r.get("type_id") or "")), "delete")
         if r.get("rule_id") == "gcp-vm-stopped-disks" and doc is not None:  # the question is the VM's disks and addresses, which only it uses
             found = check(str(r.get("resource_arn") or ""), str(r.get("resource_id") or ""), "stop", doc, today)

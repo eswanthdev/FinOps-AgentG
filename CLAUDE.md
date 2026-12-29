@@ -84,6 +84,11 @@ Paths are inside `application/`.
   export's unit column, and meter words only where they describe themselves or Microsoft lists the meter. The export is daily, so
   "always on" means billed through weekends, and only weekend cost is claimed as a saving. A rule with neither a measuring routine
   (`MEASURED`) nor a bill check is advice and makes no finding.
+- Google Cloud rules may carry the same kind of bill check (owner's request, 30 December 2026): `bill_check` in the rule document, run by
+  `gcp_optimize.sku_checks` on the billing export alone. `sku_like` is matched against "<service> | <SKU>" and `resource_like` against
+  the bill's resource name. A finding is one resource where the export names it, or the project's lines with `"by": "project"`, and a
+  project finding never claims a saving. Non-production is the line's own env, environment, stage or tier label, or else the project's
+  name. The same weekend rule as Azure applies. A rule with neither a measuring routine (`MEASURED`) nor a bill check is advice.
 - Match surrounding style and add focused tests for behavior changes.
 
 ## Look of the screens

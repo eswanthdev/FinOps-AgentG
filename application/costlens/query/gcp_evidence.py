@@ -128,12 +128,23 @@ def usage(backend, resource_id: str, days: int = 30, doc: dict | None = None) ->
               f"CAST(SUM(CAST(coalesce(nullif(quantity, ''), '0') AS DECIMAL(28,10))) AS VARCHAR) AS q, max(labels) AS labels FROM {backend._table('gcp')} "
               f"WHERE day >= ? AND day < ? AND currency = ? AND {PROJECT} IN (" + ",".join("?" for _ in projects) + ") AND ")
     if rid.startswith(WHOLE_PROJECT):  # the SKUs the finding is about, for the whole project
-        from .gcp_optimize import BILL_RULES
+        from .gcp_optimize import BILL_RULES, sku_checks_on, sku_matcher
         service, pattern = BILL_RULES.get(rid.split("#")[-1], (None, None))
-        if service is None:
+        general = sku_checks_on().get(rid.split("#")[-1]) if service is None else None
+        if general:  # a general bill check: its SKUs, when every pattern names its service
+            services = sorted({p.split(" | ")[0] for p in general[1]["skus"] if " | " in p and "%" not in p.split(" | ")[0]})
+            if len(services) != len({p.split(" | ")[0] for p in general[1]["skus"]}):
+                services = []
+        if service is None and not (general and services):
             return {"status": "ok", "billed": False, "note": "This finding names no single resource. Use the bill by service."}
-        rows, evidence = backend._execute("gcp", select + "lower(coalesce(service, '')) = ? GROUP BY 1, 2, 4 ORDER BY 1, 2 LIMIT 3000", [*between, _literal(service)])
-        rows = [r for r in rows if pattern.search(r.get("sku") or "")]
+        if general:
+            matches = sku_matcher(general[1])
+            rows, evidence = backend._execute("gcp", select + "lower(coalesce(service, '')) IN (" + ",".join("?" for _ in services) + ") GROUP BY 1, 2, 4, lower(coalesce(service, '')) "
+                                              "ORDER BY 1, 2 LIMIT 3000", [*between, *map(_literal, services)])
+            rows = [r for r in rows if any(matches(s, r.get("sku")) for s in services)]
+        else:
+            rows, evidence = backend._execute("gcp", select + "lower(coalesce(service, '')) = ? GROUP BY 1, 2, 4 ORDER BY 1, 2 LIMIT 3000", [*between, _literal(service)])
+            rows = [r for r in rows if pattern.search(r.get("sku") or "")]
     else:
         listed = _find(doc, rid)[0] if doc else None
         name, kind = ((listed or {}).get("name") or rid.rstrip("/").rsplit("/", 1)[-1]).lower(), collection((listed or {}).get("id") or rid)

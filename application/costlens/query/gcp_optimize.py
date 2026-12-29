@@ -63,6 +63,75 @@ BILL_RULES = {  # rule: (service in the bill, the SKUs it is about)
     "gcp-log-retention": ("cloud logging", re.compile(r"retention", re.I)),
     "gcp-log-volume": ("cloud logging", re.compile(r"log (volume|storage)|logging storage|logs? ingest", re.I)),
 }
+# The checks with a measuring routine in checks() and bill_checks(). Any other rule document needs a general bill check to make a finding;
+# one with neither is advice and makes none (as for Azure, owner's decision of 29 December 2026).
+MEASURED = frozenset((
+    "gcp-bucket-multiregion-nonprod", "gcp-bucket-no-lifecycle", "gcp-bucket-versions-kept", "gcp-disk-unattached", "gcp-gke-no-autoscaling",
+    "gcp-gke-nodes-underused", "gcp-gke-nonprod-spot", "gcp-ip-unused", "gcp-lb-no-backends", "gcp-log-retention", "gcp-log-volume",
+    "gcp-prometheus-samples", "gcp-run-min-instances-nonprod", "gcp-snapshot-old", "gcp-sql-ha-nonprod", "gcp-sql-idle", "gcp-sql-nonprod-hours",
+    "gcp-sql-stopped", "gcp-sql-underused", "gcp-vm-nonprod-hours", "gcp-vm-stopped-disks", "gcp-vm-underused"))
+# A general bill check is a test the billing export alone can answer, kept in the rule document as "bill_check":
+#   {"type": present | non_prod_present | always_on | non_prod_always_on, "sku_like": [...], "resource_like": [...],
+#    "savings": cost | weekends | factor | none, "factor_pct": n, "by": "project"}
+# sku_like is matched against "<service> | <SKU>" in lower case, resource_like against the bill's resource name (//service/projects/...).
+# A finding is one resource where the export names it, otherwise (or with "by": "project") the project's lines for those SKUs. The export kept here is daily, so
+# "always on" means billed by the hour or second on nearly every day with weekends costing about as much as working days, and only
+# the weekend cost is claimed. Non-production is the line's own env, environment, stage or tier label, or else the project's name.
+SKU_TYPES = ("present", "non_prod_present", "always_on", "non_prod_always_on")
+SKU_SAVINGS = ("cost", "weekends", "factor", "none")
+PER_RULE = 25  # the largest items kept for each bill check
+_SKU_PATTERN = re.compile(r"[a-z0-9% ./:|()+-]{1,160}")
+_NON_PROD_WORDS = ("dev", "development", "test", "testing", "qa", "uat", "staging", "stage", "sandbox", "sbx", "nonprod", "non-prod", "demo", "poc", "lab")
+_ENV_LABELS = ("env", "environment", "stage", "tier")
+_PROD = "^(prod|production|prd|live)$"
+
+
+def sku_check(spec) -> dict | None:
+    """A validated general bill check, or None. Patterns become SQL LIKE literals, so only a small safe character set is accepted."""
+    if not isinstance(spec, dict) or spec.get("type") not in SKU_TYPES:
+        return None
+
+    def patterns(value):
+        value = ["%"] if value is None else [value] if isinstance(value, str) else value
+        ok = isinstance(value, list) and 0 < len(value) <= 8 and all(isinstance(p, str) and _SKU_PATTERN.fullmatch(p) for p in value)
+        return list(value) if ok else None
+
+    resources, skus = patterns(spec.get("resource_like")), patterns(spec.get("sku_like"))
+    if resources is None or skus is None or (resources == ["%"] and skus == ["%"]):
+        return None
+    factor = spec.get("factor_pct") if isinstance(spec.get("factor_pct"), (int, float)) and 0 < spec["factor_pct"] <= 100 else None
+    savings = spec.get("savings") if spec.get("savings") in SKU_SAVINGS else "none"
+    return {"type": spec["type"], "resources": resources, "skus": skus, "factor_pct": factor, "by_project": spec.get("by") == "project",
+            "savings": "none" if savings == "factor" and factor is None else savings}
+
+
+def sku_checks_on() -> dict[str, tuple[dict, dict]]:
+    """rule id -> (its document, its validated bill check), for the rules that are on."""
+    found = {}
+    for doc in rules_store.documents("gcp"):
+        check = None if str(doc.get("id", "_")).startswith("_") or doc.get("enabled", True) is False else sku_check(doc.get("bill_check"))
+        if check and doc["id"] not in MEASURED:
+            found[doc["id"]] = (doc, check)
+    return found
+
+
+def checked(doc: dict) -> bool:
+    """Whether CostLens can make a finding for this rule: it has a measuring routine, or a bill check."""
+    return doc.get("id") in MEASURED or sku_check(doc.get("bill_check")) is not None
+
+
+def sku_matcher(check: dict):
+    """A test of "<service> | <SKU>" against a check's SKU patterns, as SQL LIKE reads them."""
+    tests = [re.compile(".*".join(map(re.escape, p.split("%"))), re.S) for p in check["skus"]]
+    return lambda service, sku: any(t.fullmatch(f"{service or ''} | {sku or ''}".lower()) for t in tests)
+
+
+def _named_non_prod(name: str, words) -> bool:
+    words = {str(w).lower() for w in words} if isinstance(words, (list, tuple)) and words else set(_NON_PROD_WORDS)
+    text = (name or "").lower()
+    return bool(set(re.split(r"[^a-z0-9]+", text)) & words) or any("-" in w and w in text for w in words)
+
+
 NOT_RUNNING = "storage|backup|ip address|network|egress|disk|pd capacity"  # SKUs still billed while an instance is stopped
 _DOCS = "https://cloud.google.com/"
 LEARN = rules_store.Links("gcp")
@@ -437,6 +506,105 @@ class Report:
                                   ["Cloud Billing export"], through, project, names))
         return recs
 
+    def sku_rows(self, window, checks):
+        """For every general bill check, its largest items in the window: cost, time-billed cost on working days and on weekend days,
+        days billed, the SKUs billed and what the lines' own labels say of the environment. Also the days of the window that have cost."""
+        where, params = self._scope()
+        n = self.backend._nanos(REAL)
+        text = "lower(coalesce(service, '') || ' | ' || coalesce(sku, ''))"
+        RID, NAME = "lower(coalesce(resource_id, ''))", "lower(coalesce(resource_name, ''))"  # noqa: N806
+        any_of = lambda column, patterns: "(" + " OR ".join(f"{column} LIKE {_literal(p)}" for p in patterns) + ")"  # noqa: E731
+        cases = ", ".join(f"CASE WHEN {any_of(RID, c['resources'])} AND {any_of(text, c['skus'])} THEN {_literal(rule)} END"
+                          for rule, (_, c) in sorted(checks.items()))
+        env = "lower(coalesce(" + ", ".join(f"json_extract_scalar(labels, '$.{k}')" for k in _ENV_LABELS) + ", ''))"
+        timed = "(lower(coalesce(unit, '')) LIKE '%hour%' OR lower(coalesce(unit, '')) LIKE '%second%')"  # billed by time, not by amount
+        table = self.backend._table("gcp")
+        whole = [_literal(rule) for rule, (_, c) in sorted(checks.items()) if c["by_project"]]  # one finding for the project, not one a resource
+        own = f"CASE WHEN t.rule IN ({', '.join(whole)}) THEN '' ELSE " + "{} END" if whole else "{}"
+        sql = (f"WITH f AS (SELECT t.rule, {PROJECT} AS project, project_name, {own.format(RID)} AS rid, "
+               f"{own.format(NAME)} AS name, "
+               f"location, service, sku, substr(day, 1, 10) AS d, {timed} AS timed, "
+               f"coalesce(day_of_week(TRY_CAST(substr(day, 1, 10) AS DATE)), 1) >= 6 AS weekend, {env} AS env, {n} AS n "
+               f"FROM {table} CROSS JOIN UNNEST(ARRAY[{cases}]) AS t(rule) WHERE day >= ? AND day < ? AND {where} AND t.rule IS NOT NULL), "
+               f"g AS (SELECT rule, project, rid, max(project_name) AS project_name, max(name) AS name, max(location) AS location, max_by(service, n) AS service, "
+               f"SUM(n) AS total, SUM(CASE WHEN timed AND NOT weekend THEN n ELSE DECIMAL '0' END) AS working, "
+               f"SUM(CASE WHEN timed AND weekend THEN n ELSE DECIMAL '0' END) AS weekends, count(DISTINCT CASE WHEN timed THEN d END) AS days, "
+               f"array_join(array_agg(DISTINCT sku), '; ') AS skus, "
+               f"max(CASE WHEN regexp_like(env, {_literal(NONPROD.pattern.lower())}) THEN 1 ELSE 0 END) AS nonprod, "
+               f"max(CASE WHEN regexp_like(env, {_literal(_PROD)}) THEN 1 ELSE 0 END) AS prod "
+               f"FROM f GROUP BY 1, 2, 3 HAVING SUM(n) > DECIMAL '0'), "
+               # each check keeps only its largest items, so one check with many resources cannot crowd the others out
+               f"r AS (SELECT g.*, row_number() OVER (PARTITION BY rule ORDER BY total DESC) AS rn FROM g) "
+               f"SELECT rule, project, rid, project_name, name, location, service, CAST(total AS VARCHAR) AS total, CAST(working AS VARCHAR) AS working, "
+               f"CAST(weekends AS VARCHAR) AS weekends, days, skus, nonprod, prod FROM r WHERE rn <= {PER_RULE} ORDER BY rule, total DESC "
+               f"LIMIT {self.backend.scope.max_rows}")
+        rows = self._run(sql, [*self._between(window), *params])
+        if len(rows) >= self.backend.scope.max_rows:
+            self.notes.append("The bill checks list only the largest items (row limit).")
+        days = self._run(f"SELECT DISTINCT substr(day, 1, 10) AS d FROM {table} WHERE day >= ? AND day < ? AND {where}", [*self._between(window), *params])
+        return rows, sorted(r["d"] for r in days if r.get("d"))
+
+    def sku_checks(self, window, names):
+        """Findings of the general bill checks (SKU_TYPES): what the billing export alone shows, never more."""
+        checks = sku_checks_on()
+        if not checks:
+            return []
+        rows, days = self.sku_rows(window, checks)
+        weekend_days = sum(1 for d in days if date.fromisoformat(d).weekday() >= 5)
+        working_days = len(days) - weekend_days
+        through, recs = window["through"].isoformat(), []
+        for row in rows:
+            doc, check = checks.get(row["rule"]) or (None, None)
+            if doc is None or doc["id"] not in RULES:
+                continue
+            rule, rid, params, project = doc["id"], row.get("rid") or "", doc.get("parameters") or {}, row["project"]
+            total, working, weekends = (int(Decimal(row[k] or 0)) for k in ("total", "working", "weekends"))
+            if total < ONE:
+                continue
+            project_name = names.get(project) or row.get("project_name") or project
+            seen = []
+            if check["type"].startswith("non_prod"):
+                if str(row.get("nonprod") or "0") == "1":
+                    seen.append("Labelled as non-production.")
+                elif str(row.get("prod") or "0") != "1" and (_named_non_prod(project_name, params.get("non_prod_words")) or _named_non_prod(project, params.get("non_prod_words"))):
+                    seen.append(f"In a project named as non-production ({project_name}).")
+                else:
+                    continue
+            if check["type"].endswith("always_on"):
+                billed_days = int(row["days"] or 0)
+                if weekend_days < 2 or working_days < 3 or billed_days < Decimal(str(params.get("min_days_share_pct", 95))) / 100 * len(days):
+                    continue  # too little of the window to compare weekends with working days, or not billed on nearly every day
+                level = Decimal(str(params.get("weekend_level_pct", 90))) / 100
+                if working < PAISA or Decimal(weekends) / weekend_days < level * Decimal(working) / working_days:
+                    continue  # weekends cost clearly less than working days: it is already scaled down or stopped then
+                seen.append(f"Billed by the hour on {billed_days} of {len(days)} days; the {weekend_days} weekend days cost "
+                            f"{_units(weekends):,.2f} {self.currency}, about as much a day as working days.")
+            else:
+                seen.append(f"Billed {_units(total):,.2f} {self.currency} in the 30 days.")
+            skus = sorted(x for x in str(row.get("skus") or "").split("; ") if x)
+            if skus:
+                seen.append("SKUs billed: " + "; ".join(skus[:6]) + (f" and {len(skus) - 6} more" if len(skus) > 6 else "") + ".")
+            if check["savings"] == "cost":
+                save, note = total, "The charge itself in the last 30 days of the billing export, after discounts."
+            elif check["savings"] == "weekends":
+                save, note = weekends, (f"What it cost by the hour on the {weekend_days} weekend days of the window, if it is stopped then. "
+                                        "Nights are not visible in a daily bill and are not counted; storage is still billed.")
+            elif check["savings"] == "factor":
+                save = int((Decimal(total) * Decimal(str(check["factor_pct"])) / 100).quantize(Decimal(1), ROUND_HALF_EVEN))
+                note = f"{check['factor_pct']:g}% of the charge, the share the source states."
+            else:
+                save, note = None, "Not estimated: the saving depends on what replaces it."
+            service = row.get("service") or "(no service)"
+            if rid:
+                name = re.split(r"[/:]", (row.get("name") or rid).rstrip("/"))[-1]
+                full, key = rid, "|".join(name_key(rid, name))
+            else:  # the export names no resource for these lines: the project's own
+                name, full, key = project_name, f"//cloudresourcemanager.googleapis.com/projects/{project}#{rule}", f"{project}|{rule}"
+            rec = self._rec(rule, full, name, key, row.get("location") or "", service, total, None if save is None or save < PAISA else save, note,
+                            " ".join(seen) + f" Cloud Billing export, the 30 days to {through}.", ["Cloud Billing export"], through, project, names)
+            recs.append({**rec, "bill_check": check["type"]})
+        return recs
+
     @staticmethod
     def count(recs):
         """Each resource counts once: its largest saving in the bill's currency."""
@@ -467,7 +635,12 @@ class Report:
             read = (self.recommender.get("read_at") or "")[:10]
             if read and read < (self.today - timedelta(days=2)).isoformat():
                 self.notes.append(f"Google's recommendations were last read on {read}.")
-        recs = self.count(self.recommendations(window, names) + self.checks(window, names))
+        try:
+            from_bill = self.sku_checks(window, names)
+        except Exception:  # noqa: BLE001 - a failed bill check must not take the report down
+            from_bill = []
+            self.notes.append("The bill checks could not be run this time, so their findings are missing.")
+        recs = self.count(self.recommendations(window, names) + self.checks(window, names) + from_bill)
         rows = {}
         for name, s in services.items():
             if s["nanos"] < PAISA and not any(r["service"] == service_key(name) for r in recs):
@@ -492,6 +665,7 @@ class Report:
         commitments = [r for r in recs if r["kind"] == "commitment"]
         best = [r["monthly_savings_usd"] for r in commitments if r["monthly_savings_usd"]]
         read_at = (self.recommender or {}).get("read_at")
+        can = MEASURED | set(sku_checks_on())  # the rules that can make a finding; the others are advice
         return {
             "state": "ok", "version": 2, "cloud": "gcp", "currency": self.currency, "generated": self.today.isoformat(),
             "window": {"start": window["start"].isoformat(), "end": window["through"].isoformat()},
@@ -505,11 +679,13 @@ class Report:
             "hub_commitment_options": {"count": 0, "snapshot_date": None, "note": "Google's committed use discount recommendations are listed under Committed use discounts."},
             "sources": {"cost_export_through": window["through"].isoformat(), "google_recommender": read_at[:10] if read_at else None,
                         "gcp_resources": ((self.inventory or {}).get("read_at") or "")[:10] or None},
-            "catalogue": {"rules": len(RULES), "implemented": sorted(RULES), "source": rules_store.source("gcp"), "digest": "", "by_service": {}},
-            "checks": [{"id": k, "title": v[0], "action": v[1], "resource": v[6]} for k, v in RULES.items()],
+            "catalogue": {"rules": len(RULES), "implemented": sorted(k for k in RULES if k in can), "source": rules_store.source("gcp"), "digest": "", "by_service": {}},
+            "checks": [{"id": k, "title": v[0], "action": v[1], "resource": v[6]} for k, v in RULES.items() if k in can],
             "notes": list(dict.fromkeys(self.notes)),
             "method": {"Source": "Google's Recommender (idle VMs, disks, addresses and images, VM and Cloud SQL sizes, committed use discounts), read every hour by the CostLens jobs function.",
-                       "CostLens checks": f"{len(RULES)} checks on Compute Engine, GKE, Cloud Storage, Cloud SQL, Cloud Run, load balancers, logging and monitoring: resources "
+                       "Bill checks": f"{len(sku_checks_on())} more checks read the billing export alone: a SKU that is billed, in a non-production project, or by the "
+                                      "hour through weekends. They say what the bill shows, and only the weekend cost or the charge itself is claimed as a saving.",
+                       "CostLens checks": f"{len([k for k in RULES if k in MEASURED])} checks on Compute Engine, GKE, Cloud Storage, Cloud SQL, Cloud Run, load balancers, logging and monitoring: resources "
                                           f"that cost money and do nothing, settings that cost more than needed, and VMs, nodes and databases that Cloud Monitoring shows almost "
                                           f"idle over at least {rules_store.setting('gcp', 'measured_days', 14)} days. Found in the resource list and settings Google gives every hour; nothing is read from inside a resource.",
                        "Cost": f"The Cloud Billing export for the 30 days to {window['through'].isoformat()}, in {self.currency}, after sustained use and committed use "

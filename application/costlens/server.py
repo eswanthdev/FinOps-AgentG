@@ -1158,7 +1158,10 @@ def make_handler(db_path: str, source_label: str):
                     if cloud == "azure":
                         from .query import azure_optimize
                         evaluated = {d["id"] for d in docs if azure_optimize.checked(d)}
-                    rules = [{**{k: d.get(k) for k in keep if d.get(k) not in (None, "", [], {})}, **({"checked": d["id"] in evaluated} if cloud in ("aws", "azure") else {})}
+                    if cloud == "gcp":
+                        from .query import gcp_optimize
+                        evaluated = {d["id"] for d in docs if gcp_optimize.checked(d)}
+                    rules = [{**{k: d.get(k) for k in keep if d.get(k) not in (None, "", [], {})}, **({"checked": d["id"] in evaluated} if cloud in ("aws", "azure", "gcp") else {})}
                              for d in docs]
                     return self._json(200, {"cloud": cloud, "rules": rules, "service": service or None, "services": rules_store.services(cloud),
                                             "can_edit": may and rules_store.kind() == "dynamodb", "source": rules_store.source(cloud),

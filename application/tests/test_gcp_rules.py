@@ -181,9 +181,10 @@ def test_every_rule_on_a_bill_shaped_like_googles():
         ("gcp-run-min-instances-nonprod", "api-dev"): (None, False),
         ("gcp-lb-no-backends", "web-fr"): (150.0, True),
         ("gcp-prometheus-samples", "My Shop"): (None, False),  # charges no resource carries: the project's
+        ("gcp-net-inter-zone-transfer", "My Shop"): (None, False),  # a general bill check: the SKU is billed
         ("gcp-log-retention", "My Shop"): (7.0, True),
     }
-    assert report["totals"]["potential_monthly_savings_usd"] == 706.35 and report["totals"]["costlens_rules"] == 17  # 11 + 241.2 + 64.29 + 192.86 + 40 + 150 + 7
+    assert report["totals"]["potential_monthly_savings_usd"] == 706.35 and report["totals"]["costlens_rules"] == 18  # 11 + 241.2 + 64.29 + 192.86 + 40 + 150 + 7
     cluster = recs[("gcp-gke-no-autoscaling", "shop")]
     assert cluster["current_monthly_cost_usd"] == 1002.0 and cluster["service"] == "kubernetes_engine" and "2 nodes running" in cluster["logic"]  # the cluster fee and both nodes
     assert recs[("gcp-vm-underused", "batch-1")]["evidence_source"] == ["Google Cloud resource list", "Cloud Monitoring", "Cloud Billing export"]
@@ -191,7 +192,7 @@ def test_every_rule_on_a_bill_shaped_like_googles():
     assert recs[("gcp-prometheus-samples", "My Shop")]["current_monthly_cost_usd"] == 103.49 and "GKE cluster shop" in recs[("gcp-prometheus-samples", "My Shop")]["logic"]
     assert "_Default (90 days)" in recs[("gcp-log-retention", "My Shop")]["logic"] and recs[("gcp-log-retention", "My Shop")]["service"] == "cloud_logging"
     assert {s["key"]: s["has_logic"] for s in report["services"]} == dict.fromkeys(["compute_engine", "kubernetes_engine", "cloud_sql", "networking", "cloud_monitoring", "cloud_storage", "cloud_run", "cloud_logging"], True)
-    assert len(report["checks"]) == len(go.RULES) == 22 and set(go.LEARN) == set(go.RULES)
+    assert len(report["checks"]) == len(go.MEASURED | set(go.sku_checks_on())) and len(go.MEASURED) == 22 and set(go.LEARN) == set(go.RULES)
 
 
 def test_too_few_days_measured_or_a_busy_resource_is_left_alone():
@@ -205,7 +206,7 @@ def test_too_few_days_measured_or_a_busy_resource_is_left_alone():
     resources[3]["facts"]["pools"][0]["autoscaling"] = True
     report = go.Report(lake(BILL), None, "not read", today=TODAY, inventory={"read_at": "2026-12-27T06:00:00Z", "project": PROJECT, "resources": resources}).build()
     assert sorted({r["rule_id"] for r in report["recommendations"]}) == ["gcp-bucket-no-lifecycle", "gcp-bucket-versions-kept", "gcp-disk-unattached", "gcp-lb-no-backends",
-                                                                         "gcp-log-retention", "gcp-prometheus-samples", "gcp-sql-stopped"]
+                                                                         "gcp-log-retention", "gcp-net-inter-zone-transfer", "gcp-prometheus-samples", "gcp-sql-stopped"]
 
 
 def test_the_hourly_read_adds_settings_and_usage_and_keeps_going_when_one_is_refused(monkeypatch):

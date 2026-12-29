@@ -1,0 +1,150 @@
+"""Google Cloud rules from Google's documentation (30 December 2026) and the general bill checks that read the billing export alone."""
+import json
+from dataclasses import replace
+from datetime import date, timedelta
+from pathlib import Path
+
+import pytest
+
+from costlens.query import gcp_optimize as go
+from costlens.query import gcp_safety
+from tests.test_gcp_rules import COLUMNS, PROJECT
+from tests.test_gcp_workspace import backend
+
+DOCS = json.loads((Path(__file__).parent / "fixtures" / "rules" / "gcp.json").read_text())
+NEW = [d for d in DOCS if d.get("added") == "2026-12-30"]
+START = date(2026, 11, 21)  # a Saturday: the 30 days hold 10 weekend days and 20 working days
+DAYS = [(START + timedelta(days=i)).isoformat() for i in range(30)]
+TODAY = date(2026, 12, 21)
+RUN = f"//run.googleapis.com/projects/{PROJECT}/locations/us-central1/services/"
+
+
+def line(day, service, sku, cost, rid="", name="", unit="count", labels="{}"):
+    return {**dict.fromkeys(COLUMNS, "0"), "day": day, "billing_period": day[:7], "project_id": PROJECT, "project_name": "My Shop", "location": "us-central1",
+            "service": service, "sku": sku, "resource_id": rid, "resource_name": name, "cost": str(cost), "currency": "INR", "unit": unit, "labels": labels,
+            "pricing_model": "OnDemand"}
+
+
+def every_day(service, sku, working, weekend, **more):
+    return [line(d, service, sku, weekend if date.fromisoformat(d).weekday() >= 5 else working, **more) for d in DAYS]
+
+
+def lake(lines, project_name=None):
+    duckdb, sqlglot = pytest.importorskip("duckdb"), pytest.importorskip("sqlglot")
+    from tests.test_azure_whatif import bind
+    b = backend()
+    if project_name:
+        b.scope = replace(b.scope, account_names={**b.scope.account_names, PROJECT: project_name})
+    database, table = b._parts("gcp")
+    db = duckdb.connect()
+    db.execute(f'CREATE SCHEMA "{database}"')
+    db.execute(f'CREATE TABLE "{database}"."{table}" (' + ", ".join(f"{c} VARCHAR" for c in COLUMNS) + ")")
+    db.executemany(f'INSERT INTO "{database}"."{table}" VALUES (' + ", ".join("?" for _ in COLUMNS) + ")", [[r[c] for c in COLUMNS] for r in lines])
+    asked = []
+
+    def execute(source, sql, params):
+        asked.append(sql)
+        found = db.execute(sqlglot.transpile(bind(sql, params), read="athena", write="duckdb")[0])
+        names = [d[0] for d in found.description]
+        return [{k: None if v is None else str(v) for k, v in zip(names, row)} for row in found.fetchall()], {}
+    b._execute, b.asked = execute, asked
+    return b
+
+
+def found(lines, **how):
+    b = lake(lines, **how)
+    report = go.Report(b, {"read_at": "2026-12-21T06:00:00Z", "project": PROJECT, "recommendations": [], "errors": []}, today=TODAY).build()
+    assert report["state"] == "ok"
+    return {(r["rule_id"], r["resource_id"]): r for r in report["recommendations"]}, report
+
+
+def test_every_new_rule_cites_google_and_is_a_bill_check_or_advice():
+    assert len(NEW) == 89 and len({d["id"] for d in DOCS}) == len(DOCS)
+    for d in NEW:
+        assert d["sources"] and all(u.startswith(("https://docs.cloud.google.com/", "https://cloud.google.com/")) for u in d["sources"]), d["id"]
+        assert d["criteria"] and d["title"] and d["action"] and d["resource"] and d["enabled"] is True, d["id"]
+        check = go.sku_check(d.get("bill_check"))
+        assert (d["quality"] == "bill_check") == (check is not None) == go.checked(d), d["id"]  # an advice rule makes no finding
+    assert sum(1 for d in NEW if d.get("bill_check")) == 60
+    assert all(go.checked(d) for d in DOCS if d["id"] in go.MEASURED) and len(go.MEASURED) == 22
+
+
+def test_only_safe_patterns_become_a_bill_check():
+    ok = go.sku_check({"type": "present", "sku_like": ["cloud storage | %early delete%"], "savings": "cost", "by": "project"})
+    assert ok == {"type": "present", "resources": ["%"], "skus": ["cloud storage | %early delete%"], "factor_pct": None, "by_project": True, "savings": "cost"}
+    for bad in ({"type": "present"}, {"type": "gone", "sku_like": ["x"]}, {"type": "present", "sku_like": ["x' OR 1=1 --"]}, {"type": "present", "sku_like": ["A"]},
+                {"type": "present", "sku_like": []}, {"type": "present", "sku_like": ["%"]}, "present", None):
+        assert go.sku_check(bad) is None
+    assert go.sku_check({"type": "present", "sku_like": "a", "savings": "factor"})["savings"] == "none"  # a share needs its percentage
+    for d in NEW:  # savings are claimed on charges no second rule claims: each resource counts once, and project findings name different SKUs
+        check = go.sku_check(d.get("bill_check"))
+        if check and check["by_project"]:
+            assert check["savings"] == "none", d["id"]
+    matches = go.sku_matcher(go.sku_check({"type": "present", "sku_like": ["networking | %cloud nat gateway uptime%"]}))
+    assert matches("Networking", "Networking Cloud NAT gateway uptime") and not matches("Compute Engine", "Networking Cloud NAT gateway uptime")
+
+
+def test_non_production_is_the_lines_own_label_or_the_projects_name():
+    idle = "Idle Min-Instance CPU Allocation Time"
+    lines = [line(DAYS[3], "Cloud Run", idle, 40, RUN + "api-dev", "api-dev", "second", '{"env": "dev"}'),
+             line(DAYS[4], "Cloud Run", idle, 50, RUN + "api", "api", "second", '{"env": "prod"}'),
+             line(DAYS[5], "Cloud Run", idle, 60, RUN + "jobs", "jobs", "second")]
+    recs, _ = found(lines)
+    assert set(recs) == {("gcp-run-idle-min-instances-nonprod", "api-dev")}  # the others are production, or say nothing
+    rec = recs[("gcp-run-idle-min-instances-nonprod", "api-dev")]
+    assert rec["monthly_savings_usd"] == 40.0 and rec["counted"] and "Labelled as non-production." in rec["logic"] and idle in rec["logic"]
+    assert rec["resource_key"] == "services|api-dev" and rec["bill_check"] == "non_prod_present" and rec["id"].startswith("gcprule-")
+    recs, _ = found(lines, project_name="Shop sandbox")
+    assert set(recs) == {("gcp-run-idle-min-instances-nonprod", "api-dev"), ("gcp-run-idle-min-instances-nonprod", "jobs")}  # a production label still wins
+    assert "In a project named as non-production (Shop sandbox)." in recs[("gcp-run-idle-min-instances-nonprod", "jobs")]["logic"]
+
+
+def test_running_through_weekends_claims_only_the_weekend_cost():
+    cluster = f"//dataproc.googleapis.com/projects/{PROJECT}/regions/us-central1/clusters/"
+    lines = (every_day("Cloud Dataproc", "Licensing Fee for Google Cloud Dataproc (CPU cost)", 10, 10, rid=cluster + "etl", name="etl", unit="hour")
+             + every_day("Cloud Dataproc", "Licensing Fee for Google Cloud Dataproc (CPU cost)", 10, 2, rid=cluster + "weekdays", name="weekdays", unit="hour"))
+    recs, _ = found(lines, project_name="Data lab")
+    assert set(recs) == {("gcp-dataproc-nonprod-weekends", "etl")}  # the other is already scaled down at weekends
+    rec = recs[("gcp-dataproc-nonprod-weekends", "etl")]
+    assert rec["current_monthly_cost_usd"] == 300.0 and rec["monthly_savings_usd"] == 100.0  # 10 weekend days of 10
+    assert "Billed by the hour on 30 of 30 days" in rec["logic"] and "Nights are not visible" in rec["savings_note"]
+    assert not found(lines[:4], project_name="Data lab")[0]  # four days of bill: too few working days to compare the weekend with
+
+
+def test_a_project_finding_gathers_its_resources_and_a_share_is_the_sources():
+    key = f"//cloudkms.googleapis.com/projects/{PROJECT}/locations/global/keyRings/r/cryptoKeys/"
+    redis = f"//redis.googleapis.com/projects/{PROJECT}/locations/us-central1/instances/cache-dev"
+    lines = [line(DAYS[2], "Cloud Key Management Service (KMS)", "Active software symmetric key versions", 30, key + "a", "a"),
+             line(DAYS[2], "Cloud Key Management Service (KMS)", "Active software symmetric key versions", 20, key + "b", "b"),
+             line(DAYS[2], "Cloud Memorystore for Redis", "Redis Capacity Standard M2 Iowa", 90, redis, "cache-dev", "gibibyte hour", '{"environment": "test"}'),
+             line(DAYS[2], "Kubernetes Engine", "GKE extended period cluster management fee", 0.4, "", "")]  # under one unit of currency: not worth a line
+    recs, report = found(lines)
+    assert set(recs) == {("gcp-kms-active-key-versions", "My Shop"), ("gcp-redis-standard-tier-nonprod", "cache-dev")}
+    keys = recs[("gcp-kms-active-key-versions", "My Shop")]
+    assert keys["current_monthly_cost_usd"] == 50.0 and keys["monthly_savings_usd"] is None and keys["resource_arn"].endswith(f"projects/{PROJECT}#gcp-kms-active-key-versions")
+    cache = recs[("gcp-redis-standard-tier-nonprod", "cache-dev")]
+    assert cache["monthly_savings_usd"] == 45.0 and "50% of the charge" in cache["savings_note"] and cache["service"] == "cloud_memorystore_for_redis"
+    can = go.MEASURED | set(go.sku_checks_on())
+    assert len(report["checks"]) == len(can) == 82 and set(report["catalogue"]["implemented"]) == can and report["catalogue"]["rules"] == 111
+    assert "60 more checks read the billing export alone" in report["method"]["Bill checks"]
+    verdicts = gcp_safety.checks(list(recs.values()), None, TODAY)
+    assert {v["verdict"] for v in verdicts.values()} == {"care"} and "Ask the owner" in verdicts[keys["id"]]["headline"]
+
+
+def test_a_bill_check_that_fails_leaves_a_note_and_the_rest_of_the_report():
+    b = lake([line(DAYS[2], "Cloud Storage", "Nearline Storage Early Delete", 12, "//storage.googleapis.com/projects/_/buckets/tmp", "tmp")])
+    run = b._execute
+
+    def broken(source, sql, params):
+        if "UNNEST(ARRAY[" in sql:
+            raise RuntimeError("query failed")
+        return run(source, sql, params)
+    b._execute = broken
+    report = go.Report(b, None, today=TODAY).build()
+    assert report["state"] == "ok" and not report["recommendations"]
+    assert "The bill checks could not be run this time, so their findings are missing." in report["notes"]
+    b._execute = run
+    report = go.Report(b, None, today=TODAY).build()
+    assert [(r["rule_id"], r["resource_id"]) for r in report["recommendations"]] == [("gcp-bucket-early-delete", "tmp")]
+    sql = next(s for s in b.asked if "UNNEST(ARRAY[" in s)
+    assert "json_extract_scalar(labels, '$.env')" in sql and "row_number() OVER (PARTITION BY rule ORDER BY total DESC)" in sql and f"rn <= {go.PER_RULE}" in sql

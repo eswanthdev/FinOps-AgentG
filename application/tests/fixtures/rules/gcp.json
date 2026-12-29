@@ -362,5 +362,2809 @@
   ],
   "title": "VM almost idle",
   "why": "From daily processor figures only; memory and disk activity are not read"
+ },
+ {
+  "action": "Move the VM to an E2 machine type",
+  "added": "2026-12-30",
+  "bill_check": {
+   "factor_pct": 31,
+   "savings": "factor",
+   "sku_like": [
+    "compute engine | n1 predefined instance core running%",
+    "compute engine | n1 predefined instance ram running%"
+   ],
+   "type": "present"
+  },
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "Google's GKE cost guide says E2 machine types cost about 31% less than N1. The bill shows N1 cores and memory running.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "gcp-vm-n1-machine-type",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "VM",
+  "risk": "medium",
+  "source_title": "Google Cloud documentation",
+  "sources": [
+   "https://docs.cloud.google.com/architecture/best-practices-for-running-cost-effective-kubernetes-applications-on-gke"
+  ],
+  "title": "VM on the older N1 machine series",
+  "why": "The billing export bills this charge"
+ },
+ {
+  "action": "Use a free image, or the cheapest edition, for non-production VMs",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "compute engine | licensing fee for %windows%",
+    "compute engine | licensing fee for %sql server%",
+    "compute engine | licensing fee for %red hat%",
+    "compute engine | licensing fee for %rhel%",
+    "compute engine | licensing fee for %suse%",
+    "compute engine | licensing fee for %sles%"
+   ],
+   "type": "non_prod_present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Windows Server, RHEL, SLES and SQL Server images carry a licence fee per vCPU hour on top of the VM; SQL Server Enterprise costs more than Standard, and Express is free.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-vm-premium-os-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "VM",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/compute/disks-image-pricing"
+  ],
+  "title": "Paid operating system licence in non-production",
+  "why": "The billing export bills this charge on lines labelled, or in a project named, as non-production"
+ },
+ {
+  "action": "Stop the VM, or use Spot GPUs, when nobody is working",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "weekends",
+   "sku_like": [
+    "compute engine | %gpu running%"
+   ],
+   "type": "non_prod_always_on"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Spot VMs give up to 91% off for many machine types and GPUs, for fault-tolerant work. The bill shows a GPU billed by the hour on nearly every day, weekends included.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-vm-gpu-nonprod-weekends",
+  "parameters": {
+   "min_days_share_pct": 95,
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ],
+   "weekend_level_pct": 90
+  },
+  "quality": "bill_check",
+  "resource": "VM",
+  "risk": "medium",
+  "source_title": "Google Cloud documentation",
+  "sources": [
+   "https://docs.cloud.google.com/compute/docs/instances/spot"
+  ],
+  "title": "GPU running through weekends in non-production",
+  "why": "The billing export bills it by the hour on nearly every day in a non-production project, weekends included"
+ },
+ {
+  "action": "Remove external addresses from VMs that need no inbound connection",
+  "added": "2026-12-30",
+  "bill_check": {
+   "by": "project",
+   "savings": "none",
+   "sku_like": [
+    "compute engine | external ip charge%"
+   ],
+   "type": "present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "An external IPv4 address in use on a standard VM is billed by the hour; an assigned but unused static address costs twice as much.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-vm-external-ip-billed",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "VM",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/vpc/network-pricing"
+  ],
+  "title": "External IP addresses on VMs are billed",
+  "why": "The billing export bills this charge"
+ },
+ {
+  "action": "Run batch and stateless work on Spot VMs",
+  "added": "2026-12-30",
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "Spot VMs cost up to 91% less than on-demand for many machine types, GPUs and Local SSDs. They suit fault-tolerant work such as batch jobs, because Compute Engine can stop them at any time.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-vm-spot-for-batch",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "VM",
+  "risk": "low",
+  "source_title": "Google Cloud documentation",
+  "sources": [
+   "https://docs.cloud.google.com/compute/docs/instances/spot"
+  ],
+  "title": "Fault-tolerant work on standard VMs",
+  "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Delete reservations you no longer need, or set them to delete themselves",
+  "added": "2026-12-30",
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "A reservation is billed at on-demand rates for as long as it exists, used or not. Auto-delete removes it at a set time.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-reservation-unused",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Compute reservation",
+  "risk": "low",
+  "source_title": "Google Cloud documentation",
+  "sources": [
+   "https://docs.cloud.google.com/compute/docs/instances/reservations-overview"
+  ],
+  "title": "Reservation with no VM using it",
+  "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Move non-production VMs to shared hosts, or let the node group scale in",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "compute engine | %sole tenancy%"
+   ],
+   "type": "non_prod_present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "A sole-tenant node is billed for all of its vCPUs and memory plus a sole-tenancy premium, however many VMs run on it. A node group can autoscale.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-sole-tenant-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Sole-tenant node",
+  "risk": "low",
+  "source_title": "Google Cloud documentation",
+  "sources": [
+   "https://docs.cloud.google.com/compute/docs/nodes/sole-tenant-nodes"
+  ],
+  "title": "Sole-tenant nodes in non-production",
+  "why": "The billing export bills this charge on lines labelled, or in a project named, as non-production"
+ },
+ {
+  "action": "Lower the provisioned IOPS and throughput to what the workload uses",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "compute engine | hyperdisk%iops%",
+    "compute engine | hyperdisk%throughput%"
+   ],
+   "type": "present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Hyperdisk bills provisioned IOPS and throughput by the hour. For Hyperdisk Balanced only what is above 3,000 IOPS and 140 MBps is charged.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-hyperdisk-provisioned-performance",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "Persistent disk",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/compute/disks-image-pricing"
+  ],
+  "title": "Hyperdisk performance provisioned above the included baseline",
+  "why": "The billing export bills this charge"
+ },
+ {
+  "action": "Delete images and machine images that nothing is created from any more",
+  "added": "2026-12-30",
+  "bill_check": {
+   "by": "project",
+   "savings": "none",
+   "sku_like": [
+    "compute engine | %storage image%",
+    "compute engine | %image storage%",
+    "compute engine | %machine image%"
+   ],
+   "type": "present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Custom images and machine images are billed for every GiB stored, for as long as they exist.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-images-kept",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "Disk image",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/compute/disks-image-pricing"
+  ],
+  "title": "Custom images and machine images kept in storage",
+  "why": "The billing export bills this charge"
+ },
+ {
+  "action": "Take archive snapshots for copies kept longer than 90 days",
+  "added": "2026-12-30",
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "Archive snapshot storage costs less per GiB than standard snapshot storage. It has a 90-day minimum charge and a retrieval fee when a disk is created from it.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-snapshot-archive-for-long-keep",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Disk snapshot",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/compute/disks-image-pricing"
+  ],
+  "title": "Long-kept snapshots in standard storage",
+  "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Keep services that talk a lot in one zone, or accept the charge for availability",
+  "added": "2026-12-30",
+  "bill_check": {
+   "by": "project",
+   "savings": "none",
+   "sku_like": [
+    "compute engine | network inter zone data transfer out%"
+   ],
+   "type": "present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Traffic between zones of one region is billed by the GiB; traffic inside a zone over internal addresses is free. Google's GKE cost guide advises reducing traffic between zones.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-net-inter-zone-transfer",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "VPC network",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/vpc/network-pricing"
+  ],
+  "title": "Traffic between zones is billed",
+  "why": "The billing export bills this charge"
+ },
+ {
+  "action": "Put services that exchange a lot of data in the same region",
+  "added": "2026-12-30",
+  "bill_check": {
+   "by": "project",
+   "savings": "none",
+   "sku_like": [
+    "compute engine | network inter region data transfer out%"
+   ],
+   "type": "present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Traffic between regions is billed by the GiB, at a rate that depends on the two regions.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-net-inter-region-transfer",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "VPC network",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/vpc/network-pricing"
+  ],
+  "title": "Traffic between regions is billed",
+  "why": "The billing export bills this charge"
+ },
+ {
+  "action": "Use the Standard tier for traffic that is not latency-sensitive and stays in one region",
+  "added": "2026-12-30",
+  "bill_check": {
+   "by": "project",
+   "savings": "none",
+   "sku_like": [
+    "compute engine | network internet data transfer out from%"
+   ],
+   "type": "present"
+  },
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "Premium is the default tier and routes over Google's backbone. Standard is priced lower. Standard does not support global load balancers, Cloud CDN or Cloud VPN gateways.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "gcp-net-premium-tier-egress",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "VPC network",
+  "risk": "medium",
+  "source_title": "Google Cloud documentation",
+  "sources": [
+   "https://docs.cloud.google.com/network-tiers/docs/overview"
+  ],
+  "title": "Internet traffic on the Premium network tier",
+  "why": "The billing export bills this charge"
+ },
+ {
+  "action": "Find what sends large transfers through the gateway and keep them off it",
+  "added": "2026-12-30",
+  "bill_check": {
+   "by": "project",
+   "savings": "none",
+   "sku_like": [
+    "networking | %cloud nat data processing%",
+    "networking | %private nat data processing%"
+   ],
+   "type": "present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Cloud NAT bills an hourly gateway charge for the VMs that use it, and every GiB processed in both directions, on top of data transfer.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-nat-data-processing",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "Cloud NAT gateway",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/nat/pricing"
+  ],
+  "title": "Cloud NAT charges for every GiB it processes",
+  "why": "The billing export bills this charge"
+ },
+ {
+  "action": "Remove gateways that no VM needs, and share one where several exist",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "networking | %cloud nat gateway uptime%",
+    "networking | %private nat gateway uptime%",
+    "networking | %cloud nat ip usage%"
+   ],
+   "type": "non_prod_present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "A Cloud NAT gateway is billed by the hour for the VMs that use it, and by the hour for each external address it holds.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-nat-gateway-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Cloud NAT gateway",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/nat/pricing"
+  ],
+  "title": "Cloud NAT gateway in non-production",
+  "why": "The billing export bills this charge on lines labelled, or in a project named, as non-production"
+ },
+ {
+  "action": "Delete endpoints that nothing connects through",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "networking | %private service connect%end point%",
+    "networking | %private service connect%endpoint%"
+   ],
+   "type": "present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "A Private Service Connect endpoint is billed for every hour it exists, and consumer data is billed by the GiB.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-psc-endpoint-billed",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "Private Service Connect endpoint",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/vpc/network-pricing"
+  ],
+  "title": "Private Service Connect endpoints are billed by the hour",
+  "why": "The billing export bills this charge"
+ },
+ {
+  "action": "Release the address, or delete the gateway, when no tunnel uses it",
+  "added": "2026-12-30",
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "Each VPN tunnel is billed by the hour. An external address on a VPN gateway that no tunnel uses is billed by the hour too; one in use is not.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-vpn-gateway-ip-unused",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "VPN gateway",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/network-connectivity/docs/vpn/pricing"
+  ],
+  "title": "VPN gateway address with no tunnel",
+  "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Remove attachments that carry no traffic and size the rest to the traffic",
+  "added": "2026-12-30",
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "A Dedicated Interconnect connection and each VLAN attachment are charged hourly, by capacity. Partner attachments are charged hourly by capacity as well.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-interconnect-attachments",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Interconnect attachment",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/network-connectivity/docs/interconnect/pricing"
+  ],
+  "title": "Interconnect connections and VLAN attachments are billed by the hour",
+  "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Delete security policies and rules that no backend uses",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "%| %cloud armor%polic%",
+    "%| %cloud armor%rule%"
+   ],
+   "type": "present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Cloud Armor Standard bills each security policy and each rule by the hour, and requests by the million.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-armor-policies-and-rules",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "Cloud Armor policy",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/armor/pricing"
+  ],
+  "title": "Cloud Armor policies and rules are billed by the hour",
+  "why": "The billing export bills this charge"
+ },
+ {
+  "action": "Keep non-production projects on Cloud Armor Standard",
+  "added": "2026-12-30",
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "Cloud Armor Enterprise adds a subscription billed by the hour and a charge for each protected resource beyond those included.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-armor-enterprise-nonprod",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Cloud Armor policy",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/armor/pricing"
+  ],
+  "title": "Cloud Armor Enterprise covering non-production",
+  "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Delete the endpoint where inspection is not required",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "cloud ids | %",
+    "%| %ids endpoint%"
+   ],
+   "type": "non_prod_present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "A Cloud IDS endpoint is billed for every hour it is created and running, and for every GB it inspects.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-ids-endpoint-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Cloud IDS endpoint",
+  "risk": "medium",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/intrusion-detection-system/pricing"
+  ],
+  "title": "Cloud IDS endpoint in non-production",
+  "why": "The billing export bills this charge on lines labelled, or in a project named, as non-production"
+ },
+ {
+  "action": "Lower the sampling rate, lengthen the aggregation interval, drop metadata and filter the flows",
+  "added": "2026-12-30",
+  "bill_check": {
+   "by": "project",
+   "savings": "none",
+   "sku_like": [
+    "cloud logging | %vended%"
+   ],
+   "type": "present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Vended network logs are billed by the GiB with no free allotment. A longer aggregation interval, a lower sampling rate, fewer metadata fields and filters all reduce what is logged.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-flow-logs-volume",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "VPC network",
+  "risk": "low",
+  "source_title": "Google Cloud documentation",
+  "sources": [
+   "https://docs.cloud.google.com/vpc/docs/flow-logs",
+   "https://cloud.google.com/stackdriver/pricing"
+  ],
+  "title": "VPC Flow Logs, firewall and NAT logs are billed by the GiB",
+  "why": "The billing export bills this charge"
+ },
+ {
+  "action": "Upgrade the cluster to a version in standard support",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "cost",
+   "sku_like": [
+    "kubernetes engine | %extended%"
+   ],
+   "type": "present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "A cluster on the Extended channel that is past standard support pays an extra cluster management fee by the hour, on top of the normal one.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-gke-extended-support-fee",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "GKE cluster",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/kubernetes-engine/pricing"
+  ],
+  "title": "GKE cluster paying the extended support fee",
+  "why": "The billing export bills this charge"
+ },
+ {
+  "action": "Use a single-zone or Autopilot cluster for non-production",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "kubernetes engine | regional kubernetes clusters%"
+   ],
+   "type": "non_prod_present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Google's GKE cost guide advises single-zone clusters for non-production. The monthly free credit covers one zonal or Autopilot cluster, never regional cluster fees.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-gke-regional-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "GKE cluster",
+  "risk": "low",
+  "source_title": "Google Cloud documentation",
+  "sources": [
+   "https://docs.cloud.google.com/architecture/best-practices-for-running-cost-effective-kubernetes-applications-on-gke",
+   "https://cloud.google.com/kubernetes-engine/pricing"
+  ],
+  "title": "Regional GKE cluster in non-production",
+  "why": "The billing export bills this charge on lines labelled, or in a project named, as non-production"
+ },
+ {
+  "action": "Keep Multi Cluster Ingress and Gateway only where traffic really spans clusters",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "kubernetes engine | %multi cluster%",
+    "kubernetes engine | %multi-cluster%"
+   ],
+   "type": "present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Multi Cluster Gateway and Ingress are billed per backend Pod, on top of the load balancers.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-gke-multi-cluster-ingress",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "GKE cluster",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/kubernetes-engine/pricing"
+  ],
+  "title": "Multi Cluster Ingress is billed for every backend Pod",
+  "why": "The billing export bills this charge"
+ },
+ {
+  "action": "Back up only the namespaces that need it and shorten how long backups are kept",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "backup for gke | %",
+    "kubernetes engine | %backup%"
+   ],
+   "type": "present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Backup for GKE bills backup management for the namespaces in each plan and backup storage by the GiB.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-gke-backup-plans",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "GKE cluster",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/kubernetes-engine/pricing"
+  ],
+  "title": "Backup for GKE is billed by namespace and by GiB",
+  "why": "The billing export bills this charge"
+ },
+ {
+  "action": "Use Autopilot for small development clusters",
+  "added": "2026-12-30",
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "Google's GKE cost guide advises Autopilot for small development clusters: it bills the resources Pods request, not whole nodes.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-gke-autopilot-small-dev",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "GKE cluster",
+  "risk": "low",
+  "source_title": "Google Cloud documentation",
+  "sources": [
+   "https://docs.cloud.google.com/architecture/best-practices-for-running-cost-effective-kubernetes-applications-on-gke"
+  ],
+  "title": "Small development cluster on Standard mode",
+  "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Give batch workloads their own node pools, on Spot VMs where they tolerate it",
+  "added": "2026-12-30",
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "Google's GKE cost guide advises separate node pools for batch work so that nodes scale down sooner, and Spot VMs for fault-tolerant jobs with a standard pool as backup.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-gke-separate-batch-pools",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "GKE cluster",
+  "risk": "low",
+  "source_title": "Google Cloud documentation",
+  "sources": [
+   "https://docs.cloud.google.com/architecture/best-practices-for-running-cost-effective-kubernetes-applications-on-gke"
+  ],
+  "title": "Batch workloads sharing node pools with services",
+  "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Set minimum instances to 0 outside production",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "cost",
+   "sku_like": [
+    "cloud run | %idle%min%instance%",
+    "cloud run | %min%instance%idle%",
+    "cloud run functions | %idle%min%instance%",
+    "cloud functions | %idle%min%instance%"
+   ],
+   "type": "non_prod_present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "With request-based billing an idle minimum instance is billed at a lower idle rate; with minimum instances at 0, idle time is not billed.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-run-idle-min-instances-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Cloud Run service",
+  "risk": "low",
+  "source_title": "Google Cloud documentation",
+  "sources": [
+   "https://docs.cloud.google.com/run/docs/configuring/min-instances"
+  ],
+  "title": "Idle minimum instances billed in non-production",
+  "why": "The billing export bills this charge on lines labelled, or in a project named, as non-production"
+ },
+ {
+  "action": "Use request-based billing for spiky traffic and instance-based billing for steady traffic",
+  "added": "2026-12-30",
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "Request-based billing charges only while requests are processed and suits sporadic traffic. Instance-based billing charges the whole instance lifetime and can be cheaper for steady traffic.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-run-billing-setting",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Cloud Run service",
+  "risk": "low",
+  "source_title": "Google Cloud documentation",
+  "sources": [
+   "https://docs.cloud.google.com/run/docs/configuring/billing-settings"
+  ],
+  "title": "Cloud Run billing setting that does not fit the traffic",
+  "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Stop non-production versions when nobody is working",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "weekends",
+   "sku_like": [
+    "app engine | %flex%"
+   ],
+   "type": "non_prod_always_on"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "The flexible environment bills vCPU, memory and disk for as long as instances run, and has no free tier.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-appengine-flex-nonprod-weekends",
+  "parameters": {
+   "min_days_share_pct": 95,
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ],
+   "weekend_level_pct": 90
+  },
+  "quality": "bill_check",
+  "resource": "App Engine app",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/appengine/pricing"
+  ],
+  "title": "App Engine flexible app running through weekends in non-production",
+  "why": "The billing export bills it by the hour on nearly every day in a non-production project, weekends included"
+ },
+ {
+  "action": "Cap idle instances and let automatic scaling go to zero",
+  "added": "2026-12-30",
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "A standard-environment instance accrues instance hours until 15 minutes after its last request.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-appengine-standard-idle-instances",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "App Engine app",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/appengine/pricing"
+  ],
+  "title": "App Engine standard instances billed after the last request",
+  "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Keep short-lived data in Standard, or let Autoclass place it",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "cloud storage | %early delete%"
+   ],
+   "type": "present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Nearline, Coldline and Archive have minimum storage durations of 30, 90 and 365 days. Deleting, replacing or moving an object earlier is billed as if it had stayed.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-bucket-early-delete",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "Cloud Storage bucket",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/storage/pricing"
+  ],
+  "title": "Early deletion charges on colder storage classes",
+  "why": "The billing export bills this charge"
+ },
+ {
+  "action": "Move data that is read often back to Standard",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "cloud storage | %data retrieval%"
+   ],
+   "type": "present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Reading data in Nearline, Coldline or Archive is billed by the GiB retrieved; Standard has no retrieval fee, and Autoclass buckets are not charged one.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-bucket-retrieval-fees",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "Cloud Storage bucket",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/storage/pricing"
+  ],
+  "title": "Retrieval fees on colder storage classes",
+  "why": "The billing export bills this charge"
+ },
+ {
+  "action": "Use default replication for non-production buckets",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "cloud storage | %turbo replication%"
+   ],
+   "type": "non_prod_present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Turbo replication on dual-region buckets costs more per GiB replicated than default replication.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-bucket-turbo-replication-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Cloud Storage bucket",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/storage/pricing"
+  ],
+  "title": "Turbo replication in non-production",
+  "why": "The billing export bills this charge on lines labelled, or in a project named, as non-production"
+ },
+ {
+  "action": "Use Autoclass where access is unknown, and lifecycle rules where it is known",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "cloud storage | %autoclass%"
+   ],
+   "type": "present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Autoclass charges a management fee per object and never moves objects under 128 KiB out of Standard. Google does not recommend it when you know which objects fit which class.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-bucket-autoclass-fit",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "Cloud Storage bucket",
+  "risk": "low",
+  "source_title": "Google Cloud documentation",
+  "sources": [
+   "https://docs.cloud.google.com/storage/docs/autoclass",
+   "https://cloud.google.com/storage/pricing"
+  ],
+  "title": "Autoclass on a bucket it does not suit",
+  "why": "The billing export bills this charge"
+ },
+ {
+  "action": "Shorten or switch off soft delete on staging and high-churn buckets",
+  "added": "2026-12-30",
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "Soft-deleted objects are billed until their retention ends: 7 days by default, up to 90. Google advises storing temporary objects in buckets without soft delete.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-bucket-soft-delete-temporary-data",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Cloud Storage bucket",
+  "risk": "low",
+  "source_title": "Google Cloud documentation",
+  "sources": [
+   "https://docs.cloud.google.com/storage/docs/soft-delete"
+  ],
+  "title": "Soft delete on buckets of temporary data",
+  "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Size instances to the data they hold",
+  "added": "2026-12-30",
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "A Filestore instance is charged for its provisioned capacity whatever it holds: a 1 TiB instance with 100 GiB of data costs the full 1 TiB.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-filestore-provisioned-capacity",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Filestore instance",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/filestore/pricing"
+  ],
+  "title": "Filestore bills the capacity provisioned, not the capacity used",
+  "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Use a Basic or Zonal tier for non-production file shares",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "cloud filestore | %enterprise%",
+    "cloud filestore | %regional%",
+    "filestore | %enterprise%",
+    "filestore | %regional%"
+   ],
+   "type": "non_prod_present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Regional and Enterprise tiers cost more per GiB than Zonal and Basic HDD.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-filestore-tier-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Filestore instance",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/filestore/pricing"
+  ],
+  "title": "Regional or Enterprise Filestore tier in non-production",
+  "why": "The billing export bills this charge on lines labelled, or in a project named, as non-production"
+ },
+ {
+  "action": "Use the Flex or Standard service level for non-production",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "%netapp volumes | %premium%",
+    "%netapp volumes | %extreme%"
+   ],
+   "type": "non_prod_present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Storage pools are billed on provisioned capacity, not used capacity. Extreme costs about twice as much per GiB as Standard.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-netapp-service-level-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "NetApp Volumes pool",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/netapp/volumes/pricing"
+  ],
+  "title": "Premium or Extreme NetApp Volumes pool in non-production",
+  "why": "The billing export bills this charge on lines labelled, or in a project named, as non-production"
+ },
+ {
+  "action": "Add cleanup policies that delete old versions and keep the ones in use",
+  "added": "2026-12-30",
+  "bill_check": {
+   "by": "project",
+   "savings": "none",
+   "sku_like": [
+    "artifact registry | %storage%"
+   ],
+   "type": "present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Artifact Registry bills every GiB stored beyond a small free amount. Cleanup policies delete artifact versions by tag state, prefix and age; a dry run shows what would go.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-artifact-registry-cleanup",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "Artifact Registry repository",
+  "risk": "low",
+  "source_title": "Google Cloud documentation",
+  "sources": [
+   "https://docs.cloud.google.com/artifact-registry/docs/repositories/cleanup-policy",
+   "https://cloud.google.com/artifact-registry/pricing"
+  ],
+  "title": "Artifact Registry storage with no cleanup policy",
+  "why": "The billing export bills this charge"
+ },
+ {
+  "action": "Expire backups of resources that no longer exist or need no recovery",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "%backup%dr% | %long-term retention%",
+    "%backup%dr% | %long term retention%"
+   ],
+   "type": "present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Backup and DR bills a long-term retention management charge for backups whose resource is no longer protected, on top of backup vault storage.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-backupdr-long-term-retention",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "Backup vault",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/backup-disaster-recovery/pricing"
+  ],
+  "title": "Backups kept for resources that are no longer protected",
+  "why": "The billing export bills this charge"
+ },
+ {
+  "action": "Use the Enterprise edition for non-production instances",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "cloud sql | %enterprise plus%"
+   ],
+   "type": "non_prod_present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Enterprise Plus costs about 30% more per vCPU and per GiB of memory than Enterprise, and adds a data cache charge.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-sql-enterprise-plus-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Cloud SQL instance",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/sql/pricing"
+  ],
+  "title": "Cloud SQL Enterprise Plus edition in non-production",
+  "why": "The billing export bills this charge on lines labelled, or in a project named, as non-production"
+ },
+ {
+  "action": "Use a cheaper SQL Server edition, or another engine, for non-production",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "cloud sql | %sql server%licens%",
+    "cloud sql | %licens%sql server%"
+   ],
+   "type": "non_prod_present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Cloud SQL for SQL Server bills a licence per core hour with a minimum of 4 cores: Enterprise costs several times Standard, Web is cheaper still and Express is free.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-sql-server-licence-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Cloud SQL instance",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/sql/pricing"
+  ],
+  "title": "SQL Server licence on a non-production Cloud SQL instance",
+  "why": "The billing export bills this charge on lines labelled, or in a project named, as non-production"
+ },
+ {
+  "action": "Remove read replicas from non-production instances",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "cost",
+   "sku_like": [
+    "cloud sql | %read replica%"
+   ],
+   "type": "non_prod_present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "A read replica is charged at the same rate as a stand-alone instance.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-sql-read-replica-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Cloud SQL instance",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/sql/pricing"
+  ],
+  "title": "Cloud SQL read replica in non-production",
+  "why": "The billing export bills this charge on lines labelled, or in a project named, as non-production"
+ },
+ {
+  "action": "Delete on-demand backups that are no longer needed and shorten automated retention where policy allows",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "cloud sql | %backup%"
+   ],
+   "type": "present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Backups are billed by their size. On-demand backups stay until they are deleted and can increase the bill; backups can be retained after the instance is deleted.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-sql-backups-kept",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "Cloud SQL instance",
+  "risk": "low",
+  "source_title": "Google Cloud documentation",
+  "sources": [
+   "https://docs.cloud.google.com/sql/docs/mysql/backup-recovery/backups",
+   "https://cloud.google.com/sql/pricing"
+  ],
+  "title": "Cloud SQL backups are billed by the GiB",
+  "why": "The billing export bills this charge"
+ },
+ {
+  "action": "Use the Standard or Enterprise edition, in one region, for non-production",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "cloud spanner | %enterprise plus%",
+    "cloud spanner | %multi-region%",
+    "cloud spanner | %dual-region%"
+   ],
+   "type": "non_prod_present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Per node hour Enterprise Plus costs nearly twice Standard. Dual-region and multi-region configurations need Enterprise Plus and cost several times a regional one.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-spanner-edition-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Spanner instance",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/spanner/pricing"
+  ],
+  "title": "Spanner Enterprise Plus edition in non-production",
+  "why": "The billing export bills this charge on lines labelled, or in a project named, as non-production"
+ },
+ {
+  "action": "Size small instances in processing units below one node",
+  "added": "2026-12-30",
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "Spanner compute is billed by the hour for the capacity provisioned. An instance can be smaller than one node: 1,000 processing units are one node.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-spanner-granular-size",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Spanner instance",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/spanner/pricing"
+  ],
+  "title": "Small Spanner database on whole nodes",
+  "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Switch on the managed autoscaler with a minimum and a maximum",
+  "added": "2026-12-30",
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "The managed autoscaler, in the Enterprise and Enterprise Plus editions, resizes an instance to its CPU and storage targets, so cost can fall when it is idle. A maximum caps the spend.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-spanner-autoscaler",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Spanner instance",
+  "risk": "low",
+  "source_title": "Google Cloud documentation",
+  "sources": [
+   "https://docs.cloud.google.com/spanner/docs/managed-autoscaler"
+  ],
+  "title": "Spanner instance with fixed capacity and uneven load",
+  "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Shorten backup retention and delete backups nobody will restore",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "cloud spanner | %backup%"
+   ],
+   "type": "present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Spanner bills backup storage by the GiB, separately from database storage.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-spanner-backups-kept",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "Spanner instance",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/spanner/pricing"
+  ],
+  "title": "Spanner backup storage",
+  "why": "The billing export bills this charge"
+ },
+ {
+  "action": "Switch on autoscaling with a minimum that fits the quiet hours",
+  "added": "2026-12-30",
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "Bigtable nodes are charged by the hour even when idle. Autoscaling removes nodes when it can; Google advises lowering the minimum when nodes stay above what is recommended.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-bigtable-autoscaling",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Bigtable instance",
+  "risk": "low",
+  "source_title": "Google Cloud documentation",
+  "sources": [
+   "https://docs.cloud.google.com/bigtable/docs/autoscaling",
+   "https://cloud.google.com/bigtable/pricing"
+  ],
+  "title": "Bigtable cluster with a fixed number of nodes",
+  "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Use the Enterprise edition for non-production instances",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "cloud bigtable | %enterprise plus%"
+   ],
+   "type": "non_prod_present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "A Bigtable node costs more per hour in Enterprise Plus than in Enterprise, and is charged even when idle.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-bigtable-edition-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Bigtable instance",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/bigtable/pricing"
+  ],
+  "title": "Bigtable Enterprise Plus edition in non-production",
+  "why": "The billing export bills this charge on lines labelled, or in a project named, as non-production"
+ },
+ {
+  "action": "Use standard backups unless fast restores are required",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "cloud bigtable | %hot backup%"
+   ],
+   "type": "present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Hot backup storage costs several times standard backup storage per GiB.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-bigtable-hot-backups",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "Bigtable instance",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/bigtable/pricing"
+  ],
+  "title": "Bigtable hot backups",
+  "why": "The billing export bills this charge"
+ },
+ {
+  "action": "Use the Basic tier for non-production caches",
+  "added": "2026-12-30",
+  "bill_check": {
+   "factor_pct": 50,
+   "savings": "factor",
+   "sku_like": [
+    "cloud memorystore for redis | %standard%"
+   ],
+   "type": "non_prod_present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "The Standard tier costs about twice the Basic tier for the same capacity. Capacity is billed for every second it is provisioned, used or not.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-redis-standard-tier-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Memorystore instance",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/memorystore/docs/redis/pricing"
+  ],
+  "title": "Memorystore Standard tier in non-production",
+  "why": "The billing export bills this charge on lines labelled, or in a project named, as non-production"
+ },
+ {
+  "action": "Remove read replicas from non-production instances",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "cost",
+   "sku_like": [
+    "cloud memorystore for redis | %replica%"
+   ],
+   "type": "non_prod_present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Each read replica node is billed separately, for the full capacity of the instance.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-redis-read-replicas-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Memorystore instance",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/memorystore/docs/redis/pricing"
+  ],
+  "title": "Memorystore read replicas in non-production",
+  "why": "The billing export bills this charge on lines labelled, or in a project named, as non-production"
+ },
+ {
+  "action": "Use a basic, single-node instance for non-production",
+  "added": "2026-12-30",
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "A highly available primary uses two nodes, so its compute costs roughly double. Read pool nodes are billed for vCPUs and memory as well.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-alloydb-ha-nonprod",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "AlloyDB cluster",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/alloydb/pricing"
+  ],
+  "title": "Highly available AlloyDB instance in non-production",
+  "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Shorten backup retention and the log window to what recovery needs",
+  "added": "2026-12-30",
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "AlloyDB bills backup storage by the GiB, and transaction logs kept beyond seven days.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-alloydb-backups-and-logs",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "AlloyDB cluster",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/alloydb/pricing"
+  ],
+  "title": "AlloyDB backups and transaction logs kept long",
+  "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Switch off point-in-time recovery outside production",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "cost",
+   "sku_like": [
+    "cloud firestore | %pitr%",
+    "cloud firestore | %point-in-time%",
+    "cloud firestore | %point in time%"
+   ],
+   "type": "non_prod_present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Firestore bills point-in-time recovery data and backup data by the GiB, on top of stored data.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-firestore-pitr-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Firestore database",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/firestore/pricing"
+  ],
+  "title": "Point-in-time recovery data on a non-production Firestore database",
+  "why": "The billing export bills this charge on lines labelled, or in a project named, as non-production"
+ },
+ {
+  "action": "Page with cursors instead of offsets, and set limits",
+  "added": "2026-12-30",
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "Every document an offset skips is billed as a read. Google advises cursors instead of offsets and limits on queries.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-firestore-read-patterns",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Firestore database",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/firestore/pricing"
+  ],
+  "title": "Firestore queries that read more documents than they use",
+  "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Set the reservation baseline to 0 with a maximum, and keep commitments to steady use",
+  "added": "2026-12-30",
+  "bill_check": {
+   "by": "project",
+   "savings": "none",
+   "sku_like": [
+    "bigquery reservation api | %",
+    "bigquery | %edition%"
+   ],
+   "type": "always_on"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Google advises autoscaling reservations with a baseline of 0 and a maximum slot cap. The bill shows slots billed at about the same level every day, weekends included.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-bq-slots-through-weekends",
+  "parameters": {
+   "min_days_share_pct": 95,
+   "weekend_level_pct": 90
+  },
+  "quality": "bill_check",
+  "resource": "BigQuery reservation",
+  "risk": "low",
+  "source_title": "Google Cloud documentation",
+  "sources": [
+   "https://docs.cloud.google.com/bigquery/docs/best-practices-costs"
+  ],
+  "title": "BigQuery slots billed at the same level every day",
+  "why": "The billing export bills it by the hour on nearly every day, and weekend days cost about as much as working days"
+ },
+ {
+  "action": "Set maximum bytes billed on queries and custom daily quotas on projects",
+  "added": "2026-12-30",
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "With on-demand pricing, a maximum for bytes billed makes an oversized query fail before it is charged. Custom daily quotas stop queries once a day's limit is reached.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-bq-max-bytes-billed",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "BigQuery project",
+  "risk": "low",
+  "source_title": "Google Cloud documentation",
+  "sources": [
+   "https://docs.cloud.google.com/bigquery/docs/best-practices-costs"
+  ],
+  "title": "On-demand queries with no limit on bytes billed",
+  "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Set a default table expiration on datasets and a partition expiration on partitioned tables",
+  "added": "2026-12-30",
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "Google advises default table expiration and partition expiration so that data nobody needs is deleted, and aggregating data that is kept long.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-bq-table-expiration",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "BigQuery dataset",
+  "risk": "low",
+  "source_title": "Google Cloud documentation",
+  "sources": [
+   "https://docs.cloud.google.com/bigquery/docs/best-practices-storage"
+  ],
+  "title": "Datasets with no table or partition expiration",
+  "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Partition large tables and cluster the columns queries filter on",
+  "added": "2026-12-30",
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "Partitioning and clustering reduce the bytes a query reads, and so its cost.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-bq-partition-and-cluster",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "BigQuery dataset",
+  "risk": "low",
+  "source_title": "Google Cloud documentation",
+  "sources": [
+   "https://docs.cloud.google.com/bigquery/docs/best-practices-storage"
+  ],
+  "title": "Large tables that are not partitioned or clustered",
+  "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Compare logical and physical storage billing for each large dataset",
+  "added": "2026-12-30",
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "A dataset is billed for logical (uncompressed) bytes by default, or for physical (compressed) bytes, where time travel and fail-safe storage are charged separately. After a change you wait 14 days to change again.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-bq-storage-billing-model",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "BigQuery dataset",
+  "risk": "low",
+  "source_title": "Google Cloud documentation",
+  "sources": [
+   "https://docs.cloud.google.com/bigquery/docs/datasets-intro"
+  ],
+  "title": "Dataset storage billing model never compared",
+  "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Stop or drain non-production streaming jobs when nobody is working",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "weekends",
+   "sku_like": [
+    "dataflow | %streaming%",
+    "cloud dataflow | %streaming%"
+   ],
+   "type": "non_prod_always_on"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Google advises monitoring policies to detect stalled streaming jobs and a maximum number of workers to limit cost. The bill shows streaming charges on nearly every day, weekends included.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-dataflow-streaming-nonprod-weekends",
+  "parameters": {
+   "min_days_share_pct": 95,
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ],
+   "weekend_level_pct": 90
+  },
+  "quality": "bill_check",
+  "resource": "Dataflow job",
+  "risk": "low",
+  "source_title": "Google Cloud documentation",
+  "sources": [
+   "https://docs.cloud.google.com/dataflow/docs/optimize-costs"
+  ],
+  "title": "Streaming Dataflow job running through weekends in non-production",
+  "why": "The billing export bills it by the hour on nearly every day in a non-production project, weekends included"
+ },
+ {
+  "action": "Run them with FlexRS",
+  "added": "2026-12-30",
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "FlexRS lowers the cost of batch jobs that can wait, by choosing when to start and mixing preemptible and standard VMs.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-dataflow-flexrs-batch",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Dataflow job",
+  "risk": "low",
+  "source_title": "Google Cloud documentation",
+  "sources": [
+   "https://docs.cloud.google.com/dataflow/docs/optimize-costs"
+  ],
+  "title": "Batch Dataflow jobs that are not time sensitive on standard workers",
+  "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Set a maximum number of workers, a maximum run time for batch jobs and the smallest machine type that works",
+  "added": "2026-12-30",
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "Google advises a maximum worker count to limit cost, a maximum run time for batch jobs, the smallest machine type required, and at-least-once mode where duplicates are tolerable.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-dataflow-worker-limits",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Dataflow job",
+  "risk": "low",
+  "source_title": "Google Cloud documentation",
+  "sources": [
+   "https://docs.cloud.google.com/dataflow/docs/optimize-costs"
+  ],
+  "title": "Dataflow jobs with no worker limit or run-time limit",
+  "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Set scheduled deletion on idle, or create clusters per job",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "weekends",
+   "sku_like": [
+    "cloud dataproc | %",
+    "dataproc | %"
+   ],
+   "type": "non_prod_always_on"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "A cluster is billed a fee per vCPU hour on top of Compute Engine for as long as it is up. Scheduled deletion removes a cluster after 5 minutes to 14 days of idleness, or at a set age.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-dataproc-nonprod-weekends",
+  "parameters": {
+   "min_days_share_pct": 95,
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ],
+   "weekend_level_pct": 90
+  },
+  "quality": "bill_check",
+  "resource": "Dataproc cluster",
+  "risk": "low",
+  "source_title": "Google Cloud documentation",
+  "sources": [
+   "https://docs.cloud.google.com/dataproc/docs/concepts/configuring-clusters/scheduled-deletion",
+   "https://cloud.google.com/dataproc/pricing"
+  ],
+  "title": "Dataproc cluster running through weekends in non-production",
+  "why": "The billing export bills it by the hour on nearly every day in a non-production project, weekends included"
+ },
+ {
+  "action": "Shorten topic and subscription retention and delete snapshots nobody will replay",
+  "added": "2026-12-30",
+  "bill_check": {
+   "by": "project",
+   "savings": "none",
+   "sku_like": [
+    "%pub%sub | %retained%",
+    "%pub%sub | %snapshot%",
+    "%pub%sub | %backlog%",
+    "%pub%sub | %storage%"
+   ],
+   "type": "present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Pub/Sub bills storage for topic retention, retained acknowledged messages and snapshots, and for unacknowledged messages older than one day.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-pubsub-retained-storage",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "Pub/Sub topic",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/pubsub/pricing"
+  ],
+  "title": "Pub/Sub storage for retained messages and snapshots",
+  "why": "The billing export bills this charge"
+ },
+ {
+  "action": "Use the smallest environment that works, and delete environments nobody uses",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "cloud composer | %"
+   ],
+   "type": "non_prod_present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "An environment is billed for all the time it runs, whether or not DAGs run. Google advises a smaller environment size, fewer schedulers and a lower worker maximum where usage is low.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-composer-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Composer environment",
+  "risk": "low",
+  "source_title": "Google Cloud documentation",
+  "sources": [
+   "https://docs.cloud.google.com/composer/docs/composer-3/optimize-environments",
+   "https://cloud.google.com/composer/pricing"
+  ],
+  "title": "Cloud Composer environment in non-production",
+  "why": "The billing export bills this charge on lines labelled, or in a project named, as non-production"
+ },
+ {
+  "action": "Use a standard environment for non-production",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "cloud composer | %highly resilient%"
+   ],
+   "type": "non_prod_present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "A highly resilient environment has a higher environment fee in Composer 2, and uses more compute and twice the database storage cost in Composer 3.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-composer-resilient-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Composer environment",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/composer/pricing"
+  ],
+  "title": "Highly resilient Composer environment in non-production",
+  "why": "The billing export bills this charge on lines labelled, or in a project named, as non-production"
+ },
+ {
+  "action": "Use the Developer edition for non-production and delete instances nobody uses",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "cloud data fusion | %"
+   ],
+   "type": "non_prod_present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "An instance is billed by the minute from creation to deletion, pipelines or not. The Developer edition costs a fraction of Basic and Enterprise per hour.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-datafusion-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Data Fusion instance",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/data-fusion/pricing"
+  ],
+  "title": "Cloud Data Fusion instance in non-production",
+  "why": "The billing export bills this charge on lines labelled, or in a project named, as non-production"
+ },
+ {
+  "action": "Undeploy models that receive no predictions",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "vertex ai | %online%prediction%"
+   ],
+   "type": "always_on"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "A deployed model is billed for its nodes even when no prediction is made. Undeploying stops the charge.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-vertex-endpoint-always-on",
+  "parameters": {
+   "min_days_share_pct": 95,
+   "weekend_level_pct": 90
+  },
+  "quality": "bill_check",
+  "resource": "Vertex AI endpoint",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/vertex-ai/pricing"
+  ],
+  "title": "Vertex AI model deployed around the clock",
+  "why": "The billing export bills it by the hour on nearly every day, and weekend days cost about as much as working days"
+ },
+ {
+  "action": "Undeploy non-production indexes when they are not being tested",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "vertex ai | %vector search%",
+    "vertex ai | %matching engine%"
+   ],
+   "type": "non_prod_present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Vector Search bills the nodes that serve an index by the hour.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-vertex-vector-search-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Vertex AI endpoint",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/vertex-ai/pricing"
+  ],
+  "title": "Vector Search index served in non-production",
+  "why": "The billing export bills this charge on lines labelled, or in a project named, as non-production"
+ },
+ {
+  "action": "Remove online serving from non-production feature stores",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "vertex ai | %feature store%online%",
+    "vertex ai | %featurestore%online%",
+    "vertex ai | %online serving%"
+   ],
+   "type": "non_prod_present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Feature Store online serving is billed per node per hour.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-vertex-feature-store-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Vertex AI endpoint",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/vertex-ai/pricing"
+  ],
+  "title": "Feature Store online serving nodes in non-production",
+  "why": "The billing export bills this charge on lines labelled, or in a project named, as non-production"
+ },
+ {
+  "action": "Keep idle shutdown on, with a time that fits how the instance is used",
+  "added": "2026-12-30",
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "Idle shutdown stops a Workbench instance after 180 minutes without kernel activity by default. CPU and GPU charges stop then; disks are still billed.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-workbench-idle-shutdown",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Workbench instance",
+  "risk": "low",
+  "source_title": "Google Cloud documentation",
+  "sources": [
+   "https://docs.cloud.google.com/vertex-ai/docs/workbench/instances/idle-shutdown"
+  ],
+  "title": "Workbench instance with idle shutdown switched off",
+  "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Send work that can wait through batch",
+  "added": "2026-12-30",
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "Batch prices for Gemini models are listed at half the standard price per token.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-gemini-batch-for-offline-work",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Vertex AI model use",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/vertex-ai/generative-ai/pricing"
+  ],
+  "title": "Offline Gemini work sent as standard requests",
+  "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Destroy key versions that protect nothing any more",
+  "added": "2026-12-30",
+  "bill_check": {
+   "by": "project",
+   "savings": "none",
+   "sku_like": [
+    "cloud key management service (kms) | %active%key versions%",
+    "cloud key management service (kms) | %key version%"
+   ],
+   "type": "present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Each active key version is billed. Disabled versions, and versions scheduled for destruction, still count as active; destroyed versions are free.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-kms-active-key-versions",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "KMS key",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/kms/pricing"
+  ],
+  "title": "Key versions kept active",
+  "why": "The billing export bills this charge"
+ },
+ {
+  "action": "Use software keys for non-production",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "cloud key management service (kms) | %hsm%",
+    "cloud key management service (kms) | %external%"
+   ],
+   "type": "non_prod_present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "An HSM key version costs many times a software key version, and an external key version more again.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-kms-hsm-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "KMS key",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/kms/pricing"
+  ],
+  "title": "HSM or external keys in non-production",
+  "why": "The billing export bills this charge on lines labelled, or in a project named, as non-production"
+ },
+ {
+  "action": "Destroy secret versions that nothing reads",
+  "added": "2026-12-30",
+  "bill_check": {
+   "by": "project",
+   "savings": "none",
+   "sku_like": [
+    "secret manager | %secret version%"
+   ],
+   "type": "present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Each active secret version is billed per location. Disabled versions count as active; destroyed versions are free.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-secret-versions-kept",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "Secret Manager secret",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/secret-manager/pricing"
+  ],
+  "title": "Secret versions kept active",
+  "why": "The billing export bills this charge"
+ },
+ {
+  "action": "Keep pay-as-you-go Premium to the projects that need it",
+  "added": "2026-12-30",
+  "bill_check": {
+   "by": "project",
+   "savings": "none",
+   "sku_like": [
+    "security command center | %"
+   ],
+   "type": "non_prod_present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Pay-as-you-go Premium is billed on what a project uses of Compute Engine, GKE Autopilot, Cloud SQL, App Engine, Cloud Storage and BigQuery. It can be activated per project.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-scc-payg-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Project",
+  "risk": "medium",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/security-command-center/pricing"
+  ],
+  "title": "Security Command Center Premium charged on a non-production project",
+  "why": "The billing export bills this charge on lines labelled, or in a project named, as non-production"
+ },
+ {
+  "action": "Use the DevOps tier for non-production authorities",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "certificate authority service | %enterprise%"
+   ],
+   "type": "non_prod_present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "A certificate authority in the Enterprise tier has a monthly fee ten times the DevOps tier's, and a higher fee per certificate.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-cas-enterprise-tier-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Certificate authority",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/certificate-authority-service/pricing"
+  ],
+  "title": "Enterprise-tier certificate authority in non-production",
+  "why": "The billing export bills this charge on lines labelled, or in a project named, as non-production"
+ },
+ {
+  "action": "Drop custom metrics and labels nobody reads, and sample less often",
+  "added": "2026-12-30",
+  "bill_check": {
+   "by": "project",
+   "savings": "none",
+   "sku_like": [
+    "cloud monitoring | %metric volume%"
+   ],
+   "type": "present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Cloud Monitoring bills chargeable metric data by the MiB beyond a free amount; Google Cloud's own non-chargeable metrics are free.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-monitoring-metric-volume",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "Project",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/stackdriver/pricing"
+  ],
+  "title": "Chargeable metrics billed by volume",
+  "why": "The billing export bills this charge"
+ },
+ {
+  "action": "Remove uptime checks nobody acts on and check less often",
+  "added": "2026-12-30",
+  "bill_check": {
+   "by": "project",
+   "savings": "none",
+   "sku_like": [
+    "cloud monitoring | %uptime check%"
+   ],
+   "type": "present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Uptime check executions are billed per thousand beyond a free amount for each project.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-monitoring-uptime-checks",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "Project",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/stackdriver/pricing"
+  ],
+  "title": "Uptime checks billed per execution",
+  "why": "The billing export bills this charge"
+ },
+ {
+  "action": "Lower the trace sampling rate",
+  "added": "2026-12-30",
+  "bill_check": {
+   "by": "project",
+   "savings": "none",
+   "sku_like": [
+    "cloud trace | %span%",
+    "stackdriver trace | %span%"
+   ],
+   "type": "present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Trace ingestion is billed per million spans beyond a free amount.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-trace-span-volume",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "Project",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/stackdriver/pricing"
+  ],
+  "title": "Cloud Trace spans billed by the million",
+  "why": "The billing export bills this charge"
+ },
+ {
+  "action": "Keep one workstation cluster where one is enough, and delete clusters nobody uses",
+  "added": "2026-12-30",
+  "bill_check": {
+   "savings": "none",
+   "sku_like": [
+    "cloud workstations | %control plane%"
+   ],
+   "type": "present"
+  },
+  "cloud": "gcp",
+  "confidence": "medium",
+  "criteria": "Each workstation cluster has a control plane fee per hour, charged whether or not its workstations are in use. Google says one cluster is enough for most cases.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-workstations-control-plane",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "Workstation cluster",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/workstations/pricing"
+  ],
+  "title": "Cloud Workstations cluster fee",
+  "why": "The billing export bills this charge"
+ },
+ {
+  "action": "Set an inactivity time limit so workstations stop themselves",
+  "added": "2026-12-30",
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "A workstation's management fee and VM are metered from start until stop. An inactivity time limit stops workstations after a set period.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-workstations-idle-timeout",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Workstation cluster",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/workstations/pricing"
+  ],
+  "title": "Workstations left running",
+  "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Use the smallest build machine that keeps builds fast enough",
+  "added": "2026-12-30",
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "Build minutes cost more on larger machines: an e2-highcpu-32 minute costs about twenty times an e2-medium minute.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-build-machine-size",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Cloud Build pool",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/build/pricing"
+  ],
+  "title": "Builds on larger machines than they need",
+  "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Use Base environments where Intermediate or Comprehensive features are not used",
+  "added": "2026-12-30",
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "Pay-as-you-go Apigee bills each environment per region by type: Intermediate costs four times Base, and Comprehensive more than nine times.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-apigee-environment-type",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Apigee environment",
+  "risk": "low",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/apigee/pricing"
+  ],
+  "title": "Apigee environments of a higher type than needed",
+  "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
  }
 ]
