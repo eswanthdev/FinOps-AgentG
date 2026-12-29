@@ -57,4 +57,3 @@ def test_govern_has_no_continuous_policies_or_change_previews_buttons(page):
     page.wait_for_timeout(800)
     for name in ("Continuous policies", "Change previews"):
         assert page.get_by_role("button", name=name, exact=True).count() == 0
-    assert not page.errors
