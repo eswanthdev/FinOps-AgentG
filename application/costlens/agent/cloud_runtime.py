@@ -216,7 +216,7 @@ def _invoke(payload: dict, *, tools=None, client=None):
         facts = payload.get("facts")
         if not isinstance(facts, str) or not 0 < len(facts) <= 4000:
             raise ValueError("Invalid owner facts")
-        return {"status": "ok", "brief": owner_brief(facts, client or make_client())}
+        return {"status": "ok", "result": {"brief": owner_brief(facts, client or make_client())}}  # seen live: the client reads "result"
     if operation == "compile_goal":
         from .goal_language import translate as goal
         instruction = payload.get("instruction")

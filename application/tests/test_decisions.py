@@ -545,3 +545,20 @@ def test_the_owner_is_offered_from_the_resource_owner_tag(monkeypatch):
     assert cloud_app.owner_from_tags(rec) == {"tag": "team", "value": "payments"}  # not an address: a hint, never filled in as the owner
     monkeypatch.setattr(cloud_app, "cached_dimensions", lambda: {"tags": {"env": ["prod"]}})
     assert cloud_app.owner_from_tags(rec) == {}
+
+
+def test_the_owner_summary_comes_back_through_the_client(monkeypatch):
+    """Seen live on 29 December 2026: the runtime answered without "result", so every summary was dropped."""
+    from costlens import cloud_app
+    from costlens.agent import cloud_runtime
+    from costlens.agent.investigator import ModelTurn
+
+    class Writer:
+        def create(self, system, messages, tools):
+            return ModelTurn("end_turn", [{"type": "text", "text": "Moving it to gp3 saves about $1.60 a month."}])
+    from types import SimpleNamespace
+    monkeypatch.setattr(cloud_app, "local_runtime", lambda: True)
+    monkeypatch.setattr(cloud_app, "backend", lambda: SimpleNamespace(currency="USD"))
+    monkeypatch.setattr(cloud_app, "LocalTools", lambda made: None)
+    monkeypatch.setattr(cloud_runtime, "make_client", lambda: Writer())
+    assert cloud_app.owner_brief("Change: Move to gp3\nExpected saving: About $1.60 a month") == "Moving it to gp3 saves about $1.60 a month."
