@@ -90,6 +90,8 @@ MEASURED = frozenset((
 # answer. The kind of resource is read from the resource id, time-billed cost from the export's unit column, and meter words only where
 # they describe themselves; a finding lists the meters that were billed. The export is daily, so "always on" means billed by the hour on
 # nearly every day with weekend days costing about as much as working days, and the saving claimed is what the weekend days cost.
+# A check marked "gone" finds what is billed on the latest day of the bill although Azure's complete resource list no longer has it:
+# a deleted Managed HSM or Foundry resource is billed until it is purged.
 BILL_TYPES = ("present", "non_prod_present", "always_on", "non_prod_always_on")
 BILL_SAVINGS = ("cost", "weekends", "factor", "none")
 PER_RULE = 25  # the largest items kept for each bill check
@@ -112,7 +114,7 @@ def bill_check(spec) -> dict | None:
         return None
     factor = spec.get("factor_pct") if isinstance(spec.get("factor_pct"), (int, float)) and 0 < spec["factor_pct"] <= 100 else None
     savings = spec.get("savings") if spec.get("savings") in BILL_SAVINGS else "none"
-    return {"type": spec["type"], "resources": resources, "meters": meters, "factor_pct": factor,
+    return {"type": spec["type"], "resources": resources, "meters": meters, "factor_pct": factor, "gone": spec.get("gone") is True,
             "savings": "none" if savings == "factor" and factor is None else savings}
 
 
@@ -523,20 +525,23 @@ class Report:
                           for rule, (_, c) in sorted(checks.items()))
         dates = [_literal(window["start"].isoformat()), _literal((window["through"] + timedelta(days=1)).isoformat())]
         table = self.backend._table("azure")
+        # billed by time: the unit says hours, seconds or days ("1 Hour", "10 Hours", "100 Seconds", "1/Day"), or the meter says "Hour"
+        timed = ("(lower(coalesce(unit, '')) LIKE '%hour%' OR lower(coalesce(unit, '')) LIKE '%second%' OR lower(coalesce(unit, '')) LIKE '%/day%' "
+                 "OR lower(coalesce(meter, '')) LIKE '%hour%')")
         sql = (f"WITH f AS (SELECT t.rule, subscription_id, subscription_name, lower(resource_id) AS rid, location, service, meter, "
-               f"substr(day, 1, 10) AS d, lower(coalesce(unit, '')) LIKE '%hour%' AS timed, "
+               f"substr(day, 1, 10) AS d, {timed} AS timed, "
                f"coalesce(day_of_week(TRY_CAST(substr(day, 1, 10) AS DATE)), 1) >= 6 AS weekend, {n} AS n "
                f"FROM {table} CROSS JOIN UNNEST(ARRAY[{cases}]) AS t(rule) "
                f"WHERE day >= ? AND day < ? AND {where} AND t.rule IS NOT NULL AND coalesce(resource_id, '') <> ''), "
                f"g AS (SELECT rule, subscription_id, rid, max(subscription_name) AS sub_name, max(location) AS location, max_by(service, n) AS service, "
                f"SUM(n) AS total, SUM(CASE WHEN timed AND NOT weekend THEN n ELSE DECIMAL '0' END) AS working, "
                f"SUM(CASE WHEN timed AND weekend THEN n ELSE DECIMAL '0' END) AS weekends, count(DISTINCT CASE WHEN timed THEN d END) AS days, "
-               f"array_join(slice(array_sort(array_agg(DISTINCT meter)), 1, 6), '; ') AS meters "
+               f"array_join(slice(array_sort(array_agg(DISTINCT meter)), 1, 6), '; ') AS meters, max(d) AS last_day "
                f"FROM f GROUP BY 1, 2, 3 HAVING SUM(n) > DECIMAL '0'), "
                # each check keeps only its largest items, so one check with many resources cannot crowd the others out
                f"r AS (SELECT g.*, row_number() OVER (PARTITION BY rule ORDER BY total DESC) AS rn FROM g) "
                f"SELECT rule, subscription_id, rid, sub_name, location, service, CAST(total AS VARCHAR) AS total, CAST(working AS VARCHAR) AS working, "
-               f"CAST(weekends AS VARCHAR) AS weekends, days, meters FROM r WHERE rn <= {PER_RULE} ORDER BY rule, total DESC "
+               f"CAST(weekends AS VARCHAR) AS weekends, days, meters, last_day FROM r WHERE rn <= {PER_RULE} ORDER BY rule, total DESC "
                f"LIMIT {self.backend.scope.max_rows}")
         rows = self._run(sql, [*dates, *params])
         if len(rows) >= self.backend.scope.max_rows:
@@ -553,6 +558,8 @@ class Report:
         weekend_days = sum(1 for d in days if date.fromisoformat(d).weekday() >= 5)
         working_days = len(days) - weekend_days
         env = {r["id"]: (r.get("facts") or {}).get("env") for r in (self.inventory or {}).get("resources") or []}
+        listed = (self.inventory or {}).get("complete") is True  # only a complete resource list can say that something is gone
+        read = ((self.inventory or {}).get("read_at") or "")[:10]
         through, recs = window["through"].isoformat(), []
         for row in rows:
             doc, check = checks.get(row["rule"]) or (None, None)
@@ -565,6 +572,11 @@ class Report:
             sub = row["subscription_id"]
             sub_name = row.get("sub_name") or names.get(sub, sub)
             seen = []
+            if check["gone"]:
+                if not listed or rid in env or not days or row.get("last_day") != days[-1]:
+                    continue  # still there, not billed on the latest day, or the resource list cannot tell
+                seen.append(f"Billed on {days[-1]}, the latest day of the bill, but Azure's resource list (read {read}) no longer has it. "
+                            "If it was deleted and purged after that day, nothing is left to do.")
             if check["type"].startswith("non_prod"):
                 tagged = env.get(rid)
                 if tagged == "nonprod":
@@ -595,7 +607,8 @@ class Report:
                 save = int((Decimal(total) * Decimal(str(check["factor_pct"])) / 100).quantize(Decimal(1), ROUND_HALF_EVEN))
                 note = f"{check['factor_pct']:g}% of the charge, the share the source states."
             else:
-                save, note = None, "Not estimated: the saving depends on what replaces it."
+                save, note = None, ("Not estimated: it is billed until it is purged." if check["gone"]
+                                    else "Not estimated: the saving depends on what replaces it.")
             title, action, confidence, why, risk, effort, kind = RULES[rule]
             service = row.get("service") or "(no service)"
             recs.append({

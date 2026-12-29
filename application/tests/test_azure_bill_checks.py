@@ -18,9 +18,10 @@ PG, PG_QUIET, FW, BLOB, BASTION = (f"{RG}/providers/{t}" for t in (
 DAYS = [(date(2026, 11, 21) + timedelta(days=n)).isoformat() for n in range(30)]  # from a Saturday: 10 weekend days, 20 working days
 
 
-def row(rule, rid, total, working=0, weekends=0, days=0, sub_name="Sponsorship", meters="Compute vCore", service="Azure Database for PostgreSQL"):
+def row(rule, rid, total, working=0, weekends=0, days=0, sub_name="Sponsorship", meters="Compute vCore", service="Azure Database for PostgreSQL",
+        last_day=None):
     return {"rule": rule, "subscription_id": SUB, "rid": rid, "sub_name": sub_name, "location": "centralindia", "service": service,
-            "total": str(total), "working": str(working), "weekends": str(weekends), "days": str(days), "meters": meters}
+            "total": str(total), "working": str(working), "weekends": str(weekends), "days": str(days), "meters": meters, "last_day": last_day or DAYS[-1]}
 
 
 def report(rows, inventory=None, days=DAYS):
@@ -56,7 +57,7 @@ def test_bill_check_specs_accept_only_safe_patterns():
     assert ao.bill_check({"type": "present"}) is None and ao.bill_check({"type": "nope", "meter_like": "%x%"}) is None
     assert ao.bill_check({"type": "present", "resource_like": ["%/Providers/Microsoft.Cache/%"]}) is None  # patterns are lower case, as the ids compared
     ok = ao.bill_check({"type": "present", "meter_like": "%traffic view%", "savings": "factor"})
-    assert ok == {"type": "present", "resources": ["%"], "meters": ["%traffic view%"], "factor_pct": None, "savings": "none"}
+    assert ok == {"type": "present", "resources": ["%"], "meters": ["%traffic view%"], "factor_pct": None, "gone": False, "savings": "none"}
 
 
 def test_a_non_production_server_running_through_weekends_saves_only_its_weekend_cost():
@@ -125,3 +126,33 @@ def test_a_bill_finding_is_always_checked_by_a_person_first():
     assert answer["verdict"] == "care" and "weekends" in answer["headline"]
     tier = azure_safety.check({"resource_key": PG, "rule_id": "az-postgres-tier-nonprod"}, doc, date(2026, 12, 21))
     assert tier["verdict"] == "care" and "lower tier" in tier["headline"]
+
+
+def test_a_deleted_resource_that_is_still_billed_is_found_only_with_a_complete_resource_list():
+    hsm, kept = (f"{RG}/providers/microsoft.keyvault/managedhsms/{n}" for n in ("old-hsm", "live-hsm"))
+    rows = [row("az-managedhsm-deleted-billed", hsm, 90_000_000_000_000, meters="Standard B1 Instance", service="Key Vault"),
+            row("az-managedhsm-deleted-billed", kept, 90_000_000_000_000, meters="Standard B1 Instance", service="Key Vault"),
+            row("az-managedhsm-deleted-billed", hsm + "-earlier", 9_000_000_000_000, meters="Standard B1 Instance", service="Key Vault", last_day=DAYS[10])]
+    listing = {"read_at": "2026-12-21T01:00:00+00:00", "complete": True,
+               "resources": [{"id": kept, "name": "live-hsm", "type": "microsoft.keyvault/managedhsms", "subscription": SUB, "facts": {}}]}
+    found = ours(report(rows, inventory=listing))
+    assert set(found) == {("az-managedhsm-deleted-billed", hsm)}  # the live one is listed; the third stopped being billed days ago
+    rec = found[("az-managedhsm-deleted-billed", hsm)]
+    assert rec["monthly_savings_usd"] is None and "billed until it is purged" in rec["savings_note"] and f"Billed on {DAYS[-1]}" in rec["logic"]
+    assert not ours(report(rows, inventory={**listing, "complete": False})) and not ours(report(rows))  # a partial list, or none, cannot say it is gone
+
+
+def test_time_billed_cost_is_told_from_the_unit_or_the_word_hour_in_the_meter():
+    backend = FakeBackend(billed=[], days=DAYS)
+    ao.Report(backend, advisor_doc()).build()
+    sql = next(s for s in backend.sql if "UNNEST(ARRAY[" in s)
+    assert all(w in sql for w in ("LIKE '%hour%'", "LIKE '%second%'", "LIKE '%/day%'", "max(d) AS last_day"))
+    assert "'storage |%ssh file transfer protocol%'" in sql and "'azure monitor |%alerts system log monitored at 1 minute frequency%'" in sql
+
+
+def test_every_meter_word_was_found_in_microsofts_price_list():
+    # the words were checked against prices.azure.com on 29 December 2026; a rule whose words could not be confirmed carries no check
+    by = {d["id"]: d for d in RULES}
+    assert not by["az-frontdoor-premium-nonprod"].get("bill_check") and by["az-frontdoor-premium-nonprod"]["quality"] == "advice_only"
+    assert by["az-aks-paid-tier-nonprod"]["bill_check"]["meter_like"] == ["%uptime sla%", "%long term support%"]
+    assert by["az-vpngw-basic-nonprod"]["bill_check"]["meter_like"] == ["vpn gateway |%vpngw%"]
