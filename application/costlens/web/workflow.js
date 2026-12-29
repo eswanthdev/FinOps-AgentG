@@ -151,9 +151,10 @@
   function setup(){
     active=U().state.status?.workflow_enabled===true;
     if(!active)return;
-    const oldGovern=window.CostLensGovern.render,oldRuns=window.CostLensAgent.renderRuns;
+    const oldRuns=window.CostLensAgent.renderRuns;
     if(setup.done)return;setup.done=true;
-    window.CostLensGovern.render=async()=>{await oldGovern();document.getElementById("governPage").prepend(links([["Continuous policies","policies"],["Change previews","previews"]]));};
+    // Govern carries no Continuous policies or Change previews buttons (owner's decision, 29 December 2026): policies are written on its
+    // Policies tab and code is checked on its Code tab, in every workspace.
     window.CostLensAgent.renderRuns=async()=>{await oldRuns();document.getElementById("runsPage").prepend(links([["Agent efficiency","efficiency"]]));};
   }
   window.CostLensWorkflow={setup,renderActions,open};
