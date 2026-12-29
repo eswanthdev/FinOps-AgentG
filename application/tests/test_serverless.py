@@ -338,3 +338,26 @@ def test_behind_cloudfront_the_site_answers_for_its_address(signin, monkeypatch,
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_the_sample_databases_never_replace_the_application_data(tmp_path, monkeypatch):
+    """Seen live on 29 December 2026: building the AI providers or SaaS sample database opened it through the shared state, and its
+    file was saved over the application's data in S3. Decisions, policies and dashboards were lost."""
+    import tempfile
+    from costlens.ingest import ai_sample, saas_sample
+    s3 = S3()
+    state = shared_store.SharedState("s3://state-bucket/app/costlens.sqlite", s3)
+    monkeypatch.setenv("COSTLENS_STATE_URI", "s3://state-bucket/app/costlens.sqlite")
+    monkeypatch.setattr(shared_store, "_STATE", state)
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    from costlens.store import connect
+    app = connect(tmp_path / "app.sqlite")
+    pin(app, "my dashboard")
+    app.flush()
+    saved = s3.objects["app/costlens.sqlite"]
+    ai_sample.connection().close()
+    saas_sample.connection().close()
+    assert s3.objects["app/costlens.sqlite"] == saved and s3.puts == 1  # the samples are files of this machine only
+    assert titles(connect(tmp_path / "app.sqlite")) == ["my dashboard"]
+    with pytest.raises(ValueError, match="Only the application database is shared"):  # any other file opened through the state is refused
+        shared_store.connect(tmp_path / "other.sqlite", state)

@@ -764,9 +764,11 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
-def connect(db_path: str | Path) -> sqlite3.Connection:
+def connect(db_path: str | Path, local: bool = False) -> sqlite3.Connection:
+    """The application database, shared through S3 when COSTLENS_STATE_URI is set. local=True opens a file of this machine only, never
+    shared: a throwaway database (the sample data) must never be saved over the application's (seen live on 29 December 2026)."""
     from . import shared_store
-    if shared_store.enabled() and str(db_path) != ":memory:":
+    if shared_store.enabled() and str(db_path) != ":memory:" and not local:
         return shared_store.connect(db_path)
     conn = sqlite3.connect(str(db_path), timeout=10, isolation_level=None)
     conn.row_factory = sqlite3.Row

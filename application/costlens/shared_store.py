@@ -55,6 +55,7 @@ class SharedState:
             s3 = boto3.client("s3", config=Config(connect_timeout=3, read_timeout=15, retries={"max_attempts": 3}))
         self.s3 = s3
         self.etag = None
+        self.path = None  # the one local file this state is the copy of
         self.audit, self.audit_since = [], 0.0
 
     @staticmethod
@@ -212,6 +213,11 @@ def connect(db_path, state: SharedState | None = None) -> SharedConnection:
     from .store import SCHEMA
     from .workflow.storage import migrate
     state = state or current()
+    where = os.path.realpath(str(db_path))
+    with _LOCK:  # one local file per shared state: another file opened through it would be saved over the application's data
+        if state.path not in (None, where):
+            raise ValueError(f"Only the application database is shared; {os.path.basename(where)} must be opened as a local file.")
+        state.path = where
     conn = sqlite3.connect(str(db_path), timeout=10, isolation_level=None, factory=SharedConnection)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")

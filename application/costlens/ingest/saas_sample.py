@@ -32,13 +32,13 @@ def connection(today: date | None = None):
             building = path + f".{os.getpid()}.building"
             if os.path.exists(building):
                 os.remove(building)
-            conn = connect(building)
+            conn = connect(building, local=True)  # its own file, never the shared application database
             try:
                 build(conn, today)
             finally:
                 conn.close()
             os.replace(building, path)
-    return connect(path)
+    return connect(path, local=True)
 
 
 def build(conn, today: date) -> None:
