@@ -49,7 +49,9 @@ def test_every_service_of_the_rules_and_every_part_has_a_place():
     from costlens.query import ec2_other_rules
     assert set(optimize_sections.PARTS) == set(ec2_other_rules.LABEL.values())
     known = {r["service"] for r in optimization_rules.bundled()}
-    assert {s for s in known if s != "ec2_other" and optimize_sections.place(s) == "other"} <= {"commitments", "costexplorer", "events", "governance", "greengrass", "iot", "mq", "pinpoint", "servicecatalog", "sns", "sqs", "support"}
+    assert {s for s in known if s != "ec2_other" and optimize_sections.place(s) == "other"} <= {"commitments", "costexplorer", "events", "governance", "greengrass", "iot", "mq", "pinpoint", "servicecatalog", "sns", "sqs", "support",
+                                                                                                  "ses", "connect", "workmail", "ivs", "mediaconnect", "mediaconvert", "medialive", "mediapackage",
+                                                                                                  "location", "stepfunctions", "iotsitewise", "iottwinmaker"}
     assert set(optimize_sections.SERVICE.values()) | {p[0] for p in optimize_sections.PARTS.values()} <= set(sections.SECTIONS)
 
 

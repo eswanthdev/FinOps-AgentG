@@ -27,6 +27,7 @@ from .optimization_rules import CHECKS, DEFINITIONS, SOURCE, Rules, category
 
 WINDOW_DAYS = 30
 PER_FAMILY_LIMIT = 300
+PER_RULE_LIMIT = 25  # largest items kept per generic billing check
 COMMITMENT_ACTIONS = {"PurchaseReservedInstances", "PurchaseSavingsPlans"}
 
 LABELS = {"ec2": "EC2", "ebs": "EBS", "rds": "RDS / Aurora", "s3": "S3", "lambda": "Lambda", "ecs": "ECS / Fargate",
@@ -72,7 +73,31 @@ SERVICE_SQL = """CASE
     "mgn": ["awsapplicationmigrationsvc"], "q": ["amazonq"], "servicecatalog": ["awsservicecatalog"],
     "pinpoint": ["amazonpinpoint"], "accessanalyzer": ["awsiamaccessanalyzer"], "grafana": ["amazongrafana"],
     "costexplorer": ["awscostexplorer"], "greengrass": ["awsgreengrass"], "iot": ["awsiot"], "events": ["awsevents"],
-    "firehose": ["amazonkinesisfirehose"]}.items()) + """ ELSE lower(line_item_product_code) END"""
+    "firehose": ["amazonkinesisfirehose"],
+    # added with the AWS rules from the official documentation (29 December 2026)
+    "apprunner": ["awsapprunner"], "lightsail": ["amazonlightsail"], "glacier": ["amazonglacier"], "storagegateway": ["awsstoragegateway"],
+    "datasync": ["awsdatasync"], "transfer": ["awstransfer"], "drs": ["awselasticdisasterrecovery"], "docdb": ["amazondocdb"],
+    "neptune": ["amazonneptune"], "dax": ["amazondax"], "timestream": ["amazontimestream"], "keyspaces": ["amazonmcs"], "dsql": ["auroradsql"],
+    "flink": ["amazonkinesisanalytics"], "mwaa": ["amazonmwaa"], "datazone": ["amazondatazone"], "securitylake": ["amazonsecuritylake"],
+    "kinesisvideo": ["amazonkinesisvideo"], "appflow": ["appflow"], "cloudfront": ["amazoncloudfront"], "globalaccelerator": ["awsglobalaccelerator"],
+    "cloudwan": ["awscloudwan"], "cloudmap": ["awscloudmap"], "datatransfer": ["awsdatatransfer"], "inspector": ["amazoninspectorv2", "amazoninspector"],
+    "macie": ["amazonmacie"], "detective": ["amazondetective"], "fms": ["awsfms"], "cloudhsm": ["cloudhsm"], "privateca": ["awscertificatemanager"],
+    "cognito": ["amazoncognito"], "verifiedpermissions": ["amazonverifiedpermissions"], "auditmanager": ["auditmanager"],
+    "directoryservice": ["awsdirectoryservice"], "cloudformation": ["awscloudformation"], "xray": ["awsxray"], "prometheus": ["amazonprometheus"],
+    "devopsguru": ["amazondevopsguru"], "resiliencehub": ["awsresiliencehub"], "fis": ["awsfis"], "computeoptimizer": ["awscomputeoptimizer"],
+    "arc": ["awsr53apprecoverycontroller"], "codebuild": ["codebuild"], "codepipeline": ["awscodepipeline"], "codeartifact": ["awscodeartifact"],
+    "devicefarm": ["awsdevicefarm"], "amplify": ["awsamplify"], "appsync": ["awsappsync"], "stepfunctions": ["amazonstates"], "ses": ["amazonses"],
+    "sagemaker": ["amazonsagemaker"], "bedrock": ["amazonbedrock", "amazonbedrockservice", "amazonbedrockagentcore"], "kendra": ["amazonkendra"],
+    "comprehend": ["comprehend"], "transcribe": ["transcribe"], "translate": ["translate"], "polly": ["amazonpolly"], "rekognition": ["amazonrekognition"],
+    "textract": ["amazontextract"], "lex": ["amazonlex"], "personalize": ["amazonpersonalize"], "healthomics": ["amazonomics"],
+    "healthlake": ["amazonhealthlake"], "braket": ["amazonbraket"], "location": ["amazonlocationservice"], "appstream": ["amazonappstream"],
+    "workspacesweb": ["amazonworkspacesweb"], "workmail": ["amazonworkmail"], "connect": ["amazonconnect"],
+    "mediaconvert": ["awselementalmediaconvert"], "medialive": ["awselementalmedialive"], "mediapackage": ["awselementalmediapackage"],
+    "mediaconnect": ["awsmediaconnect"], "ivs": ["amazonivs"], "gamelift": ["amazongamelift"], "iotsitewise": ["awsiotsitewise"],
+    "iotdevicedefender": ["iotdevicedefender"], "iottwinmaker": ["iottwinmaker"], "dms": ["awsdatabasemigrationsvc"], "evs": ["amazonevs"],
+    "snowball": ["ingestionservicesnowball"], "deadline": ["amazondeadline"], "pcs": ["awspcs"], "lakeformation": ["awslakeformation"],
+    "entityresolution": ["awsentityresolution"], "cleanrooms": ["awscleanrooms"], "paymentcryptography": ["paymentcryptography"],
+    "endusermessaging": ["awsendusermessaging"], "simspaceweaver": ["simspaceweaver"], "m2": ["awsm2"], "outposts": ["awsoutposts"]}.items()) + """ ELSE lower(line_item_product_code) END"""
 
 FAMILY_SQL = """CASE
  WHEN line_item_usage_type LIKE '%NatGateway-Hours%' THEN 'nat:hours'
@@ -1074,13 +1099,17 @@ class Report:
                f"line_item_unblended_cost AS cost, line_item_usage_amount AS usage, line_item_line_item_type AS lt, line_item_usage_start_date AS ts "
                f"FROM {self.b._table('cur')} JOIN spec s ON ({SERVICE_SQL}) = s.svc AND line_item_usage_type LIKE s.pat "
                f"WHERE {where} AND line_item_line_item_type IN ('Usage', 'SavingsPlanCoveredUsage', 'DiscountedUsage')) "
-               f"SELECT rule, account_id, gkey, max(region) AS region, count(DISTINCT CASE WHEN role = 'billed' THEN region END) AS regions, "
+               f", g AS (SELECT rule, account_id, gkey, max(region) AS region, count(DISTINCT CASE WHEN role = 'billed' THEN region END) AS regions, "
                f"CAST(sum(CASE WHEN role = 'billed' THEN cost ELSE 0 END) AS VARCHAR) AS billed_usd, "
                f"CAST(sum(CASE WHEN role = 'used' THEN usage ELSE 0 END) AS VARCHAR) AS used_total, "
                f"CAST(sum(CASE WHEN role = 'billed' AND lt = 'Usage' THEN cost ELSE 0 END) AS VARCHAR) AS on_demand_usd, "
-               f"count(DISTINCT CASE WHEN role = 'billed' THEN date_trunc('hour', ts) END) AS hours "
-               f"FROM f GROUP BY rule, account_id, gkey HAVING sum(CASE WHEN role = 'billed' THEN cost ELSE 0 END) > 0 "
-               f"ORDER BY rule, sum(CASE WHEN role = 'billed' THEN cost ELSE 0 END) DESC LIMIT {self.b.scope.max_rows}")
+               f"count(DISTINCT CASE WHEN role = 'billed' THEN date_trunc('hour', ts) END) AS hours, "
+               f"sum(CASE WHEN role = 'billed' THEN cost ELSE 0 END) AS billed "
+               f"FROM f GROUP BY rule, account_id, gkey HAVING sum(CASE WHEN role = 'billed' THEN cost ELSE 0 END) > 0), "
+               # Each rule keeps only its largest items, so one rule with many resources cannot crowd the others out of the row limit.
+               f"r AS (SELECT g.*, row_number() OVER (PARTITION BY rule ORDER BY billed DESC) AS rn FROM g) "
+               f"SELECT rule, account_id, gkey, region, regions, billed_usd, used_total, on_demand_usd, hours FROM r "
+               f"WHERE rn <= {PER_RULE_LIMIT} ORDER BY rule, billed DESC LIMIT {self.b.scope.max_rows}")
         rows, _ = self.b._execute("cur", sql, params)
         if len(rows) >= self.b.scope.max_rows:
             self.notes.append("Generic CUR checks list only the largest items (row limit).")
@@ -1134,15 +1163,16 @@ class Report:
                 continue
             if kind == "billed_unused" and used > 0:
                 continue
-            if kind == "non_prod_always_on" and not (window_hours and hours >= p(rule, "min_running_share_pct") / 100 * window_hours):
+            if kind in ("non_prod_always_on", "always_on") and not (window_hours and hours >= p(rule, "min_running_share_pct") / 100 * window_hours):
                 continue
-            week = p(rule, "scheduled_hours_per_week") if kind == "non_prod_always_on" else None
+            week = p(rule, "scheduled_hours_per_week") if kind in ("non_prod_always_on", "always_on") else None
             savings = (cost if spec["savings"] == "cost" else od * (1 - week / 168) if spec["savings"] == "schedule"
                        else cost * p(rule, "savings_factor_pct") / 100 if spec["savings"] == "factor" else None)
             detail = {"waste_present": (f"Charges ${cost:,.2f} in 30 days; the source states {p(rule, 'savings_factor_pct'):g}% of this can be saved."
                                         if spec["savings"] == "factor" else f"Charges ${cost:,.2f} in 30 days for usage the rule treats as avoidable."),
                       "non_prod_present": f"Charges ${cost:,.2f} in 30 days in an account named as non-production.",
                       "non_prod_always_on": f"Running {hours} of {window_hours} hours in 30 days in an account named as non-production; on-demand cost ${od:,.2f}.",
+                      "always_on": f"Billed in {hours} of {window_hours} hours in 30 days, so it never stops; cost ${cost:,.2f}.",
                       "multi_region": f"Charges ${cost:,.2f} in 30 days across {r['regions']} regions; the rule keeps one region.",
                       "billed_unused": f"Billed ${cost:,.2f} in 30 days with no matching usage ({spec['used']}).",
                       "top_cost": f"Charges ${cost:,.2f} in 30 days (at least ${p(rule, 'min_cost_usd_30d'):g}): one of the largest contributors."}[kind]
@@ -1155,7 +1185,7 @@ class Report:
                 evidence_source=[period] + (["account name (non-production naming)"] if kind.startswith("non_prod") else []),
                 logic=detail + " " + (DEFINITIONS.get(rule, {}).get("condition") or ""),
                 monthly_savings_usd=_usd(savings), savings_note=check["savings"],
-                confidence="medium" if kind in ("waste_present", "billed_unused", "top_cost") else "low",
+                confidence="medium" if kind in ("waste_present", "billed_unused", "top_cost", "always_on") else "low",
                 confidence_reason=("Measured from billing usage types" if kind in ("waste_present", "billed_unused")
                                    else "Environment or intent inferred from billing and account names; confirm with the owner"),
                 risk=check.get("risk") or "medium", effort=check.get("effort") or "Medium", last_evaluated=str(window["through"]))

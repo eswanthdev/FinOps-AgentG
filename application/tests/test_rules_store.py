@@ -157,7 +157,7 @@ def test_the_routes_let_everyone_read_and_only_the_team_edit(tmp_path, monkeypat
         got = json.loads(urllib.request.urlopen(base + "/api/rules").read())
         assert got["cloud"] == "aws" and len(got["rules"]) > 600 and got["can_edit"] is False
         assert any(r.get("checked") for r in got["rules"]) and any(r.get("checked") is False for r in got["rules"])
-        assert got["services"][0] == {"service": "rds", "rules": 81, "on": got["services"][0]["on"]} and len(got["services"]) == 54
+        assert got["services"][0] == {"service": "rds", "rules": 81, "on": got["services"][0]["on"]} and len(got["services"]) == len({rules_store.service_of("aws", d) for d in rules_store.documents("aws")})
         rds = json.loads(urllib.request.urlopen(base + "/api/rules?service=rds").read())
         assert rds["service"] == "rds" and len(rds["rules"]) == 81
         with pytest.raises(urllib.error.HTTPError) as bad:

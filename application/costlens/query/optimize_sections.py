@@ -16,7 +16,19 @@ SERVICE = {"ec2": "compute", "ecs": "compute", "lambda": "compute", "mgn": "comp
            "kms": "security", "waf": "security", "shield": "security", "guardduty": "security", "securityhub": "security", "secretsmanager": "security",
            "iam": "security", "accessanalyzer": "security",
            "redshift": "analytics", "opensearch": "analytics", "athena": "analytics", "glue": "analytics", "emr": "analytics", "kinesis": "analytics",
-           "firehose": "analytics", "msk": "analytics", "quicksight": "analytics"}
+           "firehose": "analytics", "msk": "analytics", "quicksight": "analytics",
+           # Services added with the AWS rules of 29 December 2026. Messaging, media, location and IoT data services stay in Other.
+           "amplify": "compute", "apprunner": "compute", "appstream": "compute", "workspacesweb": "compute", "deadline": "compute",
+           "evs": "compute", "gamelift": "compute", "m2": "compute", "outposts": "compute", "pcs": "compute", "braket": "compute",
+           "healthomics": "compute", "codebuild": "compute", "codepipeline": "compute", "devicefarm": "compute",
+           "datasync": "storage", "transfer": "storage", "snowball": "storage", "drs": "storage", "codeartifact": "storage",
+           "cloudwan": "network", "appsync": "network", "arc": "network",
+           "dax": "databases", "dms": "databases", "docdb": "databases", "dsql": "databases", "keyspaces": "databases", "neptune": "databases",
+           "healthlake": "databases", "lex": "ai", "translate": "ai",
+           "appflow": "analytics", "flink": "analytics", "mwaa": "analytics", "cleanrooms": "analytics", "entityresolution": "analytics",
+           "devopsguru": "monitoring", "resiliencehub": "monitoring", "fis": "monitoring", "computeoptimizer": "monitoring",
+           "cloudformation": "monitoring",
+           "fms": "security", "privateca": "security", "verifiedpermissions": "security", "iotdevicedefender": "security"}
 # The parts of EC2-Other: label in the report -> (section, name on the page).
 PARTS = {"EBS volumes": ("storage", "Disks"), "EBS snapshots": ("storage", "Disk snapshots"), "Other EBS features": ("storage", "Other disk features"),
          "Public IPv4": ("network", "Public IP addresses"), "NAT gateways": ("network", "NAT gateways"), "Data transfer": ("network", "Data transfer"),

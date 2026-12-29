@@ -235,7 +235,7 @@ NOT_EVALUATED = {
 CATEGORY = {"ec2-untagged-instances": "governance", "ec2-enable-compute-optimizer": "governance", "ec2-cheapest-processor": "guidance"}
 
 _HAND_WRITTEN = frozenset(CHECKS)
-CUR_CHECK_TYPES = {"waste_present", "non_prod_present", "non_prod_always_on", "multi_region", "billed_unused", "top_cost"}
+CUR_CHECK_TYPES = {"waste_present", "non_prod_present", "non_prod_always_on", "always_on", "multi_region", "billed_unused", "top_cost"}
 _PATTERN = re.compile(r"[A-Za-z0-9%_:.\-]{2,80}")
 
 
@@ -256,7 +256,7 @@ def _cur_check(spec):
             isinstance(used, str) and _PATTERN.fullmatch(used))):
         return None
     group = spec.get("group_by") if spec.get("group_by") in ("resource", "account", "account_region") else (
-        "resource" if spec["type"] in ("non_prod_always_on", "billed_unused") else "account")
+        "resource" if spec["type"] in ("non_prod_always_on", "always_on", "billed_unused") else "account")
     return {"type": spec["type"], "likes": likes, "used": used, "group_by": "account" if spec["type"] == "multi_region" else group,
             "savings": spec.get("savings") if spec.get("savings") in ("cost", "none", "schedule", "factor") else "none",
             "factor_pct": spec["factor_pct"] if isinstance(spec.get("factor_pct"), (int, float)) and 0 < spec["factor_pct"] <= 100 else None,
@@ -283,7 +283,7 @@ def _register_definition(rule_id, d):
             params["savings_factor_pct"] = (check["factor_pct"], 0, 100)
     if check["type"] in ("non_prod_present", "non_prod_always_on"):
         params["non_prod_account_words"] = NON_PROD_WORDS
-    if check["type"] == "non_prod_always_on":
+    if check["type"] in ("non_prod_always_on", "always_on"):
         params.update(min_running_share_pct=(95, 50, 100), scheduled_hours_per_week=(50, 1, 167))
     savings = {"cost": "The charge itself over the last 30 days (avoidable).", "none": "Not calculable from billing alone.",
                "schedule": "On-demand cost × (1 − scheduled_hours_per_week / 168).",
