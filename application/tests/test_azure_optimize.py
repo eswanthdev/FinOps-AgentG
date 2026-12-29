@@ -122,8 +122,9 @@ class FakeBackend:
     """The Azure backend's scope and three kinds of query, answered by what they ask for."""
     source = "azure"
 
-    def __init__(self, services=None, resources=None, through="2026-12-20", meters=None):
-        self.scope = SimpleNamespace(accounts=(SUB,), account_names={SUB: "Sponsorship"}, reference_date=TODAY.isoformat(), workspace_id="w")
+    def __init__(self, services=None, resources=None, through="2026-12-20", meters=None, billed=None, days=None):
+        self.billed, self.days = billed or [], days  # rows of the general bill checks; the days of the window that have cost
+        self.scope = SimpleNamespace(accounts=(SUB,), account_names={SUB: "Sponsorship"}, reference_date=TODAY.isoformat(), workspace_id="w", max_rows=500)
         self.currency, self.other_currencies, self.sql = "INR", [], []
         self.through = through
         self.meter_rows = meters or {}  # resource -> (stored, retention, ingest, ingest_gb)
@@ -147,6 +148,10 @@ class FakeBackend:
         self.sql.append(sql)
         if "AS through" in sql:
             return [{"through": self.through}], {}
+        if "UNNEST(ARRAY[" in sql:
+            return [dict(r) for r in self.billed], {}
+        if sql.startswith("SELECT DISTINCT substr(day"):
+            return [{"d": d} for d in (self.days or [])], {}
         if "AS stored" in sql:
             wanted = {p.strip("'") for p in parameters}
             return [{"rid": r, "stored": m[0], "retention": m[1], "ingest": m[2], "ingest_gb": m[3]} for r, m in self.meter_rows.items() if r in wanted], {}
@@ -313,7 +318,7 @@ def test_costlens_checks_find_idle_azure_resources_and_save_their_own_cost():
     assert report["totals"]["potential_monthly_savings_usd"] == 900 + 300 + 5000 + 700 + 200 + 8000 + 4000 + 1500
     rows = {r["key"]: r for r in report["services"]}
     assert rows["virtual_machines"]["checked_by"] == rows["log_analytics"]["checked_by"] == ["Azure Advisor", "CostLens"]
-    assert report["sources"]["azure_resources"] == "2026-12-21" and len(report["checks"]) == len(ao.RULES)
+    assert report["sources"]["azure_resources"] == "2026-12-21" and len(report["checks"]) == len(ao.MEASURED | set(ao.bill_checks_on()))
     service = optimize_lake.view(report, "service:virtual_machines")
     assert {r["rule_id"] for r in service["recommendations"] if r.get("rule_id")} == {"az-vm-stopped"}
 

@@ -79,6 +79,62 @@ RULES = rules_store.Texts("azure")
 # sizes that have a smaller size in the same tier, which is priced at half (P2v3 -> P1v3 -> P0v3, B3 -> B2 -> B1, and so on)
 SMALLER = re.compile(r"^(B[23]|S[23]|P[23]|P[23]v2|P[1-3]v3|P[2-5]mv3|I[2-6]v2|I[2-5]mv2)$", re.I)
 LEARN = rules_store.Links("azure")
+# The rules above that have a measuring routine in checks(). Every other rule is advice unless its document carries a bill check.
+MEASURED = frozenset((
+    "az-appgw-empty", "az-cosmos-regions-nonprod", "az-cosmos-ru-low", "az-disk-unattached", "az-ip-unattached", "az-la-commitment-tier",
+    "az-la-no-cap-nonprod", "az-la-retention", "az-lb-empty", "az-nat-unused", "az-plan-empty", "az-plan-scale-in", "az-plan-stopped",
+    "az-plan-underused", "az-registry-unused", "az-snapshot-old", "az-sql-backup-local-nonprod", "az-sql-elastic-pool", "az-sql-hybrid-benefit",
+    "az-sql-serverless-nonprod", "az-sql-underused", "az-sqlmi-stop-nonprod", "az-storage-grs-nonprod", "az-storage-no-lifecycle",
+    "az-vm-deallocated-disks", "az-vm-hybrid-benefit", "az-vm-nonprod-hours", "az-vm-stopped", "az-vm-underused"))
+# General bill checks (owner's decision, 29 December 2026): a rule document may carry "bill_check", a test the cost export alone can
+# answer. The kind of resource is read from the resource id, time-billed cost from the export's unit column, and meter words only where
+# they describe themselves; a finding lists the meters that were billed. The export is daily, so "always on" means billed by the hour on
+# nearly every day with weekend days costing about as much as working days, and the saving claimed is what the weekend days cost.
+BILL_TYPES = ("present", "non_prod_present", "always_on", "non_prod_always_on")
+BILL_SAVINGS = ("cost", "weekends", "factor", "none")
+PER_RULE = 25  # the largest items kept for each bill check
+_BILL_PATTERN = re.compile(r"[a-z0-9%_ ./:|()+-]{1,160}")
+_NON_PROD = ("dev", "development", "test", "testing", "qa", "uat", "staging", "stage", "sandbox", "sbx", "nonprod", "non-prod", "demo", "poc", "lab")
+
+
+def bill_check(spec) -> dict | None:
+    """A validated bill check, or None. Patterns become SQL LIKE literals, so only a small safe character set is accepted."""
+    if not isinstance(spec, dict) or spec.get("type") not in BILL_TYPES:
+        return None
+
+    def patterns(value):
+        value = ["%"] if value is None else [value] if isinstance(value, str) else value
+        ok = isinstance(value, list) and 0 < len(value) <= 8 and all(isinstance(p, str) and _BILL_PATTERN.fullmatch(p) for p in value)
+        return list(value) if ok else None
+
+    resources, meters = patterns(spec.get("resource_like")), patterns(spec.get("meter_like"))
+    if resources is None or meters is None or (resources == ["%"] and meters == ["%"]):
+        return None
+    factor = spec.get("factor_pct") if isinstance(spec.get("factor_pct"), (int, float)) and 0 < spec["factor_pct"] <= 100 else None
+    savings = spec.get("savings") if spec.get("savings") in BILL_SAVINGS else "none"
+    return {"type": spec["type"], "resources": resources, "meters": meters, "factor_pct": factor,
+            "savings": "none" if savings == "factor" and factor is None else savings}
+
+
+def bill_checks_on() -> dict[str, tuple[dict, dict]]:
+    """rule id -> (its document, its validated bill check), for the rules that are on."""
+    found = {}
+    for doc in rules_store.documents("azure"):
+        check = None if str(doc.get("id", "_")).startswith("_") or doc.get("enabled", True) is False else bill_check(doc.get("bill_check"))
+        if check:
+            found[doc["id"]] = (doc, check)
+    return found
+
+
+def checked(doc: dict) -> bool:
+    """Whether CostLens can make a finding for this rule: it has a measuring routine, or a bill check."""
+    return doc.get("id") in MEASURED or bill_check(doc.get("bill_check")) is not None
+
+
+def _named_non_prod(name: str, words) -> bool:
+    words = {str(w).lower() for w in words} if isinstance(words, (list, tuple)) and words else set(_NON_PROD)
+    text = (name or "").lower()
+    return bool(set(re.split(r"[^a-z0-9]+", text)) & words) or any("-" in w and w in text for w in words)
 
 
 def section_of(service: str) -> str:
@@ -456,6 +512,105 @@ class Report:
                 "learn_more": LEARN.get(rule), "type_id": None, "last_evaluated": read or through, "counted": False, "overlaps": []})
         return recs
 
+    def bill_rows(self, window, checks):
+        """For every bill check, its largest resources in the window: cost, time-billed cost on working days and on weekend days, days
+        billed and the meters billed. Also the days of the window that have any cost."""
+        where, params = self._scope()
+        n = self.backend._nanos("cost")
+        text = "lower(coalesce(service, '') || ' | ' || coalesce(service_detail, '') || ' | ' || coalesce(meter, ''))"
+        any_of = lambda column, patterns: "(" + " OR ".join(f"{column} LIKE {_literal(p)}" for p in patterns) + ")"  # noqa: E731
+        cases = ", ".join(f"CASE WHEN {any_of('lower(resource_id)', c['resources'])} AND {any_of(text, c['meters'])} THEN {_literal(rule)} END"
+                          for rule, (_, c) in sorted(checks.items()))
+        dates = [_literal(window["start"].isoformat()), _literal((window["through"] + timedelta(days=1)).isoformat())]
+        table = self.backend._table("azure")
+        sql = (f"WITH f AS (SELECT t.rule, subscription_id, subscription_name, lower(resource_id) AS rid, location, service, meter, "
+               f"substr(day, 1, 10) AS d, lower(coalesce(unit, '')) LIKE '%hour%' AS timed, "
+               f"coalesce(day_of_week(TRY_CAST(substr(day, 1, 10) AS DATE)), 1) >= 6 AS weekend, {n} AS n "
+               f"FROM {table} CROSS JOIN UNNEST(ARRAY[{cases}]) AS t(rule) "
+               f"WHERE day >= ? AND day < ? AND {where} AND t.rule IS NOT NULL AND coalesce(resource_id, '') <> ''), "
+               f"g AS (SELECT rule, subscription_id, rid, max(subscription_name) AS sub_name, max(location) AS location, max_by(service, n) AS service, "
+               f"SUM(n) AS total, SUM(CASE WHEN timed AND NOT weekend THEN n ELSE DECIMAL '0' END) AS working, "
+               f"SUM(CASE WHEN timed AND weekend THEN n ELSE DECIMAL '0' END) AS weekends, count(DISTINCT CASE WHEN timed THEN d END) AS days, "
+               f"array_join(slice(array_sort(array_agg(DISTINCT meter)), 1, 6), '; ') AS meters "
+               f"FROM f GROUP BY 1, 2, 3 HAVING SUM(n) > DECIMAL '0'), "
+               # each check keeps only its largest items, so one check with many resources cannot crowd the others out
+               f"r AS (SELECT g.*, row_number() OVER (PARTITION BY rule ORDER BY total DESC) AS rn FROM g) "
+               f"SELECT rule, subscription_id, rid, sub_name, location, service, CAST(total AS VARCHAR) AS total, CAST(working AS VARCHAR) AS working, "
+               f"CAST(weekends AS VARCHAR) AS weekends, days, meters FROM r WHERE rn <= {PER_RULE} ORDER BY rule, total DESC "
+               f"LIMIT {self.backend.scope.max_rows}")
+        rows = self._run(sql, [*dates, *params])
+        if len(rows) >= self.backend.scope.max_rows:
+            self.notes.append("The bill checks list only the largest items (row limit).")
+        days = self._run(f"SELECT DISTINCT substr(day, 1, 10) AS d FROM {table} WHERE day >= ? AND day < ? AND {where}", [*dates, *params])
+        return rows, sorted(r["d"] for r in days if r.get("d"))
+
+    def bill_checks(self, window, names):
+        """Findings of the general bill checks (see BILL_TYPES): what the cost export alone shows, never more."""
+        checks = bill_checks_on()
+        if not checks:
+            return []
+        rows, days = self.bill_rows(window, checks)
+        weekend_days = sum(1 for d in days if date.fromisoformat(d).weekday() >= 5)
+        working_days = len(days) - weekend_days
+        env = {r["id"]: (r.get("facts") or {}).get("env") for r in (self.inventory or {}).get("resources") or []}
+        through, recs = window["through"].isoformat(), []
+        for row in rows:
+            doc, check = checks.get(row["rule"]) or (None, None)
+            if doc is None:
+                continue
+            rule, rid, params = doc["id"], row["rid"], doc.get("parameters") or {}
+            total, working, weekends = (int(Decimal(row[k] or 0)) for k in ("total", "working", "weekends"))
+            if total < PAISA:
+                continue
+            sub = row["subscription_id"]
+            sub_name = row.get("sub_name") or names.get(sub, sub)
+            seen = []
+            if check["type"].startswith("non_prod"):
+                tagged = env.get(rid)
+                if tagged == "nonprod":
+                    seen.append("Tagged as non-production.")
+                elif tagged != "prod" and _named_non_prod(sub_name, params.get("non_prod_words")):
+                    seen.append(f"In a subscription named as non-production ({sub_name}).")
+                else:
+                    continue
+            if check["type"].endswith("always_on"):
+                billed_days = int(row["days"] or 0)
+                if weekend_days < 2 or working_days < 3 or billed_days < Decimal(str(params.get("min_days_share_pct", 95))) / 100 * len(days):
+                    continue  # too little of the window to compare weekends with working days, or not billed on nearly every day
+                level = Decimal(str(params.get("weekend_level_pct", 90))) / 100
+                if working < PAISA or Decimal(weekends) / weekend_days < level * Decimal(working) / working_days:
+                    continue  # weekends cost clearly less than working days: it is already scaled down or stopped then
+                seen.append(f"Billed by the hour on {billed_days} of {len(days)} days; the {weekend_days} weekend days cost "
+                            f"{_units(weekends):,.2f} {self.currency}, about as much a day as working days.")
+            else:
+                seen.append(f"Billed {_units(total):,.2f} {self.currency} in the 30 days.")
+            if row.get("meters"):
+                seen.append(f"Meters billed: {row['meters']}.")
+            if check["savings"] == "cost":
+                save, note = total, "The charge itself in the last 30 days of the Azure cost export."
+            elif check["savings"] == "weekends":
+                save, note = weekends, (f"What it cost by the hour on the {weekend_days} weekend days of the window, if it is stopped then. "
+                                        "Nights are not visible in a daily bill and are not counted; storage is still billed.")
+            elif check["savings"] == "factor":
+                save = int((Decimal(total) * Decimal(str(check["factor_pct"])) / 100).quantize(Decimal(1), ROUND_HALF_EVEN))
+                note = f"{check['factor_pct']:g}% of the charge, the share the source states."
+            else:
+                save, note = None, "Not estimated: the saving depends on what replaces it."
+            title, action, confidence, why, risk, effort, kind = RULES[rule]
+            service = row.get("service") or "(no service)"
+            recs.append({
+                "id": f"azrule-{rule}-{hashlib.sha256(rid.encode()).hexdigest()[:16]}", "service": service_key(service), "section": section_of(service),
+                "kind": "resource", "source_type": "costlens_rule", "rule_id": rule, "recommendation_source": f"CostLens rule {rule}",
+                "evidence_source": ["Azure cost export"], "title": title, "action": action,
+                "logic": " ".join(seen) + f" Azure cost export, 30 days to {through}.",
+                "resource_id": rid.rsplit("/", 1)[-1], "resource_arn": rid, "resource_key": rid, "resource_type": kind,
+                "account_id": sub, "account": names.get(sub) or sub_name, "region": row.get("location") or "",
+                "current": None, "recommended": None, "current_monthly_cost_usd": _units(total),
+                "monthly_savings_usd": None if save is None or save < PAISA else _units(save), "savings_note": note,
+                "impact": None, "confidence": confidence, "confidence_reason": why, "risk": risk, "effort": effort, "component": None,
+                "learn_more": LEARN.get(rule), "type_id": None, "last_evaluated": through, "counted": False, "overlaps": []})
+        return recs
+
     @staticmethod
     def count(recs):
         """Each resource counts once: its largest saving in the bill's currency."""
@@ -486,7 +641,14 @@ class Report:
             read = (self.advisor.get("read_at") or "")[:10]
             if read and read < (self.today - timedelta(days=2)).isoformat():
                 self.notes.append(f"Azure Advisor was last read on {read}.")
-        recs = self.count(self.recommendations(window, names) + self.checks(window, names))
+        try:
+            billed = self.bill_checks(window, names)
+        except Exception as exc:  # noqa: BLE001 - a new kind of check must never take the whole page down
+            import logging
+            logging.getLogger(__name__).error("azure bill checks failed: %s", type(exc).__name__)
+            billed = []
+            self.notes.append("The bill checks could not be run this time, so their findings are missing.")
+        recs = self.count(self.recommendations(window, names) + self.checks(window, names) + billed)
         ruled = {r["service"] for r in recs if r["source_type"] == "costlens_rule"}
         rows = {}
         for name, s in services.items():
@@ -517,6 +679,7 @@ class Report:
         commitment_total = {"best_single_savings_plan_usd": round(max(plans), 2) if plans else 0.0, "reservations_usd": round(sum(reservations), 2)} \
             if plans or reservations else None
         read_at = (self.advisor or {}).get("read_at")
+        ours = MEASURED | set(bill_checks_on())
         return {
             "state": "ok", "version": 2, "cloud": "azure", "currency": self.currency, "generated": self.today.isoformat(),
             "window": {"start": window["start"].isoformat(), "end": window["through"].isoformat()},
@@ -529,14 +692,18 @@ class Report:
             "hub_commitment_options": {"count": 0, "snapshot_date": None, "note": "Azure Advisor's reservation and savings plan recommendations are listed with the services they cover."},
             "sources": {"cost_export_through": window["through"].isoformat(), "azure_advisor": read_at[:10] if read_at else None,
                         "azure_resources": ((self.inventory or {}).get("read_at") or "")[:10] or None},
-            "catalogue": {"rules": len(RULES), "implemented": sorted(RULES), "source": rules_store.source("azure"), "digest": "", "by_service": {}},
-            "checks": [{"id": k, "title": v[0], "action": v[1], "resource": v[6]} for k, v in RULES.items()],
+            "catalogue": {"rules": len(RULES), "implemented": sorted(set(RULES) & ours), "source": rules_store.source("azure"),
+                          "digest": "", "by_service": {}},
+            "checks": [{"id": k, "title": v[0], "action": v[1], "resource": v[6]} for k, v in RULES.items() if k in ours],
             "notes": list(dict.fromkeys(self.notes)),
             "method": {"Source": "Azure Advisor's cost recommendations, as Azure reports them, read every hour by the CostLens jobs function.",
                        "CostLens checks": "Resources that cost money and do nothing (unattached disks and addresses, stopped machines, empty plans and "
                                           "load balancers, old snapshots), and settings that cost more than needed (Windows and SQL licences, "
                                           "non-production machines running all week, geo-redundant non-production storage and backups, missing "
                                           "lifecycle policies, Log Analytics retention and tiers), found in the resource list Azure Resource Graph gives every hour.",
+                       "Bill checks": "Rules that the cost export alone can test: a kind of resource billed in a non-production subscription, a "
+                                      "resource billed by the hour through weekends, or a charge whose meter names what it is. Each finding lists "
+                                      "the meters billed. Nights cannot be seen in a daily bill, so only weekend cost is claimed as a saving.",
                        "Cost": f"The Azure cost export (actual cost) for the 30 days to {window['through'].isoformat()}, in {self.currency}.",
                        "Savings": "Advisor's monthly estimate, or for a CostLens check the resource's own cost in the 30 days. Each resource counts once (largest estimate). Reservations and savings plans are shown "
                                   "but never added to the total. An estimate in a currency other than the bill's is shown but not counted.",

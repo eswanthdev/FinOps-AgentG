@@ -36,6 +36,21 @@ SETTINGS = {
 }
 
 
+# A finding of a general bill check (azure_optimize.BILL_TYPES) rests on the bill alone, so a person always looks first.
+BILL_CARE = {
+    "always_on": "The bill shows it running through weekends. Stopping it then is undone by starting it. Check nobody uses it at weekends.",
+    "non_prod_always_on": "The bill shows it running through weekends. Stopping it then is undone by starting it. Check nobody uses it at weekends.",
+    "non_prod_present": "A lower tier has less capacity and fewer features. Check that this environment does not depend on them.",
+    "present": "The bill shows the charge, not why it is there. Ask the owner whether it is still needed.",
+}
+
+
+def _bill_kind(rule) -> str | None:
+    from .azure_optimize import bill_checks_on
+    found = bill_checks_on().get(str(rule or ""))
+    return found[1]["type"] if found else None
+
+
 def _when(stamp: str) -> str:
     from .azure_evidence import when
     return when(stamp)
@@ -134,6 +149,9 @@ def check(rec: dict, doc: dict | None, today: date) -> dict:
     if rule in SETTINGS:
         return made("care", SETTINGS[rule])
     # Azure Advisor's recommendations: the facts, and a person's look
+    kind = _bill_kind(rule)
+    if kind:
+        return made("care", BILL_CARE[kind])
     return made("care", "CostLens has no Azure check for this kind of change. Look at the resource in Azure before acting.")
 
 

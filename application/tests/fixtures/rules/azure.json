@@ -464,5 +464,2655 @@
   ],
   "title": "Virtual machine almost idle",
   "why": "Read from 30 days of processor; programs inside may need it at times the figures do not show"
+ },
+ {
+  "action": "Scale it to zero, or stop the AKS cluster it belongs to, outside working hours",
+  "added": "2026-12-29",
+  "bill_check": {
+   "resource_like": [
+    "%/providers/microsoft.compute/virtualmachinescalesets/%"
+   ],
+   "savings": "weekends",
+   "type": "non_prod_always_on"
+  },
+  "cloud": "azure",
+  "confidence": "medium",
+  "criteria": "Microsoft advises scale-in policies so scale sets shrink when demand drops and stopping machines during off-hours. Stopping an AKS cluster stops its control plane and nodes and saves all compute costs; its state is kept for up to 12 months.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "az-vmss-nonprod-hours",
+  "parameters": {
+   "min_days_share_pct": 95,
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ],
+   "weekend_level_pct": 90
+  },
+  "quality": "bill_check",
+  "resource": "Virtual machine scale set",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/aks/start-stop-cluster",
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/virtual-machines"
+  ],
+  "title": "Non-production scale set running through weekends",
+  "why": "The Azure cost export bills it by the hour on nearly every day, weekends like working days, on a resource tagged, or in a subscription named, as non-production. Nights are not visible in a daily bill"
+ },
+ {
+  "action": "Move the cluster to the Free tier",
+  "added": "2026-12-29",
+  "bill_check": {
+   "resource_like": [
+    "%/providers/microsoft.containerservice/managedclusters/%"
+   ],
+   "savings": "cost",
+   "type": "non_prod_present"
+  },
+  "cloud": "azure",
+  "confidence": "medium",
+  "criteria": "The Free tier has free cluster management and is meant for development, test, learning and non-production clusters (recommended under 10 nodes). Standard and Premium add an uptime SLA and long-term support for production.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-aks-paid-tier-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "AKS cluster",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/aks/free-standard-pricing-tiers"
+  ],
+  "title": "Non-production AKS cluster on a paid tier",
+  "why": "The Azure cost export bills this charge on a resource tagged, or in a subscription named, as non-production"
+ },
+ {
+  "action": "Try Arm64 node pools for workloads that support them",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Microsoft's AKS guide recommends Arm64 node pools for a better price-to-performance ratio, with the cluster autoscaler and node auto-provisioning to remove spare nodes.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "az-aks-arm64-node-pools",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "AKS cluster",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-kubernetes-service"
+  ],
+  "title": "AKS node pools on x86 only",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Use the free SQL Server Developer edition for development and test",
+  "added": "2026-12-29",
+  "bill_check": {
+   "meter_like": [
+    "%sql server%"
+   ],
+   "resource_like": [
+    "%/providers/microsoft.compute/virtualmachines/%"
+   ],
+   "savings": "cost",
+   "type": "non_prod_present"
+  },
+  "cloud": "azure",
+  "confidence": "medium",
+  "criteria": "SQL Server Developer edition is free for development, testing and proof of concept and cannot run production. Licence cost follows the number of vCPUs, and Azure Hybrid Benefit covers licences you already own.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-vm-sql-licence-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Virtual machine",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/pricing-guidance"
+  ],
+  "title": "Paid SQL Server licence on a non-production machine",
+  "why": "The Azure cost export bills this charge on a resource tagged, or in a subscription named, as non-production"
+ },
+ {
+  "action": "Run interruptible batch work on Spot virtual machines",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Microsoft recommends Spot virtual machines for highly parallel batch jobs that tolerate interruption, and a Spot priority mix in scale sets.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "az-vm-spot-interruptible",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Virtual machine",
+  "risk": "medium",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/virtual-machines"
+  ],
+  "title": "Interruptible batch work on pay-as-you-go machines",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Autoscale pools down when no work remains, and fix nodes stuck as unusable",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Allocated pool nodes are billed even when idle, and nodes stuck in unusable or start-task-failed states still cost money. Microsoft advises automatic scaling, Spot nodes, a smaller size when processor use is low, and ephemeral OS disks.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-batch-idle-nodes",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Batch account",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/batch/plan-to-manage-costs"
+  ],
+  "title": "Batch pool nodes idle or stuck",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Set always-ready instances to zero in non-production",
+  "added": "2026-12-29",
+  "bill_check": {
+   "meter_like": [
+    "%always ready%"
+   ],
+   "resource_like": [
+    "%/providers/microsoft.web/sites/%"
+   ],
+   "savings": "cost",
+   "type": "non_prod_present"
+  },
+  "cloud": "azure",
+  "confidence": "medium",
+  "criteria": "On the Flex Consumption plan, always-ready instances are billed for their baseline memory even when nothing runs, and get no free grant.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-functions-always-ready-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Function app",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/azure-functions/functions-consumption-costs"
+  ],
+  "title": "Always-ready instances on a non-production function app",
+  "why": "The Azure cost export bills this charge on a resource tagged, or in a subscription named, as non-production"
+ },
+ {
+  "action": "Use the Consumption or Flex Consumption plan for unpredictable traffic",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Microsoft recommends the Consumption plan for unpredictable traffic and Flex Consumption where advanced features are needed; reserve capacity only for predictable Premium or Dedicated plans.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "az-functions-plan-fit",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Function app",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-functions"
+  ],
+  "title": "Function app on a dedicated or premium plan for uneven traffic",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Set minimum replicas to zero so the app scales to zero",
+  "added": "2026-12-29",
+  "bill_check": {
+   "meter_like": [
+    "%idle%"
+   ],
+   "resource_like": [
+    "%/providers/microsoft.app/containerapps/%"
+   ],
+   "savings": "cost",
+   "type": "non_prod_present"
+  },
+  "cloud": "azure",
+  "confidence": "medium",
+  "criteria": "A revision scaled to zero has no resource charges. Replicas kept by a minimum above zero are billed at the idle rate while they wait.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-containerapps-idle-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Container app",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/container-apps/billing"
+  ],
+  "title": "Non-production container app kept running at its minimum replicas",
+  "why": "The Azure cost export bills this charge on a resource tagged, or in a subscription named, as non-production"
+ },
+ {
+  "action": "Use the Consumption plan for non-production environments",
+  "added": "2026-12-29",
+  "bill_check": {
+   "meter_like": [
+    "%dedicated plan management%"
+   ],
+   "resource_like": [
+    "%/providers/microsoft.app/managedenvironments/%"
+   ],
+   "savings": "cost",
+   "type": "non_prod_present"
+  },
+  "cloud": "azure",
+  "confidence": "medium",
+  "criteria": "The Dedicated plan bills each workload profile instance plus a Dedicated Plan Management fee. The Consumption plan bills only while replicas run and can scale to zero.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-containerapps-dedicated-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Container Apps environment",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/container-apps/billing"
+  ],
+  "title": "Dedicated plan fee on a non-production Container Apps environment",
+  "why": "The Azure cost export bills this charge on a resource tagged, or in a subscription named, as non-production"
+ },
+ {
+  "action": "Stop the container group outside working hours",
+  "added": "2026-12-29",
+  "bill_check": {
+   "resource_like": [
+    "%/providers/microsoft.containerinstance/containergroups/%"
+   ],
+   "savings": "weekends",
+   "type": "non_prod_always_on"
+  },
+  "cloud": "azure",
+  "confidence": "medium",
+  "criteria": "Stopping a container group deallocates its resources and billing stops. Container state is not kept.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-aci-nonprod-always-on",
+  "parameters": {
+   "min_days_share_pct": 95,
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ],
+   "weekend_level_pct": 90
+  },
+  "quality": "bill_check",
+  "resource": "Container group",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/container-instances/container-instances-stop-start"
+  ],
+  "title": "Non-production container group running through weekends",
+  "why": "The Azure cost export bills it by the hour on nearly every day, weekends like working days, on a resource tagged, or in a subscription named, as non-production. Nights are not visible in a daily bill"
+ },
+ {
+  "action": "Use a Free or Basic plan, or dev/test pricing, for lower environments",
+  "added": "2026-12-29",
+  "bill_check": {
+   "meter_like": [
+    "%premium%",
+    "%isolated%"
+   ],
+   "resource_like": [
+    "%/providers/microsoft.web/serverfarms/%"
+   ],
+   "savings": "none",
+   "type": "non_prod_present"
+  },
+  "cloud": "azure",
+  "confidence": "medium",
+  "criteria": "Microsoft advises Free or Basic tiers for lower environments, removed when no longer needed, and dev/test plans for reduced rates.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-plan-premium-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "App Service plan",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/app-service-web-apps"
+  ],
+  "title": "Premium or Isolated App Service plan in non-production",
+  "why": "The Azure cost export bills this charge on a resource tagged, or in a subscription named, as non-production"
+ },
+ {
+  "action": "Attach an autoscale scaling plan to each host pool",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Scaling plans turn pooled session hosts on and off by schedule and demand, and deallocate or hibernate personal desktops on disconnect or sign-out.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "az-avd-scaling-plan",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Virtual desktop host pool",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/virtual-desktop/autoscale-scaling-plan"
+  ],
+  "title": "Virtual Desktop session hosts running without a scaling plan",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Set an auto-stop schedule on every dev box pool",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "An auto-stop schedule stops or hibernates all dev boxes in a pool at a set time every day to save cost.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-devbox-autostop",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Dev box pool",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/dev-box/how-to-configure-stop-schedule"
+  ],
+  "title": "Dev boxes left running overnight",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Use the Basic SKU for non-production clusters",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Microsoft's Service Fabric guide says to use the Basic SKU for non-production environments, and to match machine and disk types to the workload.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-servicefabric-basic-nonprod",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Service Fabric cluster",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-service-fabric"
+  ],
+  "title": "Non-production Service Fabric cluster on the Standard SKU",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Apply Azure Hybrid Benefit where you hold Windows Server Datacenter licences with Software Assurance",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Azure Hybrid Benefit applies with eligible Windows Server Datacenter licences and Software Assurance. Model the core count before choosing the Windows Server subscription add-on.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-azurelocal-hybrid-benefit",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Azure Local cluster",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-local"
+  ],
+  "title": "Azure Local billed without Azure Hybrid Benefit",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Deactivate or delete ESU licences of decommissioned or migrated servers",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Extended Security Updates through Azure Arc are billed monthly for each provisioned core until the licence is deactivated or deleted. An activated licence that is no longer linked to a server is still billed.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-arc-esu-licences",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Arc licence",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/azure-arc/servers/billing-extended-security-updates"
+  ],
+  "title": "Extended Security Update licences for servers that are gone",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Stop the server when it is not needed",
+  "added": "2026-12-29",
+  "bill_check": {
+   "resource_like": [
+    "%/providers/microsoft.dbforpostgresql/flexibleservers/%"
+   ],
+   "savings": "weekends",
+   "type": "non_prod_always_on"
+  },
+  "cloud": "azure",
+  "confidence": "medium",
+  "criteria": "Microsoft's PostgreSQL guide says to use the start/stop feature to stop the server when it isn't needed.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-postgres-nonprod-always-on",
+  "parameters": {
+   "min_days_share_pct": 95,
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ],
+   "weekend_level_pct": 90
+  },
+  "quality": "bill_check",
+  "resource": "PostgreSQL flexible server",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/postgresql"
+  ],
+  "title": "Non-production PostgreSQL server running through weekends",
+  "why": "The Azure cost export bills it by the hour on nearly every day, weekends like working days, on a resource tagged, or in a subscription named, as non-production. Nights are not visible in a daily bill"
+ },
+ {
+  "action": "Use the Burstable tier for development and test",
+  "added": "2026-12-29",
+  "bill_check": {
+   "meter_like": [
+    "%general purpose%",
+    "%memory optimized%"
+   ],
+   "resource_like": [
+    "%/providers/microsoft.dbforpostgresql/flexibleservers/%"
+   ],
+   "savings": "none",
+   "type": "non_prod_present"
+  },
+  "cloud": "azure",
+  "confidence": "medium",
+  "criteria": "The Burstable tier is for workloads that stay idle or below baseline most of the time, such as development, staging and testing. It is not recommended for production.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-postgres-tier-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "PostgreSQL flexible server",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/postgresql/flexible-server/concepts-compute"
+  ],
+  "title": "Non-production PostgreSQL server on General Purpose or Memory Optimized compute",
+  "why": "The Azure cost export bills this charge on a resource tagged, or in a subscription named, as non-production"
+ },
+ {
+  "action": "Stop the server outside business hours or between test cycles",
+  "added": "2026-12-29",
+  "bill_check": {
+   "resource_like": [
+    "%/providers/microsoft.dbformysql/flexibleservers/%"
+   ],
+   "savings": "weekends",
+   "type": "non_prod_always_on"
+  },
+  "cloud": "azure",
+  "confidence": "medium",
+  "criteria": "Microsoft's MySQL guide says to use stop/start on non-production servers outside business hours or between test cycles.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-mysql-nonprod-always-on",
+  "parameters": {
+   "min_days_share_pct": 95,
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ],
+   "weekend_level_pct": 90
+  },
+  "quality": "bill_check",
+  "resource": "MySQL flexible server",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-database-for-mysql"
+  ],
+  "title": "Non-production MySQL server running through weekends",
+  "why": "The Azure cost export bills it by the hour on nearly every day, weekends like working days, on a resource tagged, or in a subscription named, as non-production. Nights are not visible in a daily bill"
+ },
+ {
+  "action": "Use the Burstable B-series for development and test",
+  "added": "2026-12-29",
+  "bill_check": {
+   "meter_like": [
+    "%general purpose%",
+    "%business critical%",
+    "%memory optimized%"
+   ],
+   "resource_like": [
+    "%/providers/microsoft.dbformysql/flexibleservers/%"
+   ],
+   "savings": "none",
+   "type": "non_prod_present"
+  },
+  "cloud": "azure",
+  "confidence": "medium",
+  "criteria": "Microsoft recommends Burstable B-series for development and test with intermittent processor demand, starting at the smallest size, and the minimum backup retention that meets recovery needs.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-mysql-tier-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "MySQL flexible server",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-database-for-mysql"
+  ],
+  "title": "Non-production MySQL server on General Purpose or Business Critical compute",
+  "why": "The Azure cost export bills this charge on a resource tagged, or in a subscription named, as non-production"
+ },
+ {
+  "action": "Use serverless, or throughput shared across a database, for small and dev/test workloads",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Microsoft recommends serverless or manual shared database throughput for small and dev/test workloads, the free tier for development, and the emulator for local testing.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "az-cosmos-small-workloads",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Cosmos DB account",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/cosmos-db",
+   "https://learn.microsoft.com/en-us/azure/cosmos-db/plan-manage-costs"
+  ],
+  "title": "Small or test Cosmos DB workloads on dedicated throughput",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Set a time to live on data that expires, and index only the paths queries use",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Time to live deletes unneeded items automatically and lowers storage cost. Indexing only the needed paths lowers the request units each write consumes.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "az-cosmos-ttl-indexing",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Cosmos DB account",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/cosmos-db"
+  ],
+  "title": "Cosmos DB storing and indexing data nobody reads",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Keep multi-region writes and analytical store only where they are used",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Multi-region writes and analytical storage are charged on top of normal operations and storage. Autoscale is billed on the highest throughput it scaled to in each hour.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "az-cosmos-multi-region-writes",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Cosmos DB account",
+  "risk": "medium",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/cosmos-db/plan-manage-costs"
+  ],
+  "title": "Multi-region writes or analytical store without a need",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Use a smaller tier without high availability for development and test",
+  "added": "2026-12-29",
+  "bill_check": {
+   "meter_like": [
+    "%premium%",
+    "%enterprise%"
+   ],
+   "resource_like": [
+    "%/providers/microsoft.cache/redis/%",
+    "%/providers/microsoft.cache/redisenterprise/%"
+   ],
+   "savings": "none",
+   "type": "non_prod_present"
+  },
+  "cloud": "azure",
+  "confidence": "medium",
+  "criteria": "Microsoft's Redis guide says to use non-high-availability mode for dev and test only, create test caches on demand and remove them, and match the tier to the memory and features needed.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-redis-premium-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Redis cache",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-managed-redis"
+  ],
+  "title": "Premium or Enterprise Redis cache in non-production",
+  "why": "The Azure cost export bills this charge on a resource tagged, or in a subscription named, as non-production"
+ },
+ {
+  "action": "Right-size the cache from its Server Load and Used Memory Percentage",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Microsoft recommends right-sizing caches by watching Server Load and Used Memory Percentage, and setting key expiry and eviction policies.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "az-redis-right-size",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Redis cache",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-managed-redis"
+  ],
+  "title": "Redis cache larger than its load",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Pause the dedicated SQL pool on nights and weekends",
+  "added": "2026-12-29",
+  "bill_check": {
+   "resource_like": [
+    "%/providers/microsoft.synapse/workspaces/%/sqlpools/%"
+   ],
+   "savings": "weekends",
+   "type": "non_prod_always_on"
+  },
+  "cloud": "azure",
+  "confidence": "medium",
+  "criteria": "Microsoft says to pause a dedicated SQL pool when it is not used, such as nights and weekends, and resume it when needed.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-synapse-sqlpool-nonprod-always-on",
+  "parameters": {
+   "min_days_share_pct": 95,
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ],
+   "weekend_level_pct": 90
+  },
+  "quality": "bill_check",
+  "resource": "Synapse SQL pool",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/synapse-analytics/plan-manage-costs"
+  ],
+  "title": "Non-production dedicated SQL pool running through weekends",
+  "why": "The Azure cost export bills it by the hour on nearly every day, weekends like working days, on a resource tagged, or in a subscription named, as non-production. Nights are not visible in a daily bill"
+ },
+ {
+  "action": "Pause the capacity when nobody uses it",
+  "added": "2026-12-29",
+  "bill_check": {
+   "resource_like": [
+    "%/providers/microsoft.fabric/capacities/%"
+   ],
+   "savings": "weekends",
+   "type": "non_prod_always_on"
+  },
+  "cloud": "azure",
+  "confidence": "medium",
+  "criteria": "Pausing a Fabric capacity stops its usage and billing. Any overage still being smoothed is billed at the pause, and content is unavailable while paused.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-fabric-capacity-nonprod-always-on",
+  "parameters": {
+   "min_days_share_pct": 95,
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ],
+   "weekend_level_pct": 90
+  },
+  "quality": "bill_check",
+  "resource": "Fabric capacity",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/fabric/enterprise/pause-resume"
+  ],
+  "title": "Non-production Fabric capacity running through weekends",
+  "why": "The Azure cost export bills it by the hour on nearly every day, weekends like working days, on a resource tagged, or in a subscription named, as non-production. Nights are not visible in a daily bill"
+ },
+ {
+  "action": "Pause the capacity outside working hours",
+  "added": "2026-12-29",
+  "bill_check": {
+   "resource_like": [
+    "%/providers/microsoft.powerbidedicated/capacities/%"
+   ],
+   "savings": "weekends",
+   "type": "non_prod_always_on"
+  },
+  "cloud": "azure",
+  "confidence": "medium",
+  "criteria": "Pausing a Power BI Embedded capacity prevents billing while it is paused. Content on it is unavailable until it is started again.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-powerbi-embedded-nonprod-always-on",
+  "parameters": {
+   "min_days_share_pct": 95,
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ],
+   "weekend_level_pct": 90
+  },
+  "quality": "bill_check",
+  "resource": "Power BI Embedded capacity",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/power-bi/developer/embedded/azure-pbie-pause-start"
+  ],
+  "title": "Non-production Power BI Embedded capacity running through weekends",
+  "why": "The Azure cost export bills it by the hour on nearly every day, weekends like working days, on a resource tagged, or in a subscription named, as non-production. Nights are not visible in a daily bill"
+ },
+ {
+  "action": "Pause the server when it is not used, or use the Developer tier",
+  "added": "2026-12-29",
+  "bill_check": {
+   "resource_like": [
+    "%/providers/microsoft.analysisservices/servers/%"
+   ],
+   "savings": "weekends",
+   "type": "non_prod_always_on"
+  },
+  "cloud": "azure",
+  "confidence": "medium",
+  "criteria": "Analysis Services servers can be paused and resumed, and you pay only for what you use. The Developer tier is recommended for evaluation, development and test.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-analysis-services-nonprod-always-on",
+  "parameters": {
+   "min_days_share_pct": 95,
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ],
+   "weekend_level_pct": 90
+  },
+  "quality": "bill_check",
+  "resource": "Analysis Services server",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/analysis-services/analysis-services-overview"
+  ],
+  "title": "Non-production Analysis Services server running through weekends",
+  "why": "The Azure cost export bills it by the hour on nearly every day, weekends like working days, on a resource tagged, or in a subscription named, as non-production. Nights are not visible in a daily bill"
+ },
+ {
+  "action": "Run scheduled workloads on job compute, and keep all-purpose clusters for interactive work",
+  "added": "2026-12-29",
+  "bill_check": {
+   "meter_like": [
+    "%all-purpose%",
+    "%all purpose%"
+   ],
+   "resource_like": [
+    "%/providers/microsoft.databricks/workspaces/%"
+   ],
+   "savings": "none",
+   "type": "present"
+  },
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Microsoft's Databricks guide says to use job clusters for scheduled workloads instead of all-purpose clusters.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "az-databricks-all-purpose",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "Databricks workspace",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-databricks"
+  ],
+  "title": "Databricks all-purpose compute in use",
+  "why": "The Azure cost export bills all-purpose compute on this workspace; whether scheduled jobs use it is not visible in the bill"
+ },
+ {
+  "action": "Set auto-termination on interactive clusters and enforce it with compute policies",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Microsoft recommends automatic termination for interactive clusters (typically 30 to 60 minutes in development), autoscaling with node limits, and compute policies that enforce both.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-databricks-auto-termination",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Databricks workspace",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-databricks"
+  ],
+  "title": "Databricks clusters without auto-termination or policies",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Buy Databricks commit units for predictable workloads",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Microsoft recommends buying Databricks reserved capacity through commit units for predictable, stable workloads, and serverless SQL warehouses with auto-stop for interactive SQL.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "az-databricks-commit-units",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Databricks workspace",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-databricks"
+  ],
+  "title": "Steady Databricks spend without commit units",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Delete the cluster when it is not in use and create it again when needed",
+  "added": "2026-12-29",
+  "bill_check": {
+   "resource_like": [
+    "%/providers/microsoft.hdinsight/clusters/%"
+   ],
+   "savings": "none",
+   "type": "non_prod_always_on"
+  },
+  "cloud": "azure",
+  "confidence": "medium",
+  "criteria": "HDInsight is billed from the moment a cluster is created until it is deleted, pro-rated by the minute, so Microsoft says to delete clusters no longer in use. Deleting the cluster keeps its storage account, so the data can be used again.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "az-hdinsight-nonprod-always-on",
+  "parameters": {
+   "min_days_share_pct": 95,
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ],
+   "weekend_level_pct": 90
+  },
+  "quality": "bill_check",
+  "resource": "HDInsight cluster",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/hdinsight/hdinsight-delete-cluster"
+  ],
+  "title": "Non-production HDInsight cluster kept through weekends",
+  "why": "The Azure cost export bills it by the hour on nearly every day, weekends like working days, on a resource tagged, or in a subscription named, as non-production. Nights are not visible in a daily bill"
+ },
+ {
+  "action": "Size streaming units from the SU % utilisation metric, on SU V2",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Microsoft recommends SU V2, which has favourable pricing for the same compute, and sizing from SU % utilisation, kept under 80%.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "az-streamanalytics-right-size",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Stream Analytics job",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/stream-analytics/stream-analytics-streaming-unit-consumption"
+  ],
+  "title": "Stream Analytics job with more streaming units than it uses",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Start the SSIS runtime on a schedule only when packages run, and stop it afterwards",
+  "added": "2026-12-29",
+  "bill_check": {
+   "meter_like": [
+    "%ssis%"
+   ],
+   "resource_like": [
+    "%/providers/microsoft.datafactory/factories/%"
+   ],
+   "savings": "weekends",
+   "type": "always_on"
+  },
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "A running Azure-SSIS integration runtime costs money whether or not packages run. Microsoft says to run it only when you need to run packages and stop it otherwise, on a schedule.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-datafactory-ssis-always-on",
+  "parameters": {
+   "min_days_share_pct": 95,
+   "weekend_level_pct": 90
+  },
+  "quality": "bill_check",
+  "resource": "Data factory",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/data-factory/how-to-schedule-azure-ssis-integration-runtime"
+  ],
+  "title": "Azure-SSIS integration runtime running through weekends",
+  "why": "The Azure cost export bills SSIS runtime hours on nearly every day, weekends like working days; whether packages ran each day is not visible in the bill"
+ },
+ {
+  "action": "Use the Basic or Standard tier for lower environments",
+  "added": "2026-12-29",
+  "bill_check": {
+   "meter_like": [
+    "%premium%",
+    "%dedicated%"
+   ],
+   "resource_like": [
+    "%/providers/microsoft.eventhub/namespaces/%",
+    "%/providers/microsoft.eventhub/clusters/%"
+   ],
+   "savings": "none",
+   "type": "non_prod_present"
+  },
+  "cloud": "azure",
+  "confidence": "medium",
+  "criteria": "Microsoft's Event Hubs guide says to choose the tier from an economic analysis and to shut down lower environments on weeknights and weekends.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-eventhubs-premium-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Event Hubs namespace",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/event-hubs"
+  ],
+  "title": "Premium or Dedicated Event Hubs in non-production",
+  "why": "The Azure cost export bills this charge on a resource tagged, or in a subscription named, as non-production"
+ },
+ {
+  "action": "Turn on auto-inflate with a maximum, and keep retention to what is needed",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Microsoft recommends auto-inflate with a maximum number of throughput units set from the budget, retention of 1 to 7 days on Standard, and Capture to cool or archive storage for rarely read data.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-eventhubs-auto-inflate",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Event Hubs namespace",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/event-hubs"
+  ],
+  "title": "Event Hubs throughput units fixed above the load",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Use the Standard tier for non-production",
+  "added": "2026-12-29",
+  "bill_check": {
+   "meter_like": [
+    "%premium%"
+   ],
+   "resource_like": [
+    "%/providers/microsoft.servicebus/namespaces/%"
+   ],
+   "savings": "none",
+   "type": "non_prod_present"
+  },
+  "cloud": "azure",
+  "confidence": "medium",
+  "criteria": "Microsoft's Service Bus guide says to use the Standard tier for non-production environments.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-servicebus-premium-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Service Bus namespace",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-service-bus"
+  ],
+  "title": "Premium Service Bus namespace in non-production",
+  "why": "The Azure cost export bills this charge on a resource tagged, or in a subscription named, as non-production"
+ },
+ {
+  "action": "Use the Developer tier, or short-lived instances, in lower environments",
+  "added": "2026-12-29",
+  "bill_check": {
+   "meter_like": [
+    "%premium%",
+    "%standard%"
+   ],
+   "resource_like": [
+    "%/providers/microsoft.apimanagement/service/%"
+   ],
+   "savings": "none",
+   "type": "non_prod_present"
+  },
+  "cloud": "azure",
+  "confidence": "medium",
+  "criteria": "Microsoft's API Management guide says to use non-production tiers or transient infrastructure in lower environments, and the least expensive tier that supports the workload.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-apim-tier-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "API Management service",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-api-management"
+  ],
+  "title": "Standard or Premium API Management in non-production",
+  "why": "The Azure cost export bills this charge on a resource tagged, or in a subscription named, as non-production"
+ },
+ {
+  "action": "Add autoscale rules that remove units when demand drops",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Microsoft recommends autoscale rules that scale in when demand decreases, the built-in cache where it fits, and removing workspaces no longer used.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-apim-scale-in",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "API Management service",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-api-management"
+  ],
+  "title": "API Management units fixed above the load",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Delete the service between uses, or use the lightest tier that works",
+  "added": "2026-12-29",
+  "bill_check": {
+   "resource_like": [
+    "%/providers/microsoft.search/searchservices/%"
+   ],
+   "savings": "none",
+   "type": "non_prod_always_on"
+  },
+  "cloud": "azure",
+  "confidence": "medium",
+  "criteria": "A search service is billed every hour for each search unit (replicas times partitions) and cannot be paused: only deleting it stops billing. Microsoft says to choose the lightest tier that meets the need.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-search-nonprod-always-on",
+  "parameters": {
+   "min_days_share_pct": 95,
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ],
+   "weekend_level_pct": 90
+  },
+  "quality": "bill_check",
+  "resource": "AI Search service",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/search/search-sku-manage-costs"
+  ],
+  "title": "Non-production AI Search service billed through weekends",
+  "why": "The Azure cost export bills it by the hour on nearly every day, weekends like working days, on a resource tagged, or in a subscription named, as non-production. Nights are not visible in a daily bill"
+ },
+ {
+  "action": "Scale back down after heavy indexing, and remove unused indexes",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Microsoft says to add replicas or partitions only when index size, throughput or availability needs them, to scale up for heavy indexing and back down for normal queries, and that semantic ranking and AI enrichment are billed separately.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-search-units",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "AI Search service",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/search/search-sku-manage-costs"
+  ],
+  "title": "AI Search replicas or partitions above the need",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Use batch for work that can wait, prompt caching for repeated prompts, and the model router",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Microsoft lists the model router, prompt caching, batch and provisioned throughput as ways to lower the cost of Azure OpenAI in Foundry Models.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "az-openai-batch-caching",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Azure OpenAI resource",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/ai-services/openai/how-to/manage-costs"
+  ],
+  "title": "Azure OpenAI workloads on standard processing only",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Turn on idle shutdown or a schedule for compute instances, and set cluster minimum nodes to zero",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "A compute instance stays on, and billed, until it is stopped. Microsoft recommends idle shutdown or a start and stop schedule, training clusters with a minimum of zero nodes, and low-priority machines for batch work.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-ml-compute-idle",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Machine Learning workspace",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/machine-learning/concept-plan-manage-cost",
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-machine-learning"
+  ],
+  "title": "Machine Learning compute left running",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Delete failed or unused online deployments, and the resources a deleted workspace leaves behind",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Managed online endpoint deployments run on virtual machines until deleted. Deleting a workspace leaves its container registry, storage account, key vault and Application Insights behind, still billed.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-ml-endpoints-leftovers",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Machine Learning workspace",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/machine-learning/concept-plan-manage-cost"
+  ],
+  "title": "Machine Learning endpoints and leftovers still billed",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Keep data in a cooler tier for its minimum days, or move it later",
+  "added": "2026-12-29",
+  "bill_check": {
+   "meter_like": [
+    "%early delet%"
+   ],
+   "resource_like": [
+    "%/providers/microsoft.storage/storageaccounts/%"
+   ],
+   "savings": "cost",
+   "type": "present"
+  },
+  "cloud": "azure",
+  "confidence": "high",
+  "criteria": "A blob deleted, overwritten or moved to another tier before the tier's minimum number of days is charged an early deletion penalty.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-blob-early-delete",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "Storage account",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/storage/common/storage-plan-manage-costs"
+  ],
+  "title": "Early deletion charges on cool, cold or archive blobs",
+  "why": "The Azure cost export bills this charge"
+ },
+ {
+  "action": "Add a lifecycle rule that deletes old versions, and keep soft-delete retention short",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Microsoft recommends a lifecycle policy that deletes old blob versions when versioning is on, keeping frequently overwritten blobs in an account without versioning, and a short soft-delete retention (seven days is the recommended minimum).",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-blob-versions-soft-delete",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Storage account",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-blob-storage"
+  ],
+  "title": "Old blob versions and soft-deleted data kept without limit",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Upload archive data straight to a cooler tier, and pack small files first",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Microsoft recommends uploading archival data directly to a cooler tier, packing small files into larger ones before moving them to cooler tiers, and standard-priority rehydration from archive.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-blob-archive-upload",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Storage account",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-blob-storage"
+  ],
+  "title": "Archive data uploaded to the hot tier",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Choose hot, cool or transaction optimized from the share's transactions; cool fits most",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Microsoft says most customers should choose the cool tier, even for actively used shares, that snapshots are billed for the data that differs, and that three-year reservations save up to 36%.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-files-tier",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "File share",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-files"
+  ],
+  "title": "Standard file shares on the wrong tier",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Use bursting or a performance tier change before moving to a costlier disk",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Microsoft recommends disk bursting or a performance tier change before switching to a more expensive disk type, and adjusting Ultra Disk and Premium SSD v2 performance up or down.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "az-disk-performance-tier",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Managed disk",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-disk-storage"
+  ],
+  "title": "Disks sized up for performance",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Shrink pools after deleting volumes, and turn on cool access for rarely read data",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Microsoft says to size capacity pools without unneeded free space, reduce them after volumes are deleted, use cool access for infrequently accessed data, and pick the service level that fits.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "az-netapp-pool-size",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "NetApp capacity pool",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-netapp-files"
+  ],
+  "title": "NetApp capacity pools larger than their volumes",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Use locally redundant storage for the backups of non-critical workloads",
+  "added": "2026-12-29",
+  "bill_check": {
+   "meter_like": [
+    "%grs%"
+   ],
+   "resource_like": [
+    "%/providers/microsoft.recoveryservices/vaults/%"
+   ],
+   "savings": "none",
+   "type": "non_prod_present"
+  },
+  "cloud": "azure",
+  "confidence": "medium",
+  "criteria": "Microsoft says to use locally redundant instead of geo-redundant storage for non-critical workloads such as non-production and dev. The replication type is chosen before protecting items and cannot be changed afterwards.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "az-backup-grs-nonprod",
+  "note": "A new vault is needed: the replication type cannot be changed once items are protected.",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Recovery Services vault",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/backup/guidance-best-practices"
+  ],
+  "title": "Geo-redundant backup storage for non-production",
+  "why": "The Azure cost export bills this charge on a resource tagged, or in a subscription named, as non-production"
+ },
+ {
+  "action": "Move long-term recovery points to the archive tier, and back up only the disks that matter",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Microsoft recommends the archive tier for rarely accessed long-term retention, the exclude-disk feature to back up only critical disks, a short Instant Restore retention, and not protecting both a machine and its workload unless needed.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "az-backup-retention-archive",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Recovery Services vault",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/backup/guidance-best-practices"
+  ],
+  "title": "Long backup retention on the standard tier",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Turn off replication for machines that no longer need recovery",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Site Recovery is billed for each protected instance after its first 31 days, plus storage, transactions and data transfer.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-siterecovery-protected-instances",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Recovery Services vault",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/site-recovery/site-recovery-faq"
+  ],
+  "title": "Site Recovery still protecting machines that are gone",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Delete unused images regularly, and set a retention policy for untagged manifests",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Microsoft recommends deleting unused content periodically and a retention policy for untagged manifests. Each tier has its own storage limit.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-registry-retention",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Container registry",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/container-registry/container-registry-best-practices"
+  ],
+  "title": "Container registry storing images nobody uses",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Stop (deallocate) the firewall outside working hours",
+  "added": "2026-12-29",
+  "bill_check": {
+   "resource_like": [
+    "%/providers/microsoft.network/azurefirewalls/%"
+   ],
+   "savings": "weekends",
+   "type": "non_prod_always_on"
+  },
+  "cloud": "azure",
+  "confidence": "medium",
+  "criteria": "Microsoft's Azure Firewall guide says to stop firewall deployments that don't need to run continuously, such as dev/test environments outside working hours, and to delete unused ones.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "az-firewall-nonprod-always-on",
+  "parameters": {
+   "min_days_share_pct": 95,
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ],
+   "weekend_level_pct": 90
+  },
+  "quality": "bill_check",
+  "resource": "Azure Firewall",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-firewall"
+  ],
+  "title": "Non-production Azure Firewall running through weekends",
+  "why": "The Azure cost export bills it by the hour on nearly every day, weekends like working days, on a resource tagged, or in a subscription named, as non-production. Nights are not visible in a daily bill"
+ },
+ {
+  "action": "Use the lowest firewall SKU that meets the need",
+  "added": "2026-12-29",
+  "bill_check": {
+   "meter_like": [
+    "%premium%"
+   ],
+   "resource_like": [
+    "%/providers/microsoft.network/azurefirewalls/%"
+   ],
+   "savings": "none",
+   "type": "non_prod_present"
+  },
+  "cloud": "azure",
+  "confidence": "medium",
+  "criteria": "Microsoft says to choose the lowest SKU that meets the need: Basic suits small workloads up to 250 Mbps.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "az-firewall-premium-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Azure Firewall",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-firewall"
+  ],
+  "title": "Premium Azure Firewall in non-production",
+  "why": "The Azure cost export bills this charge on a resource tagged, or in a subscription named, as non-production"
+ },
+ {
+  "action": "Share one firewall across the spokes of a hub, and remove unused public IP addresses",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Microsoft recommends sharing one Azure Firewall across the spokes connected to the same hub and region, removing unused public IP addresses, and notes that Firewall Manager policies with at most one association are free.",
+  "effort": "High",
+  "enabled": true,
+  "id": "az-firewall-share",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Azure Firewall",
+  "risk": "medium",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-firewall"
+  ],
+  "title": "One firewall per workload",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Stop the gateway outside working hours",
+  "added": "2026-12-29",
+  "bill_check": {
+   "resource_like": [
+    "%/providers/microsoft.network/applicationgateways/%"
+   ],
+   "savings": "weekends",
+   "type": "non_prod_always_on"
+  },
+  "cloud": "azure",
+  "confidence": "medium",
+  "criteria": "Microsoft's Application Gateway guide says to stop gateways when they are not in use, and to stop dev/test gateways during low-usage periods such as after business hours.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-appgw-nonprod-always-on",
+  "parameters": {
+   "min_days_share_pct": 95,
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ],
+   "weekend_level_pct": 90
+  },
+  "quality": "bill_check",
+  "resource": "Application gateway",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-application-gateway"
+  ],
+  "title": "Non-production application gateway running through weekends",
+  "why": "The Azure cost export bills it by the hour on nearly every day, weekends like working days, on a resource tagged, or in a subscription named, as non-production. Nights are not visible in a daily bill"
+ },
+ {
+  "action": "Use the Developer SKU for development and test, or delete the host between uses",
+  "added": "2026-12-29",
+  "bill_check": {
+   "resource_like": [
+    "%/providers/microsoft.network/bastionhosts/%"
+   ],
+   "savings": "cost",
+   "type": "non_prod_present"
+  },
+  "cloud": "azure",
+  "confidence": "medium",
+  "criteria": "Dedicated Bastion SKUs are billed every hour from deployment, whether or not they are used. The Developer SKU is free, on shared infrastructure, and recommended for development and testing (one machine at a time, in some regions).",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-bastion-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Bastion host",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/bastion/bastion-overview"
+  ],
+  "title": "Paid Bastion host in non-production",
+  "why": "The Azure cost export bills this charge on a resource tagged, or in a subscription named, as non-production"
+ },
+ {
+  "action": "With few public IP addresses, compare IP Protection, priced for each address",
+  "added": "2026-12-29",
+  "bill_check": {
+   "resource_like": [
+    "%/providers/microsoft.network/ddosprotectionplans/%"
+   ],
+   "savings": "none",
+   "type": "present"
+  },
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "DDoS Network Protection is priced per 100 protected public IP addresses; DDoS IP Protection is priced per protected address.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-ddos-plan-few-addresses",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "DDoS protection plan",
+  "risk": "medium",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/ddos-protection/ddos-protection-sku-comparison"
+  ],
+  "title": "DDoS Network Protection plan in use",
+  "why": "The Azure cost export bills a DDoS Network Protection plan; how many addresses it protects is not visible in the bill"
+ },
+ {
+  "action": "Use the Standard tier unless Premium features are needed",
+  "added": "2026-12-29",
+  "bill_check": {
+   "meter_like": [
+    "%premium%"
+   ],
+   "resource_like": [
+    "%/providers/microsoft.cdn/profiles/%"
+   ],
+   "savings": "none",
+   "type": "non_prod_present"
+  },
+  "cloud": "azure",
+  "confidence": "medium",
+  "criteria": "Microsoft's Front Door guide says to use the Standard tier for moderate traffic and Premium only when its features are needed.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-frontdoor-premium-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Front Door profile",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-front-door"
+  ],
+  "title": "Premium Front Door in non-production",
+  "why": "The Azure cost export bills this charge on a resource tagged, or in a subscription named, as non-production"
+ },
+ {
+  "action": "Turn on caching and compression for content that allows it",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Microsoft recommends caching on endpoints that support it, compression when caching is on, and limiting logged data and its retention.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-frontdoor-caching",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Front Door profile",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-front-door"
+  ],
+  "title": "Front Door sending every request to the origin",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Turn Traffic View on only while you are optimising routing",
+  "added": "2026-12-29",
+  "bill_check": {
+   "meter_like": [
+    "%traffic view%"
+   ],
+   "resource_like": [
+    "%/providers/microsoft.network/trafficmanagerprofiles/%"
+   ],
+   "savings": "cost",
+   "type": "present"
+  },
+  "cloud": "azure",
+  "confidence": "high",
+  "criteria": "Microsoft says to enable the Traffic View dashboard only during optimisation work, because it adds cost.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-trafficmanager-traffic-view",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "Traffic Manager profile",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-traffic-manager"
+  ],
+  "title": "Traffic View left on",
+  "why": "The Azure cost export bills this charge"
+ },
+ {
+  "action": "Use the normal probe interval unless faster failover is worth the cost",
+  "added": "2026-12-29",
+  "bill_check": {
+   "meter_like": [
+    "%fast interval%"
+   ],
+   "resource_like": [
+    "%/providers/microsoft.network/trafficmanagerprofiles/%"
+   ],
+   "savings": "none",
+   "type": "present"
+  },
+  "cloud": "azure",
+  "confidence": "medium",
+  "criteria": "Microsoft says to choose slow pings for health probes unless faster failure detection justifies the higher cost.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-trafficmanager-fast-probes",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "Traffic Manager profile",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-traffic-manager"
+  ],
+  "title": "Fast-interval health probes in use",
+  "why": "The Azure cost export bills this charge"
+ },
+ {
+  "action": "Choose metered or unlimited from the outbound volume, and size the circuit and gateway to the need",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Microsoft says to pick the metered or unlimited data plan from outbound volume, size the gateway to the throughput needed because gateways are billed hourly, delete unused circuits, and avoid Global Reach unless needed.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "az-expressroute-data-plan",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "ExpressRoute circuit",
+  "risk": "medium",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-expressroute"
+  ],
+  "title": "ExpressRoute circuit on the wrong data plan or size",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Use the Basic SKU for dev-test and proof of concept",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "The Basic VPN gateway SKU is meant for dev-test or proof of concept, not production workloads.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-vpngw-basic-nonprod",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Virtual network gateway",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/vpn-gateway/about-gateway-skus"
+  ],
+  "title": "Production-size VPN gateway for a test network",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Remove hubs, gateways and scale units that carry no traffic",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "A Virtual WAN hub is billed for each deployment hour, and its VPN, point-to-site and ExpressRoute gateways for each scale unit hour and connection unit, regardless of traffic.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "az-vwan-unused-units",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Virtual WAN hub",
+  "risk": "medium",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/virtual-wan/pricing-concepts"
+  ],
+  "title": "Virtual WAN hubs and gateway scale units billed without traffic",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Reuse one private link to a resource from other virtual networks",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Microsoft recommends reusing one private link to a resource from other virtual networks where possible, and notes that traffic to a private endpoint across regional peering has no peering fee.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "az-privateendpoint-reuse",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Private endpoint",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/virtual-network"
+  ],
+  "title": "One private endpoint per network for the same resource",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Combine rules: one rule can cover a range of ports",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Microsoft says to reduce the number of load-balancing rules where possible, use one rule for a range of ports, and map inbound NAT rules to a back-end pool.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-lb-rules",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Load balancer",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-load-balancer"
+  ],
+  "title": "Load balancer with more rules than needed",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Lower the evaluation frequency where a slower alert is acceptable",
+  "added": "2026-12-29",
+  "bill_check": {
+   "meter_like": [
+    "azure monitor |%alerts system log monitored at 1 minute frequency%"
+   ],
+   "resource_like": [
+    "%"
+   ],
+   "savings": "none",
+   "type": "present"
+  },
+  "cloud": "azure",
+  "confidence": "high",
+  "criteria": "Microsoft says to minimise the frequency of log search alert rules, because more frequent evaluation costs more.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-monitor-log-alert-1min",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "Log search alert rule",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/azure-monitor/fundamentals/best-practices-cost"
+  ],
+  "title": "Log search alert evaluated every minute",
+  "why": "The Azure cost export bills the Azure Monitor meter for log alerts monitored at one-minute frequency (meter name from Microsoft's meter list)"
+ },
+ {
+  "action": "Use fewer test locations for pre-production",
+  "added": "2026-12-29",
+  "bill_check": {
+   "meter_like": [
+    "azure monitor |%standard web test execution%"
+   ],
+   "resource_like": [
+    "%"
+   ],
+   "savings": "none",
+   "type": "non_prod_present"
+  },
+  "cloud": "azure",
+  "confidence": "medium",
+  "criteria": "Microsoft's Application Insights guide says to reduce the number of locations for standard availability tests in pre-production.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-monitor-web-tests-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Availability test",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/application-insights"
+  ],
+  "title": "Availability tests on non-production from many locations",
+  "why": "The Azure cost export bills the Azure Monitor meter for standard web test executions on a resource tagged, or in a subscription named, as non-production"
+ },
+ {
+  "action": "Compare with pay-as-you-go or a commitment tier, unless you own OMS licences",
+  "added": "2026-12-29",
+  "bill_check": {
+   "meter_like": [
+    "insight and analytics |%standard node%"
+   ],
+   "resource_like": [
+    "%"
+   ],
+   "savings": "none",
+   "type": "present"
+  },
+  "cloud": "azure",
+  "confidence": "high",
+  "criteria": "Microsoft says you should not use the Per Node tier unless you own OMS licences, and to compare its cost with pay-as-you-go or a commitment tier. Commitment tiers save up to 30%.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-la-legacy-per-node",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "Log Analytics workspace",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/azure-monitor/logs/cost-logs"
+  ],
+  "title": "Workspace on the legacy Per Node pricing tier",
+  "why": "The Azure cost export bills the legacy Insight and Analytics per-node meter (meter name from Microsoft's meter list)"
+ },
+ {
+  "action": "Move to a workspace-based resource on pay-as-you-go or a commitment tier",
+  "added": "2026-12-29",
+  "bill_check": {
+   "meter_like": [
+    "application insights |%enterprise node%",
+    "application insights |%enterprise overage%"
+   ],
+   "resource_like": [
+    "%"
+   ],
+   "savings": "none",
+   "type": "present"
+  },
+  "cloud": "azure",
+  "confidence": "high",
+  "criteria": "The legacy Enterprise per-node plan was for early adopters. Workspace-based Application Insights supports Basic logs, retention options and commitment tiers.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "az-appinsights-legacy-enterprise",
+  "parameters": {},
+  "quality": "bill_check",
+  "resource": "Application Insights resource",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/azure-monitor/logs/cost-logs"
+  ],
+  "title": "Application Insights on the legacy Enterprise per-node plan",
+  "why": "The Azure cost export bills the legacy Application Insights Enterprise meter (meter name from Microsoft's meter list)"
+ },
+ {
+  "action": "Turn on sampling and a daily cap, and switch off collection you don't use",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Microsoft recommends sampling, telemetry filters, pre-aggregated metrics, fewer Ajax calls, and a daily cap that you avoid reaching.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-appinsights-sampling",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Application Insights resource",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/application-insights"
+  ],
+  "title": "Application Insights collecting everything",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Collect only what is needed with data collection rules, and summarise high-volume tables",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Microsoft recommends data collection rules and diagnostic settings that capture only essential data, summary rules for high-volume streams, and a dedicated cluster for workspaces in one region that together pass 100 GB a day.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "az-la-collect-less",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Log Analytics workspace",
+  "risk": "low",
+  "source_title": "Microsoft Learn: Azure Well-Architected service guide",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/well-architected/service-guides/azure-log-analytics",
+   "https://learn.microsoft.com/en-us/azure/azure-monitor/logs/cost-logs"
+  ],
+  "title": "Workspace collecting data nobody uses",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Use managed Prometheus without also sending its metrics to Log Analytics, and keep container logs on Basic logs",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Microsoft says not to send Prometheus metrics to Log Analytics when using Azure Monitor managed Prometheus, to turn off Container insights metric collection if its portal views aren't used, and to move container logs to ContainerLogV2 on the Basic plan.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "az-monitor-containers-prometheus",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Azure Monitor",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/azure-monitor/fundamentals/best-practices-cost"
+  ],
+  "title": "Container metrics and logs collected twice",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Move to a commitment tier or pre-purchase plan once daily volume is steady",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Microsoft lists commitment tiers, a one-year pre-purchase plan of Sentinel commit units, and a dedicated cluster from 100 GB a day as ways to lower Sentinel cost.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "az-sentinel-commitment",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Microsoft Sentinel workspace",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/sentinel/billing-reduce-costs"
+  ],
+  "title": "Sentinel ingestion on pay-as-you-go",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Keep non-security data in its own workspace, and secondary security data in the data lake tier",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Microsoft says to keep non-security operations data in a separate workspace so Sentinel doesn't bill for it, to use the data lake tier for secondary security data, and to filter unwanted events with data collection rules.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "az-sentinel-data-placement",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Microsoft Sentinel workspace",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/sentinel/billing-reduce-costs"
+  ],
+  "title": "Non-security or rarely used data in the Sentinel analytics tier",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Delete integration accounts that are not in use",
+  "added": "2026-12-29",
+  "bill_check": {
+   "resource_like": [
+    "%/providers/microsoft.logic/integrationaccounts/%"
+   ],
+   "savings": "none",
+   "type": "non_prod_present"
+  },
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "An integration account has a fixed charge for its tier that keeps accruing until it is deleted.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-logicapps-integration-account-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "Integration account",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/logic-apps/plan-manage-costs"
+  ],
+  "title": "Integration account billed in non-production",
+  "why": "The Azure cost export bills this charge on a resource tagged, or in a subscription named, as non-production"
+ },
+ {
+  "action": "Use webhook triggers and trigger conditions, and disable workflows you don't need",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Microsoft recommends webhook triggers instead of polling ones, precise trigger conditions, built-in operations over managed connectors, and disabling or deleting logic apps that aren't constantly needed.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-logicapps-triggers",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Logic app",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/logic-apps/plan-manage-costs"
+  ],
+  "title": "Logic apps polling when nothing changed",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Use the Free tier for testing",
+  "added": "2026-12-29",
+  "bill_check": {
+   "resource_like": [
+    "%/providers/microsoft.devices/iothubs/%"
+   ],
+   "savings": "none",
+   "type": "non_prod_present"
+  },
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "The Free tier has all Standard capabilities with a limited message allowance and is meant for testing. A Free hub cannot be upgraded later, so production hubs start on Basic or Standard.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-iothub-nonprod",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "bill_check",
+  "resource": "IoT hub",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/iot-hub/iot-hub-scaling"
+  ],
+  "title": "Paid IoT hub in non-production",
+  "why": "The Azure cost export bills this charge on a resource tagged, or in a subscription named, as non-production"
+ },
+ {
+  "action": "Set the tier size and units from the daily message volume",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "Each unit of size 1 carries 400,000 messages a day, size 2 six million and size 3 three hundred million. Basic covers device-to-cloud only; Standard has every feature.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-iothub-units",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "IoT hub",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/iot-hub/iot-hub-scaling"
+  ],
+  "title": "IoT hub with more units than its messages need",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Use the Free plan for personal and test sites",
+  "added": "2026-12-29",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "The Free plan is meant for personal projects and the Standard plan for production apps.",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-staticwebapps-free-nonprod",
+  "parameters": {},
+  "quality": "advice_only",
+  "resource": "Static web app",
+  "risk": "low",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/static-web-apps/plans"
+  ],
+  "title": "Standard static web app for a personal or test site",
+  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
  }
 ]

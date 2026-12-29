@@ -79,6 +79,11 @@ Paths are inside `application/`.
   reads it (a minute's cache, the last good copy in S3 if the table cannot be read, alarm `RulesUnavailable`). The code keeps only the
   measuring routines and each threshold's allowed range. Only the CostLens team (`RuleEditors` on the stack) edits rules; customers and
   their administrators never do. Tests read the same documents from `tests/fixtures/rules/`, which never ship.
+- Azure rules may carry a general bill check (owner's decision, 29 December 2026): `bill_check` in the rule document, run by
+  `azure_optimize.bill_checks` on the cost export alone. It reads the kind of resource from the resource id, time-billed cost from the
+  export's unit column, and meter words only where they describe themselves or Microsoft lists the meter. The export is daily, so
+  "always on" means billed through weekends, and only weekend cost is claimed as a saving. A rule with neither a measuring routine
+  (`MEASURED`) nor a bill check is advice and makes no finding.
 - Match surrounding style and add focused tests for behavior changes.
 
 ## Look of the screens
