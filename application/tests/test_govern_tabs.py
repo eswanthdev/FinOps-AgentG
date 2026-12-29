@@ -47,6 +47,9 @@ def test_aws_govern_has_resource_tabs_by_service_and_no_violations_or_drafts(pag
     ok = gov.locator("#gov-panel-compliant")
     ok.get_by_text("vol-0ccc (207423186978, us-east-1)").wait_for()
     assert "EBS volumes" in ok.inner_text() and "Passes: Mark all gp2 volumes as non-compliant" in ok.inner_text()
+    green = ok.locator("li").first.evaluate("e => getComputedStyle(e).color")  # compliant rows are green, non-compliant red
+    red = nc.locator("li").first.evaluate("e => getComputedStyle(e).color")
+    assert green == "rgb(27, 122, 70)" and green != red
     for width in (1440, 390):
         page.set_viewport_size({"width": width, "height": 900})
         assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1")

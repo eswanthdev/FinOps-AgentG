@@ -419,6 +419,8 @@ details.calc summary::-webkit-details-marker { display: none; }
 /* The owner asked for non-compliant resources in light red (20 December 2026): the one place a list is tinted. */
 .gov-rule-body ul.gov-marked { display: grid; gap: 6px; padding-left: 0; list-style: none; }
 .gov-marked li { padding: 8px 12px; border: 1px solid var(--err-line); border-radius: 9px; background: var(--err-bg); color: var(--err-ink); }
+/* Compliant resources are green (owner's request, 29 December 2026), in light and dark */
+.gov-marked.gov-passing li { border-color: color-mix(in srgb, var(--good) 35%, transparent); background: color-mix(in srgb, var(--good) 9%, transparent); color: var(--good); }
 .gov-rule-side { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
 .gov-rule-cost { font-size: 13px; color: var(--ink-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .gov-row-head { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }

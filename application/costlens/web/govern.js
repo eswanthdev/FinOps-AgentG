@@ -306,7 +306,7 @@
     }
     function serviceBlock(name, rows, which, word) {
       let all = false;
-      const list = el("ul", { class: "gov-marked gov-by-service-list" });
+      const list = el("ul", { class: "gov-marked gov-by-service-list" + (which === "compliant" ? " gov-passing" : "") });
       const more = el("button", { class: "btn-ghost", type: "button", onclick: () => { all = !all; draw(); } });
       function draw() {
         list.replaceChildren(...(all ? rows : rows.slice(0, 5)).map(x => el("li", {},
