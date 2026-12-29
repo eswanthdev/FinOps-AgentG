@@ -401,7 +401,6 @@
     "compute engine | licensing fee for %windows%",
     "compute engine | licensing fee for %sql server%",
     "compute engine | licensing fee for %red hat%",
-    "compute engine | licensing fee for %rhel%",
     "compute engine | licensing fee for %suse%",
     "compute engine | licensing fee for %sles%"
    ],
@@ -413,6 +412,7 @@
   "effort": "Low",
   "enabled": true,
   "id": "gcp-vm-premium-os-nonprod",
+  "note": "SKU words checked against Google's SKU list on 30 December 2026.",
   "parameters": {
    "non_prod_words": [
     "dev",
@@ -448,7 +448,7 @@
   "bill_check": {
    "savings": "weekends",
    "sku_like": [
-    "compute engine | %gpu running%"
+    "compute engine | nvidia%gpu running%"
    ],
    "type": "non_prod_always_on"
   },
@@ -458,6 +458,7 @@
   "effort": "Low",
   "enabled": true,
   "id": "gcp-vm-gpu-nonprod-weekends",
+  "note": "SKU words checked against Google's SKU list on 30 December 2026.",
   "parameters": {
    "min_days_share_pct": 95,
    "non_prod_words": [
@@ -637,9 +638,8 @@
    "by": "project",
    "savings": "none",
    "sku_like": [
-    "compute engine | %storage image%",
-    "compute engine | %image storage%",
-    "compute engine | %machine image%"
+    "compute engine | storage image%",
+    "compute engine | storage machine image%"
    ],
    "type": "present"
   },
@@ -649,6 +649,7 @@
   "effort": "Low",
   "enabled": true,
   "id": "gcp-images-kept",
+  "note": "SKU words checked against Google's SKU list on 30 December 2026.",
   "parameters": {},
   "quality": "bill_check",
   "resource": "Disk image",
@@ -962,8 +963,7 @@
   "bill_check": {
    "savings": "none",
    "sku_like": [
-    "cloud ids | %",
-    "%| %ids endpoint%"
+    "cloud ids | %"
    ],
    "type": "non_prod_present"
   },
@@ -973,6 +973,7 @@
   "effort": "Low",
   "enabled": true,
   "id": "gcp-ids-endpoint-nonprod",
+  "note": "SKU words checked against Google's SKU list on 30 December 2026.",
   "parameters": {
    "non_prod_words": [
     "dev",
@@ -1107,22 +1108,15 @@
  {
   "action": "Keep Multi Cluster Ingress and Gateway only where traffic really spans clusters",
   "added": "2026-12-30",
-  "bill_check": {
-   "savings": "none",
-   "sku_like": [
-    "kubernetes engine | %multi cluster%",
-    "kubernetes engine | %multi-cluster%"
-   ],
-   "type": "present"
-  },
   "cloud": "gcp",
-  "confidence": "medium",
+  "confidence": "low",
   "criteria": "Multi Cluster Gateway and Ingress are billed per backend Pod, on top of the load balancers.",
   "effort": "Low",
   "enabled": true,
   "id": "gcp-gke-multi-cluster-ingress",
+  "note": "SKU words checked against Google's SKU list on 30 December 2026.",
   "parameters": {},
-  "quality": "bill_check",
+  "quality": "advice_only",
   "resource": "GKE cluster",
   "risk": "low",
   "source_title": "Google Cloud pricing page",
@@ -1130,7 +1124,7 @@
    "https://cloud.google.com/kubernetes-engine/pricing"
   ],
   "title": "Multi Cluster Ingress is billed for every backend Pod",
-  "why": "The billing export bills this charge"
+  "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
  },
  {
   "action": "Back up only the namespaces that need it and shorten how long backups are kept",
@@ -1138,8 +1132,7 @@
   "bill_check": {
    "savings": "none",
    "sku_like": [
-    "backup for gke | %",
-    "kubernetes engine | %backup%"
+    "backup for gke | %"
    ],
    "type": "present"
   },
@@ -1149,6 +1142,7 @@
   "effort": "Low",
   "enabled": true,
   "id": "gcp-gke-backup-plans",
+  "note": "SKU words checked against Google's SKU list on 30 December 2026.",
   "parameters": {},
   "quality": "bill_check",
   "resource": "GKE cluster",
@@ -1206,10 +1200,8 @@
   "bill_check": {
    "savings": "cost",
    "sku_like": [
-    "cloud run | %idle%min%instance%",
-    "cloud run | %min%instance%idle%",
-    "cloud run functions | %idle%min%instance%",
-    "cloud functions | %idle%min%instance%"
+    "cloud run | %min instance%",
+    "cloud run functions | %min instance%"
    ],
    "type": "non_prod_present"
   },
@@ -1219,6 +1211,7 @@
   "effort": "Low",
   "enabled": true,
   "id": "gcp-run-idle-min-instances-nonprod",
+  "note": "SKU words checked against Google's SKU list on 30 December 2026.",
   "parameters": {
    "non_prod_words": [
     "dev",
@@ -1440,7 +1433,7 @@
   "bill_check": {
    "savings": "none",
    "sku_like": [
-    "cloud storage | %autoclass%"
+    "cloud storage | %autoclass%management%"
    ],
    "type": "present"
   },
@@ -1450,6 +1443,7 @@
   "effort": "Low",
   "enabled": true,
   "id": "gcp-bucket-autoclass-fit",
+  "note": "SKU words checked against Google's SKU list on 30 December 2026.",
   "parameters": {},
   "quality": "bill_check",
   "resource": "Cloud Storage bucket",
@@ -1509,9 +1503,7 @@
    "savings": "none",
    "sku_like": [
     "cloud filestore | %enterprise%",
-    "cloud filestore | %regional%",
-    "filestore | %enterprise%",
-    "filestore | %regional%"
+    "cloud filestore | %regional%"
    ],
    "type": "non_prod_present"
   },
@@ -1521,6 +1513,7 @@
   "effort": "Low",
   "enabled": true,
   "id": "gcp-filestore-tier-nonprod",
+  "note": "SKU words checked against Google's SKU list on 30 December 2026.",
   "parameters": {
    "non_prod_words": [
     "dev",
@@ -1631,8 +1624,7 @@
   "bill_check": {
    "savings": "none",
    "sku_like": [
-    "%backup%dr% | %long-term retention%",
-    "%backup%dr% | %long term retention%"
+    "%backup%dr% | %long-term retention%"
    ],
    "type": "present"
   },
@@ -1642,6 +1634,7 @@
   "effort": "Low",
   "enabled": true,
   "id": "gcp-backupdr-long-term-retention",
+  "note": "SKU words checked against Google's SKU list on 30 December 2026.",
   "parameters": {},
   "quality": "bill_check",
   "resource": "Backup vault",
@@ -1704,8 +1697,7 @@
   "bill_check": {
    "savings": "none",
    "sku_like": [
-    "cloud sql | %sql server%licens%",
-    "cloud sql | %licens%sql server%"
+    "compute engine | licensing fee for %sql server%cloud sql%"
    ],
    "type": "non_prod_present"
   },
@@ -1715,6 +1707,7 @@
   "effort": "Low",
   "enabled": true,
   "id": "gcp-sql-server-licence-nonprod",
+  "note": "SKU words checked against Google's SKU list on 30 December 2026.",
   "parameters": {
    "non_prod_words": [
     "dev",
@@ -1824,8 +1817,7 @@
    "savings": "none",
    "sku_like": [
     "cloud spanner | %enterprise plus%",
-    "cloud spanner | %multi-region%",
-    "cloud spanner | %dual-region%"
+    "cloud spanner | %multi-region%"
    ],
    "type": "non_prod_present"
   },
@@ -1835,6 +1827,7 @@
   "effort": "Low",
   "enabled": true,
   "id": "gcp-spanner-edition-nonprod",
+  "note": "SKU words checked against Google's SKU list on 30 December 2026.",
   "parameters": {
    "non_prod_words": [
     "dev",
@@ -2031,7 +2024,7 @@
    "factor_pct": 50,
    "savings": "factor",
    "sku_like": [
-    "cloud memorystore for redis | %standard%"
+    "cloud memorystore for redis | redis capacity standard%"
    ],
    "type": "non_prod_present"
   },
@@ -2041,6 +2034,7 @@
   "effort": "Low",
   "enabled": true,
   "id": "gcp-redis-standard-tier-nonprod",
+  "note": "SKU words checked against Google's SKU list on 30 December 2026.",
   "parameters": {
    "non_prod_words": [
     "dev",
@@ -2073,39 +2067,15 @@
  {
   "action": "Remove read replicas from non-production instances",
   "added": "2026-12-30",
-  "bill_check": {
-   "savings": "cost",
-   "sku_like": [
-    "cloud memorystore for redis | %replica%"
-   ],
-   "type": "non_prod_present"
-  },
   "cloud": "gcp",
-  "confidence": "medium",
+  "confidence": "low",
   "criteria": "Each read replica node is billed separately, for the full capacity of the instance.",
   "effort": "Low",
   "enabled": true,
   "id": "gcp-redis-read-replicas-nonprod",
-  "parameters": {
-   "non_prod_words": [
-    "dev",
-    "development",
-    "test",
-    "testing",
-    "qa",
-    "uat",
-    "staging",
-    "stage",
-    "sandbox",
-    "sbx",
-    "nonprod",
-    "non-prod",
-    "demo",
-    "poc",
-    "lab"
-   ]
-  },
-  "quality": "bill_check",
+  "note": "SKU words checked against Google's SKU list on 30 December 2026.",
+  "parameters": {},
+  "quality": "advice_only",
   "resource": "Memorystore instance",
   "risk": "low",
   "source_title": "Google Cloud pricing page",
@@ -2113,7 +2083,7 @@
    "https://cloud.google.com/memorystore/docs/redis/pricing"
   ],
   "title": "Memorystore read replicas in non-production",
-  "why": "The billing export bills this charge on lines labelled, or in a project named, as non-production"
+  "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
  },
  {
   "action": "Use a basic, single-node instance for non-production",
@@ -2162,8 +2132,7 @@
    "savings": "cost",
    "sku_like": [
     "cloud firestore | %pitr%",
-    "cloud firestore | %point-in-time%",
-    "cloud firestore | %point in time%"
+    "cloud firestore | %point-in-time%"
    ],
    "type": "non_prod_present"
   },
@@ -2173,6 +2142,7 @@
   "effort": "Low",
   "enabled": true,
   "id": "gcp-firestore-pitr-nonprod",
+  "note": "SKU words checked against Google's SKU list on 30 December 2026.",
   "parameters": {
    "non_prod_words": [
     "dev",
@@ -2229,8 +2199,7 @@
    "by": "project",
    "savings": "none",
    "sku_like": [
-    "bigquery reservation api | %",
-    "bigquery | %edition%"
+    "bigquery reservation api | %edition%"
    ],
    "type": "always_on"
   },
@@ -2240,6 +2209,7 @@
   "effort": "Low",
   "enabled": true,
   "id": "gcp-bq-slots-through-weekends",
+  "note": "SKU words checked against Google's SKU list on 30 December 2026.",
   "parameters": {
    "min_days_share_pct": 95,
    "weekend_level_pct": 90
@@ -2340,7 +2310,6 @@
   "bill_check": {
    "savings": "weekends",
    "sku_like": [
-    "dataflow | %streaming%",
     "cloud dataflow | %streaming%"
    ],
    "type": "non_prod_always_on"
@@ -2351,6 +2320,7 @@
   "effort": "Low",
   "enabled": true,
   "id": "gcp-dataflow-streaming-nonprod-weekends",
+  "note": "SKU words checked against Google's SKU list on 30 December 2026.",
   "parameters": {
    "min_days_share_pct": 95,
    "non_prod_words": [
@@ -2426,19 +2396,20 @@
   "action": "Set scheduled deletion on idle, or create clusters per job",
   "added": "2026-12-30",
   "bill_check": {
-   "savings": "weekends",
+   "by": "project",
+   "savings": "none",
    "sku_like": [
-    "cloud dataproc | %",
-    "dataproc | %"
+    "compute engine | licensing fee%google cloud dataproc%"
    ],
    "type": "non_prod_always_on"
   },
   "cloud": "gcp",
   "confidence": "medium",
-  "criteria": "A cluster is billed a fee per vCPU hour on top of Compute Engine for as long as it is up. Scheduled deletion removes a cluster after 5 minutes to 14 days of idleness, or at a set age.",
+  "criteria": "A cluster is billed a Dataproc fee per vCPU hour on top of Compute Engine for as long as it is up. Scheduled deletion removes a cluster after 5 minutes to 14 days of idleness, or at a set age.",
   "effort": "Low",
   "enabled": true,
   "id": "gcp-dataproc-nonprod-weekends",
+  "note": "SKU words checked against Google's SKU list on 30 December 2026.",
   "parameters": {
    "min_days_share_pct": 95,
    "non_prod_words": [
@@ -2468,7 +2439,7 @@
    "https://docs.cloud.google.com/dataproc/docs/concepts/configuring-clusters/scheduled-deletion",
    "https://cloud.google.com/dataproc/pricing"
   ],
-  "title": "Dataproc cluster running through weekends in non-production",
+  "title": "Dataproc clusters running through weekends in non-production",
   "why": "The billing export bills it by the hour on nearly every day in a non-production project, weekends included"
  },
  {
@@ -2479,9 +2450,7 @@
    "savings": "none",
    "sku_like": [
     "%pub%sub | %retained%",
-    "%pub%sub | %snapshot%",
-    "%pub%sub | %backlog%",
-    "%pub%sub | %storage%"
+    "%pub%sub | %backlog%"
    ],
    "type": "present"
   },
@@ -2491,6 +2460,7 @@
   "effort": "Low",
   "enabled": true,
   "id": "gcp-pubsub-retained-storage",
+  "note": "SKU words checked against Google's SKU list on 30 December 2026.",
   "parameters": {},
   "quality": "bill_check",
   "resource": "Pub/Sub topic",
@@ -2674,8 +2644,7 @@
   "bill_check": {
    "savings": "none",
    "sku_like": [
-    "vertex ai | %vector search%",
-    "vertex ai | %matching engine%"
+    "vertex ai | vector search index serving%"
    ],
    "type": "non_prod_present"
   },
@@ -2685,6 +2654,7 @@
   "effort": "Low",
   "enabled": true,
   "id": "gcp-vertex-vector-search-nonprod",
+  "note": "SKU words checked against Google's SKU list on 30 December 2026.",
   "parameters": {
    "non_prod_words": [
     "dev",
@@ -2720,9 +2690,7 @@
   "bill_check": {
    "savings": "none",
    "sku_like": [
-    "vertex ai | %feature store%online%",
-    "vertex ai | %featurestore%online%",
-    "vertex ai | %online serving%"
+    "vertex ai | %feature store%online serving%"
    ],
    "type": "non_prod_present"
   },
@@ -2732,6 +2700,7 @@
   "effort": "Low",
   "enabled": true,
   "id": "gcp-vertex-feature-store-nonprod",
+  "note": "SKU words checked against Google's SKU list on 30 December 2026.",
   "parameters": {
    "non_prod_words": [
     "dev",
@@ -3058,8 +3027,7 @@
    "by": "project",
    "savings": "none",
    "sku_like": [
-    "cloud trace | %span%",
-    "stackdriver trace | %span%"
+    "cloud trace | %span%"
    ],
    "type": "present"
   },
@@ -3069,6 +3037,7 @@
   "effort": "Low",
   "enabled": true,
   "id": "gcp-trace-span-volume",
+  "note": "SKU words checked against Google's SKU list on 30 December 2026.",
   "parameters": {},
   "quality": "bill_check",
   "resource": "Project",

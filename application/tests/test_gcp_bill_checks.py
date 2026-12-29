@@ -65,7 +65,7 @@ def test_every_new_rule_cites_google_and_is_a_bill_check_or_advice():
         assert d["criteria"] and d["title"] and d["action"] and d["resource"] and d["enabled"] is True, d["id"]
         check = go.sku_check(d.get("bill_check"))
         assert (d["quality"] == "bill_check") == (check is not None) == go.checked(d), d["id"]  # an advice rule makes no finding
-    assert sum(1 for d in NEW if d.get("bill_check")) == 60
+    assert sum(1 for d in NEW if d.get("bill_check")) == 58
     assert all(go.checked(d) for d in DOCS if d["id"] in go.MEASURED) and len(go.MEASURED) == 22
 
 
@@ -76,6 +76,7 @@ def test_only_safe_patterns_become_a_bill_check():
                 {"type": "present", "sku_like": []}, {"type": "present", "sku_like": ["%"]}, "present", None):
         assert go.sku_check(bad) is None
     assert go.sku_check({"type": "present", "sku_like": "a", "savings": "factor"})["savings"] == "none"  # a share needs its percentage
+    assert {d["id"] for d in NEW if d.get("note")} >= {"gcp-run-idle-min-instances-nonprod", "gcp-redis-standard-tier-nonprod"}  # corrected from Google's SKU list
     for d in NEW:  # savings are claimed on charges no second rule claims: each resource counts once, and project findings name different SKUs
         check = go.sku_check(d.get("bill_check"))
         if check and check["by_project"]:
@@ -85,7 +86,7 @@ def test_only_safe_patterns_become_a_bill_check():
 
 
 def test_non_production_is_the_lines_own_label_or_the_projects_name():
-    idle = "Idle Min-Instance CPU Allocation Time"
+    idle = "Services Min Instance CPU (Request-based billing)"  # Google's name for an idle minimum instance
     lines = [line(DAYS[3], "Cloud Run", idle, 40, RUN + "api-dev", "api-dev", "second", '{"env": "dev"}'),
              line(DAYS[4], "Cloud Run", idle, 50, RUN + "api", "api", "second", '{"env": "prod"}'),
              line(DAYS[5], "Cloud Run", idle, 60, RUN + "jobs", "jobs", "second")]
@@ -100,15 +101,18 @@ def test_non_production_is_the_lines_own_label_or_the_projects_name():
 
 
 def test_running_through_weekends_claims_only_the_weekend_cost():
-    cluster = f"//dataproc.googleapis.com/projects/{PROJECT}/regions/us-central1/clusters/"
-    lines = (every_day("Cloud Dataproc", "Licensing Fee for Google Cloud Dataproc (CPU cost)", 10, 10, rid=cluster + "etl", name="etl", unit="hour")
-             + every_day("Cloud Dataproc", "Licensing Fee for Google Cloud Dataproc (CPU cost)", 10, 2, rid=cluster + "weekdays", name="weekdays", unit="hour"))
+    job = f"//dataflow.googleapis.com/projects/{PROJECT}/locations/us-central1/jobs/"
+    lines = (every_day("Cloud Dataflow", "vCPU Time Streaming Iowa", 10, 10, rid=job + "etl", name="etl", unit="hour")
+             + every_day("Cloud Dataflow", "vCPU Time Streaming Iowa", 10, 2, rid=job + "weekdays", name="weekdays", unit="hour"))
     recs, _ = found(lines, project_name="Data lab")
-    assert set(recs) == {("gcp-dataproc-nonprod-weekends", "etl")}  # the other is already scaled down at weekends
-    rec = recs[("gcp-dataproc-nonprod-weekends", "etl")]
+    assert set(recs) == {("gcp-dataflow-streaming-nonprod-weekends", "etl")}  # the other is already scaled down at weekends
+    rec = recs[("gcp-dataflow-streaming-nonprod-weekends", "etl")]
     assert rec["current_monthly_cost_usd"] == 300.0 and rec["monthly_savings_usd"] == 100.0  # 10 weekend days of 10
     assert "Billed by the hour on 30 of 30 days" in rec["logic"] and "Nights are not visible" in rec["savings_note"]
     assert not found(lines[:4], project_name="Data lab")[0]  # four days of bill: too few working days to compare the weekend with
+    fee = every_day("Compute Engine", "Licensing Fee for Google Cloud Dataproc (CPU cost)", 3, 3, rid="//compute.googleapis.com/projects/1/zones/z/instances/9", name="etl-w-0", unit="hour")
+    recs, _ = found(fee, project_name="Data lab")  # Google bills the Dataproc fee under Compute Engine, on each node: one finding for the project
+    assert set(recs) == {("gcp-dataproc-nonprod-weekends", "Data lab")} and recs[("gcp-dataproc-nonprod-weekends", "Data lab")]["monthly_savings_usd"] is None
 
 
 def test_a_project_finding_gathers_its_resources_and_a_share_is_the_sources():
@@ -125,8 +129,8 @@ def test_a_project_finding_gathers_its_resources_and_a_share_is_the_sources():
     cache = recs[("gcp-redis-standard-tier-nonprod", "cache-dev")]
     assert cache["monthly_savings_usd"] == 45.0 and "50% of the charge" in cache["savings_note"] and cache["service"] == "cloud_memorystore_for_redis"
     can = go.MEASURED | set(go.sku_checks_on())
-    assert len(report["checks"]) == len(can) == 82 and set(report["catalogue"]["implemented"]) == can and report["catalogue"]["rules"] == 111
-    assert "60 more checks read the billing export alone" in report["method"]["Bill checks"]
+    assert len(report["checks"]) == len(can) == 80 and set(report["catalogue"]["implemented"]) == can and report["catalogue"]["rules"] == 111
+    assert "58 more checks read the billing export alone" in report["method"]["Bill checks"]
     verdicts = gcp_safety.checks(list(recs.values()), None, TODAY)
     assert {v["verdict"] for v in verdicts.values()} == {"care"} and "Ask the owner" in verdicts[keys["id"]]["headline"]
 
