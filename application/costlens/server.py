@@ -950,10 +950,14 @@ def make_handler(db_path: str, source_label: str):
             return "A CostLens user"
 
         def _mail_owners(self, mail_ses, decisions, saved: dict, tokens: dict, asked_by: str) -> str:
-            """One email to each owner asked, each with their own link; the first problem, or ""."""
-            problems = [mail_ses.send(owner, *decisions.owner_email(saved, f"{self._site()}/owner/answer?t={token}", asked_by, False, owner))
-                        for owner, token in tokens.items()]
-            return next((p for p in problems if p), "")
+            """One email to each owner asked, each with their own link; the first problem, or "". Each email is written to the outbox
+            first, so one that fails now is sent again by the hourly job."""
+            from . import outbox
+            ids = [outbox.queue(self.conn, owner, *decisions.owner_email(saved, f"{self._site()}/owner/answer?t={token}", asked_by, False, owner),
+                                kind="owner", ref=saved["recommendation_id"], key=hashlib.sha256(token.encode()).hexdigest())
+                   for owner, token in tokens.items()]
+            done = outbox.deliver(self.conn, mail_ses.send, ids)
+            return next(iter(done["problems"].values()), "")
 
         def _briefed(self, conn, decisions, saved: dict) -> dict:
             """The AI summary the owner is sent, written once per decision from its facts; without it the owner gets the facts alone."""

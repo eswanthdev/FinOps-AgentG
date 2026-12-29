@@ -757,6 +757,13 @@ CREATE TABLE IF NOT EXISTS rec_outcomes (
     updated_at TEXT NOT NULL,
     investigation_id INTEGER
 );
+-- Emails owed to someone, until they are sent (outbox.py). The body holds a one-time link, so it is blanked once sent or given up.
+CREATE TABLE IF NOT EXISTS mail_outbox (
+    id TEXT PRIMARY KEY, kind TEXT NOT NULL, ref TEXT NOT NULL, to_addr TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL,
+    created_at TEXT NOT NULL, next_at TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, claimed_until TEXT,
+    sent_at TEXT, last_error TEXT
+);
+CREATE INDEX IF NOT EXISTS mail_outbox_due ON mail_outbox(sent_at, next_at);
 """
 
 

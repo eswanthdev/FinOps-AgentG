@@ -63,13 +63,15 @@ def run(db: str) -> dict:
             from . import mail_ses
             host = os.environ.get("COSTLENS_ALLOWED_HOSTS", "").split(",")[0].strip()
             if mail_ses.sender() and host:  # an owner who has not answered is asked again after 3 and 7 days, with a new link
-                reminded = 0
+                import hashlib
+                from . import outbox
+                ids = []
                 for rec_id in made.reminders_due(conn, now):
                     d, tokens = made.ask(conn, rec_id, "CostLens", now.isoformat(timespec="seconds"), reminder=True)
-                    for owner, token in tokens.items():  # only the owners who have not said yes
-                        if not mail_ses.send(owner, *made.owner_email(d, f"https://{host}/owner/answer?t={token}", d.get("owner_asked_by") or d["decided_by"], True, owner)):
-                            reminded += 1
-                done["owner_reminders"] = reminded
+                    for owner, token in tokens.items():  # only the owners who have not said yes; written down first, then sent
+                        ids.append(outbox.queue(conn, owner, *made.owner_email(d, f"https://{host}/owner/answer?t={token}", d.get("owner_asked_by") or d["decided_by"], True, owner),
+                                                kind="owner_reminder", ref=rec_id, key=hashlib.sha256(token.encode()).hexdigest()))
+                done["owner_reminders"] = outbox.deliver(conn, mail_ses.send, ids)["sent"]
             if now.weekday() == 0 and alerts_sns.topic():  # one email a week to each owner with something waiting
                 week = "%04d-W%02d" % now.isocalendar()[:2]
                 before = conn.total_changes
@@ -413,6 +415,19 @@ def run(db: str) -> dict:
         finally:
             conn.close()
             clouds.CLOUD.reset(token)
+    def mail():
+        """Emails still owed (a failure earlier, or a host that stopped before sending) are sent now; sent ones older than 90 days go."""
+        from . import mail_ses, outbox
+        conn = connect(db)
+        try:
+            done = outbox.deliver(conn, mail_ses.send) if mail_ses.sender() else {"sent": 0, "failed": 0}
+            left = outbox.waiting(conn)
+            from . import records
+            records.metric("MailWaiting", left["waiting"])
+            records.metric("MailGivenUp", left["given_up"])
+            return {"sent": done["sent"], "failed": done["failed"], **left, "purged": outbox.purge(conn)}
+        finally:
+            conn.close()
     def records_check():
         """The count of each kind of record, as metrics, and the second copy compared from scratch."""
         from . import records
@@ -422,7 +437,7 @@ def run(db: str) -> dict:
         finally:
             conn.close()
     from .ingest import azure_export
-    steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("budgets", budgets), ("decisions", decisions), ("automations", automations), ("architecture", architecture), ("connections", connections), ("kubernetes", kubernetes), ("ai_providers", ai_providers), ("saas", saas), ("purge", purge), ("records", records_check)]
+    steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("budgets", budgets), ("decisions", decisions), ("automations", automations), ("architecture", architecture), ("connections", connections), ("kubernetes", kubernetes), ("ai_providers", ai_providers), ("saas", saas), ("purge", purge), ("mail", mail), ("records", records_check)]
     if azure_export.enabled():  # copies the Azure cost export into the lake when it changed; nothing is written to Azure
         from .ingest import azure_advisor, azure_resources
         steps[:0] = [("azure", azure_export.run), ("azure_advisor", azure_advisor.run), ("azure_resources", lambda: azure_resources.run(facts=azure_facts_inputs)),
@@ -460,6 +475,8 @@ def maintenance(db: str, event: dict) -> dict:
     and the function has no public address.
 
     reconcile: compare every record with the second copy now (also the first fill of it).
+    clear-sample: remove SaaS and AI provider rows of vendors with no key set up: made-up data left in the state by the bad saves of
+               26-29 December 2026. Nothing is removed unless "apply" is true.
     inspect:   counts per kind of record in saved copies of the state (bucket versions).
     recover:   put back the records that bad saves removed. "versions" lists [good, bad] version pairs, newest first; nothing is
                written unless "apply" is true."""
@@ -468,6 +485,8 @@ def maintenance(db: str, event: dict) -> dict:
     from . import records, recovery, shared_store
     from .store import connect
     what = event.get("maintenance")
+    if what == "clear-sample":
+        return clear_sample(db, event.get("apply") is True)
     if what == "reconcile":
         conn = connect(db)
         try:
@@ -503,6 +522,34 @@ def maintenance(db: str, event: dict) -> dict:
         finally:
             for c in opened.values():
                 c.close()
+
+
+SAMPLE_TABLES = {"saas": ("saas_costs", "saas_vendors"),
+                 "ai": ("ai_provider_costs", "ai_provider_usage", "ai_provider_hours", "ai_provider_status", "ai_tool_daily", "ai_tool_days",
+                        "ai_tool_seats", "ai_tool_summary", "ai_user_spend")}
+
+
+def clear_sample(db: str, apply: bool) -> dict:
+    """Rows of a SaaS vendor or AI provider whose key is not set up cannot have come from it: they are sample data."""
+    from .ingest import ai_providers, saas
+    from .store import connect, transaction
+    conn = connect(db)
+    try:
+        plan = {}
+        for kind, tables in SAMPLE_TABLES.items():
+            column, real = ("vendor", saas.configured) if kind == "saas" else ("provider", ai_providers.configured)
+            for table in tables:
+                for name, n in conn.execute(f"SELECT {column}, COUNT(*) FROM {table} GROUP BY {column}").fetchall():
+                    if not real(str(name)):
+                        plan.setdefault(table, {})[str(name)] = n
+        if apply and plan:
+            with transaction(conn):
+                for table, names in plan.items():
+                    column = "vendor" if table.startswith("saas") else "provider"
+                    conn.execute(f"DELETE FROM {table} WHERE {column} IN ({','.join('?' * len(names))})", list(names))
+        return {"applied": bool(apply and plan), "rows": plan}
+    finally:
+        conn.close()
 
 
 def serve(db: str, port: int) -> None:

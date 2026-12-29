@@ -207,3 +207,17 @@ def test_a_new_id_never_takes_the_id_of_another_lost_record(tmp_path):
     lost["dashboards"].sort(key=lambda r: r["id"])  # the record needing a new id comes first
     done = recovery.merge(target, [lost], apply=True)
     assert done["skipped"] == {} and sorted(r[0] for r in target.execute("SELECT title FROM dashboards")) == ["made today", "old one", "old two"]
+
+
+def test_sample_rows_of_vendors_with_no_key_are_cleared_and_real_ones_stay(tmp_path, monkeypatch):
+    from costlens.store import connect
+    monkeypatch.setenv("COSTLENS_SAAS_ELASTIC_KEY", '{"key": "x"}')
+    path = tmp_path / "app.sqlite"
+    conn = connect(path)
+    for vendor in ("elastic", "datadog"):
+        conn.execute("INSERT INTO saas_vendors (vendor, name, source) VALUES (?, ?, 'api')", (vendor, vendor))
+    conn.close()
+    dry = jobs.clear_sample(str(path), apply=False)
+    assert dry == {"applied": False, "rows": {"saas_vendors": {"datadog": 1}}}
+    jobs.clear_sample(str(path), apply=True)
+    assert [r[0] for r in connect(path).execute("SELECT vendor FROM saas_vendors")] == ["elastic"]
