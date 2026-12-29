@@ -65,3 +65,23 @@ days) and invoke the jobs function directly; nothing is written without `"apply"
 
 Only records the bad save removed come back; records made since stay as they are.
 
+Every month the hourly job restores `costlens-records` into the scratch table `costlens-records-drill`, compares the two and deletes
+the scratch table (`RestoreDrillFailed`, alarm `RecordCopyAlarm`). The result is kept in the state's `meta` row `restore_drill`.
+
+The made-up SaaS and AI provider rows the bad saves left behind can be listed, and removed with `"apply": true`:
+
+```json
+{"maintenance": "clear-sample", "apply": false}
+```
+
+## Hourly jobs and owner emails
+
+The schedule starts the jobs function once an hour. It puts one message per workspace (aws, kubernetes, ai, saas, azure, gcp,
+upkeep) on the jobs queue, and each runs as its own invocation, at most three at once. A failed step is recorded and counted
+(`JobStepsFailed`, alarm `JobsErrorsAlarm`); an invocation that fails twice lands in the dead-letter queue (`JobsDeadLetterAlarm`).
+If the queue refuses, the function does all the work itself as before.
+
+Owner emails are written to the `mail_outbox` table first and then sent. One that fails is tried again by the `upkeep` job (after 5
+minutes, 15 minutes, 1 hour, then every 3 hours, eight times in all); one given up raises `RecordCopyAlarm`. The one-time link in an
+email is blanked once it is sent or given up.
+

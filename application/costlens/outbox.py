@@ -61,8 +61,8 @@ def deliver(conn, send, ids=None, now=None) -> dict:
     try:
         rows = _claim(conn, ids, moment) if ids is None or ids else []
     except Conflict:  # another host is sending these now
-        return {"sent": 0, "failed": 0, "problems": {}}
-    sent, problems = 0, {}
+        return {"sent": 0, "failed": 0, "problems": {}, "given_up": 0}
+    sent, problems, given_up = 0, {}, 0
     for row in rows:
         problem = send(row["to_addr"], row["subject"], row["body"])
         tries = row["attempts"] + 1
@@ -74,7 +74,8 @@ def deliver(conn, send, ids=None, now=None) -> dict:
             conn.execute("UPDATE mail_outbox SET attempts = ?, claimed_until = NULL, last_error = ?, next_at = ?, body = CASE WHEN ? >= ? THEN '' ELSE body END WHERE id = ?",
                          (tries, str(problem)[:300], _iso(moment + timedelta(seconds=wait)), tries, MAX_ATTEMPTS, row["id"]))
             problems[row["id"]] = str(problem)
-    return {"sent": sent, "failed": len(problems), "problems": problems}
+            given_up += tries >= MAX_ATTEMPTS
+    return {"sent": sent, "failed": len(problems), "problems": problems, "given_up": given_up}
 
 
 def waiting(conn) -> dict:

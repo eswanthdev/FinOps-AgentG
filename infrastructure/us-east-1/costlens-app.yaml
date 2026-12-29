@@ -154,6 +154,12 @@ Resources:
               - {Effect: Allow, Action: "sns:Publish", Resource: !Ref BudgetTopic}  # the hourly check tells a reached budget level by email
               - {Effect: Allow, Action: "sts:AssumeRole", Resource: "arn:aws:iam::*:role/cl-*-reader"}  # the hourly check of connections waiting for the customer's stack
               - {Effect: Allow, Action: "s3:GetObjectVersion", Resource: !Sub "${StateBucket.Arn}/state/costlens.sqlite"}  # recovery reads saved copies; started only by an operator
+              - {Effect: Allow, Action: ["sqs:SendMessage", "sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes", "sqs:ChangeMessageVisibility"], Resource: !GetAtt JobsQueue.Arn}
+              - {Effect: Allow, Action: "dynamodb:RestoreTableToPointInTime", Resource: !GetAtt Records.Arn}  # the monthly restore drill
+              - Effect: Allow  # the drill's scratch table, and no other: restored, counted, deleted
+                Action: ["dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:GetItem", "dynamodb:Query", "dynamodb:Scan", "dynamodb:BatchWriteItem", "dynamodb:DescribeTable", "dynamodb:DeleteTable"]
+                Resource: !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${Records}-drill"
+              - {Effect: Allow, Action: "dynamodb:Scan", Resource: !GetAtt Records.Arn}  # the drill counts the live table
               - !If  # an owner's reminder email: from the one verified address, nothing else
                 - HasMail
                 - {Effect: Allow, Action: "ses:SendEmail", Resource: !Sub "arn:aws:ses:${AWS::Region}:${AWS::AccountId}:identity/*", Condition: {StringEquals: {"ses:FromAddress": !Ref MailFrom}}}
@@ -254,6 +260,7 @@ Resources:
           COSTLENS_LAKE_DATABASE: !Ref Database
           COSTLENS_STATE_URI: !Sub "s3://${StateBucket}/state/costlens.sqlite"
           COSTLENS_RECORDS_TABLE: !Ref Records  # every saved record is copied here too
+          COSTLENS_JOBS_QUEUE: !Ref JobsQueue  # the hourly start queues one job per workspace
           COSTLENS_SCOPE_URI: !Sub "s3://${StateBucket}/config/scope.json"
           COSTLENS_BACKEND: cloud
           COSTLENS_RUNTIME: local
@@ -488,14 +495,44 @@ Resources:
   JobsErrorsAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
-      AlarmDescription: CostLens scheduled work failed twice in three hours
-      Namespace: AWS/Lambda
-      MetricName: Errors
-      Dimensions: [{Name: FunctionName, Value: !Ref Jobs}]
-      Statistic: Sum
-      Period: 3600
+      AlarmDescription: CostLens scheduled work failed twice in three hours (the function, or a step of a workspace's job)
+      Metrics:
+        - {Id: crashed, ReturnData: false, MetricStat: {Metric: {Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{Name: FunctionName, Value: !Ref Jobs}]}, Period: 3600, Stat: Sum}}
+        - {Id: steps, ReturnData: false, MetricStat: {Metric: {Namespace: CostLens, MetricName: JobStepsFailed}, Period: 3600, Stat: Sum}}
+        - {Id: total, Expression: "FILL(crashed,0) + FILL(steps,0)", Label: failures}
       EvaluationPeriods: 3
       DatapointsToAlarm: 2
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+  JobsDeadLetter:  # a workspace's job that failed twice lands here, and the alarm below fires
+    Type: AWS::SQS::Queue
+    Properties: {SqsManagedSseEnabled: true, MessageRetentionPeriod: 1209600}
+  JobsQueue:  # the hourly start puts one message here per workspace; each runs as its own invocation
+    Type: AWS::SQS::Queue
+    Properties:
+      SqsManagedSseEnabled: true
+      VisibilityTimeout: 1800  # three times the function's limit
+      MessageRetentionPeriod: 21600
+      RedrivePolicy: {deadLetterTargetArn: !GetAtt JobsDeadLetter.Arn, maxReceiveCount: 2}
+  JobsFromQueue:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: !GetAtt JobsQueue.Arn
+      FunctionName: !Ref Jobs
+      BatchSize: 1
+      ScalingConfig: {MaximumConcurrency: 3}  # few at once: they all save to the same state
+  JobsDeadLetterAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: A workspace's hourly job failed twice and is waiting in the dead-letter queue
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions: [{Name: QueueName, Value: !GetAtt JobsDeadLetter.QueueName}]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
       Threshold: 1
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
@@ -621,11 +658,13 @@ Resources:
   RecordCopyAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
-      AlarmDescription: Records were saved but not copied to the second store, or the journal is behind. The hourly check copies what was missed
+      AlarmDescription: Records were not copied to the second store or the journal, the monthly restore drill failed, or an owner email could not be sent after eight tries
       Metrics:
         - {Id: mirror, ReturnData: false, MetricStat: {Metric: {Namespace: CostLens, MetricName: RecordMirrorFailed}, Period: 3600, Stat: Sum}}
         - {Id: journal, ReturnData: false, MetricStat: {Metric: {Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{Name: FunctionName, Value: !Ref JournalFunction}]}, Period: 3600, Stat: Sum}}
-        - {Id: total, Expression: "FILL(mirror,0) + FILL(journal,0)", Label: copies missed}
+        - {Id: drill, ReturnData: false, MetricStat: {Metric: {Namespace: CostLens, MetricName: RestoreDrillFailed}, Period: 3600, Stat: Sum}}
+        - {Id: mail, ReturnData: false, MetricStat: {Metric: {Namespace: CostLens, MetricName: MailGivenUp}, Period: 3600, Stat: Sum}}
+        - {Id: total, Expression: "FILL(mirror,0) + FILL(journal,0) + 3 * FILL(drill,0) + 3 * FILL(mail,0)", Label: "copies missed, failed drills, undelivered emails"}
       EvaluationPeriods: 1
       DatapointsToAlarm: 1
       Threshold: 3

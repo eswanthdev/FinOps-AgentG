@@ -13,7 +13,24 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 log = logging.getLogger("costlens.jobs")
 
 
-def run(db: str) -> dict:
+GROUPS = {"upkeep": ("purge", "mail", "records", "restore_drill"), "kubernetes": ("kubernetes",), "ai": ("ai_providers",), "saas": ("saas",)}
+
+
+def group_of(step: str) -> str:
+    """Each workspace's steps run as their own job: a slow or broken one never holds up or stops another."""
+    for name, steps in GROUPS.items():
+        if step in steps:
+            return name
+    return "azure" if step.startswith("azure") else "gcp" if step.startswith("gcp") else "aws"
+
+
+def groups() -> list[str]:
+    from .ingest import azure_export, gcp_export
+    return ["aws", "kubernetes", "ai", "saas"] + (["azure"] if azure_export.enabled() else []) + (["gcp"] if gcp_export.enabled() else []) + ["upkeep"]
+
+
+def run(db: str, group: str | None = None) -> dict:
+    """The hourly steps: all of them, or one workspace's (group)."""
     from . import customer, lake
     from .agent import session
     from .store import connect, purge_audit
@@ -420,12 +437,22 @@ def run(db: str) -> dict:
         from . import mail_ses, outbox
         conn = connect(db)
         try:
-            done = outbox.deliver(conn, mail_ses.send) if mail_ses.sender() else {"sent": 0, "failed": 0}
+            done = outbox.deliver(conn, mail_ses.send) if mail_ses.sender() else {"sent": 0, "failed": 0, "given_up": 0}
             left = outbox.waiting(conn)
             from . import records
             records.metric("MailWaiting", left["waiting"])
-            records.metric("MailGivenUp", left["given_up"])
+            records.metric("MailGivenUp", done["given_up"])  # given up in this run: the alarm fires once, not for ever
             return {"sent": done["sent"], "failed": done["failed"], **left, "purged": outbox.purge(conn)}
+        finally:
+            conn.close()
+    def restore_drill():
+        """Once a month the records table is restored into a scratch table, compared with the live one and the scratch deleted."""
+        from . import drill
+        if not os.environ.get("COSTLENS_RECORDS_TABLE"):
+            return "skipped: no records table"
+        conn = connect(db)
+        try:
+            return drill.step(conn, os.environ["COSTLENS_RECORDS_TABLE"])
         finally:
             conn.close()
     def records_check():
@@ -437,7 +464,7 @@ def run(db: str) -> dict:
         finally:
             conn.close()
     from .ingest import azure_export
-    steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("budgets", budgets), ("decisions", decisions), ("automations", automations), ("architecture", architecture), ("connections", connections), ("kubernetes", kubernetes), ("ai_providers", ai_providers), ("saas", saas), ("purge", purge), ("mail", mail), ("records", records_check)]
+    steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("budgets", budgets), ("decisions", decisions), ("automations", automations), ("architecture", architecture), ("connections", connections), ("kubernetes", kubernetes), ("ai_providers", ai_providers), ("saas", saas), ("purge", purge), ("mail", mail), ("records", records_check), ("restore_drill", restore_drill)]
     if azure_export.enabled():  # copies the Azure cost export into the lake when it changed; nothing is written to Azure
         from .ingest import azure_advisor, azure_resources
         steps[:0] = [("azure", azure_export.run), ("azure_advisor", azure_advisor.run), ("azure_resources", lambda: azure_resources.run(facts=azure_facts_inputs)),
@@ -446,6 +473,8 @@ def run(db: str) -> dict:
     if gcp_export.enabled():  # copies the Google Cloud billing export, resources and recommendations; nothing is written to Google
         from .ingest import gcp_prices, gcp_resources
         steps[:0] = [("gcp", gcp_export.run), ("gcp_resources", gcp_resources.run), ("gcp_prices", gcp_prices.run), ("gcp_architecture", gcp_architecture), ("gcp_actions", gcp_actions), ("gcp_budgets", gcp_budgets), ("gcp_anomalies", gcp_anomalies), ("gcp_decisions", gcp_decisions)]
+    if group is not None:
+        steps = [(name, step) for name, step in steps if group_of(name) == group]
     for name, step in steps:
         try:
             done[name] = step()
@@ -453,17 +482,27 @@ def run(db: str) -> dict:
             safe = str(exc)[:300] if isinstance(exc, (azure_export.AzureExportError, gcp_export.GcpError)) else ""  # its messages hold no secret or data
             log.error("job %s failed: %s %s", name, type(exc).__name__, safe)
             failed[name] = (type(exc).__name__ + ": " + safe) if safe else type(exc).__name__
-    print(json.dumps({"event": "jobs", "done": done, "failed": failed}, default=str), flush=True)
-    try:  # each step's last outcome, for Workspace tools
-        from datetime import datetime, timezone
-        from .workflow import azure_sources
-        conn = connect(db)
+    print(json.dumps({"event": "jobs", "group": group, "done": done, "failed": failed}, default=str), flush=True)
+    from . import records
+    records.metric("JobStepsFailed", len(failed))
+    from .store import transaction
+    from .workflow.storage import Conflict
+    for attempt in range(3):  # each step's last outcome, for Workspace tools; groups finish at the same time, so read and write together
         try:
-            azure_sources.remember_run(conn, done, failed, datetime.now(timezone.utc).isoformat(timespec="seconds"))
-        finally:
-            conn.close()
-    except Exception:  # noqa: BLE001 - the run itself is done; only its record is missing
-        log.error("job record not kept")
+            from datetime import datetime, timezone
+            from .workflow import azure_sources
+            conn = connect(db)
+            try:
+                with transaction(conn):
+                    azure_sources.remember_run(conn, done, failed, datetime.now(timezone.utc).isoformat(timespec="seconds"))
+            finally:
+                conn.close()
+            break
+        except Conflict:
+            continue
+        except Exception:  # noqa: BLE001 - the run itself is done; only its record is missing
+            log.error("job record not kept")
+            break
     return {"done": done, "failed": failed}
 
 
@@ -552,6 +591,19 @@ def clear_sample(db: str, apply: bool) -> dict:
         conn.close()
 
 
+def enqueue(queue_url: str, sqs=None) -> list[str]:
+    if sqs is None:
+        import boto3
+        sqs = boto3.client("sqs")
+    wanted = groups()
+    for start in range(0, len(wanted), 10):
+        part = wanted[start:start + 10]
+        answer = sqs.send_message_batch(QueueUrl=queue_url, Entries=[{"Id": g, "MessageBody": json.dumps({"group": g})} for g in part])
+        if answer.get("Failed"):
+            raise RuntimeError("the jobs queue refused " + ", ".join(f["Id"] for f in answer["Failed"]))
+    return wanted
+
+
 def serve(db: str, port: int) -> None:
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -582,6 +634,21 @@ def serve(db: str, port: int) -> None:
                 except Exception as exc:  # noqa: BLE001
                     log.error("maintenance failed: %s", type(exc).__name__)
                     return self.reply(500, {"error": type(exc).__name__, "detail": str(exc)[:300]})
+            if isinstance(event, dict) and isinstance(event.get("Records"), list):  # from the jobs queue: one workspace each
+                results = {}
+                for message in event["Records"]:
+                    try:
+                        wanted = json.loads(message.get("body") or "{}").get("group")
+                    except (ValueError, AttributeError):
+                        wanted = None
+                    if wanted in groups():
+                        results[wanted] = run(db, wanted)  # a failed step is recorded and counted; the message is done
+                return self.reply(200, {"ran": list(results)})
+            if os.environ.get("COSTLENS_JOBS_QUEUE"):  # the hourly start: one message per workspace, each run on its own
+                try:
+                    return self.reply(200, {"queued": enqueue(os.environ["COSTLENS_JOBS_QUEUE"])})
+                except Exception as exc:  # noqa: BLE001 - the queue is down: do the work here instead
+                    log.error("jobs queue refused: %s; running here", type(exc).__name__)
             result = run(db)
             self.reply(500 if result["failed"] else 200, result)
     HTTPServer(("127.0.0.1", port), Handler).serve_forever()
