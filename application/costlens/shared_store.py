@@ -13,6 +13,9 @@ already sent to a browser stays valid when the statement runs again.
 
 Audit events alone do not cause a write. They are published with the next saved change, or after a few minutes, and are also
 written to the server log at once, because a host can disappear before then.
+Two more safeguards (records.py): a copy in which a kind of record lost more than half its rows with no DELETE asking for it is never
+saved, and every saved change to a record is mirrored to a second store (DynamoDB) when COSTLENS_RECORDS_TABLE is set. Each save
+numbers itself (meta 'state_seq'), so an older save never overwrites a newer one in the second copy.
 Enabled by COSTLENS_STATE_URI=s3://bucket/key.sqlite. Bucket versioning is the backup.
 """
 from __future__ import annotations
@@ -27,12 +30,14 @@ import tempfile
 import threading
 import time
 
+from . import records
 from .workflow.storage import Conflict
 
 log = logging.getLogger("costlens.shared_store")
 _WRITE = re.compile(r"\s*(INSERT|UPDATE|DELETE|REPLACE)\b", re.I)
 _INSERT = re.compile(r"\s*INSERT\s+(?:OR\s+\w+\s+)?INTO\s+(\w+)", re.I)
 _AUDIT = re.compile(r"\s*INSERT\s+INTO\s+audit_events\b", re.I)
+_TABLE = re.compile(r"\s*(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)\s+[\"`]?(\w+)", re.I)
 AUDIT_LIMIT, AUDIT_SECONDS, ATTEMPTS, BATCH_SECONDS = 50, 300, 6, 2
 _STATE = None
 _LOCK = threading.RLock()
@@ -40,6 +45,10 @@ _LOCK = threading.RLock()
 
 class Newer(Exception):
     """S3 holds a newer copy than the one this environment started from."""
+
+
+class Shrinking(RuntimeError):
+    """The copy about to be saved lost records that no DELETE asked to remove. It is never saved."""
 
 
 class SharedState:
@@ -57,6 +66,7 @@ class SharedState:
         self.etag = None
         self.path = None  # the one local file this state is the copy of
         self.audit, self.audit_since = [], 0.0
+        self.counts = None  # rows per kind of record in the copy last loaded or saved
 
     @staticmethod
     def _code(exc):
@@ -86,11 +96,26 @@ class SharedState:
             finally:
                 source.close()
         self.etag = found["ETag"]
+        loaded = records.counts(conn)
+        lost = records.shrunk(self.counts, loaded)
+        if lost:  # someone saved a copy with far fewer records: alarm at once, the second copy and bucket versions still hold them
+            log.error("the saved state lost records: %s", lost)
+            records.metric("StateShrinkSeen")
+        self.counts = loaded
         conn.replay(self.audit + conn.pending)
         return True
 
     def publish(self, conn) -> None:
         condition = {"IfMatch": self.etag} if self.etag else {"IfNoneMatch": "*"}
+        now = records.counts(conn)
+        lost = records.shrunk(self.counts, now, getattr(conn, "deleted", set()))
+        if lost:
+            log.error("refused to save a copy that lost records: %s", lost)
+            records.metric("StateShrinkRefused")
+            raise Shrinking("This change would have removed records nobody asked to delete, so it was not saved. Try again.")
+        sqlite3.Connection.execute(conn, "INSERT INTO meta(key, value) VALUES ('state_seq', '1') "
+                                         "ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1")
+        seq = int(sqlite3.Connection.execute(conn, "SELECT value FROM meta WHERE key = 'state_seq'").fetchone()[0])
         try:
             saved = self.s3.put_object(Bucket=self.bucket, Key=self.key, Body=conn.serialize(), ContentType="application/vnd.sqlite3",
                                        ServerSideEncryption="AES256", **condition, **self.owner)
@@ -100,6 +125,24 @@ class SharedState:
             raise
         self.etag = saved["ETag"]
         self.audit.clear()
+        self.counts = now
+        touched = getattr(conn, "touched", set())
+        if isinstance(conn, SharedConnection):
+            conn.touched, conn.deleted = set(), set()
+        self.mirror(conn, touched, seq)
+
+    @staticmethod
+    def mirror(conn, touched, seq) -> None:
+        """Copy the saved changes to the second store. A failure never fails the save: the hourly check copies what was missed."""
+        copy = records.mirror()
+        which = [t for t in touched if t in records.RECORDS]
+        if copy is None or not which:
+            return
+        try:
+            copy.sync(conn, which, seq)
+        except Exception as exc:  # noqa: BLE001
+            log.error("records were saved but not copied to the second store: %s", type(exc).__name__)
+            records.metric("RecordMirrorFailed")
 
 
 class SharedConnection(sqlite3.Connection):
@@ -108,6 +151,8 @@ class SharedConnection(sqlite3.Connection):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.pending: list[tuple] = []
+        self.touched: set[str] = set()  # tables written since the last save, for the second copy
+        self.deleted: set[str] = set()  # tables a DELETE asked to shrink since the last save
         self._inside = False
         self._before = 0
         self._since = 0.0
@@ -129,9 +174,23 @@ class SharedConnection(sqlite3.Connection):
             super().execute("INSERT INTO sqlite_sequence(name, seq) VALUES (?, ?)", (found[1], step))
         return found[1]
 
+    def _track(self, sql) -> None:
+        if _WRITE.match(sql):
+            found = _TABLE.match(sql)
+            if found:
+                self.touched.add(found[1])
+                if sql.lstrip()[:6].upper() == "DELETE":
+                    self.deleted.add(found[1])
+
+    def executemany(self, sql, parameters):
+        if self.state is not None:
+            self._track(sql)
+        return super().executemany(sql, parameters)
+
     def execute(self, sql, parameters=()):
         if self.state is None:
             return super().execute(sql, parameters)
+        self._track(sql)
         word = sql.lstrip()[:8].upper()
         if word.startswith("BEGIN"):
             self.flush()
@@ -194,6 +253,10 @@ class SharedConnection(sqlite3.Connection):
             except Newer:
                 state.refresh(self)
                 time.sleep(0.05 * attempt)
+            except Shrinking:
+                self.pending.clear()  # nothing in this batch is saved; the next request starts from the saved copy
+                state.etag = None
+                raise
             except Exception:
                 state.etag = None  # the local copy holds a change that was not saved
                 raise

@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 log = logging.getLogger("costlens.jobs")
@@ -412,8 +413,16 @@ def run(db: str) -> dict:
         finally:
             conn.close()
             clouds.CLOUD.reset(token)
+    def records_check():
+        """The count of each kind of record, as metrics, and the second copy compared from scratch."""
+        from . import records
+        conn = connect(db)
+        try:
+            return records.reconcile(conn)
+        finally:
+            conn.close()
     from .ingest import azure_export
-    steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("budgets", budgets), ("decisions", decisions), ("automations", automations), ("architecture", architecture), ("connections", connections), ("kubernetes", kubernetes), ("ai_providers", ai_providers), ("saas", saas), ("purge", purge)]
+    steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("budgets", budgets), ("decisions", decisions), ("automations", automations), ("architecture", architecture), ("connections", connections), ("kubernetes", kubernetes), ("ai_providers", ai_providers), ("saas", saas), ("purge", purge), ("records", records_check)]
     if azure_export.enabled():  # copies the Azure cost export into the lake when it changed; nothing is written to Azure
         from .ingest import azure_advisor, azure_resources
         steps[:0] = [("azure", azure_export.run), ("azure_advisor", azure_advisor.run), ("azure_resources", lambda: azure_resources.run(facts=azure_facts_inputs)),
@@ -443,6 +452,57 @@ def run(db: str) -> dict:
     return {"done": done, "failed": failed}
 
 
+_VERSION = re.compile(r"[A-Za-z0-9._-]{1,1024}")
+
+
+def maintenance(db: str, event: dict) -> dict:
+    """Operator work. It starts only when someone allowed to invoke this function sends it directly; the schedule sends {"job": ...}
+    and the function has no public address.
+
+    reconcile: compare every record with the second copy now (also the first fill of it).
+    inspect:   counts per kind of record in saved copies of the state (bucket versions).
+    recover:   put back the records that bad saves removed. "versions" lists [good, bad] version pairs, newest first; nothing is
+               written unless "apply" is true."""
+    import sqlite3
+    import tempfile
+    from . import records, recovery, shared_store
+    from .store import connect
+    what = event.get("maintenance")
+    if what == "reconcile":
+        conn = connect(db)
+        try:
+            return records.reconcile(conn)
+        finally:
+            conn.close()
+    if what not in ("inspect", "recover"):
+        raise ValueError("maintenance must be reconcile, inspect or recover")
+    pairs = event.get("versions")
+    flat = [v for pair in pairs for v in pair] if isinstance(pairs, list) and all(isinstance(p, list) for p in pairs) else []
+    if not flat or len(flat) > 24 or (what == "recover" and any(len(p) != 2 for p in pairs)) or not all(isinstance(v, str) and _VERSION.fullmatch(v) for v in flat):
+        raise ValueError("versions must be a list of bucket version ids, in pairs [good, bad] for recover")
+    state = shared_store.current()
+    with tempfile.TemporaryDirectory() as folder:
+        opened = {}
+        for v in dict.fromkeys(flat):
+            body = state.s3.get_object(Bucket=state.bucket, Key=state.key, VersionId=v, **state.owner)["Body"].read()
+            path = os.path.join(folder, f"{len(opened)}.sqlite")
+            with open(path, "wb") as handle:
+                handle.write(body)
+            opened[v] = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            if what == "inspect":
+                return {v: {t: n for t, n in records.counts(c, records.RECORDS).items() if n} for v, c in opened.items()}
+            found = [recovery.victims(opened[good], opened[bad]) for good, bad in pairs]
+            conn = connect(db)
+            try:
+                return recovery.merge(conn, found, apply=event.get("apply") is True)
+            finally:
+                conn.close()
+        finally:
+            for c in opened.values():
+                c.close()
+
+
 def serve(db: str, port: int) -> None:
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -460,9 +520,19 @@ def serve(db: str, port: int) -> None:
             self.reply(200 if self.path == "/healthz" else 404, {"status": "ok"})
 
         def do_POST(self):
-            self.rfile.read(min(65536, int(self.headers.get("Content-Length") or 0)))
+            raw = self.rfile.read(min(65536, int(self.headers.get("Content-Length") or 0)))
             if self.path != "/events":
                 return self.reply(404, {})
+            try:
+                event = json.loads(raw or b"{}")
+            except ValueError:
+                event = {}
+            if isinstance(event, dict) and "maintenance" in event:
+                try:
+                    return self.reply(200, maintenance(db, event))
+                except Exception as exc:  # noqa: BLE001
+                    log.error("maintenance failed: %s", type(exc).__name__)
+                    return self.reply(500, {"error": type(exc).__name__, "detail": str(exc)[:300]})
             result = run(db)
             self.reply(500 if result["failed"] else 200, result)
     HTTPServer(("127.0.0.1", port), Handler).serve_forever()

@@ -42,3 +42,26 @@ history of the main account: all changes in us-east-1, us-east-2 and us-west-2, 
 as Athena queries and new log streams, were left out. CloudTrail did not write these files, so log file validation does not cover them.
 
 When an account joins the organisation, its events are recorded at once, but add its ID to the `Accounts` parameter so they can be searched.
+
+## Records lost or at risk
+
+Since 29 December 2026 what people write (decisions, policies, dashboards, budgets, rules, access, purchases) is protected three ways:
+
+- The state refuses to save a copy in which a kind of record lost more than half its rows with no DELETE asking for it (`StateShrinkRefused`).
+- Every saved record is copied to the DynamoDB table `costlens-records`, one item per record. A delete marks the item (`d = true`) and keeps
+  the row. The table has deletion protection, 35 days of point-in-time recovery and a daily AWS Backup kept 90 days. Its stream is
+  written to the locked bucket `costlens-journal-<account>` (one year, governance mode).
+- The hourly job counts every kind of record (metric `CostLens/Records` by `Table`) and compares the state with the copy; a record the
+  state lost without a delete is marked and counted (`RecordsMissing`). The alarm `StateShrinkAlarm` mails the administrator.
+
+To put back records a bad save removed, find the version pairs around the shrink (old versions of `state/costlens.sqlite` are kept 180
+days) and invoke the jobs function directly; nothing is written without `"apply": true`:
+
+```json
+{"maintenance": "inspect", "versions": [["<version id>"]]}
+{"maintenance": "recover", "versions": [["<last good version>", "<version that lost records>"]], "apply": false}
+{"maintenance": "reconcile"}
+```
+
+Only records the bad save removed come back; records made since stay as they are.
+
