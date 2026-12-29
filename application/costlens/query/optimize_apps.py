@@ -120,7 +120,7 @@ def _saving(recs: list[dict]) -> int:
 
 
 def _order(recs: list[dict]) -> list[dict]:
-    return sorted(recs, key=lambda r: (not r.get("counted"), -(r.get("monthly_savings_usd") or 0), -(r.get("current_monthly_cost_usd") or 0), r["id"]))
+    return sorted(recs, key=lambda r: (-(r.get("monthly_savings_usd") or 0), -(r.get("current_monthly_cost_usd") or 0), r["id"]))
 
 
 def _row(name: str, recs: list[dict], nanos: int | None, rest: bool) -> dict:

@@ -54,7 +54,7 @@ def test_what_counts_as_idle_in_every_cloud():
 
 def test_the_idle_view_groups_by_kind_of_service_and_counts_each_resource_once():
     found = optimize_lake.view(idle_report(), "idle")
-    assert found["view"] == "idle" and [r["id"] for r in found["recommendations"]] == ["hub-stop", "rule-elb", "rule-vol", "rule-idle"]
+    assert found["view"] == "idle" and [r["id"] for r in found["recommendations"]] == ["hub-stop", "rule-idle", "rule-elb", "rule-vol"]  # the biggest saving first
     total = found["idle"]
     # three resources: the server once at $40, the disk $8, and the load balancer, which the bill does not name, at its saving
     assert (total["resource_count"], total["priced_resources"], total["unpriced_resources"], total["monthly_cost_usd"]) == (3, 2, 0, 64.2)

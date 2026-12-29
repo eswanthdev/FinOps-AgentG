@@ -234,7 +234,11 @@ def test_applications_on_the_page(page):  # noqa: F811
         assert fields.locator("textarea").count() == 0
     assert fields.get_by_label("Planned date").count() == 0 and "Planned for" not in fields.inner_text()
     assert fields.get_by_label("Owner email").input_value() == "priya@example.com" and 'From the resource\'s "owner" tag' in fields.inner_text()
-    fields.get_by_label("Owner email").fill("")  # the Keep test below names no owner
+    owner = fields.get_by_label("Owner email")
+    owner.fill("")
+    owner.press_sequentially("eswanth@example.com")  # typed key by key: the cursor stays in the field (29 December 2026)
+    assert owner.input_value() == "eswanth@example.com" and page.evaluate("document.activeElement.getAttribute('aria-label')") == "Owner email"
+    owner.fill("")  # the Keep test below names no owner
     root.locator('.dec-choice input[value="keep"]').check()  # the choices fit the resource; Keep needs a reason
     root.locator('.dec-fields textarea').fill("Needed at month-end.")
     root.get_by_role("button", name="Save decision").click()

@@ -101,7 +101,9 @@
       const askOwner = h("input", { type: "checkbox", disabled: !found.owner_mail }); askOwner.checked = !!found.owner_mail && d.owner_state !== "confirmed" && (!!d.ask_owner || !!owner.value.trim());
       let askTouched = false;
       askOwner.addEventListener("change", () => { askTouched = true; });
-      owner.addEventListener("input", () => { if (!askTouched && found.owner_mail) { askOwner.checked = !!owner.value.trim(); fields(); } }); // naming the owner asks them
+      owner.addEventListener("input", () => { // naming the owner asks them; the fields are rebuilt only when that changes
+        if (!askTouched && found.owner_mail && askOwner.checked !== !!owner.value.trim()) { askOwner.checked = !!owner.value.trim(); fields(); }
+      });
       let picked = found.choices.find(c => c.key === d.choice) || found.choices[0];
       const rows = found.choices.map(c => {
         const radio = h("input", { type: "radio", name, value: c.key, onchange: () => { picked = c; fields(); } }); radio.checked = c === picked;
@@ -112,6 +114,13 @@
       });
       const extra = h("div", { class: "dec-fields" });
       function fields() {
+        // Rebuilding the fields moves their inputs, which takes the cursor out of the one being typed in: put it back where it was.
+        const typing = extra.contains(document.activeElement) ? document.activeElement : null;
+        const at = typing && typeof typing.selectionStart === "number" ? [typing.selectionStart, typing.selectionEnd] : null;
+        build();
+        if (typing && typing.isConnected) { typing.focus(); if (at) try { typing.setSelectionRange(...at); } catch (_) { /* not a text field */ } }
+      }
+      function build() {
         const k = picked.key, ends = ["keep", "snooze", "hand_off", "wrong"].includes(k);
         const why = k === "keep" || k === "wrong" || (picked.risky && !(askOwner.checked && owner.value.trim())); // asking the owner replaces "why it is safe"
         note.placeholder = k === "keep" ? "Why it stays" : k === "wrong" ? "What the finding got wrong" : "Why this is safe";

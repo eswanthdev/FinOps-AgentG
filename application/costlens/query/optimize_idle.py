@@ -95,6 +95,6 @@ def view(report: dict, section: str = "") -> dict:
     if section and section not in by_section:
         raise ValueError("unknown idle view")
     chosen = by_section.get(section, []) if section else rows
-    chosen = sorted(chosen, key=lambda r: (not r.get("counted"), -(r.get("monthly_savings_usd") or 0), -(r.get("current_monthly_cost_usd") or 0), r["id"]))
+    chosen = sorted(chosen, key=lambda r: (-(r.get("monthly_savings_usd") or 0), -(r.get("current_monthly_cost_usd") or 0), r["id"]))
     return {"view": "idle", "idle": summarize(rows), "idle_sections": parts, "section": next((s for s in parts if s["id"] == section), None),
             "recommendations": chosen[:200], "total_recommendations": len(chosen)}

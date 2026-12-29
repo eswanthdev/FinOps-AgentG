@@ -1463,7 +1463,7 @@ def view(report, name="overview"):
         if section is None:
             raise ValueError("unknown optimization view")
         items = sorted((r for r in report["recommendations"] if (r.get("section") or optimize_sections.place(r["service"], r.get("component"))) == section["id"]),
-                       key=lambda r: (not r["counted"], -(r.get("monthly_savings_usd") or 0), -(r.get("current_monthly_cost_usd") or 0), r["id"]))
+                       key=lambda r: (-(r.get("monthly_savings_usd") or 0), -(r.get("current_monthly_cost_usd") or 0), r["id"]))
         return _bounded({**base, "view": "section", "section": section, "recommendations": items[:200], "total_recommendations": len(items)}, "recommendations")
     if name in ("overview", "all", ""):
         top = sorted((r for r in report["recommendations"] if r["counted"]), key=lambda r: -(r["monthly_savings_usd"] or 0))[:15]
@@ -1474,7 +1474,7 @@ def view(report, name="overview"):
                                         "best": report["totals"]["commitments"], "cost_explorer": commitments.get("cost_explorer")}}
     if name == "actions":
         rows = sorted((r for r in report["recommendations"] if r.get("kind", "resource") == "resource" and not r.get("alternative_to")),
-                      key=lambda r: (not r["counted"], -(r.get("monthly_savings_usd") or 0), -(r.get("current_monthly_cost_usd") or 0), r["id"]))
+                      key=lambda r: (-(r.get("monthly_savings_usd") or 0), -(r.get("current_monthly_cost_usd") or 0), r["id"]))
         return _bounded({**base, "view": "actions", "source_snapshot_as_of": (report.get("window") or {}).get("end"),
                          "opportunities": [_opportunity(r) for r in rows[:400]]}, "opportunities")
     if name == "commitments":
@@ -1494,7 +1494,7 @@ def view(report, name="overview"):
     if row is None:
         raise ValueError("unknown optimization view")
     items = sorted((r for r in report["recommendations"] if r["service"] == key),
-                   key=lambda r: (not r["counted"], -(r.get("monthly_savings_usd") or 0), -(r.get("current_monthly_cost_usd") or 0), r["id"]))
+                   key=lambda r: (-(r.get("monthly_savings_usd") or 0), -(r.get("current_monthly_cost_usd") or 0), r["id"]))
     rules = report["catalogue"]["by_service"].get(key, [])
     shown, rule_plain = _compact(items[:400])
     return _bounded({**base, "view": "service", "service": row, "recommendations": shown, "rule_plain": rule_plain,

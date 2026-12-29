@@ -439,6 +439,8 @@
       ["Recommendation ID", r.id]]));
   }
   function recTable(items, showService) {
+    // The biggest saving first, whatever view the list came from (owner's decision, 29 December 2026)
+    items = items.slice().sort((a, b) => (b.monthly_savings_usd || 0) - (a.monthly_savings_usd || 0) || (b.current_monthly_cost_usd || 0) - (a.current_monthly_cost_usd || 0));
     const body = el("tbody");
     items.forEach(r => {
       v2.shown.set(r.id, r);
@@ -539,7 +541,7 @@
           U().kpi("Potential monthly savings", usd(r.potential_monthly_savings_usd), "each resource counted once", "down"))),
       items.length ? recTable(items) : el("div", { class: "empty-pins" }, el("p", { text: s.message || "No optimization opportunities currently identified." }),
         el("p", { class: "muted", text: r.has_logic ? `${(r.checked_by || []).join(" and ")} check${(r.checked_by || []).length > 1 ? "" : "s"} this kind of resource and found nothing to save right now.` : `Neither ${word().advisor} nor CostLens checks this service for cost yet.` })),
-      s.truncated ? el("div", { class: "notice neutral", text: `Showing the first ${items.length} of ${s.total_recommendations || items.length} recommendations, sorted by counted savings.` }) : null];
+      s.truncated ? el("div", { class: "notice neutral", text: `Showing the first ${items.length} of ${s.total_recommendations || items.length} recommendations, the biggest savings first.` }) : null];
   }
 
   // ------------------------------------------------------------ by application: the values of a business group
@@ -740,7 +742,7 @@
       items.length ? (shown.length ? recTable(shown) : el("div", { class: "empty-pins" }, el("p", { text: v2.component === "all" ? "No recommendations from this source." : "No optimization opportunities currently identified for this component." })))
         : el("div", { class: "empty-pins" }, el("p", { text: s.message || "No optimization opportunities currently identified." }),
             r.resources_evaluated ? null : el("p", { class: "muted", text: "No connected evidence evaluates these resources yet. The catalogue rules below list what each check would need." })),
-      s.truncated ? el("div", { class: "notice neutral", text: `Showing the first ${items.length} of ${s.total_recommendations || items.length} recommendations, sorted by counted savings.` }) : null,
+      s.truncated ? el("div", { class: "notice neutral", text: `Showing the first ${items.length} of ${s.total_recommendations || items.length} recommendations, the biggest savings first.` }) : null,
       el("details", { class: "calc panel" }, el("summary", { text: `CostLens rules evaluated for ${r.label} (${evaluated.length})` }),
         el("div", { class: "calc-body opt-section" }, el("p", { class: "muted", text: rulesFrom }),
           evaluated.length ? ruleList(evaluated) : el("p", { class: "muted", text: "No enabled rule for this service has a CostLens check." }))),

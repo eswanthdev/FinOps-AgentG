@@ -156,7 +156,7 @@ def check(summaries: list[dict], bill: dict | None, cloud: str, prices: dict | N
         notes += found["notes"]
     priced = [c for c in cards if c.get("monthly_savings_nanos") and c["counted"]]  # list-price estimates overlap the fewer-nodes card: shown, not added
     total = sum(c["monthly_savings_nanos"] for c in priced)
-    cards.sort(key=lambda c: (-(c.get("monthly_savings_nanos") or 0) if c["counted"] else 0, {"high": 0, "medium": 1, "low": 2}[c["severity"]], c["cluster"], c["title"]))
+    cards.sort(key=lambda c: (-(c.get("monthly_savings_nanos") or 0), {"high": 0, "medium": 1, "low": 2}[c["severity"]], c["cluster"], c["title"]))  # the biggest saving first
     return {"cards": cards, "waiting": waiting, "notes": notes, "min_hours": MIN_HOURS,
             "totals": {"cards": len(cards), "priced": len(priced), "monthly_savings_nanos": total, "monthly_savings": money(total) if priced else None}}
 
