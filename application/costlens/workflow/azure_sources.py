@@ -21,6 +21,7 @@ GCP_STEPS = {
     "gcp": "Copy the billing export into the lake", "gcp_resources": "Read the resource list, VM, disk and address details, commitments, Google's recommendations and the activity log", "gcp_prices": "Read Google's list prices for the code check, once a day",
     "gcp_architecture": "Remember the map of each project", "gcp_actions": "Check the Actions rules", "gcp_budgets": "Measure the budgets",
     "gcp_anomalies": "Look for cost anomalies", "gcp_decisions": "Confirm and measure decided changes",
+    "gcp_skus": "Read Google's SKU names for the bill checks, once a day",
 }
 MOST_TEXT = 300
 

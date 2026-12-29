@@ -89,6 +89,10 @@ Paths are inside `application/`.
   the bill's resource name. A finding is one resource where the export names it, or the project's lines with `"by": "project"`, and a
   project finding never claims a saving. Non-production is the line's own env, environment, stage or tier label, or else the project's
   name. The same weekend rule as Azure applies. A rule with neither a measuring routine (`MEASURED`) nor a bill check is advice.
+- Google's own SKU names are compared with the bill checks' words once a day (owner's decision, 30 December 2026): the jobs step
+  `gcp_skus` (`gcp_prices.sku_names`) reads the public price catalogue as `costlens-reader` for the services the checks name and keeps,
+  under `sku_names` in `gcp/prices/compute.json`, how many SKUs each check matches and the closest names where it matches none.
+  It is in that file because it is the one prices file the jobs role may write; a file of its own would need a new permission.
 - Match surrounding style and add focused tests for behavior changes.
 
 ## Look of the screens

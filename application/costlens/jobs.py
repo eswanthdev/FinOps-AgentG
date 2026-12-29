@@ -472,7 +472,8 @@ def run(db: str, group: str | None = None) -> dict:
     from .ingest import gcp_export
     if gcp_export.enabled():  # copies the Google Cloud billing export, resources and recommendations; nothing is written to Google
         from .ingest import gcp_prices, gcp_resources
-        steps[:0] = [("gcp", gcp_export.run), ("gcp_resources", gcp_resources.run), ("gcp_prices", gcp_prices.run), ("gcp_architecture", gcp_architecture), ("gcp_actions", gcp_actions), ("gcp_budgets", gcp_budgets), ("gcp_anomalies", gcp_anomalies), ("gcp_decisions", gcp_decisions)]
+        steps[:0] = [("gcp", gcp_export.run), ("gcp_resources", gcp_resources.run), ("gcp_prices", gcp_prices.run), ("gcp_architecture", gcp_architecture), ("gcp_actions", gcp_actions), ("gcp_budgets", gcp_budgets), ("gcp_anomalies", gcp_anomalies), ("gcp_decisions", gcp_decisions),
+                     ("gcp_skus", gcp_prices.sku_names)]  # last: Google's SKU names for the bill checks, once a day
     if group is not None:
         steps = [(name, step) for name, step in steps if group_of(name) == group]
     for name, step in steps:

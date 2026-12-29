@@ -148,3 +148,70 @@ def test_a_bill_check_that_fails_leaves_a_note_and_the_rest_of_the_report():
     assert [(r["rule_id"], r["resource_id"]) for r in report["recommendations"]] == [("gcp-bucket-early-delete", "tmp")]
     sql = next(s for s in b.asked if "UNNEST(ARRAY[" in s)
     assert "json_extract_scalar(labels, '$.env')" in sql and "row_number() OVER (PARTITION BY rule ORDER BY total DESC)" in sql and f"rn <= {go.PER_RULE}" in sql
+
+
+def test_googles_sku_names_are_compared_with_each_checks_words(monkeypatch):
+    from io import BytesIO
+
+    from costlens.ingest import gcp_prices as gp
+
+    class S3:
+        def __init__(self, held=None):
+            self.held = held
+
+        def get_object(self, **kw):
+            if self.held is None or kw["Key"] != gp.KEY:
+                raise KeyError("not there yet")
+            return {"Body": BytesIO(json.dumps(self.held).encode())}
+
+        def put_object(self, **kw):
+            assert kw["Key"] == gp.KEY and kw["ServerSideEncryption"] == "AES256"  # the prices file: the one file the jobs role may write here
+            self.held = json.loads(kw["Body"])
+
+    def sku(text, unit="h"):
+        return {"description": text, "pricingInfo": [{"pricingExpression": {"usageUnit": unit}}]}
+
+    class Google:
+        def __init__(self):
+            self.asked = []
+
+        def get(self, url, **params):
+            self.asked.append(url)
+            if url == gp.SERVICES:
+                return {"services": [{"displayName": "Networking", "serviceId": "E505-1604-58F8"}, {"displayName": "Cloud Run", "serviceId": "152E-C115-5142"},
+                                     {"displayName": "Someone's Marketplace Product", "serviceId": "AAAA-BBBB-CCCC"}, {"displayName": "Cloud Pub/Sub", "serviceId": "A1E8-BE35-7EBC"}]}
+            if url.endswith("/E505-1604-58F8/skus"):
+                return {"skus": [sku("Networking Cloud NAT gateway uptime"), sku("Networking Cloud Armor Policy Charge"), sku("Networking Traffic Egress in Virginia", "GiBy")]}
+            if url.endswith("/152E-C115-5142/skus"):
+                return {"skus": [sku("Services Min Instance CPU (Request-based billing) in Americas", "s"), sku("Services CPU (Instance-based billing) in Americas", "s")]}
+            return {"skus": [sku("Subscriptions retained acknowledged messages storage", "GiBy.mo")]}
+
+    monkeypatch.setenv("COSTLENS_GCP", json.dumps({"project": "my-shop-123", "dataset": "billing", "bucket": "costlens-lake-test"}))
+    monkeypatch.setenv("COSTLENS_ACCOUNT", "111122223333")
+    checks = {"gcp-nat-gateway-nonprod": ["networking | %cloud nat gateway uptime%"], "gcp-armor-policies-and-rules": ["%| %cloud armor%polic%"],
+              "gcp-run-idle-min-instances-nonprod": ["cloud run | %idle%min%instance%"], "gcp-pubsub-retained-storage": ["%pub%sub | %retained%"]}
+    s3, google = S3({"version": gp.VERSION, "read_at": "1970-01-01T00:20:00Z", "regions": {"us-east4": {}}}), Google()
+    done = gp.sku_names(s3=s3, google=google, now=lambda: 2_000, checks=checks)
+    assert done == {"services": 3, "skus": 6, "rules": 4, "unmatched": 1, "not_read": 0}  # the marketplace product is not a service any check names
+    assert s3.held["regions"] == {"us-east4": {}} and s3.held["version"] == gp.VERSION  # the prices in the same file are left as they were
+    doc = s3.held["sku_names"]
+    assert doc["unmatched"] == ["gcp-run-idle-min-instances-nonprod"]  # Google calls it otherwise: the closest names are kept to correct the words by
+    assert doc["rules"]["gcp-run-idle-min-instances-nonprod"]["cloud run | %idle%min%instance%"] == {
+        "matched": 0, "examples": [], "near": ["Services Min Instance CPU (Request-based billing) [s]", "Services CPU (Instance-based billing) [s]"]}
+    assert doc["services"]["Cloud Run"] == {"skus": 2, "names": ["Services CPU (Instance-based billing) [s]", "Services Min Instance CPU (Request-based billing) [s]"]}
+    assert doc["rules"]["gcp-armor-policies-and-rules"]["%| %cloud armor%polic%"] == {"matched": 1, "examples": ["Networking Cloud Armor Policy Charge"]}
+    assert doc["rules"]["gcp-pubsub-retained-storage"]["%pub%sub | %retained%"]["matched"] == 1 and "Networking Traffic Egress [GiBy]" in doc["services"]["Networking"]["names"]
+    assert not any("AAAA-BBBB-CCCC" in url for url in google.asked)
+    assert gp.sku_names(s3=s3, google=google, now=lambda: 2_000, checks=checks) == {"skipped": "read less than a day ago"}
+    assert "skipped" not in gp.sku_names(s3=s3, google=google, now=lambda: 2_000, checks={**checks, "new": ["cloud run | %cpu%"]})  # new words are looked up at once
+    clock, later = iter([0, 0, 500, 500, 500, 500]), S3()  # the catalogue answers slowly: the first service is read, the others are named
+    left = gp.sku_names(s3=later, google=google, now=lambda: next(clock), checks=checks)
+    assert left == {"services": 1, "skus": 1, "rules": 4, "unmatched": 3, "not_read": 2} and later.held["sku_names"]["not_read"] == ["Cloud Run", "Networking"]
+    again = gp.sku_names(s3=later, google=google, now=lambda: 600, checks=checks)  # the next run reads only what was left and keeps the rest
+    assert again == {"services": 3, "skus": 5, "rules": 4, "unmatched": 1, "not_read": 0} and later.held["sku_names"]["rules"] == doc["rules"]
+
+    class Prices(Google):  # the daily price read rewrites the file and carries the SKU names over
+        def get(self, url, **params):
+            return {"skus": []}
+    gp.run(s3=s3, google=Prices(), now=lambda: 200_000)
+    assert s3.held["read_at"] == "1970-01-03T07:33:20Z" and s3.held["sku_names"]["asked"] == sorted({p for v in checks.values() for p in v} | {"cloud run | %cpu%"})
