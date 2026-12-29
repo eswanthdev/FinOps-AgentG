@@ -4,14 +4,14 @@
   "use strict";
   const U = () => window.CostLensUI;
   const h = (...args) => U().h(...args);
-  const local = { set: "cloud", search: "", shown: 5, open: null, data: null };
+  const local = { set: "cloud", service: "", search: "", shown: 5, open: null, data: null };
   const NAMES = { aws: "AWS", azure: "Azure", gcp: "Google Cloud", k8s: "Kubernetes" };
   const titleOf = r => r.title || r.action || r.id;
   const value = v => Array.isArray(v) ? v.join(", ") : typeof v === "object" && v !== null ? JSON.stringify(v) : String(v);
 
   async function load() {
     const path = local.set === "k8s" ? "/api/kubernetes/rules" : "/api/rules";
-    local.data = await U().api(path);
+    local.data = await U().api(path + (local.service ? "?service=" + encodeURIComponent(local.service) : ""));
   }
 
   async function render() {
@@ -27,18 +27,22 @@
     const found = d.rules.filter(r => !words || [r.id, titleOf(r), r.service, r.resource].filter(Boolean).join(" ").toLowerCase().includes(words));
     const on = d.rules.filter(r => r.enabled !== false).length;
     const set = (key, text) => h("button", { type: "button", role: "tab", class: local.set === key ? "on" : "", "aria-selected": String(local.set === key), text,
-      onclick: async () => { local.set = key; local.shown = 5; local.open = null; await render(); } });
+      onclick: async () => { local.set = key; local.service = ""; local.shown = 5; local.open = null; await render(); } });
+    const pick = h("select", { "aria-label": "Service", onchange: async e => { local.service = e.target.value; local.shown = 5; local.open = null; await render(); } },
+      h("option", { value: "", text: `Every service (${d.services.reduce((n, s) => n + s.rules, 0)})` }),
+      d.services.map(s => h("option", { value: s.service, selected: s.service === local.service ? "selected" : undefined,
+        text: `${s.service.replace(/-/g, " ")} (${s.rules}${s.on !== s.rules ? ", " + s.on + " on" : ""})` })));
     page.replaceChildren(
       h("div", { class: "page-head" }, h("h2", { text: "Optimize rules" }),
         h("button", { type: "button", class: "btn small", text: "Back to Optimize", onclick: () => U().showView("optimize") })),
-      h("p", { class: "kpi-line" }, h("b", { text: String(on) }), ` of ${d.rules.length} ${NAMES[d.cloud]} rules are on`),
+      h("p", { class: "kpi-line" }, h("b", { text: String(on) }), ` of ${d.rules.length} ${NAMES[d.cloud]} rules${local.service ? " for " + local.service.replace(/-/g, " ") : ""} are on`),
       U().how ? U().how("Where the rules come from", [
         "Every rule is kept in one table, outside the program, so a threshold or a new rule changes without a release.",
         d.can_edit ? "You can change rules: each change is a new version, with who made it and why, and the earlier versions are kept."
                    : "Rules are changed by the CostLens team only. Each change is a new version, with who made it and why.",
         "The measuring itself (the bill queries, the metrics read, the prices) is CostLens's program: a rule cannot ask for a check CostLens does not have."]) : null,
       h("div", { class: "tabs", role: "tablist", "aria-label": "Rule set" }, set("cloud", NAMES[d.cloud === "k8s" ? (U().state.cloud || "aws") : d.cloud] || "Cloud"), set("k8s", "Kubernetes")),
-      h("div", { class: "rl-bar" }, h("input", { type: "search", placeholder: "Search rules", "aria-label": "Search rules", value: local.search,
+      h("div", { class: "rl-bar" }, pick, h("input", { type: "search", placeholder: "Search rules", "aria-label": "Search rules", value: local.search,
         oninput: e => { local.search = e.target.value; local.shown = 5; draw(); const box = document.querySelector("#rulesPage input[type=search]"); box.focus(); box.setSelectionRange(box.value.length, box.value.length); } })),
       h("ul", { class: "rl-list" }, found.slice(0, local.shown).map(row)),
       found.length > local.shown ? h("button", { type: "button", class: "btn small", text: `Show more (${found.length - local.shown} left)`,

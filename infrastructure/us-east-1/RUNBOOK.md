@@ -105,6 +105,8 @@ every message, and only then removes them from the state.
 Every Optimize rule of AWS, Azure, Google Cloud and Kubernetes is one item in the DynamoDB table `costlens-rules`: `pk` is the cloud
 (`aws`, `azure`, `gcp`, `k8s`), `sk` the rule id, and each earlier version is kept as `<id>#v000001` and so on. Nothing of the rules is
 in the code since 29 December 2026; the program keeps only the measuring and each threshold's allowed range.
+The index `by-service` gives one service's rules in one query: its key `svc` is `<cloud>#<service>` (`aws#rds`,
+`azure#virtual-machine`, `k8s#k8s-workload`), set only on the current version of each rule, worked out by `rules_store.service_of`.
 
 - Who edits: the emails in the stack parameter `RuleEditors` (the CostLens team), from Optimize > Rules. Customers and their
   administrators can read the rules, never change them. Every edit is a new version with who and why, refused if someone saved first.

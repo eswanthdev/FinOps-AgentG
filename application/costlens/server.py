@@ -1144,17 +1144,21 @@ def make_handler(db_path: str, source_label: str):
             may = rules_store.may_edit(person)
             try:
                 if path in ("/api/rules", "/api/kubernetes/rules"):
-                    docs = rules_store.documents(cloud)
+                    service = (query.get("service") or [""])[0]
+                    if service and not re.fullmatch(r"[a-z0-9-]{1,60}", service):
+                        raise ApiError(400, "Choose a service.")
+                    docs = rules_store.of_service(cloud, service) if service else rules_store.documents(cloud)
                     evaluated = set()
                     if cloud == "aws":
                         from .query import optimization_rules
-                        optimization_rules.refresh(docs)
+                        optimization_rules.ensure()
                         evaluated = set(optimization_rules.CHECKS)
                     keep = ("id", "title", "action", "service", "resource", "family", "enabled", "parameters", "sources", "source_url", "source_title",
                             "confidence", "why", "risk", "effort", "note", "version", "edited_by", "edited_at", "criteria")
                     rules = [{**{k: d.get(k) for k in keep if d.get(k) not in (None, "", [], {})}, **({"checked": d["id"] in evaluated} if cloud == "aws" else {})}
                              for d in docs]
-                    return self._json(200, {"cloud": cloud, "rules": rules, "can_edit": may and rules_store.kind() == "dynamodb", "source": rules_store.source(cloud),
+                    return self._json(200, {"cloud": cloud, "rules": rules, "service": service or None, "services": rules_store.services(cloud),
+                                            "can_edit": may and rules_store.kind() == "dynamodb", "source": rules_store.source(cloud),
                                             "editable": list(rules_store.EDITABLE)})
                 if path == "/api/rules/history":
                     rule = (query.get("id") or [""])[0]

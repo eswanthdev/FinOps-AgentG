@@ -1016,6 +1016,7 @@ button.cause-step:hover { border-color: var(--ink-3); }
 
 /* Optimize rules: read by everyone, changed by the CostLens team */
 .rl-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0 14px; }
+.rl-bar select { border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 8px; padding: 8px 10px; font: inherit; max-width: 100%; }
 .rl-bar input[type=search] { flex: 1 1 260px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 8px; padding: 8px 10px; font: inherit; }
 .rl-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
 .rl-list > li { border-bottom: 1px solid var(--line); }

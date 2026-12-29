@@ -14,7 +14,10 @@ class FakeTable:
     def __init__(self):
         self.items = {}
 
-    def query(self, TableName, KeyConditionExpression, ExpressionAttributeValues, ExclusiveStartKey=None):
+    def query(self, TableName, KeyConditionExpression, ExpressionAttributeValues, ExclusiveStartKey=None, IndexName=None):
+        if IndexName == "by-service":
+            want = ExpressionAttributeValues[":s"]["S"]
+            return {"Items": [i for _, i in sorted(self.items.items()) if i.get("svc", {}).get("S") == want]}
         pk = ExpressionAttributeValues[":p"]["S"]
         prefix = ExpressionAttributeValues.get(":s", {}).get("S", "")
         return {"Items": [i for (p, s), i in sorted(self.items.items()) if p == pk and s.startswith(prefix)]}
@@ -154,6 +157,12 @@ def test_the_routes_let_everyone_read_and_only_the_team_edit(tmp_path, monkeypat
         got = json.loads(urllib.request.urlopen(base + "/api/rules").read())
         assert got["cloud"] == "aws" and len(got["rules"]) > 600 and got["can_edit"] is False
         assert any(r.get("checked") for r in got["rules"]) and any(r.get("checked") is False for r in got["rules"])
+        assert got["services"][0] == {"service": "rds", "rules": 81, "on": got["services"][0]["on"]} and len(got["services"]) == 54
+        rds = json.loads(urllib.request.urlopen(base + "/api/rules?service=rds").read())
+        assert rds["service"] == "rds" and len(rds["rules"]) == 81
+        with pytest.raises(urllib.error.HTTPError) as bad:
+            urllib.request.urlopen(base + "/api/rules?service=rds%27%20or")
+        assert bad.value.code == 400
         k8s = json.loads(urllib.request.urlopen(base + "/api/kubernetes/rules").read())
         assert k8s["cloud"] == "k8s" and {r["id"] for r in k8s["rules"]} >= {"_settings", "k8s-rightsize"}
         ask = urllib.request.Request(base + "/api/rules/edit", method="POST", headers={"Content-Type": "application/json"},
@@ -164,3 +173,25 @@ def test_the_routes_let_everyone_read_and_only_the_team_edit(tmp_path, monkeypat
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_one_services_rules_are_one_query_on_the_service_index(table):
+    """Only the current version of a rule is in the index; a new version keeps it there under the same service."""
+    rules_store.seed("aws", fixtures("aws"), db=table)
+    rules_store.seed("azure", fixtures("azure"), db=table)
+    rds = rules_store.of_service("aws", "rds", db=table)
+    assert len(rds) == 81 and all(r["id"].startswith(("rds-", "aurora")) or "rds" in r["id"] for r in rds)
+    moved = {r["id"] for r in rules_store.of_service("aws", "ec2-other", db=table)}
+    assert "ebs-gp2-to-gp3" in moved  # the code moved EBS rules under EC2-Other; the index follows the code
+    vms = rules_store.of_service("azure", "virtual-machine", db=table)
+    assert {r["id"] for r in vms} >= {"az-vm-stopped", "az-vm-underused"}
+    rules_store.write("azure", "az-vm-stopped", {"enabled": False}, "a@costlens", "Off", 1, db=table)
+    again = rules_store.of_service("azure", "virtual-machine", db=table)
+    assert len(again) == len(vms) and next(r for r in again if r["id"] == "az-vm-stopped")["version"] == 2
+    listed = {s["service"]: s for s in rules_store.services("azure")}
+    assert listed["virtual-machine"]["rules"] == len(vms) and listed["virtual-machine"]["on"] == len(vms) - 1 and "settings" not in listed
+
+
+def test_the_folder_gives_the_same_services_without_a_table():
+    rules_store.forget()
+    assert {r["id"] for r in rules_store.of_service("gcp", "cloud-sql-instance")} >= {"gcp-sql-idle", "gcp-sql-stopped"}

@@ -6,6 +6,10 @@ partition key, so one cloud's rules are one quick query:
     pk = "aws" | "azure" | "gcp" | "k8s"     sk = "<rule id>"            the rule as it is now
                                                sk = "<rule id>#v000007"    each earlier version, kept for history and roll back
 
+A second index, "by-service", is keyed by svc = "<cloud>#<service>" (aws#rds, azure#virtual-machine, k8s#k8s-workload) and the rule
+id, so one service's rules are one query (owner's decision, 29 December 2026). Only the current version of a rule carries svc, so
+earlier versions stay out of the index. The service is worked out from the rule (service_of), never typed in.
+
 A document says what the rule is called and tells people, whether it is on, its thresholds and its sources. The code keeps only the
 routines that measure (the bill queries, the metrics, the price lookups) and the allowed range of each threshold: a rule naming a
 routine the code does not have is listed as not evaluated, so an edit can never produce an unmeasured recommendation.
@@ -24,6 +28,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -78,6 +83,28 @@ def _query(db, cloud: str) -> list[dict]:
         start = page.get("LastEvaluatedKey")
         if not start:
             return items
+
+
+INDEX = "by-service"
+
+
+def slug(text) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", str(text or "").lower()).strip("-") or "other"
+
+
+def service_of(cloud: str, doc: dict) -> str:
+    """The service a rule belongs to: AWS by its service (after the code's moves, such as EBS into EC2-Other), Azure and Google Cloud
+    by the kind of resource it checks, Kubernetes by its family. Settings documents are "settings"."""
+    if str(doc.get("id", "")).startswith("_"):
+        return "settings"
+    if cloud == "aws":
+        from .query.optimization_rules import seed_service
+        return slug(seed_service(str(doc.get("id")), str(doc.get("service") or "other").strip().lower()))
+    return slug(doc.get("resource") or doc.get("family") or doc.get("service"))
+
+
+def svc(cloud: str, doc: dict) -> dict:
+    return {"S": f"{cloud}#{service_of(cloud, doc)}"}
 
 
 def _doc(item: dict) -> dict:
@@ -225,10 +252,38 @@ def write(cloud: str, rule_id: str, changes: dict, by: str, note: str, expect_ve
     db.transact_write_items(TransactItems=[
         {"Put": {"TableName": _table(), "Item": keep, "ConditionExpression": "attribute_not_exists(sk)"}},
         {"Put": {"TableName": _table(), "Item": {"pk": {"S": cloud}, "sk": {"S": rule_id}, "doc": {"S": body}, "version": {"N": str(version)},
-                                                 "edited_by": {"S": by}, "edited_at": {"S": now}},
+                                                 "edited_by": {"S": by}, "edited_at": {"S": now}, "svc": svc(cloud, doc)},
                  "ConditionExpression": "version = :v", "ExpressionAttributeValues": {":v": {"N": str(current["version"])}}}}])
     forget()
     return {**doc, "version": version, "edited_by": by, "edited_at": now}
+
+
+def services(cloud: str) -> list[dict]:
+    """Each service of one cloud with how many rules it has and how many are on, from the rules already read."""
+    found: dict[str, list] = {}
+    for d in documents(cloud):
+        if not d["id"].startswith("_"):
+            found.setdefault(service_of(cloud, d), []).append(d)
+    return [{"service": k, "rules": len(v), "on": sum(1 for d in v if d.get("enabled", True) is not False)}
+            for k, v in sorted(found.items(), key=lambda kv: (-len(kv[1]), kv[0]))]
+
+
+def of_service(cloud: str, service: str, db=None) -> list[dict]:
+    """One service's rules: a query on the by-service index of the table, or the rules already read where there is no table."""
+    if kind() != "dynamodb":
+        return [d for d in documents(cloud) if service_of(cloud, d) == service]
+    db = db or _client()
+    items, start = [], None
+    while True:
+        request = {"TableName": _table(), "IndexName": INDEX, "KeyConditionExpression": "svc = :s",
+                   "ExpressionAttributeValues": {":s": {"S": f"{cloud}#{service}"}}}
+        if start:
+            request["ExclusiveStartKey"] = start
+        page = db.query(**request)
+        items += page.get("Items", [])
+        start = page.get("LastEvaluatedKey")
+        if not start:
+            return sorted((_doc(i) for i in items), key=lambda d: d["id"])
 
 
 def history(cloud: str, rule_id: str, db=None) -> list[dict]:
@@ -247,7 +302,7 @@ def seed(cloud: str, docs: list[dict], by: str = "CostLens", db=None) -> dict:
         if doc["id"] in have:
             continue
         db.put_item(TableName=_table(), Item={"pk": {"S": cloud}, "sk": {"S": doc["id"]}, "doc": {"S": json.dumps(doc, sort_keys=True)},
-                                              "version": {"N": "1"}, "edited_by": {"S": by}, "edited_at": {"S": _now()}},
+                                              "version": {"N": "1"}, "edited_by": {"S": by}, "edited_at": {"S": _now()}, "svc": svc(cloud, doc)},
                     ConditionExpression="attribute_not_exists(sk)")
         added += 1
     forget()

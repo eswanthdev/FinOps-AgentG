@@ -103,7 +103,7 @@ Resources:
           - {Effect: Allow, Action: ["s3:GetObject", "s3:PutObject"], Resource: [!Sub "${StateBucket.Arn}/state/costlens.sqlite", !Sub "${StateBucket.Arn}/config/scope.json", !Sub "${StateBucket.Arn}/kubernetes/*"]}
           - {Effect: Allow, Action: "s3:ListBucket", Resource: !GetAtt StateBucket.Arn}
           - {Effect: Allow, Action: ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query"], Resource: !GetAtt Records.Arn}  # the second copy of records: never a delete
-          - {Effect: Allow, Action: ["dynamodb:GetItem", "dynamodb:Query"], Resource: !GetAtt Rules.Arn}  # the Optimize rules; only the web function writes, for the CostLens team
+          - {Effect: Allow, Action: ["dynamodb:GetItem", "dynamodb:Query"], Resource: [!GetAtt Rules.Arn, !Sub "${Rules.Arn}/index/by-service"]}  # the Optimize rules; only the web function writes, for the CostLens team
           - {Effect: Allow, Action: ["s3:GetObject", "s3:PutObject"], Resource: !Sub "${StateBucket.Arn}/rules/*"}  # the last copy of the rules read
           - {Effect: Allow, Action: ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query", "dynamodb:DeleteItem", "dynamodb:BatchWriteItem"], Resource: !GetAtt Conversations.Arn}  # a person may delete their conversation
           - {Effect: Allow, Action: ["logs:CreateLogStream", "logs:PutLogEvents"], Resource: !GetAtt LogGroup.Arn}
@@ -582,8 +582,10 @@ Resources:
     Properties:
       TableName: !Sub "${AWS::StackName}-rules"
       BillingMode: PAY_PER_REQUEST
-      AttributeDefinitions: [{AttributeName: pk, AttributeType: S}, {AttributeName: sk, AttributeType: S}]
+      AttributeDefinitions: [{AttributeName: pk, AttributeType: S}, {AttributeName: sk, AttributeType: S}, {AttributeName: svc, AttributeType: S}]
       KeySchema: [{AttributeName: pk, KeyType: HASH}, {AttributeName: sk, KeyType: RANGE}]
+      GlobalSecondaryIndexes:  # one service's rules in one query: svc is "<cloud>#<service>", only on the current version of a rule
+        - {IndexName: by-service, KeySchema: [{AttributeName: svc, KeyType: HASH}, {AttributeName: sk, KeyType: RANGE}], Projection: {ProjectionType: ALL}}
       PointInTimeRecoverySpecification: {PointInTimeRecoveryEnabled: true, RecoveryPeriodInDays: 35}
       DeletionProtectionEnabled: true
       SSESpecification: {SSEEnabled: true}
