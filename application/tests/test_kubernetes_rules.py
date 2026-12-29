@@ -168,3 +168,104 @@ def test_node_checks_do_not_wait_for_a_day_of_measurements():
     found = kr.check([s], BILL, "aws", {("m6i.xlarge", "us-east-1"): Decimal("0.192"), ("m7g.xlarge", "us-east-1"): Decimal("0.1632")})
     assert {c["rule_id"] for c in found["cards"]} == {"k8s-spot", "k8s-graviton"} and found["waiting"][0]["hours"] == 5
     assert found["totals"]["monthly_savings_nanos"] == 0  # neither is added to the total
+
+
+# ------------------------------------------------------------------ rules from the official documentation and the general collector check
+def docs():
+    import json
+    from pathlib import Path
+    return json.loads((Path(__file__).parent / "fixtures" / "rules" / "k8s.json").read_text())
+
+
+def cards_of(s, cloud="aws"):
+    return {(c["rule_id"], c["resource_id"]): c for c in kr.check([s], BILL, cloud)["cards"]}
+
+
+def week(c, **more):  # a container measured for a whole week, in every hour
+    return {**c, "hours": 168, "measured_hours": 168, "pods_min": c["pods"], "pods_max": c["pods"], **more}
+
+
+def test_every_new_rule_cites_an_official_page_and_is_a_check_or_advice():
+    new = [d for d in docs() if d.get("added") == "2026-12-30"]
+    assert len(new) == 23 and sum(1 for d in new if d.get("collector_check")) == 9
+    for d in new:
+        assert d["sources"] and all(u.startswith("https://") for u in d["sources"]) and d["title"] and d["action"] and d["criteria"], d["id"]
+        assert (d["quality"] == "collector_check") == (kr.collector_check(d.get("collector_check")) is not None) == kr.checked(d), d["id"]
+    old = [d for d in docs() if d["id"] in kr.MEASURED]
+    assert len(old) == 10 and all(d["title"] and d["action"] and kr.checked(d) for d in old)  # their titles and actions are in the table now, not in the code
+    assert kr._t("k8s-hpa-floor", "action", min=4, proposed=2) == "Lower the minimum from 4 to 2 pods" and kr._t("k8s-spot", "title", workloads="3 workloads") == "3 workloads could run on Spot nodes"
+
+
+def test_a_general_check_takes_only_known_facts_ops_and_plain_values():
+    ok = kr.collector_check({"on": "workload", "hours": 168, "non_prod": True, "where": [["pods_min", "ge", 1], ["kind", "in", ["Deployment"]]]})
+    assert ok == {"on": "workload", "where": [("pods_min", "ge", 1), ("kind", "in", ["Deployment"])], "non_prod": True, "clouds": [], "hours": 168}
+    for bad in ({"on": "pod", "where": [["pods_min", "ge", 1]]}, {"on": "workload", "where": []}, {"on": "workload", "where": [["secret", "eq", 1]]},
+                {"on": "workload", "where": [["pods_min", "like", 1]]}, {"on": "workload", "where": [["pods_min", "ge", "1; drop"]]}, {"on": "workload", "where": [["kind", "eq", "a'b"]]},
+                {"on": "cluster", "where": [["nodes", "ge", 2]], "clouds": ["oracle"]}, {"on": "workload", "where": [["pods_min", "ge", 1]], "hours": 0}, None, "workload"):
+        assert kr.collector_check(bad) is None
+    assert kr.collector_check({"on": "node_pool", "non_prod": True, "where": [["nodes", "ge", 2]]})["non_prod"] is False  # a node pool has no namespace to judge by
+
+
+def test_idle_and_non_production_workloads_need_a_week_and_carry_no_amount():
+    idle = week(container("shop", "Deployment", "old-api", p95=2, pods=2))
+    busy = week(container("shop", "Deployment", "api", p95=400, pods=2))
+    dev = week(container("shop-dev", "Deployment", "web", p95=300, pods=2))
+    labelled = week(container("payments", "StatefulSet", "db", p95=300, pods=1), labels={"env": "staging"})
+    prod_label = week(container("lab", "Deployment", "site", p95=300, pods=1), labels={"environment": "production"})
+    s = {**summary([idle, busy, dev, labelled, prod_label]), "hours": 168}
+    found = cards_of(s)
+    assert {k for k in found if k[0] in ("k8s-workload-idle", "k8s-nonprod-always-on")} == {
+        ("k8s-workload-idle", "shop/shop/Deployment/old-api/k8s-workload-idle"), ("k8s-nonprod-always-on", "shop/shop-dev/Deployment/web/k8s-nonprod-always-on"),
+        ("k8s-nonprod-always-on", "shop/payments/StatefulSet/db/k8s-nonprod-always-on")}  # a production label beats a namespace called lab
+    card = found[("k8s-workload-idle", "shop/shop/Deployment/old-api/k8s-workload-idle")]
+    assert card["monthly_savings_nanos"] is None and card["counted"] is False and card["family"] == "k8s_workload" and card["collector_check"] == "workload"
+    assert "a pod uses 2m of CPU at the p95" in card["why"] and "running in 100% of the measured hours" in card["why"] and "KEDA" in card["why"]
+    assert card["change"].startswith("kubectl -n shop scale deployment/old-api --replicas=0") and card["learn"].startswith("https://keda.sh/")
+    assert "in a namespace named as non-production" in found[("k8s-nonprod-always-on", "shop/shop-dev/Deployment/web/k8s-nonprod-always-on")]["why"]
+    assert "labelled as non-production" in found[("k8s-nonprod-always-on", "shop/payments/StatefulSet/db/k8s-nonprod-always-on")]["why"]
+    short = {**summary([container("shop", "Deployment", "old-api", p95=2, pods=2)]), "hours": 48}  # two days: a quiet weekend is not an idle workload
+    assert not [k for k in cards_of(short) if k[0] in ("k8s-workload-idle", "k8s-nonprod-always-on")]
+    assert kr.check([s], BILL, "aws")["totals"]["monthly_savings_nanos"] == sum(c["monthly_savings_nanos"] or 0 for c in found.values() if c["rule_id"] == "k8s-fewer-nodes")
+
+
+def test_autoscaler_checks_and_fixed_pods():
+    fixed = week(container("shop", "Deployment", "web", p95=200, pods=4))
+    scaled = week(container("shop", "Deployment", "api", p95=200, pods=3), autoscaler={"min": 3, "max": 3, "metrics": ["cpu"]})
+    blind = [week(container("shop", "Deployment", "jobs", p95=200, pods=2), autoscaler={"min": 1, "max": 5, "metrics": ["cpu"]}),
+             week(container("shop", "Deployment", "jobs", c="sidecar", cpu=None, p95=20, pods=2), autoscaler={"min": 1, "max": 5, "metrics": ["cpu"]}, pods_min=1)]
+    found = cards_of({**summary([fixed, scaled, *blind]), "hours": 168})
+    rules = {k[0] for k in found}
+    assert {"k8s-fixed-pods-no-autoscaler", "k8s-hpa-min-equals-max", "k8s-hpa-without-requests"} <= rules and "k8s-no-workload-autoscaling" not in rules
+    assert found[("k8s-fixed-pods-no-autoscaler", "shop/shop/Deployment/web/k8s-fixed-pods-no-autoscaler")]["change"] == "kubectl -n shop autoscale deployment/web --min=2 --max=<today's number of pods> --cpu-percent=70"
+    assert "the autoscaler's minimum equals its maximum" in found[("k8s-hpa-min-equals-max", "shop/shop/Deployment/api/k8s-hpa-min-equals-max")]["why"]
+    assert ("k8s-hpa-without-requests", "shop/shop/Deployment/jobs/k8s-hpa-without-requests") in found
+    plain = {**summary([container("shop", "Deployment", f"svc{i}", p95=600) for i in range(5)]), "hours": 48}
+    assert ("k8s-no-workload-autoscaling", "shop/cluster/k8s-no-workload-autoscaling") in cards_of(plain)
+
+
+def test_node_pool_volume_and_cloud_only_checks():
+    s = summary([container("shop", "Deployment", "api", p95=600)], volumes=[{"namespace": "shop", "claim": "data", "storage_class": "gp2", "size": 100 * GI, "phase": "Bound", "in_use": True}])
+    for n in s["nodes"]:
+        n.update(cpu_requested_m=500, memory_requested=2 * GI, arch="amd64", pool="general")
+    found = cards_of(s)
+    pool = found[("k8s-pool-mostly-empty", "shop/pool/general/k8s-pool-mostly-empty")]
+    assert pool["family"] == "k8s_cluster" and "pods ask for 12% of its CPU" in pool["why"] and pool["kind"] == "NodePool"
+    assert ("k8s-volume-gp2", "shop/shop/pvc/data/check/k8s-volume-gp2") in found and ("k8s-no-arm-nodes", "shop/cluster/k8s-no-arm-nodes") not in found  # the Arm rule is Azure's
+    azure = cards_of(s, "azure")
+    assert ("k8s-no-arm-nodes", "shop/cluster/k8s-no-arm-nodes") in azure and not [k for k in azure if k[0] == "k8s-volume-gp2"]
+    for n in s["nodes"]:
+        n.update(cpu_requested_m=None)  # a collector too old to say what pods ask for: nothing is claimed
+    assert not [k for k in cards_of(s) if k[0] == "k8s-pool-mostly-empty"]
+
+
+def test_a_general_card_offers_its_change_and_is_confirmed_when_the_check_no_longer_finds_it(tmp_path):
+    idle = week(container("shop", "Deployment", "old-api", p95=2, pods=2))
+    s = {**summary([idle]), "hours": 168, "made_at": NOW.isoformat()}
+    card = next(c for c in kr.check([s], BILL, "aws")["cards"] if c["rule_id"] == "k8s-workload-idle")
+    offered = made.options(card)
+    assert offered["family"] == "k8s_workload" and offered["recommended_choice"] == "change" and [c["key"] for c in offered["choices"] if c["primary"]] == ["change"]
+    assert offered["choices"][0]["key"] == "change" and offered["choices"][0]["seen"] is True  # the collector confirms it, so nobody marks it done
+    k = {"cluster": "shop", "namespace": "shop", "kind": "Deployment", "workload": "old-api", "rule": "k8s-workload-idle", "id": card["id"], "cloud": "aws"}
+    assert kube_decisions.shows("change", k, s) is False  # still idle: the change has not been made
+    gone = {**summary([week(container("shop", "Deployment", "api", p95=400, pods=2))]), "hours": 168}
+    assert kube_decisions.shows("change", k, gone) is True and kube_decisions.shows("change", {**k, "rule": "k8s-not-a-rule"}, gone) is None

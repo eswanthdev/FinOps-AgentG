@@ -49,6 +49,10 @@ def shows(choice: str, k: dict, summary: dict) -> bool | None:
                 if have is None or have > want * SLACK:
                     return False
         return True
+    if choice == "change":  # a general collector check: the change is made when the check no longer makes the card
+        from ..query import kubernetes_rules
+        found = kubernetes_rules.still_found(str(k.get("id") or ""), str(k.get("rule") or ""), summary, str(k.get("cloud") or "aws")) if k.get("rule") else None
+        return None if found is None else not found
     if choice == "snapshot_delete":
         return not any(v.get("namespace") == k["namespace"] and v.get("claim") == k["workload"] for v in summary.get("volumes") or [])
     if choice == "lower_min":
@@ -83,7 +87,7 @@ def check_all(conn, summaries: list[dict], now: datetime) -> dict:
         summary = by_cluster.get(d["k8s"].get("cluster"))
         if not _fresh(summary, now):
             continue
-        seen = shows(d["choice"], d["k8s"], summary)
+        seen = shows(d["choice"], {**d["k8s"], "id": d.get("recommendation_id"), "cloud": d.get("cloud")}, summary)
         if d["status"] in ("approved", "done") and seen:
             made.implemented(d, stamp, "the cluster by the CostLens collector")
             count["confirmed"] += 1

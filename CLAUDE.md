@@ -93,6 +93,11 @@ Paths are inside `application/`.
   `gcp_skus` (`gcp_prices.sku_names`) reads the public price catalogue as `costlens-reader` for the services the checks name and keeps,
   under `sku_names` in `gcp/prices/compute.json`, how many SKUs each check matches and the closest names where it matches none.
   It is in that file because it is the one prices file the jobs role may write; a file of its own would need a new permission.
+- Kubernetes rules have their titles and actions in the rules table too, and may carry a general collector check (owner's decisions,
+  30 December 2026): `collector_check` in the rule document, run by `kubernetes_rules.collector_cards` on the collector's 30-day summary.
+  It tests a workload, node pool, volume or cluster against a fixed list of measured facts (`FACTS`); a fact that was not measured never
+  makes a card. A general check carries no amount: only the cluster's "fewer nodes" card is priced. Non-production is the workload's
+  env or environment label, or else its namespace's name. A rule with neither a routine of its own (`MEASURED`) nor a check is advice.
 - Match surrounding style and add focused tests for behavior changes.
 
 ## Look of the screens

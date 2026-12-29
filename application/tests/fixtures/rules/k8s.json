@@ -25,117 +25,887 @@
   "title": "Settings every Kubernetes check shares"
  },
  {
+  "action": "Cover them with {commitment}, if your commitments do not already",
   "cloud": "k8s",
   "enabled": true,
   "family": "k8s_cluster",
   "id": "k8s-commitment",
+  "note": "Title and action moved from the code into the table on 30 December 2026.",
   "parameters": {},
   "sources": [],
   "sources_by_cloud": {
    "aws": "https://docs.aws.amazon.com/savingsplans/latest/userguide/what-is-savings-plans.html",
    "azure": "https://learn.microsoft.com/azure/cost-management-billing/savings-plan/savings-plan-compute-overview",
    "gcp": "https://cloud.google.com/compute/docs/instances/committed-use-discounts-overview"
-  }
+  },
+  "title": "{nodes} ran in every hour for {hours} hours"
  },
  {
+  "action": "Run on {needed} nodes: let the cluster autoscaler remove the rest, or lower the node pool's size",
   "cloud": "k8s",
   "enabled": true,
   "family": "k8s_cluster",
   "id": "k8s-fewer-nodes",
+  "note": "Title and action moved from the code into the table on 30 December 2026.",
   "parameters": {},
   "sources": [
    "https://kubernetes.io/docs/concepts/cluster-administration/node-autoscaling/"
   ],
-  "sources_by_cloud": {}
+  "sources_by_cloud": {},
+  "title": "{needed} nodes would hold what runs on {count}"
  },
  {
+  "action": "Move the nodes to the Graviton type of the same size, once every image runs on arm64",
   "cloud": "k8s",
   "enabled": true,
   "family": "k8s_cluster",
   "id": "k8s-graviton",
+  "note": "Title and action moved from the code into the table on 30 December 2026.",
   "parameters": {},
   "sources": [
    "https://aws.amazon.com/ec2/graviton/"
   ],
-  "sources_by_cloud": {}
+  "sources_by_cloud": {},
+  "title": "{nodes} could run on Graviton"
  },
  {
+  "action": "Lower the minimum from {min} to {proposed} pods",
   "cloud": "k8s",
   "enabled": true,
   "family": "k8s_workload",
   "id": "k8s-hpa-floor",
+  "note": "Title and action moved from the code into the table on 30 December 2026.",
   "parameters": {},
   "sources": [
    "https://kubernetes.io/docs/tasks/run-application/horizontal-pod-autoscale/"
   ],
-  "sources_by_cloud": {}
+  "sources_by_cloud": {},
+  "title": "The autoscaler's minimum holds pods that sit idle"
  },
  {
+  "action": "Run on half as many nodes of twice the size{bigger}",
   "cloud": "k8s",
   "enabled": true,
   "family": "k8s_cluster",
   "id": "k8s-node-size",
+  "note": "Title and action moved from the code into the table on 30 December 2026.",
   "parameters": {},
   "sources": [
    "https://kubernetes.io/docs/concepts/scheduling-eviction/node-pressure-eviction/"
   ],
-  "sources_by_cloud": {}
+  "sources_by_cloud": {},
+  "title": "What runs on every node takes {share} of each {node_type}"
  },
  {
+  "action": "Raise the memory limit, and the request to the highest use seen",
   "cloud": "k8s",
   "enabled": true,
   "family": "k8s_workload",
   "id": "k8s-oom",
+  "note": "Title and action moved from the code into the table on 30 December 2026.",
   "parameters": {},
   "sources": [
    "https://kubernetes.io/docs/tasks/configure-pod-container/assign-memory-resource/"
   ],
-  "sources_by_cloud": {}
+  "sources_by_cloud": {},
+  "title": "Container killed for running out of memory"
  },
  {
+  "action": "Set requests from what the containers used",
   "cloud": "k8s",
   "enabled": true,
   "family": "k8s_workload",
   "id": "k8s-requests-unset",
+  "note": "Title and action moved from the code into the table on 30 December 2026.",
   "parameters": {},
   "sources": [
    "https://kubernetes.io/docs/concepts/workloads/pods/pod-qos/"
   ],
-  "sources_by_cloud": {}
+  "sources_by_cloud": {},
+  "title": "Containers without requests"
  },
  {
+  "action": "Lower the requests to what it used, plus headroom",
   "cloud": "k8s",
   "enabled": true,
   "family": "k8s_workload",
   "id": "k8s-rightsize",
+  "note": "Title and action moved from the code into the table on 30 December 2026.",
   "parameters": {},
   "sources": [
    "https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/"
   ],
-  "sources_by_cloud": {}
+  "sources_by_cloud": {},
+  "title": "Requests far above what the workload uses"
  },
  {
+  "action": "Add a Spot node pool and let the workloads that run two or more pods use it",
   "cloud": "k8s",
   "enabled": true,
   "family": "k8s_cluster",
   "id": "k8s-spot",
+  "note": "Title and action moved from the code into the table on 30 December 2026.",
   "parameters": {},
   "sources": [],
   "sources_by_cloud": {
    "aws": "https://docs.aws.amazon.com/eks/latest/userguide/managed-node-groups.html#managed-node-group-capacity-types",
    "azure": "https://learn.microsoft.com/azure/aks/spot-node-pool",
    "gcp": "https://cloud.google.com/kubernetes-engine/docs/concepts/spot-vms"
-  }
+  },
+  "title": "{workloads} could run on Spot nodes"
  },
  {
+  "action": "Take a snapshot, then delete the claim",
   "cloud": "k8s",
   "enabled": true,
   "family": "k8s_volume",
   "id": "k8s-volume-unused",
+  "note": "Title and action moved from the code into the table on 30 December 2026.",
   "parameters": {},
   "sources": [
    "https://kubernetes.io/docs/concepts/storage/persistent-volumes/#reclaiming"
   ],
-  "sources_by_cloud": {}
+  "sources_by_cloud": {},
+  "title": "Volume no pod uses"
+ },
+ {
+  "action": "Ask its owner whether it is still needed; scale it to zero if not",
+  "added": "2026-12-30",
+  "cloud": "k8s",
+  "collector_check": {
+   "hours": 168,
+   "on": "workload",
+   "where": [
+    [
+     "kind",
+     "in",
+     [
+      "Deployment",
+      "StatefulSet"
+     ]
+    ],
+    [
+     "pods_min",
+     "ge",
+     1
+    ],
+    [
+     "cpu_p95_m",
+     "le",
+     5
+    ],
+    [
+     "seen_pct",
+     "ge",
+     95
+    ]
+   ]
+  },
+  "command": "kubectl -n {namespace} scale {kind}/{name} --replicas=0\n# or remove it where it is defined, once its owner agrees",
+  "confidence": "low",
+  "criteria": "Controllers and agents that only wait also look like this, so a person decides. KEDA scales a workload to zero when it is idle and back when events arrive; Microsoft advises this for development, test and low-traffic environments.",
+  "effort": "Low",
+  "enabled": true,
+  "family": "k8s_workload",
+  "id": "k8s-workload-idle",
+  "parameters": {},
+  "quality": "collector_check",
+  "risk": "medium",
+  "severity": "low",
+  "source_title": "Official documentation",
+  "sources": [
+   "https://keda.sh/docs/latest/concepts/",
+   "https://learn.microsoft.com/en-us/azure/aks/best-practices-cost"
+  ],
+  "sources_by_cloud": {},
+  "title": "Workload that used almost no CPU all week",
+  "why": "Read from the collector's hourly reports of the last 30 days"
+ },
+ {
+  "action": "Scale it down outside working hours",
+  "added": "2026-12-30",
+  "cloud": "k8s",
+  "collector_check": {
+   "hours": 168,
+   "non_prod": true,
+   "on": "workload",
+   "where": [
+    [
+     "kind",
+     "in",
+     [
+      "Deployment",
+      "StatefulSet"
+     ]
+    ],
+    [
+     "pods_min",
+     "ge",
+     1
+    ],
+    [
+     "seen_pct",
+     "ge",
+     95
+    ]
+   ]
+  },
+  "command": "# a schedule that holds pods only in working hours, for example a KEDA ScaledObject with a cron trigger for {kind}/{name} in {namespace}",
+  "confidence": "medium",
+  "criteria": "AWS advises a node group minimum sized for the hours outside business time and scaling replicas to zero on a schedule. KEDA's cron scaler holds replicas only inside a time window.",
+  "effort": "Low",
+  "enabled": true,
+  "family": "k8s_workload",
+  "id": "k8s-nonprod-always-on",
+  "parameters": {
+   "non_prod_words": [
+    "dev",
+    "development",
+    "test",
+    "testing",
+    "qa",
+    "uat",
+    "staging",
+    "stage",
+    "sandbox",
+    "sbx",
+    "nonprod",
+    "non-prod",
+    "demo",
+    "poc",
+    "lab"
+   ]
+  },
+  "quality": "collector_check",
+  "risk": "low",
+  "severity": "medium",
+  "source_title": "Official documentation",
+  "sources": [
+   "https://docs.aws.amazon.com/eks/latest/best-practices/cost-opt-compute.html",
+   "https://keda.sh/docs/latest/scalers/cron/"
+  ],
+  "sources_by_cloud": {
+   "azure": "https://learn.microsoft.com/en-us/azure/aks/start-stop-cluster"
+  },
+  "title": "Non-production workload running every hour of the week",
+  "why": "Read from the collector's hourly reports of the last 30 days"
+ },
+ {
+  "action": "Add a HorizontalPodAutoscaler with a lower minimum",
+  "added": "2026-12-30",
+  "cloud": "k8s",
+  "collector_check": {
+   "on": "workload",
+   "where": [
+    [
+     "kind",
+     "eq",
+     "Deployment"
+    ],
+    [
+     "autoscaled",
+     "eq",
+     false
+    ],
+    [
+     "pods_fixed",
+     "eq",
+     true
+    ],
+    [
+     "pods_min",
+     "ge",
+     3
+    ],
+    [
+     "cpu_use_pct",
+     "le",
+     50
+    ]
+   ]
+  },
+  "command": "kubectl -n {namespace} autoscale {kind}/{name} --min=2 --max=<today's number of pods> --cpu-percent=70",
+  "confidence": "medium",
+  "criteria": "AWS recommends the Horizontal Pod Autoscaler to control how many replicas run. Kubernetes advises combining it with node autoscaling so nodes follow real load.",
+  "effort": "Low",
+  "enabled": true,
+  "family": "k8s_workload",
+  "id": "k8s-fixed-pods-no-autoscaler",
+  "parameters": {},
+  "quality": "collector_check",
+  "risk": "low",
+  "severity": "medium",
+  "source_title": "Official documentation",
+  "sources": [
+   "https://docs.aws.amazon.com/eks/latest/best-practices/cost-opt-compute.html",
+   "https://kubernetes.io/docs/concepts/cluster-administration/node-autoscaling/"
+  ],
+  "sources_by_cloud": {},
+  "title": "Fixed number of pods, half idle, with no autoscaler",
+  "why": "Read from the collector's hourly reports of the last 30 days"
+ },
+ {
+  "action": "Lower the minimum so the autoscaler can remove pods",
+  "added": "2026-12-30",
+  "cloud": "k8s",
+  "collector_check": {
+   "on": "workload",
+   "where": [
+    [
+     "autoscaled",
+     "eq",
+     true
+    ],
+    [
+     "hpa_fixed",
+     "eq",
+     true
+    ]
+   ]
+  },
+  "command": "kubectl -n {namespace} get hpa  # the autoscaler of {kind}/{name}: lower its minReplicas",
+  "confidence": "medium",
+  "criteria": "An autoscaler keeps the pod count between its minimum and its maximum. With both the same, the count can never change.",
+  "effort": "Low",
+  "enabled": true,
+  "family": "k8s_workload",
+  "id": "k8s-hpa-min-equals-max",
+  "parameters": {},
+  "quality": "collector_check",
+  "risk": "low",
+  "severity": "low",
+  "source_title": "Official documentation",
+  "sources": [
+   "https://kubernetes.io/docs/tasks/run-application/horizontal-pod-autoscale/"
+  ],
+  "sources_by_cloud": {},
+  "title": "Autoscaler whose minimum equals its maximum",
+  "why": "Read from the collector's hourly reports of the last 30 days"
+ },
+ {
+  "action": "Set a CPU request on every container of the workload",
+  "added": "2026-12-30",
+  "cloud": "k8s",
+  "collector_check": {
+   "on": "workload",
+   "where": [
+    [
+     "autoscaled",
+     "eq",
+     true
+    ],
+    [
+     "hpa_on_cpu",
+     "eq",
+     true
+    ],
+    [
+     "cpu_request_unset",
+     "eq",
+     true
+    ]
+   ]
+  },
+  "confidence": "high",
+  "criteria": "The autoscaler reads CPU use as a share of the request. When a container has no request, the figure is undefined and the autoscaler takes no action for that metric.",
+  "effort": "Low",
+  "enabled": true,
+  "family": "k8s_workload",
+  "id": "k8s-hpa-without-requests",
+  "parameters": {},
+  "quality": "collector_check",
+  "risk": "low",
+  "severity": "medium",
+  "source_title": "Official documentation",
+  "sources": [
+   "https://kubernetes.io/docs/tasks/run-application/horizontal-pod-autoscale/"
+  ],
+  "sources_by_cloud": {},
+  "title": "Autoscaler that cannot work: a container has no CPU request",
+  "why": "Read from the collector's hourly reports of the last 30 days"
+ },
+ {
+  "action": "Lower the pool's minimum size, and check what stops the autoscaler removing nodes",
+  "added": "2026-12-30",
+  "cloud": "k8s",
+  "collector_check": {
+   "on": "node_pool",
+   "where": [
+    [
+     "nodes",
+     "ge",
+     2
+    ],
+    [
+     "cpu_request_pct",
+     "lt",
+     40
+    ],
+    [
+     "memory_request_pct",
+     "lt",
+     40
+    ]
+   ]
+  },
+  "confidence": "medium",
+  "criteria": "Cluster Autoscaler considers a node for removal when its pods ask for less than half of it. A pool's minimum size, restrictive disruption budgets and pods that cannot move keep nodes running.",
+  "effort": "Medium",
+  "enabled": true,
+  "family": "k8s_cluster",
+  "id": "k8s-pool-mostly-empty",
+  "parameters": {},
+  "quality": "collector_check",
+  "risk": "medium",
+  "severity": "medium",
+  "source_title": "Official documentation",
+  "sources": [
+   "https://github.com/kubernetes/autoscaler/blob/master/cluster-autoscaler/FAQ.md",
+   "https://karpenter.sh/docs/concepts/disruption/"
+  ],
+  "sources_by_cloud": {
+   "gcp": "https://docs.cloud.google.com/kubernetes-engine/docs/concepts/cluster-autoscaler"
+  },
+  "title": "Node pool that is mostly empty",
+  "why": "Read from the collector's hourly reports of the last 30 days"
+ },
+ {
+  "action": "Add HorizontalPodAutoscalers to the workloads whose load changes",
+  "added": "2026-12-30",
+  "cloud": "k8s",
+  "collector_check": {
+   "on": "cluster",
+   "where": [
+    [
+     "workloads",
+     "ge",
+     5
+    ],
+    [
+     "autoscaled_workloads",
+     "eq",
+     0
+    ],
+    [
+     "hours",
+     "ge",
+     24
+    ]
+   ]
+  },
+  "confidence": "medium",
+  "criteria": "Kubernetes advises combining node autoscaling with horizontal workload autoscaling, so that nodes scale with real load.",
+  "effort": "Medium",
+  "enabled": true,
+  "family": "k8s_cluster",
+  "id": "k8s-no-workload-autoscaling",
+  "parameters": {},
+  "quality": "collector_check",
+  "risk": "low",
+  "severity": "low",
+  "source_title": "Official documentation",
+  "sources": [
+   "https://kubernetes.io/docs/concepts/cluster-administration/node-autoscaling/",
+   "https://docs.aws.amazon.com/eks/latest/best-practices/cost-opt-compute.html"
+  ],
+  "sources_by_cloud": {},
+  "title": "No workload in the cluster has an autoscaler",
+  "why": "Read from the collector's hourly reports of the last 30 days"
+ },
+ {
+  "action": "Move it to gp3",
+  "added": "2026-12-30",
+  "cloud": "k8s",
+  "collector_check": {
+   "clouds": [
+    "aws"
+   ],
+   "on": "volume",
+   "where": [
+    [
+     "storage_class",
+     "eq",
+     "gp2"
+    ],
+    [
+     "phase",
+     "eq",
+     "Bound"
+    ]
+   ]
+  },
+  "command": "# change the volume's type to gp3 with a VolumeAttributesClass, or the EBS CSI driver's volume-modification annotation, on claim {name} in {namespace}",
+  "confidence": "medium",
+  "criteria": "AWS advises gp3 for block storage: up to 20% cheaper per GB than gp2, with IOPS and throughput set apart from size. A gp2 volume can be changed while in use.",
+  "effort": "Low",
+  "enabled": true,
+  "family": "k8s_volume",
+  "id": "k8s-volume-gp2",
+  "parameters": {},
+  "quality": "collector_check",
+  "risk": "low",
+  "severity": "low",
+  "source_title": "Official documentation",
+  "sources": [
+   "https://docs.aws.amazon.com/eks/latest/best-practices/cost-opt-storage.html"
+  ],
+  "sources_by_cloud": {},
+  "title": "Volume on the gp2 storage class",
+  "why": "Read from the collector's hourly reports of the last 30 days"
+ },
+ {
+  "action": "Try an Arm64 node pool for workloads whose images run on Arm",
+  "added": "2026-12-30",
+  "cloud": "k8s",
+  "collector_check": {
+   "clouds": [
+    "azure"
+   ],
+   "on": "cluster",
+   "where": [
+    [
+     "nodes",
+     "ge",
+     2
+    ],
+    [
+     "arm_nodes",
+     "eq",
+     0
+    ]
+   ]
+  },
+  "confidence": "medium",
+  "criteria": "Microsoft says Arm64 VMs can give up to 50% better price-performance than comparable x86 VMs for scale-out workloads.",
+  "effort": "Medium",
+  "enabled": true,
+  "family": "k8s_cluster",
+  "id": "k8s-no-arm-nodes",
+  "parameters": {},
+  "quality": "collector_check",
+  "risk": "medium",
+  "severity": "low",
+  "source_title": "Official documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/aks/best-practices-cost"
+  ],
+  "sources_by_cloud": {},
+  "title": "No node on Arm",
+  "why": "Read from the collector's hourly reports of the last 30 days"
+ },
+ {
+  "action": "Run the Vertical Pod Autoscaler in recommendation mode",
+  "added": "2026-12-30",
+  "cloud": "k8s",
+  "confidence": "low",
+  "criteria": "With updateMode Off the Vertical Pod Autoscaler only writes recommendations and changes no pod. AWS advises running it this way, so it does not restart pods.",
+  "effort": "Low",
+  "enabled": true,
+  "family": "k8s_workload",
+  "id": "k8s-vpa-recommendations",
+  "parameters": {},
+  "quality": "advice_only",
+  "risk": "low",
+  "severity": "low",
+  "source_title": "Official documentation",
+  "sources": [
+   "https://kubernetes.io/docs/concepts/workloads/autoscaling/vertical-pod-autoscale/",
+   "https://docs.aws.amazon.com/eks/latest/best-practices/cost-opt-compute.html"
+  ],
+  "sources_by_cloud": {},
+  "title": "Requests set by hand with no recommender",
+  "why": "Advice from the official documentation. The collector does not measure it yet, so it makes no card."
+ },
+ {
+  "action": "Scale them from zero with KEDA",
+  "added": "2026-12-30",
+  "cloud": "k8s",
+  "confidence": "low",
+  "criteria": "KEDA starts an idle workload when events arrive and scales it back to zero when there are none. Scale to zero does not work with CPU or memory triggers.",
+  "effort": "Low",
+  "enabled": true,
+  "family": "k8s_workload",
+  "id": "k8s-scale-to-zero-on-events",
+  "parameters": {},
+  "quality": "advice_only",
+  "risk": "low",
+  "severity": "low",
+  "source_title": "Official documentation",
+  "sources": [
+   "https://keda.sh/docs/latest/concepts/",
+   "https://learn.microsoft.com/en-us/azure/aks/best-practices-cost"
+  ],
+  "sources_by_cloud": {},
+  "title": "Event-driven workloads kept running between events",
+  "why": "Advice from the official documentation. The collector does not measure it yet, so it makes no card."
+ },
+ {
+  "action": "Prefer endpoints in the same zone",
+  "added": "2026-12-30",
+  "cloud": "k8s",
+  "confidence": "low",
+  "criteria": "Topology aware routing keeps traffic close to where it started, for reliability, performance or cost. AWS advises trafficDistribution PreferClose on a Service, which uses same-zone endpoints first.",
+  "effort": "Low",
+  "enabled": true,
+  "family": "k8s_cluster",
+  "id": "k8s-traffic-between-zones",
+  "parameters": {},
+  "quality": "advice_only",
+  "risk": "low",
+  "severity": "low",
+  "source_title": "Official documentation",
+  "sources": [
+   "https://kubernetes.io/docs/concepts/services-networking/topology-aware-routing/",
+   "https://docs.aws.amazon.com/eks/latest/best-practices/cost-opt-networking.html"
+  ],
+  "sources_by_cloud": {},
+  "title": "Traffic between zones inside the cluster",
+  "why": "Advice from the official documentation. The collector does not measure it yet, so it makes no card."
+ },
+ {
+  "action": "Switch on node consolidation",
+  "added": "2026-12-30",
+  "cloud": "k8s",
+  "confidence": "low",
+  "criteria": "Karpenter's consolidation deletes nodes whose pods fit elsewhere, or replaces them with a cheaper node. WhenEmptyOrUnderutilized removes or replaces any node that can cut cost; WhenEmpty only removes empty ones.",
+  "effort": "Low",
+  "enabled": true,
+  "family": "k8s_cluster",
+  "id": "k8s-node-consolidation",
+  "parameters": {},
+  "quality": "advice_only",
+  "risk": "low",
+  "severity": "low",
+  "source_title": "Official documentation",
+  "sources": [
+   "https://karpenter.sh/docs/concepts/disruption/",
+   "https://docs.aws.amazon.com/eks/latest/best-practices/cost-opt-compute.html"
+  ],
+  "sources_by_cloud": {},
+  "title": "Nodes kept after their pods could fit elsewhere",
+  "why": "Advice from the official documentation. The collector does not measure it yet, so it makes no card."
+ },
+ {
+  "action": "Loosen what blocks the autoscaler, pod by pod",
+  "added": "2026-12-30",
+  "cloud": "k8s",
+  "confidence": "low",
+  "criteria": "Cluster Autoscaler does not remove a node that holds a pod with a restrictive PodDisruptionBudget, a pod with no controller, a pod with local storage, or a pod annotated safe-to-evict false. Karpenter is blocked by do-not-disrupt and by disruption budgets.",
+  "effort": "Low",
+  "enabled": true,
+  "family": "k8s_workload",
+  "id": "k8s-scale-down-blockers",
+  "parameters": {},
+  "quality": "advice_only",
+  "risk": "low",
+  "severity": "low",
+  "source_title": "Official documentation",
+  "sources": [
+   "https://github.com/kubernetes/autoscaler/blob/master/cluster-autoscaler/FAQ.md",
+   "https://karpenter.sh/docs/concepts/disruption/"
+  ],
+  "sources_by_cloud": {
+   "gcp": "https://docs.cloud.google.com/kubernetes-engine/docs/concepts/cluster-autoscaler"
+  },
+  "title": "Pods that stop nodes from being removed",
+  "why": "Advice from the official documentation. The collector does not measure it yet, so it makes no card."
+ },
+ {
+  "action": "Reserve spare capacity with low-priority pause pods instead",
+  "added": "2026-12-30",
+  "cloud": "k8s",
+  "confidence": "low",
+  "criteria": "Pause pods with a low priority reserve room: real pods push them out, and the pushed-out pause pods make the autoscaler add a node. The reserve is sized by their requests and count.",
+  "effort": "Low",
+  "enabled": true,
+  "family": "k8s_cluster",
+  "id": "k8s-spare-capacity-pause-pods",
+  "parameters": {},
+  "quality": "advice_only",
+  "risk": "low",
+  "severity": "low",
+  "source_title": "Official documentation",
+  "sources": [
+   "https://github.com/kubernetes/autoscaler/blob/master/cluster-autoscaler/FAQ.md"
+  ],
+  "sources_by_cloud": {},
+  "title": "Spare nodes kept for bursts",
+  "why": "Advice from the official documentation. The collector does not measure it yet, so it makes no card."
+ },
+ {
+  "action": "Use the optimize-utilization profile where slower pod starts are acceptable",
+  "added": "2026-12-30",
+  "cloud": "k8s",
+  "confidence": "low",
+  "criteria": "The optimize-utilization profile removes nodes faster and steers pods to nodes that are already busy. The default, balanced, keeps more capacity ready.",
+  "effort": "Low",
+  "enabled": true,
+  "family": "k8s_cluster",
+  "id": "k8s-gke-optimize-utilization",
+  "parameters": {},
+  "quality": "advice_only",
+  "risk": "low",
+  "severity": "low",
+  "source_title": "Official documentation",
+  "sources": [
+   "https://docs.cloud.google.com/kubernetes-engine/docs/concepts/cluster-autoscaler"
+  ],
+  "sources_by_cloud": {},
+  "title": "GKE cluster on the balanced autoscaling profile",
+  "why": "Advice from the official documentation. The collector does not measure it yet, so it makes no card."
+ },
+ {
+  "action": "Stop development clusters outside working hours",
+  "added": "2026-12-30",
+  "cloud": "k8s",
+  "confidence": "low",
+  "criteria": "Stopping an AKS cluster stops its control plane and nodes and keeps its state for up to 12 months. Microsoft suggests it for clusters used only in business hours, not for critical workloads.",
+  "effort": "Low",
+  "enabled": true,
+  "family": "k8s_cluster",
+  "id": "k8s-aks-stop-idle-clusters",
+  "parameters": {},
+  "quality": "advice_only",
+  "risk": "low",
+  "severity": "low",
+  "source_title": "Official documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/aks/start-stop-cluster"
+  ],
+  "sources_by_cloud": {},
+  "title": "AKS cluster running while nobody uses it",
+  "why": "Advice from the official documentation. The collector does not measure it yet, so it makes no card."
+ },
+ {
+  "action": "Let node auto-provisioning choose the VM size",
+  "added": "2026-12-30",
+  "cloud": "k8s",
+  "confidence": "low",
+  "criteria": "Node auto-provisioning picks the most cost-efficient VM size for each workload from what its pods request.",
+  "effort": "Low",
+  "enabled": true,
+  "family": "k8s_cluster",
+  "id": "k8s-aks-node-autoprovisioning",
+  "parameters": {},
+  "quality": "advice_only",
+  "risk": "low",
+  "severity": "low",
+  "source_title": "Official documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/aks/best-practices-cost"
+  ],
+  "sources_by_cloud": {},
+  "title": "AKS node sizes chosen by hand",
+  "why": "Advice from the official documentation. The collector does not measure it yet, so it makes no card."
+ },
+ {
+  "action": "Use IP target mode",
+  "added": "2026-12-30",
+  "cloud": "k8s",
+  "confidence": "low",
+  "criteria": "With IP targets a load balancer sends traffic straight to pods, with no extra data transfer charges on the way.",
+  "effort": "Low",
+  "enabled": true,
+  "family": "k8s_cluster",
+  "id": "k8s-eks-load-balancer-ip-targets",
+  "parameters": {},
+  "quality": "advice_only",
+  "risk": "low",
+  "severity": "low",
+  "source_title": "Official documentation",
+  "sources": [
+   "https://docs.aws.amazon.com/eks/latest/best-practices/cost-opt-networking.html"
+  ],
+  "sources_by_cloud": {},
+  "title": "Load balancers sending traffic through nodes",
+  "why": "Advice from the official documentation. The collector does not measure it yet, so it makes no card."
+ },
+ {
+  "action": "Offer Spot a wide variety of instance types",
+  "added": "2026-12-30",
+  "cloud": "k8s",
+  "confidence": "low",
+  "criteria": "Spot instances cost up to 90% less. AWS advises a wide variety of instance types so capacity is found when one type is taken back.",
+  "effort": "Low",
+  "enabled": true,
+  "family": "k8s_cluster",
+  "id": "k8s-eks-spot-instance-variety",
+  "parameters": {},
+  "quality": "advice_only",
+  "risk": "low",
+  "severity": "low",
+  "source_title": "Official documentation",
+  "sources": [
+   "https://docs.aws.amazon.com/eks/latest/best-practices/cost-opt-compute.html"
+  ],
+  "sources_by_cloud": {},
+  "title": "Spot node groups with few instance types",
+  "why": "Advice from the official documentation. The collector does not measure it yet, so it makes no card."
+ },
+ {
+  "action": "Run steady small pods on nodes, and keep Fargate for what needs it",
+  "added": "2026-12-30",
+  "cloud": "k8s",
+  "confidence": "low",
+  "criteria": "A Fargate pod may need more compute than the same pod on EC2: it cannot share a node with others or use spare CPU.",
+  "effort": "Low",
+  "enabled": true,
+  "family": "k8s_workload",
+  "id": "k8s-eks-fargate-fit",
+  "parameters": {},
+  "quality": "advice_only",
+  "risk": "low",
+  "severity": "low",
+  "source_title": "Official documentation",
+  "sources": [
+   "https://docs.aws.amazon.com/eks/latest/best-practices/cost-opt-compute.html"
+  ],
+  "sources_by_cloud": {},
+  "title": "Small pods on Fargate",
+  "why": "Advice from the official documentation. The collector does not measure it yet, so it makes no card."
+ },
+ {
+  "action": "Collect and keep only what is used",
+  "added": "2026-12-30",
+  "cloud": "k8s",
+  "confidence": "low",
+  "criteria": "AWS advises switching on only the control plane log types that are needed, a retention period on every log group, error-level logs in production, dropping unused metrics and labels, and a longer scrape interval.",
+  "effort": "Low",
+  "enabled": true,
+  "family": "k8s_cluster",
+  "id": "k8s-logs-and-metrics-volume",
+  "parameters": {},
+  "quality": "advice_only",
+  "risk": "low",
+  "severity": "low",
+  "source_title": "Official documentation",
+  "sources": [
+   "https://docs.aws.amazon.com/eks/latest/best-practices/cost-opt-observability.html"
+  ],
+  "sources_by_cloud": {},
+  "title": "Cluster logs and metrics kept and collected by default",
+  "why": "Advice from the official documentation. The collector does not measure it yet, so it makes no card."
+ },
+ {
+  "action": "Set a retention time on backups and delete old snapshots",
+  "added": "2026-12-30",
+  "cloud": "k8s",
+  "confidence": "low",
+  "criteria": "Old snapshots add cost. AWS advises a retention setting on backups, such as a time to live in Velero, and looking for unused volumes and claims.",
+  "effort": "Low",
+  "enabled": true,
+  "family": "k8s_volume",
+  "id": "k8s-backup-snapshots-kept",
+  "parameters": {},
+  "quality": "advice_only",
+  "risk": "low",
+  "severity": "low",
+  "source_title": "Official documentation",
+  "sources": [
+   "https://docs.aws.amazon.com/eks/latest/best-practices/cost-opt-storage.html"
+  ],
+  "sources_by_cloud": {},
+  "title": "Volume snapshots kept with no end date",
+  "why": "Advice from the official documentation. The collector does not measure it yet, so it makes no card."
  }
 ]

@@ -230,10 +230,12 @@ CHOICES = {
            words=("k8s-oom",), check="memory"),
         _c("lower_min", "Lower the autoscaler's minimum", "Set the autoscaler's minReplicas to the proposed number.", "Set the old minimum back.",
            words=("k8s-hpa-floor",), check="min_replicas"),
+        _c("change", "Make the change", "Make the change the card describes, where the workload is defined.", "Undo the change.", words=("k8s-",), check="card_gone"),
     ],
     "k8s_volume": [
         _c("snapshot_delete", "Snapshot, then delete", "Take a snapshot of the disk, then delete the claim.", "Create a claim from the snapshot.",
            risky=True, words=("k8s-volume-unused",), check="gone", note="With the Delete reclaim policy, deleting the claim deletes the disk."),
+        _c("change", "Make the change", "Make the change the card describes.", "Undo the change.", risky=True, words=("k8s-",), check="card_gone"),
     ],
     "k8s_cluster": [
         _c("fewer_nodes", "Run on fewer nodes", "After the workload changes, let the autoscaler remove nodes, or lower the node pool's size.",
@@ -247,6 +249,7 @@ CHOICES = {
            risky=True, words=("k8s-node-size",), check="size"),
         _c("commit", "Cover with a commitment", "Buy the commitment on the Commitments page, where it is sized from all compute.",
            "A commitment cannot be undone once bought.", words=("k8s-commitment",)),
+        _c("change", "Make the change", "Make the change the card describes, where the cluster is defined.", "Undo the change.", risky=True, words=("k8s-",), check="card_gone"),
     ],
 }
 ENDS = {"keep": "kept", "snooze": "snoozed", "hand_off": "handed_off", "wrong": "wrong"}
@@ -271,7 +274,8 @@ def is_k8s(rec: dict) -> bool:
 def family(rec: dict) -> str:
     """Which kind of resource a recommendation is about, from its ARN or id, else its service."""
     if is_k8s(rec):
-        return K8S_FAMILY.get(str(rec.get("rule_id") or ""), "k8s_workload")
+        own = K8S_FAMILY.get(str(rec.get("rule_id") or ""))  # a general collector check says its family on the card
+        return own or (rec["family"] if rec.get("family") in ("k8s_workload", "k8s_volume", "k8s_cluster") else "k8s_workload")
     if is_gcp(rec):
         path = str(rec.get("resource_arn") or "").lower()
         if "cloudsql" in str(rec.get("type_id") or ""):
@@ -438,7 +442,7 @@ def decide(conn, rec: dict, data: dict, user: str, may_approve: bool, today: dat
         d["cloud"] = rec.get("cloud") if rec.get("cloud") in CLOUDS else "aws"
         d["k8s"] = {"cluster": str(rec.get("cluster") or "")[:100], "namespace": str(rec.get("namespace") or "")[:100], "kind": str(rec.get("kind") or "")[:40],
                     "workload": str(rec.get("workload") or "")[:253], "containers": rec.get("containers") or [], "nodes": rec.get("nodes"), "hpa": rec.get("hpa"),
-                    "graviton": rec.get("graviton"), "change": str(rec.get("change") or "")[:4000]}
+                    "graviton": rec.get("graviton"), "change": str(rec.get("change") or "")[:4000], "rule": str(rec.get("rule_id") or "")[:80]}
     _event(d, f"decided: {choice['label']}" + (" (asks the owner first)" if ask_owner else " (needs approval)" if status == "awaiting_approval" else ""), user, now)
     return _put(conn, d)
 
@@ -767,7 +771,7 @@ def _came_back(check: str, before: dict | None, now: dict | None) -> bool:
     return False
 
 
-KUBE_SEEN = frozenset({"rightsize", "set_requests", "raise_memory", "snapshot_delete", "lower_min", "use_spot", "use_arm", "larger_nodes", "fewer_nodes"})
+KUBE_SEEN = frozenset({"rightsize", "set_requests", "raise_memory", "snapshot_delete", "lower_min", "use_spot", "use_arm", "larger_nodes", "fewer_nodes", "change"})
 
 
 def seen_by_costlens(fam: str, choice: str) -> bool:

@@ -51,6 +51,22 @@ def _s(name: str):
     return Decimal(str(value)) if isinstance(value, float) else value
 
 
+def _t(rule: str, field: str, **values) -> str:
+    """A rule's title or action as the rules table has it (owner's decision, 30 December 2026). {names} in it are filled with what the
+    check measured; a text that names something the check does not give is shown as it is."""
+    text = (rules_store.by_id("k8s").get(rule) or {}).get(field)
+    if not text:
+        raise rules_store.RulesUnavailable(f"The Kubernetes rule {rule} has no {field} in the rules table.")
+    try:
+        return str(text).format(**values)
+    except (KeyError, IndexError, ValueError):
+        return str(text)
+
+
+def _n(count: int, noun: str) -> str:
+    return f"{count} {noun}{'s' if count != 1 else ''}"
+
+
 def _learn(rule: str, cloud: str) -> str | None:
     doc = rules_store.by_id("k8s").get(rule) or {}
     return (doc.get("sources_by_cloud") or {}).get(cloud) or next(iter(doc.get("sources") or []), None)
@@ -136,9 +152,10 @@ def check(summaries: list[dict], bill: dict | None, cloud: str, prices: dict | N
             waiting.append({"cluster": cluster, "hours": measured, "needs": _s("min_hours"),
                             "text": f"{cluster}: measured for {measured} of the {_s("min_hours")} hours the workload checks need. The node checks are below."})
             cards += _node_cards(s, _bill_cluster(bill, cluster), cloud, prices or {})
+            cards += collector_cards(s, _bill_cluster(bill, cluster), cloud)
             continue
         found = _cluster_cards(s, _bill_cluster(bill, cluster), cloud, prices or {})
-        cards += found["cards"]
+        cards += found["cards"] + collector_cards(s, _bill_cluster(bill, cluster), cloud)
         notes += found["notes"]
     cards = [c for c in cards if rules_store.on("k8s", c["rule_id"])]  # a check switched off in the rules table makes no card
     priced = [c for c in cards if c.get("monthly_savings_nanos") and c["counted"]]  # list-price estimates overlap the fewer-nodes card: shown, not added
@@ -152,7 +169,8 @@ def _card(cloud: str, rule: str, s: dict, bill: dict | None, key: tuple, **field
     cluster = s["cluster"]
     resource = "/".join((cluster,) + key)
     saving = fields.pop("monthly_savings_nanos", None)
-    return {"id": rec_id(cloud, rule, cluster, *key), "service": "kubernetes", "cloud": cloud, "rule_id": rule, "family": FAMILY[rule],
+    family = fields.pop("family", None) or FAMILY[rule]
+    return {"id": rec_id(cloud, rule, cluster, *key), "service": "kubernetes", "cloud": cloud, "rule_id": rule, "family": family,
             "cluster": cluster, "region": s.get("region") or "", "account_id": (bill or {}).get("account") or "",
             "resource_id": resource, "resource_arn": "k8s:" + resource, "learn": _learn(rule, cloud),
             "counted": True,
@@ -208,8 +226,7 @@ def _cluster_cards(s: dict, bill: dict | None, cloud: str, prices: dict | None =
         if rows:
             hpa = "cpu" in scaled
             cards.append(_card(cloud, "k8s-rightsize", s, bill, key, namespace=ns, kind=kind, workload=name,
-                               title="Requests far above what the workload uses",
-                               action="Lower the requests to what it used, plus headroom",
+                               title=_t("k8s-rightsize", "title"), action=_t("k8s-rightsize", "action"),
                                severity="medium", confidence="medium" if hpa else "high",
                                why=("An autoscaler scales this workload on CPU as a share of its request: lower its target utilisation with the request, or it adds pods."
                                     if hpa else f"Measured for {min(r['hours'] for r in rows)} hours or more; the proposal is the p95 CPU plus a quarter and the highest memory plus 15%."),
@@ -223,8 +240,7 @@ def _cluster_cards(s: dict, bill: dict | None, cloud: str, prices: dict | None =
             cmd = (f"kubectl -n {ns} get hpa  # the autoscaler of {kind}/{name}\n"
                    f"kubectl -n {ns} patch hpa <name> -p '{{\"spec\":{{\"minReplicas\":{floor['proposed']}}}}}'")
             cards.append(_card(cloud, "k8s-hpa-floor", s, bill, key + ("hpa",), namespace=ns, kind=kind, workload=name,
-                               title="The autoscaler's minimum holds pods that sit idle",
-                               action=f"Lower the minimum from {floor['min']} to {floor['proposed']} pods",
+                               title=_t("k8s-hpa-floor", "title"), action=_t("k8s-hpa-floor", "action", min=floor["min"], proposed=floor["proposed"]),
                                severity="medium", confidence="medium", risk="low", effort="Low",
                                why=(f"In {floor['hours']} hours the workload never ran more than its minimum of {floor['min']} pods, and its busiest container used "
                                     f"{floor['busy']} of its CPU request at the p95. {floor['proposed']} pods would each use about {floor['after']}; the autoscaler still adds pods when load rises."),
@@ -233,8 +249,7 @@ def _cluster_cards(s: dict, bill: dict | None, cloud: str, prices: dict | None =
                                saving_basis="Saves money only when the cluster runs on fewer nodes: see the cluster's card."))
         if unset:
             cards.append(_card(cloud, "k8s-requests-unset", s, bill, key + ("unset",), namespace=ns, kind=kind, workload=name,
-                               title="Containers without requests",
-                               action="Set requests from what the containers used",
+                               title=_t("k8s-requests-unset", "title"), action=_t("k8s-requests-unset", "action"),
                                severity="medium", confidence="high", risk="low", effort="Low",
                                why="Without requests the scheduler cannot plan for these pods, they are the first evicted when a node is short, and their cost cannot be split fairly.",
                                containers=[{"container": c["container"], "cpu_proposed_m": c.get("cpu_request_m") or w["cpu_request_m"],
@@ -250,8 +265,7 @@ def _cluster_cards(s: dict, bill: dict | None, cloud: str, prices: dict | None =
                                saving_basis="Not a saving: requests make the cluster's cost and capacity readable."))
         if oom:
             cards.append(_card(cloud, "k8s-oom", s, bill, key + ("oom",), namespace=ns, kind=kind, workload=name,
-                               title="Container killed for running out of memory",
-                               action="Raise the memory limit, and the request to the highest use seen",
+                               title=_t("k8s-oom", "title"), action=_t("k8s-oom", "action"),
                                severity="high", confidence="high", risk="low", effort="Low",
                                why="The kernel stopped the container because it reached its memory limit. Each kill restarts it.",
                                containers=[{"container": c["container"], "memory_limit_proposed_bytes": lim, "memory_proposed_bytes": req,
@@ -265,7 +279,7 @@ def _cluster_cards(s: dict, bill: dict | None, cloud: str, prices: dict | None =
     for v in s.get("volumes") or []:
         if v.get("phase") == "Bound" and v.get("in_use") is False and not system(v.get("namespace") or ""):
             cards.append(_card(cloud, "k8s-volume-unused", s, bill, (v["namespace"], "pvc", v["claim"]), namespace=v["namespace"], kind="PersistentVolumeClaim",
-                               workload=v["claim"], title="Volume no pod uses", action="Take a snapshot, then delete the claim",
+                               workload=v["claim"], title=_t("k8s-volume-unused", "title"), action=_t("k8s-volume-unused", "action"),
                                severity="low", confidence="medium", risk="medium", effort="Low",
                                why="The claim is bound, so its disk is billed, but no running pod mounts it. A job that runs now and then may still need it.",
                                containers=[], volume={"size": _gib(v.get("size") or 0), "storage_class": v.get("storage_class") or ""},
@@ -336,8 +350,7 @@ def _spot(s: dict, bill: dict | None, cloud: str) -> dict | None:
                 "azure": (f"az aks nodepool add --cluster-name {cluster} --resource-group <group> --name spot --priority Spot --eviction-policy Delete "
                           f"--spot-max-price -1 --node-vm-size {kind_} --enable-cluster-autoscaler --min-count 0 --max-count {len(nodes)}")}[cloud]
     return _card(cloud, "k8s-spot", s, bill, ("spot",), namespace="", kind="Cluster", workload=cluster,
-                 title=f"{len(movable)} workload{'s' if len(movable) != 1 else ''} could run on Spot nodes",
-                 action="Add a Spot node pool and let the workloads that run two or more pods use it",
+                 title=_t("k8s-spot", "title", workloads=_n(len(movable), "workload")), action=_t("k8s-spot", "action"),
                  severity="medium", confidence="medium", risk="medium", effort="Medium",
                  why=(f"Every node of the cluster is on-demand. These workloads run two or more pods of a Deployment, so losing one Spot node at two minutes' "
                       f"notice leaves the others serving. {stay} other workload{'s' if stay != 1 else ''} (one pod, stateful or a job) stay on on-demand nodes."),
@@ -393,8 +406,7 @@ def _graviton(s: dict, bill: dict | None, cloud: str, prices: dict) -> dict | No
               + "\n".join(f"eksctl create nodegroup --cluster {cluster} --name arm-{r['to'].replace('.', '-')} --instance-types {r['to']} --nodes {r['nodes']}" for r in rows)
               + "\n# 2. move the workloads (kubectl drain the old nodes), then delete the old node group")
     return _card(cloud, "k8s-graviton", s, bill, ("graviton",), namespace="", kind="Cluster", workload=cluster,
-                 title=f"{count} node{'s' if count != 1 else ''} could run on Graviton",
-                 action="Move the nodes to the Graviton type of the same size, once every image runs on arm64",
+                 title=_t("k8s-graviton", "title", nodes=_n(count, "node")), action=_t("k8s-graviton", "action"),
                  severity="medium", confidence="medium" if complete else "low", risk="medium", effort="Medium",
                  why="Graviton instances do the same work as these x86 types for a lower hourly price. Images must be built for arm64 (multi-architecture), or their pods will not start.",
                  containers=[], graviton=rows, change=change, counted=False,
@@ -431,8 +443,8 @@ def _node_size(s: dict, bill: dict | None, cloud: str) -> dict | None:
               "gcp": f"gcloud container node-pools create larger --cluster {cluster} --machine-type {target} --num-nodes {max(1, len(nodes) // 2)}",
               "azure": f"az aks nodepool add --cluster-name {cluster} --resource-group <group> --name larger --node-vm-size {target} --node-count {max(1, len(nodes) // 2)}"}[cloud]
     return _card(cloud, "k8s-node-size", s, bill, ("node-size",), namespace="", kind="Cluster", workload=cluster,
-                 title=f"What runs on every node takes {pct} of each {shape[0]}",
-                 action=f"Run on half as many nodes of twice the size{f' ({bigger})' if bigger else ''}",
+                 title=_t("k8s-node-size", "title", share=pct, node_type=shape[0]),
+                 action=_t("k8s-node-size", "action", bigger=f" ({bigger})" if bigger else ""),
                  severity="low", confidence="medium", risk="medium", effort="Medium",
                  why=(f"{len(daemons)} DaemonSet container{'s' if len(daemons) != 1 else ''} ask for {_cpu(cpu)} CPU and {_mem(mem)} on each of the {len(nodes)} nodes. "
                       f"On nodes twice the size they run half as many times, so their share falls to about {int(share * 50)}%."
@@ -453,8 +465,8 @@ def _commitment(s: dict, bill: dict | None, cloud: str) -> dict | None:
     spent = int((Decimal((bill or {}).get("nodes_nanos") or 0) * min(steady, len(nodes)) / len(nodes)).to_integral_value(ROUND_HALF_EVEN)) if (bill or {}).get("nodes_nanos") else 0
     types = ", ".join(f"{n} × {t}" for t, n in sorted(floor.items()))
     return _card(cloud, "k8s-commitment", s, bill, ("commitment",), namespace="", kind="Cluster", workload=cluster,
-                 title=f"{steady} node{'s' if steady != 1 else ''} ran in every hour for {hours} hours",
-                 action=f"Cover them with {COMMITMENT[cloud]}, if your commitments do not already",
+                 title=_t("k8s-commitment", "title", nodes=_n(steady, "node"), hours=hours),
+                 action=_t("k8s-commitment", "action", commitment=COMMITMENT[cloud]),
                  severity="low", confidence="medium", risk="low", effort="Low",
                  why=(f"On-demand nodes that never stopped in {hours} hours: {types}. Steady use like this is what a commitment is for. "
                       + (f"About {money(spent)} of the last 30 days' node cost was theirs. " if spent else "")
@@ -501,8 +513,7 @@ def _fewer_nodes(s: dict, bill: dict | None, cloud: str, after: dict) -> dict:
     saving = int((Decimal(node_nanos) * (count - needed) / count).quantize(Decimal(1), ROUND_HALF_EVEN)) if node_nanos > 0 else None
     pool = next(iter({n.get("pool") for n in nodes}), "") or ""
     card = _card(cloud, "k8s-fewer-nodes", s, bill, ("nodes",), namespace="", kind="Cluster", workload=cluster,
-                 title=f"{needed} nodes would hold what runs on {count}",
-                 action=f"Run on {needed} nodes: let the cluster autoscaler remove the rest, or lower the node pool's size",
+                 title=_t("k8s-fewer-nodes", "title", needed=needed, count=count), action=_t("k8s-fewer-nodes", "action", needed=needed),
                  severity="high" if saving else "medium", confidence="medium", risk="medium", effort="Medium",
                  why=(f"Requests after the proposed changes fill {needed} nodes of this size to three quarters, counting the add-ons that run on every node. "
                       "Make the workload changes first: the nodes are freed by them."),
@@ -517,3 +528,193 @@ def _fewer_nodes(s: dict, bill: dict | None, cloud: str, after: dict) -> dict:
                  saving_basis=(f"{count - needed} of {count} nodes' cost in the last 30 days of the bill." if saving else
                                "Not priced: the bill has no node cost for this cluster yet."))
     return {"card": card}
+
+
+# ------------------------------------------------------------------ general collector checks
+# A rule document may carry "collector_check": a test on what the collector measured, with no routine of its own here (owner's
+# decision, 30 December 2026):
+#   {"on": workload | node_pool | volume | cluster, "where": [[fact, op, value], ...], "non_prod": true, "clouds": [...], "hours": n}
+# Every condition must hold. The facts are the fixed lists in FACTS, worked out below from the 30-day summary; ops are OPS. A workload
+# is tested only after "hours" measured hours (a day by default), never in a system namespace. non_prod keeps a workload or volume only
+# when its env or environment label, or else its namespace's name, says non-production. A general check carries no amount: what it
+# frees saves money only when the cluster runs on fewer nodes, and that saving sits on the cluster's own card.
+MEASURED = frozenset(FAMILY)  # the checks with a routine of their own above
+CHECK_ON = {"workload": "k8s_workload", "node_pool": "k8s_cluster", "volume": "k8s_volume", "cluster": "k8s_cluster"}
+OPS = {"lt": lambda a, b: a < b, "le": lambda a, b: a <= b, "gt": lambda a, b: a > b, "ge": lambda a, b: a >= b,
+       "eq": lambda a, b: a == b, "ne": lambda a, b: a != b, "in": lambda a, b: a in b}
+_ENV_LABELS = ("env", "environment")
+_PROD = ("prod", "production", "prd", "live")
+_NON_PROD = ("dev", "development", "test", "testing", "qa", "uat", "staging", "stage", "sandbox", "sbx", "nonprod", "non-prod", "demo", "poc", "lab")
+_WORD = re.compile(r"[A-Za-z0-9 ._:/-]{0,60}")
+_yes = lambda yes, no: lambda v: yes if v else no  # noqa: E731
+# fact -> how it reads on a card, for each thing a check can look at
+FACTS = {
+    "workload": {
+        "kind": lambda v: f"a {v}", "pods_min": lambda v: f"never fewer than {_n(v, 'pod')}", "pods_max": lambda v: f"never more than {_n(v, 'pod')}",
+        "pods_fixed": _yes("the number of pods never changed", "the number of pods changed"),
+        "autoscaled": _yes("it has an autoscaler", "it has no autoscaler"), "hpa_min": lambda v: f"autoscaler minimum {v}", "hpa_max": lambda v: f"autoscaler maximum {v}",
+        "hpa_fixed": _yes("the autoscaler's minimum equals its maximum", "the autoscaler has room to scale"),
+        "hpa_on_cpu": _yes("the autoscaler scales on CPU", "the autoscaler does not scale on CPU"),
+        "cpu_request_unset": _yes("a container has no CPU request", "every container has a CPU request"),
+        "cpu_p95_m": lambda v: f"a pod uses {_cpu(v)} of CPU at the p95", "cpu_use_pct": lambda v: f"it uses {v}% of the CPU it asks for at the p95",
+        "memory_use_pct": lambda v: f"its highest memory use is {v}% of what it asks for", "hours": lambda v: f"seen in {v} hours",
+        "seen_pct": lambda v: f"running in {v}% of the measured hours", "restarts": lambda v: f"{_n(v, 'restart')}"},
+    "node_pool": {
+        "nodes": lambda v: _n(v, "node"), "spot": _yes("on Spot", "on demand"), "arch": lambda v: f"{v} nodes", "gpus": lambda v: _n(v, "GPU"),
+        "cpu_request_pct": lambda v: f"pods ask for {v}% of its CPU", "memory_request_pct": lambda v: f"pods ask for {v}% of its memory"},
+    "volume": {
+        "phase": lambda v: f"phase {v}", "in_use": _yes("a pod mounts it", "no pod mounts it"), "storage_class": lambda v: f"storage class {v or 'default'}",
+        "size_gib": lambda v: f"{v} GiB"},
+    "cluster": {
+        "nodes": lambda v: _n(v, "node"), "pools": lambda v: _n(v, "node pool"), "arm_nodes": lambda v: f"{_n(v, 'node')} on Arm",
+        "spot_nodes": lambda v: f"{_n(v, 'node')} on Spot", "workloads": lambda v: _n(v, "workload"),
+        "autoscaled_workloads": lambda v: f"{_n(v, 'workload')} with an autoscaler", "hours": lambda v: f"measured for {v} hours"},
+}
+
+
+def collector_check(spec) -> dict | None:
+    """A validated general check, or None: only known facts, known ops and plain values."""
+    if not isinstance(spec, dict) or spec.get("on") not in CHECK_ON:
+        return None
+    where, facts = spec.get("where"), FACTS[spec["on"]]
+    if not isinstance(where, list) or not 0 < len(where) <= 8:
+        return None
+
+    def plain(v):
+        return isinstance(v, (bool, int)) or (isinstance(v, str) and bool(_WORD.fullmatch(v)))
+    tests = []
+    for cond in where:
+        if not (isinstance(cond, list) and len(cond) == 3 and cond[0] in facts and cond[1] in OPS):
+            return None
+        value = cond[2]
+        if cond[1] == "in":
+            if not (isinstance(value, list) and 0 < len(value) <= 12 and all(plain(v) for v in value)):
+                return None
+        elif not plain(value) or (cond[1] in ("lt", "le", "gt", "ge") and (isinstance(value, bool) or not isinstance(value, int))):
+            return None
+        tests.append((cond[0], cond[1], value))
+    clouds = spec.get("clouds") or []
+    hours = spec.get("hours")
+    if not (isinstance(clouds, list) and all(c in COMMITMENT for c in clouds)) or not (hours is None or (isinstance(hours, int) and not isinstance(hours, bool) and 1 <= hours <= 720)):
+        return None
+    return {"on": spec["on"], "where": tests, "non_prod": spec.get("non_prod") is True and spec["on"] in ("workload", "volume"), "clouds": list(clouds), "hours": hours}
+
+
+def collector_checks_on() -> dict[str, tuple[dict, dict]]:
+    """rule id -> (its document, its validated check), for the rules that are on and have no routine of their own."""
+    found = {}
+    for doc in rules_store.documents("k8s"):
+        rule = str(doc.get("id", "_"))
+        check = None if rule.startswith("_") or rule in MEASURED or doc.get("enabled", True) is False else collector_check(doc.get("collector_check"))
+        if check:
+            found[rule] = (doc, check)
+    return found
+
+
+def checked(doc: dict) -> bool:
+    """Whether CostLens can make a card for this rule: it has a routine of its own, or a general check."""
+    return doc.get("id") in MEASURED or collector_check(doc.get("collector_check")) is not None
+
+
+def _non_prod(namespace: str, labels: dict, words) -> bool:
+    words = {str(w).lower() for w in words} if isinstance(words, (list, tuple)) and words else set(_NON_PROD)
+    said = next((str(labels[k]).lower() for k in _ENV_LABELS if labels.get(k)), "")
+    if said:
+        return said in words and said not in _PROD
+    text = (namespace or "").lower()
+    return bool(set(re.split(r"[^a-z0-9]+", text)) & words) or any("-" in w and w in text for w in words)
+
+
+def _pct(part, whole) -> int | None:
+    return int(Decimal(part) * 100 / Decimal(whole)) if part is not None and whole else None
+
+
+def _subjects(s: dict, on: str):
+    """(key, card fields, facts, labels, measured hours) for everything of one kind in a cluster's summary."""
+    cluster, total_hours = s["cluster"], s.get("hours") or 0
+    servers = _servers(s)
+    if on == "workload":
+        for (ns, kind, name), cs in sorted(_workloads(s).items()):
+            if system(ns) or kind == "Node":
+                continue
+            scaler = cs[0].get("autoscaler") or None
+            asked_cpu = None if any(c.get("cpu_request_m") is None for c in cs) else sum(c["cpu_request_m"] for c in cs)
+            asked_mem = None if any(c.get("memory_request") is None for c in cs) else sum(c["memory_request"] for c in cs)
+            used = [(c.get("cpu_used_m") or {}).get("p95") for c in cs]
+            cpu = None if any(u is None for u in used) else sum(used)
+            mem = [(c.get("memory_used") or {}).get("max") for c in cs]
+            hours = max((c.get("hours") or 0 for c in cs), default=0)
+            facts = {"kind": kind, "pods_min": min((c.get("pods_min") if c.get("pods_min") is not None else c.get("pods") or 0) for c in cs),
+                     "pods_max": max((c.get("pods_max") if c.get("pods_max") is not None else c.get("pods") or 0) for c in cs),
+                     "autoscaled": bool(scaler), "hpa_min": (scaler or {}).get("min"), "hpa_max": (scaler or {}).get("max"),
+                     "pods_fixed": all(c.get("pods_min") is not None and c.get("pods_min") == c.get("pods_max") for c in cs),
+                     "hpa_fixed": bool(scaler and scaler.get("min") and scaler.get("min") == scaler.get("max")) if scaler else None,
+                     "hpa_on_cpu": ("cpu" in (scaler.get("metrics") or [])) if scaler else None,
+                     "cpu_request_unset": any(c.get("cpu_request_m") is None for c in cs), "cpu_p95_m": cpu, "cpu_use_pct": _pct(cpu, asked_cpu),
+                     "memory_use_pct": None if any(m is None for m in mem) else _pct(sum(mem), asked_mem), "hours": hours,
+                     "seen_pct": _pct(hours, total_hours), "restarts": max((c.get("restarts") or 0 for c in cs), default=0)}
+            yield (ns, kind, name), {"namespace": ns, "kind": kind, "workload": name}, facts, cs[0].get("labels") or {}, min((c.get("measured_hours") or 0 for c in cs), default=0)
+    elif on == "node_pool":
+        pools: dict = {}
+        for n in servers:
+            pools.setdefault(n.get("pool") or "(no pool)", []).append(n)
+        for pool, nodes in sorted(pools.items()):
+            arch = {n.get("arch") or "" for n in nodes}
+            facts = {"nodes": len(nodes), "spot": all(n.get("spot") for n in nodes), "arch": next(iter(arch)) if len(arch) == 1 else "mixed",
+                     "gpus": sum(n.get("gpus") or 0 for n in nodes),
+                     "cpu_request_pct": None if any(n.get("cpu_requested_m") is None for n in nodes) else _pct(sum(n["cpu_requested_m"] for n in nodes), sum(n.get("cpu_allocatable_m") or 0 for n in nodes)),
+                     "memory_request_pct": None if any(n.get("memory_requested") is None for n in nodes) else _pct(sum(n["memory_requested"] for n in nodes), sum(n.get("memory_allocatable") or 0 for n in nodes))}
+            yield ("pool", pool), {"namespace": "", "kind": "NodePool", "workload": pool}, facts, {}, None
+    elif on == "volume":
+        for v in s.get("volumes") or []:
+            ns = v.get("namespace") or ""
+            if system(ns) or not v.get("claim"):
+                continue
+            facts = {"phase": v.get("phase") or "", "in_use": v.get("in_use") is True, "storage_class": v.get("storage_class") or "", "size_gib": int((v.get("size") or 0) // 2**30)}
+            yield (ns, "pvc", v["claim"], "check"), {"namespace": ns, "kind": "PersistentVolumeClaim", "workload": v["claim"]}, facts, {}, None
+    else:
+        ours = [k for k in _workloads(s) if not system(k[0]) and k[1] not in ("Node", "DaemonSet")]
+        facts = {"nodes": len(servers), "pools": len({n.get("pool") or "" for n in servers}), "arm_nodes": sum(1 for n in servers if n.get("arch") == "arm64"),
+                 "spot_nodes": sum(1 for n in servers if n.get("spot")), "workloads": len(ours),
+                 "autoscaled_workloads": sum(1 for k in ours if _workloads(s)[k][0].get("autoscaler")), "hours": total_hours}
+        yield ("cluster",), {"namespace": "", "kind": "Cluster", "workload": cluster}, facts, {}, None
+
+
+def collector_cards(s: dict, bill: dict | None, cloud: str, only: str | None = None) -> list[dict]:
+    """The cards of the general checks for one cluster. only: one rule."""
+    cards = []
+    for rule, (doc, check) in sorted(collector_checks_on().items()):
+        if (only and rule != only) or (check["clouds"] and cloud not in check["clouds"]):
+            continue
+        say, params = FACTS[check["on"]], doc.get("parameters") or {}
+        for key, fields, facts, labels, measured in _subjects(s, check["on"]):
+            if check["on"] == "workload" and (measured or 0) < (check["hours"] or _s("min_hours")):
+                continue  # not measured long enough to say
+            if check["non_prod"] and not _non_prod(fields["namespace"], labels, params.get("non_prod_words")):
+                continue
+            if not all(facts.get(f) is not None and OPS[op](facts[f], value) for f, op, value in check["where"]):
+                continue  # a fact that could not be measured never makes a card
+            seen = [say[f](facts[f]) for f in dict.fromkeys(f for f, _, _ in check["where"])]
+            if check["non_prod"]:
+                seen.append("labelled as non-production" if any(labels.get(k) for k in _ENV_LABELS) else "in a namespace named as non-production")
+            names = {"cluster": s["cluster"], "namespace": fields["namespace"], "name": fields["workload"], "kind": KINDS.get(fields["kind"], fields["kind"].lower())}
+            try:
+                change = str(doc.get("command") or "").format(**names)
+            except (KeyError, IndexError, ValueError):
+                change = str(doc.get("command") or "")
+            what = f"{fields['kind']} {fields['namespace'] + '/' if fields['namespace'] else ''}{fields['workload']}"
+            cards.append(_card(cloud, rule, s, bill, key + (rule,), family=CHECK_ON[check["on"]], **fields,
+                               title=_t(rule, "title"), action=_t(rule, "action"), severity=doc.get("severity") if doc.get("severity") in ("high", "medium", "low") else "low",
+                               confidence=doc.get("confidence") or "medium", risk=doc.get("risk") or "low", effort=doc.get("effort") or "Low",
+                               why=f"{what}: " + "; ".join(seen) + "." + (f" {doc['criteria']}" if doc.get("criteria") else ""),
+                               containers=[], change=change or "# the change is made where this is defined: its manifest, Helm values or GitOps repository",
+                               collector_check=check["on"], counted=False,
+                               saving_basis=doc.get("saving_basis") or "Not priced: capacity it frees saves money only when the cluster runs on fewer nodes."))
+    return cards
+
+
+def still_found(card_id: str, rule: str, summary: dict, cloud: str) -> bool | None:
+    """Whether a general check still makes this card from the summary. None when the rule has no general check any more."""
+    if rule not in collector_checks_on():
+        return None
+    return any(c["id"] == card_id for c in collector_cards(summary, None, cloud, only=rule))
