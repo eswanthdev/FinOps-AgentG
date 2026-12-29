@@ -75,7 +75,7 @@ def shows(choice: str, k: dict, summary: dict) -> bool | None:
 def check_all(conn, summaries: list[dict], now: datetime) -> dict:
     """The hourly look for Kubernetes decisions in every cloud."""
     by_cluster = {s.get("cluster"): s for s in summaries}
-    rows = [made._row(conn, r[0]) for r in conn.execute("SELECT recommendation_id FROM decisions WHERE status IN ('done', 'confirmed', 'measured')")]
+    rows = [made._row(conn, r[0]) for r in conn.execute("SELECT recommendation_id FROM decisions WHERE status IN ('approved', 'done', 'confirmed', 'measured')")]
     stamp, count = now.isoformat(timespec="seconds"), {"confirmed": 0, "came_back": 0}
     for d in rows:
         if not d or not str(d.get("family") or "").startswith("k8s_") or not d.get("k8s"):
@@ -84,9 +84,8 @@ def check_all(conn, summaries: list[dict], now: datetime) -> dict:
         if not _fresh(summary, now):
             continue
         seen = shows(d["choice"], d["k8s"], summary)
-        if d["status"] == "done" and seen:
-            d.update(status="confirmed", confirmed_at=stamp, confirm_note="Seen by the CostLens collector")
-            made._event(d, "confirmed in the cluster", "CostLens", stamp)
+        if d["status"] in ("approved", "done") and seen:
+            made.implemented(d, stamp, "the cluster by the CostLens collector")
             count["confirmed"] += 1
         elif d["status"] in ("confirmed", "measured") and seen is False and not d.get("came_back_at"):
             d["came_back_at"] = stamp

@@ -67,13 +67,12 @@ def check_all(conn, doc: dict | None, costs, today: date, now: datetime) -> dict
             if not path.startswith("//"):
                 continue
             state, changed = _state(find(doc, path, str(d.get("resource_id") or ""))), False
-            if d["status"] in ("waiting_owner", "awaiting_approval", "approved") and state is not None and d.get("from_state") != state:
-                d["from_state"], changed = state, True
-            elif d["status"] == "done" and check and confirmed(check, d.get("from_state"), state, complete):
-                d.update(status="confirmed", confirmed_at=stamp, confirm_note="Seen in Google's resource list")
-                made._event(d, "confirmed in Google Cloud", "CostLens", stamp)
+            if d["status"] in ("approved", "done") and check and confirmed(check, d.get("from_state"), state, complete):
+                made.implemented(d, stamp, "Google's resource list")  # before the state is noted again: the change is never taken for the state before it
                 count["confirmed"] += 1
                 changed = True
+            elif d["status"] in ("waiting_owner", "awaiting_approval", "approved") and state is not None and d.get("from_state") != state:
+                d["from_state"], changed = state, True  # the settings before the change, for comparing later
             elif d["status"] in ("confirmed", "measured") and check and not d.get("came_back_at") and came_back(check, d.get("from_state"), state):
                 d["came_back_at"] = stamp
                 made._event(d, "the change came back", "CostLens", stamp)

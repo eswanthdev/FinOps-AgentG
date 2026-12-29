@@ -115,6 +115,30 @@ def test_a_change_is_confirmed_in_the_account_noticed_when_it_comes_back_and_mea
     assert made.get(conn, EC2["id"])["came_back_at"] == NOW and "came_back" in made.attention(made.get(conn, EC2["id"]), TODAY)
 
 
+def test_an_approved_change_moves_to_implemented_by_itself_once_seen_and_is_measured_30_days_later():
+    """Owner's decision, 29 December 2026: nobody marks a change done that CostLens can see; it looks and moves it on."""
+    conn = db()
+    made.decide(conn, EC2, {"choice": "rightsize"}, "amy", False, TODAY, NOW)
+    assert next(c for c in made.options(EC2)["choices"] if c["key"] == "rightsize")["seen"]
+    made.check_all(conn, lambda kinds: ec2_account(type_="m5.xlarge"), None, TODAY, NOW)
+    assert made.get(conn, EC2["id"])["status"] == "approved"  # not changed yet
+    done = made.check_all(conn, lambda kinds: ec2_account(type_="m5.large"), None, TODAY, NOW)
+    d = made.get(conn, EC2["id"])
+    assert done["confirmed"] == 1 and (d["status"], d["done_on"], d["done_by"], d["from_state"]["instance_type"]) == ("confirmed", "2026-12-21", "CostLens", "m5.xlarge")
+    assert d["history"][-1]["what"].startswith("implemented: seen in the account")
+    bill = lambda resources: {"costs": [{"nanos": 20_000_000_000}]}
+    made.check_all(conn, lambda kinds: ec2_account(type_="m5.large"), bill, TODAY + timedelta(days=29), NOW)
+    assert made.get(conn, EC2["id"])["status"] == "confirmed"
+    made.check_all(conn, lambda kinds: ec2_account(type_="m5.large"), bill, TODAY + timedelta(days=30), NOW)
+    assert made.get(conn, EC2["id"])["status"] == "measured"
+
+
+def test_a_change_costlens_cannot_see_is_marked_implemented_by_a_person():
+    by = {c["key"]: c["seen"] for c in made.options(EC2)["choices"]}
+    assert by["stop"] and by["terminate"] and not by["savings_plan"]
+    assert not made.seen_by_costlens("other", "recommended")
+
+
 def test_a_deleted_resource_is_confirmed_only_when_the_whole_account_was_read():
     conn = db()
     made.decide(conn, VOL, {"choice": "snapshot_delete"}, "amy", False, TODAY, NOW)

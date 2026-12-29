@@ -5,22 +5,23 @@
   const h = (...args) => U().h(...args);
   const usd = nanos => window.CostCharts.money(Math.round(nanos / 1e7));
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + "s"}`;
-  const STATUS = { waiting_owner: "Waiting for the owner", awaiting_approval: "Waiting for approval", approved: "Approved, to do", done: "Done, being checked", confirmed: "Confirmed",
+  const STATUS = { waiting_owner: "Waiting for the owner", awaiting_approval: "Waiting for approval", approved: "Approved, to do", done: "Implemented", confirmed: "Implemented",
     measured: "Saving measured", kept: "Kept", snoozed: "Snoozed", handed_off: "Handed on", wrong: "Marked wrong" };
-  // The steps of a decision. "Owner confirmed" is there only when the owner was asked.
-  const stepsOf = d => ["Decided"].concat(d.ask_owner ? ["Owner confirmed"] : [], ["Approved", "Done", "Confirmed", "Measured"]);
+  // The steps of a decision. "Owner confirmed" is there only when the owner was asked. Implemented is seen by CostLens in the cloud
+  // (or, for a change it cannot see, marked by a person); Measured follows on the bill 30 days later.
+  const stepsOf = d => ["Decided"].concat(d.ask_owner ? ["Owner confirmed"] : [], ["Approved", "Implemented", "Measured"]);
   const stepAt = d => {
     const owner = d.ask_owner ? 1 : 0;
     if (d.status === "waiting_owner") return 0;
     if (d.status === "awaiting_approval") return owner;
-    return { approved: 1, done: 2, confirmed: 3, measured: 4 }[d.status] + owner;
+    return { approved: 1, done: 2, confirmed: 2, measured: 3 }[d.status] + owner;
   };
   const ENDS = ["kept", "snoozed", "handed_off", "wrong"];
   const FLAGS = { waiting_owner: "Waiting for the owner", review_due: "Review due", not_done: "Not done in time", came_back: "Came back", snooze_ended: "Snooze ended" };
   const statusText = s => STATUS[s] || s;
   const addDays = n => { const d = new Date(); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 
-  // The five steps as dots; with names in the form, without in the table, where the status is written beside them.
+  // The steps as dots; with names in the form, without in the table, where the status is written beside them.
   function progress(d, named) {
     if (ENDS.includes(d.status)) return null;
     const at = stepAt(d), steps = stepsOf(d);
@@ -51,13 +52,16 @@
       const lines = [
         `Decided by ${d.decided_by}, ${U().fmtTs(d.decided_at)}.`,
         d.approved_by ? `Approved by ${d.approved_by}${d.approval_note === "Needs no approval" ? " (needs no approval)" : ""}.` : null,
-        d.planned_on ? `Planned for ${U().fmtDate(d.planned_on)}.` : null, d.done_on ? `Done on ${U().fmtDate(d.done_on)}${d.done_by ? " by " + d.done_by : ""}.` : null,
+        d.planned_on ? `Planned for ${U().fmtDate(d.planned_on)}.` : null,
+        d.status === "confirmed" || (d.status === "measured" && d.confirmed_at) ? `Implemented: ${(d.confirm_note || "seen by CostLens").replace(/^Seen/, "seen")} on ${U().fmtTs(d.confirmed_at)}.`
+          : d.done_on ? `Implemented on ${U().fmtDate(d.done_on)}${d.done_by ? ", marked by " + d.done_by : ""}.` : null,
         d.owner ? `${(d.owners || []).length > 1 ? "Owners" : "Owner"}: ${(d.owners || [d.owner]).join(" and ")}${d.team ? ", " + d.team : ""}.` : null, d.review_on && d.status === "kept" ? `Look again on ${U().fmtDate(d.review_on)}.` : null,
         d.snooze_until && d.status === "snoozed" ? `Snoozed until ${U().fmtDate(d.snooze_until)}.` : null, d.came_back_at ? `The change has come back in ${state.cloud === "azure" ? "Azure" : state.cloud === "gcp" ? "Google Cloud" : "the account"}.` : null,
         d.owner_state === "asked" ? `Asked ${(d.owners || [d.owner]).join(" and ")} on ${U().fmtTs(d.owner_asked_at)}${d.owner_reminders ? `, reminded ${d.owner_reminders} time${d.owner_reminders === 1 ? "" : "s"}` : ""}`
           + (Object.entries(d.owner_asks || {}).filter(([, a]) => a.state === "confirmed").map(([who]) => `; ${who} said yes`).join("")) + "; waiting for an answer." : null,
         d.owner_state === "to_ask" ? `The email to ${d.owner} was not sent yet.` : null,
         d.owner_state === "confirmed" ? `The owner, ${d.owner}, confirmed on ${U().fmtTs(d.owner_answer_at)}${d.owner_note ? ": " + d.owner_note : "."}` : null].filter(Boolean);
+      const seen = (found.choices.find(c => c.key === d.choice) || {}).seen; // CostLens sees this change in the cloud by itself
       const mayAsk = found.owner_mail && d.owner && ["waiting_owner", "awaiting_approval", "approved"].includes(d.status);
       return h("div", { class: "dec-current" }, h("b", { text: `${d.choice_label} · ${statusText(d.status)}` }), progress(d, true),
         h("p", { class: "muted", text: lines.join(" ") }), d.note ? h("p", { text: "Note: " + d.note }) : null,
@@ -65,14 +69,17 @@
         h("div", { class: "inv-actions" }, ...[
           d.status === "awaiting_approval" && found.can_approve ? h("button", { class: "btn", type: "button", text: "Approve", onclick: e => call("/api/decisions/approve", {}, e.target) }) : null,
           d.status === "awaiting_approval" && !found.can_approve ? h("span", { class: "muted", text: "An approver or an administrator approves this." }) : null,
-          d.status === "approved" ? h("span", { class: "dec-done" }, doneOn, h("button", { class: "btn", type: "button", text: "Mark as done", onclick: e => call("/api/decisions/done", { done_on: doneOn.value }, e.target) })) : null,
+          d.status === "approved" && !seen ? h("span", { class: "dec-done" }, doneOn, h("button", { class: "btn", type: "button", text: "Mark as implemented", onclick: e => call("/api/decisions/done", { done_on: doneOn.value }, e.target) })) : null,
           mayAsk ? h("button", { class: d.status === "waiting_owner" ? "btn" : "btn-ghost", type: "button", text: d.owner_state === "asked" ? "Send to the owner again" : "Ask the owner to confirm",
             title: "Emails a one-time link; until the owner answers, the change waits", onclick: e => call("/api/decisions/ask-owner", {}, e.target) }) : null,
           h("button", { class: "btn-ghost", type: "button", text: "Change decision", onclick: () => { changing = true; draw(); } }),
           h("button", { class: "btn-ghost", type: "button", text: "Clear", onclick: e => { if (window.confirm("Clear this decision and its history?")) call("/api/decisions/clear", {}, e.target); } })].filter(Boolean)),
-        h("p", { class: "muted", text: found.cloud === "gcp" ? "Kept in CostLens only. Nothing changes in Google Cloud. Once marked done, it is measured on the bill after 30 days."
-          : found.cloud === "azure" ? "Kept in CostLens only. Nothing changes in Azure. Once marked done, CostLens looks for the change in Azure's resource list every hour and, after 30 days, measures it on the bill."
-          : "Kept in CostLens only. Nothing changes in AWS. Once marked done, CostLens checks the account and, after 30 days, the bill." }));
+        h("p", { class: "muted", text: (() => {
+          const where = found.cloud === "gcp" ? "Google Cloud" : found.cloud === "azure" ? "Azure" : "AWS";
+          return `Kept in CostLens only. Nothing changes in ${where}. ` + (seen
+            ? `Once the change is made, CostLens sees it in ${where} at its hourly look and moves this to Implemented by itself; 30 days later it measures the saving on the bill.`
+            : `CostLens cannot see this change in ${where} by itself, so mark it implemented once it is made; 30 days later it measures the saving on the bill.`);
+        })() }));
     }
 
     function chooser() {
@@ -139,6 +146,24 @@
     }
     function draw() { box.replaceChildren(found.decision && !changing ? current(found.decision) : chooser()); }
     draw();
+    // The decision moves on elsewhere: an owner answers by email, an approver approves, the hourly look sees the change made.
+    // Follow it here without a reload: every 10 seconds while someone is being waited for, every minute until it is measured.
+    const MOVING = ["waiting_owner", "awaiting_approval", "approved", "done", "confirmed"];
+    const follow = async () => {
+      if (!box.isConnected) return;
+      const was = found.decision;
+      if (was && MOVING.includes(was.status) && !changing && !document.hidden) {
+        try {
+          const now = ((await U().api("/api/decisions")).decisions || []).find(x => x.recommendation_id === rec.id);
+          if (now && box.isConnected && !changing && found.decision === was && (now.status !== was.status || now.updated_at !== was.updated_at)) {
+            found.decision = now; onSaved(now); draw();
+            if (now.status !== was.status) U().toast(statusText(now.status));
+          }
+        } catch (_) { /* the next look tries again */ }
+      }
+      setTimeout(follow, was && ["waiting_owner", "awaiting_approval"].includes(was.status) ? 10000 : 60000);
+    };
+    setTimeout(follow, 10000);
   }
 
   // ------------------------------------------------------------------ the Savings logbook page

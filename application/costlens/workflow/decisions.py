@@ -5,7 +5,9 @@ changes live in Optimize; CostLens may later make reversible ones itself, but no
 change). What this module does on its own is read: the account, to confirm a change was made and to notice one that came back,
 and the bill, to measure what a change saved.
 
-The life of a decision:  decided -> (awaiting approval) -> approved -> done -> confirmed in the account -> saving measured.
+The life of a decision:  decided -> (owner confirmed) -> approved -> implemented -> saving measured.
+Implemented is seen, not claimed (owner's decision, 29 December 2026): the hourly look finds the change in the account and moves an
+approved decision on by itself (status 'confirmed'). Only a change CostLens cannot see is marked by a person (status 'done').
 Keep, snooze, hand off and "the finding is wrong" end there, with a reason and, for keep and snooze, a date to look again.
 
 Money is integer nano-USD. A saving is estimated only where there is a ground for it: the recommendation's own figure for the
@@ -326,7 +328,8 @@ def options(rec: dict) -> dict:
                 basis = "What the resource costs now" if choice["saving"] == 1 else f"{(choice['saving'] * 100).quantize(Decimal(1))}% of what the resource costs now"
             elif choice["key"] == primary and recommended is not None:
                 saving, basis = recommended, "The recommendation's own estimate"
-        out.append({k: choice[k] for k in ("key", "label", "does", "undo", "risky", "note")} | {"saving_nanos": saving, "basis": basis, "primary": choice["key"] == primary})
+        out.append({k: choice[k] for k in ("key", "label", "does", "undo", "risky", "note")} | {"saving_nanos": saving, "basis": basis, "primary": choice["key"] == primary,
+                                                                                         "seen": seen_by_costlens(fam, choice["key"])})
     out.sort(key=lambda c: (not c["primary"], c["key"] in ENDS))
     return {"family": fam, "family_label": FAMILIES[fam], "family_one": ONE[fam], "choices": out, "recommended_choice": primary,
             "cloud": (rec.get("cloud") if rec.get("cloud") in CLOUDS else "aws") if is_k8s(rec) else cloud_of({"family": fam})}
@@ -764,6 +767,30 @@ def _came_back(check: str, before: dict | None, now: dict | None) -> bool:
     return False
 
 
+KUBE_SEEN = frozenset({"rightsize", "set_requests", "raise_memory", "snapshot_delete", "lower_min", "use_spot", "use_arm", "larger_nodes", "fewer_nodes"})
+
+
+def seen_by_costlens(fam: str, choice: str) -> bool:
+    """True when the hourly look can see this change in the cloud by itself, so nobody marks it done."""
+    if fam.startswith("k8s_"):
+        return choice in KUBE_SEEN
+    if fam.startswith("az_"):
+        from .azure_decisions import CHECKS
+        return (fam, choice) in CHECKS
+    if fam.startswith("gcp_"):
+        from .gcp_decisions import CHECKS
+        return (fam, choice) in CHECKS
+    return fam in INVENTORY and bool(next((c["check"] for c in CHOICES.get(fam, []) if c["key"] == choice), None))
+
+
+def implemented(d: dict, now: str, where: str) -> None:
+    """The change was seen: an approved decision is implemented from today, a marked one is confirmed. Measured 30 days later."""
+    if d["status"] == "approved":
+        d.update(done_on=now[:10], done_by="CostLens")
+    d.update(status="confirmed", confirmed_at=now, confirm_note=f"Seen in {where}")
+    _event(d, f"implemented: seen in {where}", "CostLens", now)
+
+
 def _check_of(d: dict) -> str | None:
     return next((c["check"] for c in CHOICES.get(d["family"], []) if c["key"] == d["choice"]), None)
 
@@ -783,16 +810,14 @@ def check_all(conn, survey, resource_costs, today: date, now: str) -> dict:
         found = next((r for r in info["records"] if r.get("resource_id") == d["resource_id"] and (not d["account"] or r.get("account") == d["account"])), None)
         state = _state(d["family"], found)
         changed = False
-        if d["status"] in ("waiting_owner", "awaiting_approval", "approved") and state is not None:  # the state before the change, for comparing later
+        seen = d["status"] in ("approved", "done") and check and (found is not None or info.get("complete")) and _confirmed(check, d.get("from_state"), state)[0]
+        if seen:  # looked at before the state is noted again, so the change itself is never taken for the state before it
+            implemented(d, now, "the account")
+            done_count["confirmed"] += 1
+            changed = True
+        elif d["status"] in ("waiting_owner", "awaiting_approval", "approved") and state is not None:  # the state before the change, for comparing later
             if d.get("from_state") != state:
                 d["from_state"], changed = state, True
-        if d["status"] == "done" and check and (found is not None or info.get("complete")):
-            seen, _ = _confirmed(check, d.get("from_state"), state)
-            if seen:
-                d.update(status="confirmed", confirmed_at=now, confirm_note="Seen in the account")
-                _event(d, "confirmed in the account", "CostLens", now)
-                done_count["confirmed"] += 1
-                changed = True
         elif d["status"] in ("confirmed", "measured") and not d.get("came_back_at") and _came_back(check, d.get("from_state"), state):
             d["came_back_at"] = now
             _event(d, "the change came back", "CostLens", now)

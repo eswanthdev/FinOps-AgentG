@@ -962,8 +962,7 @@ button.cause-step:hover { border-color: var(--ink-3); }
 .dec-steps li[data-step="decided"] { --step: var(--c1); }
 .dec-steps li[data-step="owner-confirmed"] { --step: var(--c8); }
 .dec-steps li[data-step="approved"] { --step: var(--good); }
-.dec-steps li[data-step="done"] { --step: var(--c2); }
-.dec-steps li[data-step="confirmed"] { --step: var(--c5); }
+.dec-steps li[data-step="implemented"] { --step: var(--c5); }
 .dec-steps li[data-step="measured"] { --step: var(--c4); }
 .dec-steps li.on::before { background: var(--step, var(--ink)); border-color: var(--step, var(--ink)); }
 .dec-steps li.on { color: var(--step, var(--ink)); font-weight: 600; }
