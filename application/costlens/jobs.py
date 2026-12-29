@@ -491,7 +491,9 @@ def maintenance(db: str, event: dict) -> dict:
             opened[v] = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
         try:
             if what == "inspect":
-                return {v: {t: n for t, n in records.counts(c, records.RECORDS).items() if n} for v, c in opened.items()}
+                every = event.get("all") is True  # every table, derived ones included
+                return {v: {t: n for t, n in records.counts(c, sorted(records.present(c)) if every else records.RECORDS).items() if n}
+                        for v, c in opened.items()}
             found = [recovery.victims(opened[good], opened[bad]) for good, bad in pairs]
             conn = connect(db)
             try:
