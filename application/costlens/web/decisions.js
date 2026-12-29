@@ -25,7 +25,7 @@
     if (ENDS.includes(d.status)) return null;
     const at = stepAt(d), steps = stepsOf(d);
     return h("ol", { class: "dec-steps" + (named ? "" : " dots"), "aria-label": "Progress: " + steps.map((n, i) => n + (i <= at ? " yes" : " not yet")).join(", ") },
-      steps.map((name, i) => h("li", { class: i <= at ? "on" : "", title: name, text: named ? name : "" })));
+      steps.map((name, i) => h("li", { class: i <= at ? "on" : "", "data-step": name.toLowerCase().replace(/ /g, "-"), title: name, text: named ? name : "" })));
   }
   const saving = d => d.measured_nanos != null ? `${usd(d.measured_nanos)} a month, measured` : d.saving_nanos != null ? `${usd(d.saving_nanos)} a month, expected` : "Not estimated";
 

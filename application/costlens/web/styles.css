@@ -958,6 +958,16 @@ button.cause-step:hover { border-color: var(--ink-3); }
 .dec-steps li::before { content: ""; position: absolute; left: 0; top: 50%; width: 7px; height: 7px; margin-top: -3.5px; border-radius: 50%; border: 1.5px solid var(--ink-3); }
 .dec-steps li.on { color: var(--ink); }
 .dec-steps li.on::before { background: var(--ink); border-color: var(--ink); }
+/* Each stage reached has its own colour (owner's request, 29 December 2026), the same in the form and the logbook, light and dark */
+.dec-steps li[data-step="decided"] { --step: var(--c1); }
+.dec-steps li[data-step="owner-confirmed"] { --step: var(--c8); }
+.dec-steps li[data-step="approved"] { --step: var(--good); }
+.dec-steps li[data-step="done"] { --step: var(--c2); }
+.dec-steps li[data-step="confirmed"] { --step: var(--c5); }
+.dec-steps li[data-step="measured"] { --step: var(--c4); }
+.dec-steps li.on::before { background: var(--step, var(--ink)); border-color: var(--step, var(--ink)); }
+.dec-steps li.on { color: var(--step, var(--ink)); font-weight: 600; }
+.dec-steps li:not(.on)::before { border-color: color-mix(in srgb, var(--step, var(--ink-3)) 55%, transparent); }
 .dec-attn { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 14px 0 4px; }
 .dec-bar { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: center; margin: 16px 0 10px; }
 .dec-bar .seg { display: flex; gap: 4px; flex-wrap: wrap; }

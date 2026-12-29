@@ -562,3 +562,25 @@ def test_the_owner_summary_comes_back_through_the_client(monkeypatch):
     monkeypatch.setattr(cloud_app, "LocalTools", lambda made: None)
     monkeypatch.setattr(cloud_runtime, "make_client", lambda: Writer())
     assert cloud_app.owner_brief("Change: Move to gp3\nExpected saving: About $1.60 a month") == "Moving it to gp3 saves about $1.60 a month."
+
+
+def test_people_are_shown_by_email_never_by_their_sign_in_id(monkeypatch, tmp_path):
+    """Seen live on 29 December 2026: "Decided by e4b80458-e011-…". The stored id stays; the page shows the email."""
+    from costlens import server as web
+    from costlens.workflow import users
+    uid = "e4b80458-e011-7076-786e-d2cf2dc179e7"
+    monkeypatch.setattr(users, "available", lambda: True)
+    monkeypatch.setattr(users, "client", lambda: None)
+    monkeypatch.setattr(users, "pool", lambda: "p")
+    monkeypatch.setattr(users, "listing", lambda c, p: [{"id": "x", "sub": uid, "email": "eswanth@gradientm.com"}])
+    httpd = web.serve(str(tmp_path / "s.sqlite"), "127.0.0.1", 0)
+    try:
+        named = httpd.RequestHandlerClass._named
+        d = {"decided_by": uid, "approved_by": "eswanth@gradientm.com", "history": [{"what": "decided", "by": uid}, {"what": "asked", "by": "CostLens"}]}
+        shown = named(d)
+        assert shown["decided_by"] == "eswanth@gradientm.com" and shown["history"][0]["by"] == "eswanth@gradientm.com" and shown["history"][1]["by"] == "CostLens"
+        assert d["decided_by"] == uid and named([d, None])[1] is None
+        monkeypatch.setattr(users, "listing", lambda c, p: [])
+        assert named(d)["decided_by"] == "a CostLens user"
+    finally:
+        httpd.server_close()

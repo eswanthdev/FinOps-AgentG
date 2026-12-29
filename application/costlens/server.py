@@ -51,6 +51,7 @@ _HOST_RE = re.compile(r"^(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$")
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
        "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 log = logging.getLogger("costlens.server")
+_PERSON_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")  # a sign-in id; people are shown by email
 
 
 @lru_cache(maxsize=1)
@@ -909,6 +910,30 @@ def make_handler(db_path: str, source_label: str):
                 if conn is not None:
                     conn.close()
 
+        @classmethod
+        def _named(cls, found):
+            """Decisions as people read them: who decided, approved, asked and did each step by email address, never an internal id."""
+            rows = found if isinstance(found, list) else [found]
+            ids = {v for d in rows if d for k in ("decided_by", "approved_by", "done_by", "owner_asked_by") for v in [d.get(k)]
+                   if isinstance(v, str) and _PERSON_ID.fullmatch(v)} | {e.get("by") for d in rows if d for e in d.get("history") or []
+                                                                     if isinstance(e.get("by"), str) and _PERSON_ID.fullmatch(e["by"])}
+            if not ids:
+                return found
+            emails = {}
+            try:
+                from .workflow import users
+                if users.available():
+                    for p in users.listing(users.client(), users.pool()):
+                        for key in (p["id"], p["sub"]):
+                            if key in ids and p.get("email"):
+                                emails[key] = p["email"]
+            except Exception:  # noqa: BLE001 - shown as "a CostLens user" instead
+                pass
+            name = lambda v: emails.get(v, "a CostLens user") if isinstance(v, str) and _PERSON_ID.fullmatch(v) else v  # noqa: E731
+            out = [None if d is None else {**d, **{k: name(d.get(k)) for k in ("decided_by", "approved_by", "done_by", "owner_asked_by")},
+                                           "history": [{**e, "by": name(e.get("by"))} for e in d.get("history") or []]} for d in rows]
+            return out if isinstance(found, list) else out[0]
+
         @staticmethod
         def _person(user: str) -> str:
             """The email address of a signed-in person, for what an owner reads; never their internal id."""
@@ -1393,7 +1418,7 @@ def make_handler(db_path: str, source_label: str):
                     decisions.migrate(conn, utc_now())
                     rows = decisions.listing(conn, reference_day(conn), clouds.current())
                     context = workflow_access.CURRENT.get()
-                    return self._json(200, {"decisions": rows, "families": decisions.families(clouds.current()), "cloud": clouds.current(), "can_edit": context is None or "write" in workflow_access.ROLES[context.role],
+                    return self._json(200, {"decisions": self._named(rows), "families": decisions.families(clouds.current()), "cloud": clouds.current(), "can_edit": context is None or "write" in workflow_access.ROLES[context.role],
                                             "can_approve": may_approve(), "wrong_by_rule": decisions.wrong_by_rule(rows), "today": reference_day(conn).isoformat(),
                                             "overdue_days": decisions.OVERDUE_DAYS, "measure_days": decisions.MEASURE_DAYS, "emails_ready": bool(alerts_sns.topic()),
                                             "owner_mail": bool(mail_ses.sender())})
@@ -1927,7 +1952,7 @@ def make_handler(db_path: str, source_label: str):
                         if problem:
                             raise ApiError(502, problem)
                         orch.audit.record("decision.ask_owner", {"user": user, "recommendation_id": rec_id, "owners": list(tokens)})
-                        return self._json(200, saved)
+                        return self._json(200, self._named(saved))
                     if path == "/api/decisions/approve":
                         if not may_approve():
                             raise ApiError(403, "Only an approver or an administrator can approve this change.")
@@ -1956,7 +1981,7 @@ def make_handler(db_path: str, source_label: str):
                             from . import mail_ses
                             made = decisions.get(conn, rec_id)
                             tagged = cloud_app.owner_from_tags(rec) if cloud_app.enabled() and not (made or {}).get("owner") else {}
-                            return self._json(200, {**decisions.options(rec), "decision": made, "can_approve": may_approve(), "owner_mail": bool(mail_ses.sender()),
+                            return self._json(200, {**decisions.options(rec), "decision": self._named(made), "can_approve": may_approve(), "owner_mail": bool(mail_ses.sender()),
                                                     "tag_owner": tagged})
                         saved = decisions.decide(conn, rec, data, user, may_approve(), today, now)
                         if saved["status"] == "waiting_owner":  # asked for: the owner's email goes now
@@ -1978,7 +2003,7 @@ def make_handler(db_path: str, source_label: str):
                         raise ApiError(404, "Not found")
                     orch.audit.record("decision." + path.rsplit("/", 1)[-1].replace("decisions", "record"),
                                       {"user": user, "recommendation_id": rec_id, "choice": saved["choice"], "status": saved["status"]})
-                    return self._json(200, saved)
+                    return self._json(200, self._named(saved))
                 if path.startswith("/api/automations"):  # Actions rules: saved, removed, previewed and checked. Watch mode only: nothing here changes AWS
                     from .workflow import automations
                     cloud = clouds.current()
