@@ -64,9 +64,10 @@ def run(db: str) -> dict:
             if mail_ses.sender() and host:  # an owner who has not answered is asked again after 3 and 7 days, with a new link
                 reminded = 0
                 for rec_id in made.reminders_due(conn, now):
-                    d, token = made.ask(conn, rec_id, "CostLens", now.isoformat(timespec="seconds"), reminder=True)
-                    if not mail_ses.send(d["owner"], *made.owner_email(d, f"https://{host}/owner/answer?t={token}", d.get("owner_asked_by") or d["decided_by"], True)):
-                        reminded += 1
+                    d, tokens = made.ask(conn, rec_id, "CostLens", now.isoformat(timespec="seconds"), reminder=True)
+                    for owner, token in tokens.items():  # only the owners who have not said yes
+                        if not mail_ses.send(owner, *made.owner_email(d, f"https://{host}/owner/answer?t={token}", d.get("owner_asked_by") or d["decided_by"], True, owner)):
+                            reminded += 1
                 done["owner_reminders"] = reminded
             if now.weekday() == 0 and alerts_sns.topic():  # one email a week to each owner with something waiting
                 week = "%04d-W%02d" % now.isocalendar()[:2]

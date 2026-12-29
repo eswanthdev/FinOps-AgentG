@@ -643,6 +643,39 @@ def commitments(page, params):
     return result["summary"]
 
 
+OWNER_TAG_KEYS = ("owner", "owner_email", "owner-email", "owneremail", "contact", "createdby", "created_by", "created-by", "team")
+
+
+def owner_from_tags(rec):
+    """The owner tag (Azure tag, Google label) on the recommendation's resource in the last 30 days of the bill: {"tag", "value",
+    "email"}, or {}. A tag can be out of date (someone left, or moved team), so the page offers it to change, never as final."""
+    import re
+    from datetime import date, timedelta
+    ids = [str(v) for v in dict.fromkeys((rec.get("resource_arn"), rec.get("resource_id"))) if v]
+    try:
+        tags = (cached_dimensions() or {}).get("tags") or {}
+    except CloudUnavailable:
+        return {}
+    keys = sorted((k for k in tags if k.lower() in OWNER_TAG_KEYS), key=lambda k: OWNER_TAG_KEYS.index(k.lower()))
+    if not ids or not keys:
+        return {}
+    today = date.today()
+    found = {}
+    for key in keys[:3]:
+        try:
+            result = query({"start": (today - timedelta(days=30)).isoformat(), "end": (today + timedelta(days=1)).isoformat(), "group_by": "tag:" + key,
+                            "granularity": "total", "filters": {"resource": ids}})
+        except (CloudUnavailable, ValueError):
+            continue
+        value = next((s["name"] for s in result.get("series", []) if s.get("name") and not s["name"].startswith("(")), "")
+        if value:
+            email = re.fullmatch(r"[^@\s]{1,64}@[^@\s]{1,190}\.[A-Za-z]{2,24}", value.strip())
+            found = found or {"tag": key, "value": value[:200]}
+            if email:  # an address is the owner; anything else (a team name) is shown as a hint
+                return {"tag": key, "value": value[:200], "email": value.strip().lower()}
+    return found
+
+
 def owner_brief(facts):
     """A short AI summary for a resource owner, made from the decision's facts; "" when the model cannot write one safely."""
     try:

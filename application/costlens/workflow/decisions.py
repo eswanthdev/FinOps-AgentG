@@ -249,6 +249,7 @@ CHOICES = {
 }
 ENDS = {"keep": "kept", "snooze": "snoozed", "hand_off": "handed_off", "wrong": "wrong"}
 STATES = ("waiting_owner", "awaiting_approval", "approved", "done", "confirmed", "measured") + tuple(ENDS.values())
+MAX_OWNERS = 2            # owners asked together; each must say yes
 OWNER_LINK_DAYS = 14      # an owner's link works once, for this long
 OWNER_REMINDERS = (3, 7)  # days after asking when the owner is asked again, with a new link
 
@@ -382,9 +383,13 @@ def decide(conn, rec: dict, data: dict, user: str, may_approve: bool, today: dat
     choice = next((c for c in offered["choices"] if c["key"] == data.get("choice")), None)
     if choice is None:
         raise ValueError("Choose one of the choices offered for this " + offered["family_one"] + ".")
-    note, owner, team = _text(data.get("note"), MAX_NOTE, "The note"), _text(data.get("owner"), 254, "The owner"), _text(data.get("team"), MAX_TEXT, "The team")
-    if owner and not EMAIL.fullmatch(owner):
+    note, owner, team = _text(data.get("note"), MAX_NOTE, "The note"), _text(data.get("owner"), 600, "The owner"), _text(data.get("team"), MAX_TEXT, "The team")
+    owners = list(dict.fromkeys(o.lower() for o in re.split(r"[\s,;]+", owner) if o))  # one or two owners, each of whom must say yes
+    if any(not EMAIL.fullmatch(o) for o in owners):
         raise ValueError("The owner is an email address, so they can be told about it.")
+    if len(owners) > MAX_OWNERS:
+        raise ValueError(f"Name at most {MAX_OWNERS} owners.")
+    owner = owners[0] if owners else ""
     key = choice["key"]
     if key in ("keep", "wrong") and not note:
         raise ValueError("Say why. A " + ("kept resource" if key == "keep" else "wrong finding") + " needs a reason.")
@@ -413,7 +418,7 @@ def decide(conn, rec: dict, data: dict, user: str, may_approve: bool, today: dat
          "region": str(rec.get("region") or "")[:30], "title": str(rec.get("title") or "")[:200], "rule_id": str(rec.get("rule_id") or "")[:120],
          "recommended_action": str(rec.get("action") or "")[:200], "choice": key, "choice_label": choice["label"], "risky": choice["risky"],
          "saving_nanos": choice["saving_nanos"] if key not in ENDS else None, "saving_basis": choice["basis"] if key not in ENDS else "",
-         "cost_before_nanos": _nanos(rec.get("current_monthly_cost_usd")), "note": note, "owner": owner.lower(), "team": team,
+         "cost_before_nanos": _nanos(rec.get("current_monthly_cost_usd")), "note": note, "owner": owner, "owners": owners, "team": team,
          "planned_on": planned_on, "review_on": review_on, "snooze_until": snooze_until, "status": status,
          "decided_by": user, "decided_at": now, "approved_by": user if status == "approved" else None, "approved_at": now if status == "approved" else None,
          "approval_note": ("Needs no approval" if not choice["risky"] else "Approved when decided by an approver") if status == "approved" else "",
@@ -439,43 +444,64 @@ def _hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def ask(conn, rec_id: str, user: str, now: str, reminder: bool = False) -> tuple[dict, str]:
-    """Make a new one-time link for the owner and note that they were asked. An earlier link stops working.
-    The caller sends the email; only the link's hash is kept."""
+def owners_of(d: dict) -> list[str]:
+    """Everyone who must say yes: one or two owners (owner's decision, 29 December 2026). Older decisions have one."""
+    return list(d.get("owners") or ([d["owner"]] if d.get("owner") else []))
+
+
+def _asks(d: dict) -> dict:
+    """Each owner's answer and link: {email: {"state": "asked" | "confirmed", "hash", "expires", "at", "note"}}.
+    An older decision kept one link in owner_token_hash; it is read as its first owner's."""
+    asks = dict(d.get("owner_asks") or {})
+    if not asks and d.get("owner_token_hash") and d.get("owner"):
+        asks[d["owner"]] = {"state": "asked", "hash": d["owner_token_hash"], "expires": d.get("owner_token_expires")}
+    return asks
+
+
+def ask(conn, rec_id: str, user: str, now: str, reminder: bool = False) -> tuple[dict, dict]:
+    """Make a new one-time link for each owner who has not said yes, and note that they were asked. Earlier links stop working.
+    Returns the decision and {email: link token}; the caller sends the emails. Only the links' hashes are kept."""
     d = _row(conn, rec_id)
     if not d or d["status"] not in ("waiting_owner", "awaiting_approval", "approved") or not d.get("owner"):
         raise ValueError("Only a decision with an owner, not yet done, can be sent to the owner.")
-    token = secrets.token_urlsafe(32)
     at = datetime.fromisoformat(now)
-    d.update(status="waiting_owner", ask_owner=True, owner_state="asked", owner_token_hash=_hash(token),
-             owner_token_expires=(at + timedelta(days=OWNER_LINK_DAYS)).isoformat(timespec="seconds"), updated_at=now)
+    asks, tokens = _asks(d), {}
+    for email in owners_of(d):
+        if (asks.get(email) or {}).get("state") == "confirmed" and d["status"] == "waiting_owner":
+            continue  # a yes already given stands while the others are asked again
+        tokens[email] = secrets.token_urlsafe(32)
+        asks[email] = {"state": "asked", "hash": _hash(tokens[email]), "expires": (at + timedelta(days=OWNER_LINK_DAYS)).isoformat(timespec="seconds"),
+                       "at": None, "note": ""}
+    d.update(status="waiting_owner", ask_owner=True, owner_state="asked", owner_asks=asks, owner_token_hash=None, owner_token_expires=None, updated_at=now)
     if reminder:
         d["owner_reminders"] = d.get("owner_reminders", 0) + 1
     else:
         d.update(owner_asked_at=now, owner_asked_by=user, owner_reminders=0)
-    if d.get("approved_by") and not d.get("approver_needed"):  # the owner's word now comes before the change goes ahead
+    if d.get("approved_by") and not d.get("approver_needed"):  # the owners' word now comes before the change goes ahead
         d.update(approved_by=None, approved_at=None, approval_note="")
-    _event(d, ("reminded" if reminder else "asked") + f" the owner, {d['owner']}", user, now)
-    return _put(conn, d), token
+    _event(d, ("reminded" if reminder else "asked") + " " + " and ".join(tokens), user, now)
+    return _put(conn, d), tokens
 
 
-def by_token(conn, token) -> tuple[dict | None, str]:
-    """The decision a link belongs to, and "ok", or None and why the link no longer works."""
+def by_token(conn, token) -> tuple[dict | None, str, str]:
+    """The decision a link belongs to, the owner it was sent to, and "ok"; or None, "" and why the link no longer works."""
     if not isinstance(token, str) or not 20 <= len(token) <= 100:
-        return None, "unknown"
+        return None, "", "unknown"
     digest = _hash(token)
     for row in conn.execute("SELECT data FROM decisions WHERE status = 'waiting_owner'"):
         d = json.loads(row[0])
-        if d.get("owner_token_hash") and secrets.compare_digest(d["owner_token_hash"], digest):
-            if datetime.fromisoformat(d["owner_token_expires"]) < datetime.now(timezone.utc):
-                return None, "expired"
-            return d, "ok"
-    return None, "unknown"
+        for email, a in _asks(d).items():
+            if a.get("state") == "asked" and a.get("hash") and secrets.compare_digest(a["hash"], digest):
+                if datetime.fromisoformat(a["expires"]) < datetime.now(timezone.utc):
+                    return None, "", "expired"
+                return d, email, "ok"
+    return None, "", "unknown"
 
 
 def answer(conn, token, yes, note, now: str) -> dict:
-    """The owner's answer from their link: go ahead, or keep it. The link works once."""
-    d, why = by_token(conn, token)
+    """An owner's answer from their link: go ahead, or keep it. The link works once. With two owners, both must say yes;
+    either one saying keep keeps it."""
+    d, email, why = by_token(conn, token)
     if d is None:
         raise ValueError("This link has expired or was already used." if why == "expired" else "This link does not work any more. It may have been used, or a newer email replaced it.")
     if not isinstance(yes, bool):
@@ -483,19 +509,55 @@ def answer(conn, token, yes, note, now: str) -> dict:
     note = _text(note, MAX_NOTE, "The reason")
     if not yes and not note:
         raise ValueError("Say why it should stay, so the team knows.")
-    d.update(owner_state="confirmed" if yes else "declined", owner_answer_at=now, owner_note=note, owner_token_hash=None, owner_token_expires=None, updated_at=now)
+    asks = _asks(d)
+    asks[email] = {"state": "confirmed" if yes else "declined", "hash": None, "expires": None, "at": now, "note": note}
+    d.update(owner_asks=asks, owner_answer_at=now, owner_note=note, owner_token_hash=None, owner_token_expires=None, updated_at=now)
     if yes:
-        if d.get("approver_needed"):
-            d["status"] = "awaiting_approval"
-        else:
-            d.update(status="approved", approved_by=d["decided_by"], approved_at=now, approval_note="Owner confirmed; needs no other approval")
-        _event(d, "the owner confirmed: go ahead", d["owner"], now)
+        waiting = [e for e in owners_of(d) if asks.get(e, {}).get("state") != "confirmed"]
+        _event(d, f"{email} confirmed: go ahead" + (f"; waiting for {' and '.join(waiting)}" if waiting else ""), email, now)
+        if not waiting:
+            d["owner_state"] = "confirmed"
+            if d.get("approver_needed"):
+                d["status"] = "awaiting_approval"
+            else:
+                everyone = " and ".join(owners_of(d))
+                d.update(status="approved", approved_by=everyone, approved_at=now,
+                         approval_note=("Owners" if len(owners_of(d)) > 1 else "Owner") + " confirmed; needs no other approval")
     else:
+        for other in asks.values():  # the other owner's link stops working: the decision is settled
+            other["hash"] = None
         today = datetime.fromisoformat(now).date()
-        d.update(status="kept", choice="keep", choice_label="Keep as it is", saving_nanos=None, saving_basis="", risky=False,
-                 note=f"The owner, {d['owner']}, said keep it: {note}", review_on=(today + timedelta(days=90)).isoformat())
-        _event(d, "the owner said keep it", d["owner"], now)
+        d.update(status="kept", choice="keep", choice_label="Keep as it is", saving_nanos=None, saving_basis="", risky=False, owner_state="declined",
+                 note=f"The owner, {email}, said keep it: {note}", review_on=(today + timedelta(days=90)).isoformat())
+        _event(d, f"{email} said keep it", email, now)
     return _put(conn, d)
+
+
+MAX_HANDOVERS = 3  # how often a decision can be passed on by people who say it is not theirs
+
+
+def hand_over(conn, token, new_owner, now: str) -> tuple[dict, str, str]:
+    """The person a link was sent to is not the owner (left the company, a stale tag, the wrong team) and names who is.
+    Their link stops working, the named person takes their place and gets a new link. Returns the decision, the new owner and their link."""
+    d, email, why = by_token(conn, token)
+    if d is None:
+        raise ValueError("This link has expired or was already used." if why == "expired" else "This link does not work any more. It may have been used, or a newer email replaced it.")
+    new_owner = _text(new_owner, 254, "The owner").lower()
+    if not EMAIL.fullmatch(new_owner):
+        raise ValueError("Give the owner's email address.")
+    if new_owner in owners_of(d):
+        raise ValueError(f"{new_owner} is already asked.")
+    if d.get("handovers", 0) >= MAX_HANDOVERS:
+        raise ValueError("This has been passed on too often. Tell the person who asked you, so they can choose the owner.")
+    owners = [new_owner if e == email else e for e in owners_of(d)]
+    asks = _asks(d)
+    asks.pop(email, None)
+    token = secrets.token_urlsafe(32)
+    asks[new_owner] = {"state": "asked", "hash": _hash(token),
+                       "expires": (datetime.fromisoformat(now) + timedelta(days=OWNER_LINK_DAYS)).isoformat(timespec="seconds"), "at": None, "note": ""}
+    d.update(owners=owners, owner=owners[0], owner_asks=asks, handovers=d.get("handovers", 0) + 1, updated_at=now)
+    _event(d, f"{email} said they are not the owner and named {new_owner}", email, now)
+    return _put(conn, d), new_owner, token
 
 
 def reminders_due(conn, now: datetime) -> list[str]:
@@ -534,15 +596,18 @@ def with_brief(conn, rec_id: str, brief: str) -> dict:
     return _put(conn, d)
 
 
-def owner_email(d: dict, link: str, asked_by: str, reminder: bool) -> tuple[str, str]:
-    """The email to the owner. Plain text: a short summary, then the facts it was made from, and the one link to answer."""
+def owner_email(d: dict, link: str, asked_by: str, reminder: bool, to: str = "") -> tuple[str, str]:
+    """The email to one owner. Plain text: a short summary, then the facts it was made from, and the one link to answer."""
     what = ONE.get(d["family"], "resource")
-    lines = [("A reminder: " if reminder else "") + f"{asked_by} would like to make a change to a resource you own, and asks you first.", ""]
+    others = [o for o in owners_of(d) if o != (to or d.get("owner"))]
+    lines = [("A reminder: " if reminder else "") + f"{asked_by} would like to make a change to a resource you own, and asks you first."
+             + (f" {' and '.join(others)} is asked too; the change goes ahead only if you both say yes." if others else ""), ""]
     if d.get("brief"):
         lines += [d["brief"], "(Summary written by CostLens's AI from the facts below.)", ""]
     lines += [f"{k}: {v}" for k, v in facts(d)]
     lines += ["", "Answer here, with one click and an optional reason:", link, "",
-              f"The link works once and for {OWNER_LINK_DAYS} days. Nothing changes until you answer.", "Sent by CostLens."]
+              f"The link works once and for {OWNER_LINK_DAYS} days. Nothing changes until you answer.",
+              "Not the owner? Open the link and name who is; they are asked instead.", "Sent by CostLens."]
     return (("Reminder: " if reminder else "") + f"Can {what} {d['resource_id']} change? ({d['choice_label']})")[:100], "\n".join(lines)
 
 
@@ -757,8 +822,8 @@ def digest(rows: list[dict], today: date, site: str) -> dict[str, tuple[str, str
     mine = {}
     for d in rows:
         flags = [f for f in d["attention"] if f in ("not_done", "review_due", "came_back")]
-        if flags and d.get("owner"):
-            mine.setdefault(d["owner"], []).append((d, flags))
+        for owner in owners_of(d) if flags else []:
+            mine.setdefault(owner, []).append((d, flags))
     words = {"not_done": "decided but not done", "review_due": "kept, review due", "came_back": "changed, but it came back"}
     out = {}
     for owner, items in sorted(mine.items()):

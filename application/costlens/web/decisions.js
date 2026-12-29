@@ -42,7 +42,7 @@
       try {
         const saved = await U().api(path, { method: "POST", body: Object.assign({ recommendation_id: rec.id }, extra) });
         found.decision = saved.cleared ? null : saved; changing = !found.decision; onSaved(found.decision); draw();
-        U().toast(saved.cleared ? "Decision cleared" : path.endsWith("ask-owner") ? `Sent to ${saved.owner}` : statusText(saved.status));
+        U().toast(saved.cleared ? "Decision cleared" : path.endsWith("ask-owner") ? `Sent to ${(saved.owners || [saved.owner]).join(" and ")}` : statusText(saved.status));
       } catch (e) { U().toast(e.message); if (button) button.disabled = false; }
     };
 
@@ -52,9 +52,10 @@
         `Decided by ${d.decided_by}, ${U().fmtTs(d.decided_at)}.`,
         d.approved_by ? `Approved by ${d.approved_by}${d.approval_note === "Needs no approval" ? " (needs no approval)" : ""}.` : null,
         d.planned_on ? `Planned for ${U().fmtDate(d.planned_on)}.` : null, d.done_on ? `Done on ${U().fmtDate(d.done_on)}${d.done_by ? " by " + d.done_by : ""}.` : null,
-        d.owner ? `Owner: ${d.owner}${d.team ? ", " + d.team : ""}.` : null, d.review_on && d.status === "kept" ? `Look again on ${U().fmtDate(d.review_on)}.` : null,
+        d.owner ? `${(d.owners || []).length > 1 ? "Owners" : "Owner"}: ${(d.owners || [d.owner]).join(" and ")}${d.team ? ", " + d.team : ""}.` : null, d.review_on && d.status === "kept" ? `Look again on ${U().fmtDate(d.review_on)}.` : null,
         d.snooze_until && d.status === "snoozed" ? `Snoozed until ${U().fmtDate(d.snooze_until)}.` : null, d.came_back_at ? `The change has come back in ${state.cloud === "azure" ? "Azure" : state.cloud === "gcp" ? "Google Cloud" : "the account"}.` : null,
-        d.owner_state === "asked" ? `Asked ${d.owner} on ${U().fmtTs(d.owner_asked_at)}${d.owner_reminders ? `, reminded ${d.owner_reminders} time${d.owner_reminders === 1 ? "" : "s"}` : ""}; no answer yet.` : null,
+        d.owner_state === "asked" ? `Asked ${(d.owners || [d.owner]).join(" and ")} on ${U().fmtTs(d.owner_asked_at)}${d.owner_reminders ? `, reminded ${d.owner_reminders} time${d.owner_reminders === 1 ? "" : "s"}` : ""}`
+          + (Object.entries(d.owner_asks || {}).filter(([, a]) => a.state === "confirmed").map(([who]) => `; ${who} said yes`).join("")) + "; waiting for an answer." : null,
         d.owner_state === "to_ask" ? `The email to ${d.owner} was not sent yet.` : null,
         d.owner_state === "confirmed" ? `The owner, ${d.owner}, confirmed on ${U().fmtTs(d.owner_answer_at)}${d.owner_note ? ": " + d.owner_note : "."}` : null].filter(Boolean);
       const mayAsk = found.owner_mail && d.owner && ["waiting_owner", "awaiting_approval", "approved"].includes(d.status);
@@ -79,12 +80,18 @@
       // No note or planned date on the way to approval (owner's decision, 29 December 2026): a reason is asked only where one is needed
       const d = found.decision || {}, note = h("textarea", { rows: "2", maxlength: "1000", "aria-label": "Reason" });
       note.value = d.note || "";
-      const owner = h("input", { type: "email", "aria-label": "Owner email", placeholder: "owner@company.com", value: d.owner || "" });
-      const team = h("input", { "aria-label": "Team", placeholder: "Team", maxlength: "120", value: d.team || "" });
+      // Owners: one or two addresses, each must say yes. Filled from the resource's owner tag when it has one; a tag can be out of date, so it stays editable.
+      const tag = found.tag_owner || {};
+      const owner = h("input", { type: "text", inputmode: "email", "aria-label": "Owner email", placeholder: "owner@company.com, second@company.com",
+                                 value: (d.owners || []).join(", ") || d.owner || tag.email || "" });
+      const team = h("input", { "aria-label": "Team", placeholder: "Team", maxlength: "120", value: d.team || (!tag.email && tag.value) || "" });
+      const fromTag = tag.value && !d.owner ? h("small", { class: "muted dec-tag-hint",
+        text: tag.email ? `From the resource's "${tag.tag}" tag. Change it if that person has left or moved; whoever is asked can also pass it to the right owner.`
+          : `The resource's "${tag.tag}" tag says "${tag.value}", which is not an email address.` }) : null;
       const review = h("input", { type: "date", "aria-label": "Look again on", value: d.review_on || addDays(90) });
       const snooze = h("input", { type: "date", "aria-label": "Snooze until", value: d.snooze_until || addDays(30) });
       const said = h("p", { role: "status", class: "bg-said" }), save = h("button", { class: "btn", type: "submit", text: "Save decision" });
-      const askOwner = h("input", { type: "checkbox", disabled: !found.owner_mail }); askOwner.checked = !!found.owner_mail && d.owner_state !== "confirmed" && (!!d.ask_owner || !!d.owner);
+      const askOwner = h("input", { type: "checkbox", disabled: !found.owner_mail }); askOwner.checked = !!found.owner_mail && d.owner_state !== "confirmed" && (!!d.ask_owner || !!owner.value.trim());
       let askTouched = false;
       askOwner.addEventListener("change", () => { askTouched = true; });
       owner.addEventListener("input", () => { if (!askTouched && found.owner_mail) { askOwner.checked = !!owner.value.trim(); fields(); } }); // naming the owner asks them
@@ -105,11 +112,11 @@
         owner.required = k === "hand_off" || (askOwner.checked && !["keep", "snooze", "hand_off", "wrong"].includes(k));
         extra.replaceChildren(...[
           why ? h("label", {}, "Reason (needed)", note) : null,
-          h("div", { class: "dec-two" }, h("label", {}, k === "hand_off" ? "Owner who should decide (needed)" : "Owner", owner), h("label", {}, "Team", team)),
+          h("div", { class: "dec-two" }, h("label", {}, k === "hand_off" ? "Owner who should decide (needed)" : "Owners (one, or two who must both say yes)", owner, fromTag), h("label", {}, "Team", team)),
           k === "keep" ? h("label", {}, "Look again on", review) : null, k === "snooze" ? h("label", {}, "Snooze until", snooze) : null,
           !ends ? h("label", { class: "dec-ask" }, askOwner, h("span", {}, h("b", { text: "Ask the owner to confirm" }),
-            h("small", { text: found.owner_mail ? "CostLens emails the owner what changes, why, what it saves and whether it can be undone, with a summary written by its AI. "
-              + "Yes approves it here; no keeps it, with their reason." : "Email is not switched on for this site." }))) : null,
+            h("small", { text: found.owner_mail ? "CostLens emails each owner what changes, why, what it saves and whether it can be undone, with a summary written by its AI. "
+              + "When every owner says yes it is approved here; a no keeps it, with their reason. Someone who is not the owner can name who is." : "Email is not switched on for this site." }))) : null,
           picked.risky && !found.can_approve ? h("p", { class: "muted", text: "This change cannot be undone, so an approver or an administrator approves it before it is done." }) : null].filter(Boolean));
       }
       askOwner.addEventListener("change", fields);
@@ -122,7 +129,7 @@
             k === "keep" ? { review_on: review.value } : {}, k === "snooze" ? { snooze_until: snooze.value } : {},
             !["keep", "snooze", "hand_off", "wrong"].includes(k) && askOwner.checked ? { ask_owner: true } : {}) });
           found.decision = saved; changing = false; onSaved(saved); draw();
-          U().toast(saved.mail_problem || (saved.status === "waiting_owner" ? `Saved, and sent to ${saved.owner}` : "Decision saved: " + statusText(saved.status)));
+          U().toast(saved.mail_problem || (saved.status === "waiting_owner" ? `Saved, and sent to ${(saved.owners || [saved.owner]).join(" and ")}` : "Decision saved: " + statusText(saved.status)));
         } catch (error) { said.textContent = error.message; save.disabled = false; }
       } },
         h("p", { class: "muted", text: `Choices for this ${found.family_one}, the recommended one first. Each shows its own saving.` }),

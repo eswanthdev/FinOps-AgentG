@@ -223,12 +223,18 @@ def test_applications_on_the_page(page):  # noqa: F811
     assert "Stop it for a week" in box.inner_text() and "Could not read its snapshots" in box.inner_text() and "Nothing was changed" in box.inner_text()
     # a recommendation can be investigated and decided wherever it is shown, and the decision changes the answer at once
     assert "Open this service's tab" not in root.inner_text() and "Investigations need a connected AWS account." in root.locator(".opt-detail").inner_text()
+    def tagged(route):  # the resource carries an owner tag: it is offered, and can be changed
+        found = route.fetch().json()
+        route.fulfill(json={**found, "tag_owner": {"tag": "owner", "value": "priya@example.com", "email": "priya@example.com"}})
+    page.route("**/api/decisions/options", tagged)
     root.get_by_text("Record your decision").click()
     fields = root.locator(".dec-fields")
     fields.wait_for()  # no note or planned date on the way to approval (29 December 2026)
     if not root.locator(".dec-choice.risky input:checked").count():
         assert fields.locator("textarea").count() == 0
     assert fields.get_by_label("Planned date").count() == 0 and "Planned for" not in fields.inner_text()
+    assert fields.get_by_label("Owner email").input_value() == "priya@example.com" and 'From the resource\'s "owner" tag' in fields.inner_text()
+    fields.get_by_label("Owner email").fill("")  # the Keep test below names no owner
     root.locator('.dec-choice input[value="keep"]').check()  # the choices fit the resource; Keep needs a reason
     root.locator('.dec-fields textarea').fill("Needed at month-end.")
     root.get_by_role("button", name="Save decision").click()

@@ -201,7 +201,8 @@ from costlens import mail_ses  # noqa: E402
 def asked(conn, risky=False, approver=False):
     data = {"choice": "terminate", "note": "Old box"} if risky else {"choice": "stop"}
     made.decide(conn, EC2, {**data, "owner": "Owner@Example.com", "ask_owner": True}, "amy", approver, TODAY, NOW)
-    return made.ask(conn, EC2["id"], "amy", datetime.now(timezone.utc).isoformat(timespec="seconds"))
+    d, tokens = made.ask(conn, EC2["id"], "amy", datetime.now(timezone.utc).isoformat(timespec="seconds"))
+    return d, tokens["owner@example.com"]
 
 
 def test_asking_the_owner_is_optional_needs_an_owner_and_holds_the_change():
@@ -213,7 +214,7 @@ def test_asking_the_owner_is_optional_needs_an_owner_and_holds_the_change():
     assert made.decide(conn, EC2, {"choice": "keep", "note": "x", "owner": "o@example.com", "ask_owner": True}, "amy", True, TODAY, NOW)["status"] == "kept"  # not for keep
     d, token = asked(conn)
     assert d["status"] == "waiting_owner" and d["owner_state"] == "asked" and d["approved_by"] is None and "waiting_owner" in made.attention(d, TODAY)
-    assert token not in json.dumps(d) and d["owner_token_hash"] == made._hash(token)  # only the hash is kept
+    assert token not in json.dumps(d) and d["owner_asks"]["owner@example.com"]["hash"] == made._hash(token)  # only the hash is kept
     with pytest.raises(ValueError, match="not answered"):
         made.done(conn, EC2["id"], "amy", None, TODAY, NOW)
     assert made.as_outcome(d) is None and made.planned(conn)["count"] == 0
@@ -222,7 +223,7 @@ def test_asking_the_owner_is_optional_needs_an_owner_and_holds_the_change():
 def test_the_owner_confirms_once_with_their_link():
     conn = db()
     d, token = asked(conn)
-    assert made.by_token(conn, token)[0]["recommendation_id"] == EC2["id"] and made.by_token(conn, "x" * 43) == (None, "unknown")
+    assert made.by_token(conn, token)[0]["recommendation_id"] == EC2["id"] and made.by_token(conn, "x" * 43) == (None, "", "unknown")
     yes = made.answer(conn, token, True, "", NOW)
     assert (yes["status"], yes["owner_state"], yes["approval_note"]) == ("approved", "confirmed", "Owner confirmed; needs no other approval")
     with pytest.raises(ValueError, match="does not work any more"):
@@ -244,12 +245,12 @@ def test_the_owner_can_say_keep_it_with_a_reason():
 def test_a_newer_email_replaces_the_link_and_old_links_expire():
     conn = db()
     _, first = asked(conn)
-    _, second = made.ask(conn, EC2["id"], "CostLens", NOW, reminder=True)
-    assert made.by_token(conn, first) == (None, "unknown") and made.by_token(conn, second)[1] == "ok"
+    second = made.ask(conn, EC2["id"], "CostLens", NOW, reminder=True)[1]["owner@example.com"]
+    assert made.by_token(conn, first) == (None, "", "unknown") and made.by_token(conn, second)[1:] == ("owner@example.com", "ok")
     d = made.get(conn, EC2["id"])
-    d["owner_token_expires"] = "2020-01-01T00:00:00+00:00"
+    d["owner_asks"]["owner@example.com"]["expires"] = "2020-01-01T00:00:00+00:00"
     made._put(conn, d)
-    assert made.by_token(conn, second) == (None, "expired")
+    assert made.by_token(conn, second) == (None, "", "expired")
 
 
 def test_an_unanswered_owner_is_reminded_after_three_and_seven_days():
@@ -352,6 +353,27 @@ def test_the_owner_page_opens_without_sign_in_and_records_one_answer(server, mon
         raise AssertionError("a link works once")
     except urllib.error.HTTPError as exc:
         assert exc.code == 400
+
+
+def test_the_owner_page_hands_over_to_the_real_owner_and_waits_for_both_of_two(server, monkeypatch):  # noqa: F811
+    import urllib.request
+    base = f"http://127.0.0.1:{server}"
+    monkeypatch.setenv("COSTLENS_MAIL_FROM", "costlens@example.com")
+    sent = []
+    monkeypatch.setattr(mail_ses, "send", lambda to, subject, text, ses=None: sent.append((to, text.split("\n")[text.split("\n").index("Answer here, with one click and an optional reason:") + 1].split("t=")[1])) or None)
+    body = {"recommendation_id": EC2["id"], "service": "ec2", "recommendation": EC2, "choice": "stop", "owner": "left@example.com, b@example.com", "ask_owner": True}
+    assert call(server, "POST", "/api/decisions", body)[1]["status"] == "waiting_owner" and sorted(t for t, _ in sent) == ["b@example.com", "left@example.com"]
+    links = dict(sent)
+    page = urllib.request.urlopen(base + "/owner/answer?t=" + links["left@example.com"]).read().decode()
+    assert "Also asked" in page and "b@example.com (both must say yes)" in page and "Ask them instead" in page
+    post = lambda form: urllib.request.urlopen(urllib.request.Request(base + "/owner/answer", data=urllib.parse.urlencode(form).encode(),  # noqa: E731
+                                                                     headers={"Content-Type": "application/x-www-form-urlencoded"})).read().decode()
+    assert "They are asked instead" in post({"t": links["left@example.com"], "answer": "moved", "owner": "new@example.com"})
+    assert sent[-1][0] == "new@example.com"
+    assert "The change goes ahead once the other owner says yes too." in post({"t": links["b@example.com"], "answer": "yes"})
+    assert "The change can go ahead" in post({"t": sent[-1][1], "answer": "yes"})
+    d = call(server, "GET", "/api/decisions")[1]["decisions"][0]
+    assert d["status"] == "approved" and d["owners"] == ["new@example.com", "b@example.com"]
 
 
 # ------------------------------------------------------------------ Azure: its own choices, kept apart from AWS
@@ -461,3 +483,65 @@ def test_an_azure_change_that_is_undone_is_noticed():
     assert azd.came_back("size", {"size": "D4"}, {"size": "D4"}) and not azd.came_back("size", {"size": "D4"}, {"size": "D2"})
     assert azd.came_back("serverless", {}, {"serverless": False}) and azd.came_back("redundancy", {}, {"sku": "Standard_GRS"})
     assert azd.came_back("license", {}, {"license": None}) and not azd.came_back("gone", {}, None)
+
+
+
+def test_two_owners_must_both_say_yes_and_either_can_keep_it():
+    """29 December 2026: some changes need two people; each gets their own link."""
+    conn = db()
+    with pytest.raises(ValueError, match="at most 2 owners"):
+        made.decide(conn, EC2, {"choice": "stop", "owner": "a@example.com, b@example.com, c@example.com", "ask_owner": True}, "amy", True, TODAY, NOW)
+    d = made.decide(conn, EC2, {"choice": "stop", "owner": "A@example.com, b@example.com", "ask_owner": True}, "amy", True, TODAY, NOW)
+    assert (d["owner"], d["owners"]) == ("a@example.com", ["a@example.com", "b@example.com"])
+    d, tokens = made.ask(conn, EC2["id"], "amy", NOW)
+    assert sorted(tokens) == ["a@example.com", "b@example.com"] and tokens["a@example.com"] != tokens["b@example.com"]
+    subject, text = made.owner_email(d, "https://x/owner/answer?t=1", "amy", False, "a@example.com")
+    assert "b@example.com is asked too; the change goes ahead only if you both say yes." in text and "Not the owner?" in text
+    half = made.answer(conn, tokens["a@example.com"], True, "", NOW)
+    assert half["status"] == "waiting_owner" and half["approved_by"] is None
+    again = made.ask(conn, EC2["id"], "CostLens", NOW, reminder=True)[1]  # a reminder goes only to the one who has not answered
+    assert list(again) == ["b@example.com"]
+    both = made.answer(conn, again["b@example.com"], True, "", NOW)
+    assert (both["status"], both["approved_by"], both["approval_note"]) == ("approved", "a@example.com and b@example.com", "Owners confirmed; needs no other approval")
+    other = db()
+    made.decide(other, EC2, {"choice": "stop", "owner": "a@example.com b@example.com", "ask_owner": True}, "amy", True, TODAY, NOW)
+    _, tokens = made.ask(other, EC2["id"], "amy", NOW)
+    kept = made.answer(other, tokens["b@example.com"], False, "Needed for the audit", NOW)
+    assert kept["status"] == "kept" and "b@example.com" in kept["note"] and made.by_token(other, tokens["a@example.com"])[0] is None
+
+
+def test_someone_who_is_not_the_owner_names_who_is():
+    """A stale owner tag, or someone who moved team: they name the owner, who is asked instead with a link of their own."""
+    conn = db()
+    d, token = asked(conn)
+    with pytest.raises(ValueError, match="email address"):
+        made.hand_over(conn, token, "not an email", NOW)
+    d, owner, fresh = made.hand_over(conn, token, "New@Example.com", NOW)
+    assert (owner, d["owner"], d["owners"]) == ("new@example.com", "new@example.com", ["new@example.com"])
+    assert made.by_token(conn, token)[0] is None and made.by_token(conn, fresh)[1] == "new@example.com"
+    assert "said they are not the owner and named new@example.com" in json.dumps(d["history"])
+    assert made.answer(conn, fresh, True, "", NOW)["status"] == "approved"
+    loop = db()
+    _, token = asked(loop)
+    for i in range(made.MAX_HANDOVERS):
+        _, _, token = made.hand_over(loop, token, f"p{i}@example.com", NOW)
+    with pytest.raises(ValueError, match="passed on too often"):
+        made.hand_over(loop, token, "last@example.com", NOW)
+
+
+def test_the_owner_is_offered_from_the_resource_owner_tag(monkeypatch):
+    from costlens import cloud_app
+    asked = []
+    monkeypatch.setattr(cloud_app, "cached_dimensions", lambda: {"tags": {"Owner": ["x"], "team": ["y"], "env": ["prod"]}})
+
+    def query(raw):
+        asked.append((raw["group_by"], raw["filters"]))
+        return {"series": [{"name": "Priya@Example.com"}]} if raw["group_by"] == "tag:Owner" else {"series": [{"name": "payments"}]}
+    monkeypatch.setattr(cloud_app, "query", query)
+    rec = {"resource_id": "i-0abc", "resource_arn": "arn:aws:ec2:us-east-1:1:instance/i-0abc"}
+    assert cloud_app.owner_from_tags(rec) == {"tag": "Owner", "value": "Priya@Example.com", "email": "priya@example.com"}
+    assert asked[0] == ("tag:Owner", {"resource": ["arn:aws:ec2:us-east-1:1:instance/i-0abc", "i-0abc"]})
+    monkeypatch.setattr(cloud_app, "query", lambda raw: {"series": [{"name": "(untagged)"}]} if raw["group_by"] == "tag:Owner" else {"series": [{"name": "payments"}]})
+    assert cloud_app.owner_from_tags(rec) == {"tag": "team", "value": "payments"}  # not an address: a hint, never filled in as the owner
+    monkeypatch.setattr(cloud_app, "cached_dimensions", lambda: {"tags": {"env": ["prod"]}})
+    assert cloud_app.owner_from_tags(rec) == {}
