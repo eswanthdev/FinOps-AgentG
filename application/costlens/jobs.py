@@ -514,6 +514,7 @@ def maintenance(db: str, event: dict) -> dict:
     and the function has no public address.
 
     reconcile: compare every record with the second copy now (also the first fill of it).
+    move-conversations: copy the Ask conversations still in the state into their own table, check, then remove them from the state.
     restore-from-records: put back at once every live record of the second copy that the state lacks ("apply": true to write).
     clear-sample: remove SaaS and AI provider rows of vendors with no key set up: made-up data left in the state by the bad saves of
                26-29 December 2026. Nothing is removed unless "apply" is true.
@@ -525,6 +526,15 @@ def maintenance(db: str, event: dict) -> dict:
     from . import records, recovery, shared_store
     from .store import connect
     what = event.get("maintenance")
+    if what == "move-conversations":
+        from .agent import conversation_table
+        if conversation_table.table() is None:
+            raise ValueError("there is no conversations table (COSTLENS_CONVERSATIONS_TABLE)")
+        conn = connect(db)
+        try:
+            return conversation_table.move(conn, conversation_table.table(), event.get("apply") is True)
+        finally:
+            conn.close()
     if what == "restore-from-records":
         conn = connect(db)
         try:

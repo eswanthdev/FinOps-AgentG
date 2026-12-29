@@ -102,6 +102,7 @@ Resources:
           - {Effect: Allow, Action: ["s3:GetObject", "s3:PutObject"], Resource: [!Sub "${StateBucket.Arn}/state/costlens.sqlite", !Sub "${StateBucket.Arn}/config/scope.json", !Sub "${StateBucket.Arn}/kubernetes/*"]}
           - {Effect: Allow, Action: "s3:ListBucket", Resource: !GetAtt StateBucket.Arn}
           - {Effect: Allow, Action: ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query"], Resource: !GetAtt Records.Arn}  # the second copy of records: never a delete
+          - {Effect: Allow, Action: ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query", "dynamodb:DeleteItem", "dynamodb:BatchWriteItem"], Resource: !GetAtt Conversations.Arn}  # a person may delete their conversation
           - {Effect: Allow, Action: ["logs:CreateLogStream", "logs:PutLogEvents"], Resource: !GetAtt LogGroup.Arn}
   WebRole:
     Type: AWS::IAM::Role
@@ -207,6 +208,7 @@ Resources:
           COSTLENS_LAKE_DATABASE: !Ref Database
           COSTLENS_STATE_URI: !Sub "s3://${StateBucket}/state/costlens.sqlite"
           COSTLENS_RECORDS_TABLE: !Ref Records  # every saved record is copied here too
+          COSTLENS_CONVERSATIONS_TABLE: !Ref Conversations  # Ask conversations, out of the state file
           COSTLENS_SCOPE_URI: !Sub "s3://${StateBucket}/config/scope.json"
           COSTLENS_BACKEND: cloud
           COSTLENS_RUNTIME: local
@@ -260,6 +262,7 @@ Resources:
           COSTLENS_LAKE_DATABASE: !Ref Database
           COSTLENS_STATE_URI: !Sub "s3://${StateBucket}/state/costlens.sqlite"
           COSTLENS_RECORDS_TABLE: !Ref Records  # every saved record is copied here too
+          COSTLENS_CONVERSATIONS_TABLE: !Ref Conversations  # Ask conversations, out of the state file
           COSTLENS_JOBS_QUEUE: !Ref JobsQueue  # the hourly start queues one job per workspace
           COSTLENS_SCOPE_URI: !Sub "s3://${StateBucket}/config/scope.json"
           COSTLENS_BACKEND: cloud
@@ -537,6 +540,19 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
+  Conversations:  # Ask conversations, one item per message; they expire by themselves after the chat retention
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Sub "${AWS::StackName}-conversations"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{AttributeName: pk, AttributeType: S}, {AttributeName: sk, AttributeType: S}]
+      KeySchema: [{AttributeName: pk, KeyType: HASH}, {AttributeName: sk, KeyType: RANGE}]
+      TimeToLiveSpecification: {AttributeName: expires, Enabled: true}
+      PointInTimeRecoverySpecification: {PointInTimeRecoveryEnabled: true}
+      DeletionProtectionEnabled: true
+      SSESpecification: {SSEEnabled: true}
   Records:  # what people wrote, one item per record: the second copy beside the state file
     Type: AWS::DynamoDB::Table
     DeletionPolicy: Retain

@@ -65,6 +65,11 @@ days) and invoke the jobs function directly; nothing is written without `"apply"
 
 Only records the bad save removed come back; records made since stay as they are.
 
+The second copy decides whether a record exists. Every delete a person makes is marked there before the answer is sent, so a
+live item the state lacks was lost: the hourly check alarms at once (`RecordsMissing`) and puts it back an hour later if it is
+still missing (`RecordsHealed`). Kinds trimmed by age (audit, conversations, agent runs) are never put back. To put every lost
+record back at once, for instance after the state file itself was lost: `{"maintenance": "restore-from-records", "apply": true}`.
+
 Every month the hourly job restores `costlens-records` into the scratch table `costlens-records-drill`, compares the two and deletes
 the scratch table (`RestoreDrillFailed`, alarm `RecordCopyAlarm`). The result is kept in the state's `meta` row `restore_drill`.
 
@@ -84,4 +89,12 @@ If the queue refuses, the function does all the work itself as before.
 Owner emails are written to the `mail_outbox` table first and then sent. One that fails is tried again by the `upkeep` job (after 5
 minutes, 15 minutes, 1 hour, then every 3 hours, eight times in all); one given up raises `RecordCopyAlarm`. The one-time link in an
 email is blanked once it is sent or given up.
+
+## Ask conversations
+
+Since 29 December 2026 Ask conversations are kept in the DynamoDB table `costlens-conversations` (one item per message, point-in-time
+recovery, deletion protection), not in the state file. Items expire by themselves: a conversation after the chat retention since
+its last message, a message three times that. Which workspace a conversation belongs to stays in the state (`cloud_items`). The
+conversations still in the state were moved with `{"maintenance": "move-conversations", "apply": true}`, which copies, checks
+every message, and only then removes them from the state.
 

@@ -42,8 +42,23 @@ class SessionError(ValueError):
 
 # ------------------------------------------------------------------ conversations
 
+def _table():
+    """The conversations table when the site has one (conversation_table.py); else conversations stay in the state file."""
+    from . import conversation_table
+    return conversation_table.table()
+
+
 def ensure_conversation(conn, user_id: str, conversation_id: str | None, first_text: str) -> str:
     from .. import clouds
+    chats = _table()
+    if chats is not None:
+        if conversation_id and chats.header(user_id, conversation_id) and clouds.owner(conn, "conversation", conversation_id) == clouds.current():
+            return conversation_id
+        now = utc_now()
+        new_id = hashlib.sha256(f"{user_id}|{now}|{os.urandom(8).hex()}".encode()).hexdigest()[:16]
+        chats.create(user_id, new_id, redact(first_text.strip())[:80] or "New conversation", now)
+        clouds.mark(conn, "conversation", new_id)
+        return new_id
     if conversation_id:
         row = conn.execute("SELECT id FROM conversations WHERE id=? AND user_id=?", (conversation_id, user_id)).fetchone()
         if row and clouds.owner(conn, "conversation", row["id"]) == clouds.current():  # a chat stays in its own cloud
@@ -56,8 +71,12 @@ def ensure_conversation(conn, user_id: str, conversation_id: str | None, first_t
     return new_id
 
 
-def add_message(conn, conversation_id: str, role: str, text: str, run_id: int | None = None) -> None:
+def add_message(conn, conversation_id: str, role: str, text: str, run_id: int | None = None, user_id: str | None = None) -> None:
     now = utc_now()
+    chats = _table()
+    if chats is not None:
+        chats.add(user_id, conversation_id, role, redact(text)[:8000], run_id, now)
+        return
     conn.execute("INSERT INTO conversation_messages(conversation_id, role, text, run_id, created_at) VALUES (?,?,?,?,?)",
                  (conversation_id, role, redact(text)[:8000], run_id, now))
     conn.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now, conversation_id))
@@ -67,7 +86,12 @@ def history(conn, user_id: str, conversation_id: str | None) -> list[dict]:
     """The recent turns, oldest first, within the size limits. Always starts with a user turn."""
     if not conversation_id:
         return []
-    rows = conn.execute(
+    chats = _table()
+    if chats is not None:
+        rows = list(reversed(chats.messages(conversation_id, MAX_HISTORY_MESSAGES))) if chats.header(user_id, conversation_id) else []
+    else:
+        rows = None
+    rows = rows if rows is not None else conn.execute(
         "SELECT m.role, m.text FROM conversation_messages m JOIN conversations c ON c.id=m.conversation_id "
         "WHERE c.id=? AND c.user_id=? ORDER BY m.id DESC LIMIT ?", (conversation_id, user_id, MAX_HISTORY_MESSAGES)).fetchall()
     kept, size = [], 0
@@ -95,12 +119,21 @@ def history(conn, user_id: str, conversation_id: str | None) -> list[dict]:
 
 def list_conversations(conn, user_id: str) -> list[dict]:
     from ..clouds import keep
+    chats = _table()
+    if chats is not None:
+        return keep(conn, "conversation", chats.listing(user_id))[:100]
     return keep(conn, "conversation", [dict(r) for r in conn.execute(
         "SELECT id, title, created_at, updated_at FROM conversations WHERE user_id=? ORDER BY updated_at DESC, id LIMIT 400", (user_id,))])[:100]
 
 
 def get_conversation(conn, user_id: str, conversation_id: str) -> dict | None:
     from .. import clouds
+    chats = _table()
+    if chats is not None:
+        found = chats.header(user_id, conversation_id)
+        if not found or clouds.owner(conn, "conversation", conversation_id) != clouds.current():
+            return None
+        return {**found, "messages": chats.messages(conversation_id)}
     c = conn.execute("SELECT id, title, created_at, updated_at FROM conversations WHERE id=? AND user_id=?",
                      (conversation_id, user_id)).fetchone()
     if not c or clouds.owner(conn, "conversation", conversation_id) != clouds.current():
@@ -113,6 +146,12 @@ def delete_conversation(conn, user_id: str, conversation_id: str) -> bool:
     from .. import clouds
     if clouds.owner(conn, "conversation", conversation_id) != clouds.current():
         return False
+    chats = _table()
+    if chats is not None:
+        if not chats.delete(user_id, conversation_id):
+            return False
+        clouds.forget(conn, "conversation", conversation_id)
+        return True
     clouds.forget(conn, "conversation", conversation_id)
     return conn.execute("DELETE FROM conversations WHERE id=? AND user_id=?", (conversation_id, user_id)).rowcount > 0
 

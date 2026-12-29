@@ -205,8 +205,8 @@ class Orchestrator:
                 from . import session
                 names = {"idle": "what was paid while no model was called", "cache": "whether prompt caching pays", "owners": "who owns the AI cost", "answers": "what one AI answer costs", "bill": "the full AI bill", "parts": "what each part of each agent costs"}
                 conversation = session.ensure_conversation(self.conn, user_id, str(data.get("conversation_id") or "") or None, question)
-                session.add_message(self.conn, conversation, "user", question)
-                session.add_message(self.conn, conversation, "assistant", f"Showed AI costs of the last {wanted['days']} days: {names[wanted['section']]}.")
+                session.add_message(self.conn, conversation, "user", question, user_id=user_id)
+                session.add_message(self.conn, conversation, "assistant", f"Showed AI costs of the last {wanted['days']} days: {names[wanted['section']]}.", user_id=user_id)
                 self.audit.record("dashboard.planned", {"status": "aicost", "widgets": 0})
                 return {"status": "aicost", **wanted, "conversation_id": conversation}
             scenario = None if azure else whatif.read(question, vocabulary, previous, seen, data.get("whatif") if isinstance(data.get("whatif"), dict) else None, data.get("page") == "whatif")
@@ -218,8 +218,8 @@ class Orchestrator:
             if answered and question.strip():  # otherwise ask() keeps the question with the written answer
                 from . import session
                 conversation = session.ensure_conversation(self.conn, user_id, str(data.get("conversation_id") or "") or None, question)
-                session.add_message(self.conn, conversation, "user", question)
-                session.add_message(self.conn, conversation, "assistant", plan["message"] or f"Built a live dashboard: {plan['title']}.")
+                session.add_message(self.conn, conversation, "user", question, user_id=user_id)
+                session.add_message(self.conn, conversation, "assistant", plan["message"] or f"Built a live dashboard: {plan['title']}.", user_id=user_id)
                 plan["conversation_id"] = conversation
         plan["target"] = kpis.month_target(self.conn, plan)
         self.audit.record("dashboard.planned", {"status": plan["status"], "widgets": len(plan["widgets"])})
@@ -425,8 +425,8 @@ class Orchestrator:
                "coverage": "Changes are recorded in every account of the organisation since 16 December 2026, a few minutes after they happen. For the main account, changes from the 90 days before that were added once."}
         if question and data.get("save") is not False:
             conversation = session.ensure_conversation(self.conn, user_id, str(data.get("conversation_id") or "") or None, question)
-            session.add_message(self.conn, conversation, "user", question)
-            session.add_message(self.conn, conversation, "assistant", lead)
+            session.add_message(self.conn, conversation, "user", question, user_id=user_id)
+            session.add_message(self.conn, conversation, "assistant", lead, user_id=user_id)
             out["conversation_id"] = conversation
         self.audit.record("activity", {"kind": filters["kind"], "changes": len(changes)})
         out["_titles"] = titles
@@ -484,8 +484,8 @@ class Orchestrator:
                            if cloud == "azure" else f"From the {log}, read every hour: the changes of the last {cloud_activity.KEPT_DAYS} days, the newest 2,000 at most. Last read {str(doc.get('read_at') or '')[:16].replace('T', ' ')} UTC."}
         if question and data.get("save") is not False:
             conversation = session.ensure_conversation(self.conn, user_id, str(data.get("conversation_id") or "") or None, question)
-            session.add_message(self.conn, conversation, "user", question)
-            session.add_message(self.conn, conversation, "assistant", lead)
+            session.add_message(self.conn, conversation, "user", question, user_id=user_id)
+            session.add_message(self.conn, conversation, "assistant", lead, user_id=user_id)
             out["conversation_id"] = conversation
         self.audit.record("activity", {"kind": filters["kind"], "changes": len(changes), "cloud": cloud})
         return out
@@ -509,8 +509,8 @@ class Orchestrator:
         conversation = session.ensure_conversation(self.conn, user_id, wanted, question)
         answer = cloud_app.ask_what_if(self.conn, question, context, user_id, conversation, past, "audit_ask", "Activity")
         if data.get("first") is not True:
-            session.add_message(self.conn, conversation, "user", question)
-        session.add_message(self.conn, conversation, "assistant", answer["message"])
+            session.add_message(self.conn, conversation, "user", question, user_id=user_id)
+        session.add_message(self.conn, conversation, "assistant", answer["message"], user_id=user_id)
         return {"status": answer.get("status"), "message": answer["message"], "conversation_id": conversation}
 
     def what_if(self, data: dict, user_id: str = "local") -> dict:
@@ -520,9 +520,9 @@ class Orchestrator:
         if question:
             from . import session
             conversation = session.ensure_conversation(self.conn, user_id, str(data.get("conversation_id") or "") or None, question)
-            session.add_message(self.conn, conversation, "user", question)
+            session.add_message(self.conn, conversation, "user", question, user_id=user_id)
             if not (scenario["section"] and result["state"] == "choose"):  # a question about a section is answered by the agent
-                session.add_message(self.conn, conversation, "assistant", result["lead"])
+                session.add_message(self.conn, conversation, "assistant", result["lead"], user_id=user_id)
             result["conversation_id"] = conversation
         self.audit.record("whatif", {"action": scenario["action"], "state": result["state"], "items": len(result["items"])})
         return result
@@ -675,8 +675,8 @@ class Orchestrator:
         conversation = session.ensure_conversation(self.conn, user_id, wanted, question)
         answer = cloud_app.ask_what_if(self.conn, question, context, user_id, conversation, past)
         if data.get("first") is not True:  # the first question is already saved with the card
-            session.add_message(self.conn, conversation, "user", question)
-        session.add_message(self.conn, conversation, "assistant", answer["message"])
+            session.add_message(self.conn, conversation, "user", question, user_id=user_id)
+        session.add_message(self.conn, conversation, "assistant", answer["message"], user_id=user_id)
         return {"status": answer.get("status"), "message": answer["message"], "conversation_id": conversation,
                 "checked": [s["input"] for s in answer.get("trace", []) if s.get("tool") == "check_resource"]}
 
@@ -780,9 +780,9 @@ class Orchestrator:
             return self._ask_deterministic(question, previous)
         conversation = session.ensure_conversation(self.conn, user_id, conversation_id, question)
         past = session.history(self.conn, user_id, conversation)
-        session.add_message(self.conn, conversation, "user", question)
+        session.add_message(self.conn, conversation, "user", question, user_id=user_id)
         response = self._answer(question, previous, user_id, conversation, past, on_event, anomaly_id)
-        session.add_message(self.conn, conversation, "assistant", str(response.get("message") or ""), response.get("run_id"))
+        session.add_message(self.conn, conversation, "assistant", str(response.get("message") or ""), response.get("run_id"), user_id=user_id)
         response["conversation_id"] = conversation
         return response
 
