@@ -97,6 +97,9 @@ def merge(target, found: list[dict[str, list[dict]]], apply: bool) -> dict:
         return {"applied": False, "tables": report}
     from .store import transaction
     skipped: dict[str, int] = {}
+    order = {t: i for i, t in enumerate(dict.fromkeys(t for t, _ in plan))}
+    # Records keeping their id go in before those given a new one: a new id must never take an id another lost record still needs.
+    plan.sort(key=lambda item: (order[item[0]], bool(item[1].get("__new_id__"))))
     with transaction(target):
         for n, (table, row) in enumerate(plan):
             fresh = row.pop("__new_id__", False)
@@ -115,6 +118,8 @@ def merge(target, found: list[dict[str, list[dict]]], apply: bool) -> dict:
             else:
                 if fresh and cursor.rowcount == 1:
                     remap.setdefault(table, {})[str(old)] = cursor.lastrowid
+                elif cursor.rowcount == 0:
+                    skipped[table] = skipped.get(table, 0) + 1
             target.execute(f"RELEASE r{n}")
     return {"applied": True, "tables": report, "renumbered": {t: len(m) for t, m in remap.items()}, "skipped": skipped}
 

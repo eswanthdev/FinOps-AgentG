@@ -194,3 +194,16 @@ def test_a_savepoint_rollback_stays_inside_the_shared_transaction(shared):
         conn.execute("ROLLBACK TO one")
         conn.execute("RELEASE one")
     assert titles(open_state()) == ["kept"] and s3.puts == 1
+
+
+def test_a_new_id_never_takes_the_id_of_another_lost_record(tmp_path):
+    """Seen live on 29 December 2026: a record put back under a new id took id 48, and the lost record 48 was then silently ignored."""
+    good = _copy((1, "old one"), (2, "old two"))
+    target = sqlite3.connect(tmp_path / "now.sqlite", isolation_level=None)
+    target.executescript(SCHEMA)
+    migrate(target)
+    target.execute("INSERT INTO dashboards(id, owner, title, spec_json, shared, created_at, updated_at) VALUES (1, 'u', 'made today', '{}', 0, 't', 't')")
+    lost = recovery.victims(good, _copy())
+    lost["dashboards"].sort(key=lambda r: r["id"])  # the record needing a new id comes first
+    done = recovery.merge(target, [lost], apply=True)
+    assert done["skipped"] == {} and sorted(r[0] for r in target.execute("SELECT title FROM dashboards")) == ["made today", "old one", "old two"]
