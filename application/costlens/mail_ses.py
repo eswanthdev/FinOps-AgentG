@@ -28,7 +28,7 @@ def send(to: str, subject: str, text: str, ses=None) -> str | None:
     if not ADDRESS.fullmatch(to or ""):
         return "The owner is not an email address."
     try:
-        (ses or client()).send_email(FromEmailAddress=sender(), Destination={"ToAddresses": [to]},
+        (ses or client()).send_email(FromEmailAddress=f'"CostLens" <{sender()}>', Destination={"ToAddresses": [to]},  # shown as CostLens in the inbox
                                      Content={"Simple": {"Subject": {"Data": subject[:200], "Charset": "UTF-8"}, "Body": {"Text": {"Data": text, "Charset": "UTF-8"}}}})
         return None
     except Exception as exc:  # noqa: BLE001 - reported to the person, never raised

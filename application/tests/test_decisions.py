@@ -317,7 +317,7 @@ def test_mail_is_sent_from_the_site_address_and_failures_are_explained(monkeypat
         def send_email(self, **kw):
             sent.append(kw)
     assert mail_ses.send("o@example.com", "Subject", "Text", Fake()) is None
-    assert sent[0]["FromEmailAddress"] == "costlens@example.com" and sent[0]["Destination"] == {"ToAddresses": ["o@example.com"]}
+    assert sent[0]["FromEmailAddress"] == '"CostLens" <costlens@example.com>' and sent[0]["Destination"] == {"ToAddresses": ["o@example.com"]}
 
     class Refused:
         def send_email(self, **kw):
