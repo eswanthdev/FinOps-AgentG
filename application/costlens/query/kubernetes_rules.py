@@ -9,7 +9,7 @@ Money is counted once. Lower requests save money only when the cluster then runs
 cluster ("fewer nodes"), worked out from the requests after every proposed change; the workload cards say how much they free and carry no
 amount of their own. Where the bill has no node cost for the cluster, or its nodes are not all of one size, nothing is priced.
 
-A check fires only on a container measured for MIN_HOURS hours, so a quiet first day is not read as a quiet workload. System namespaces
+A check fires only on a container measured for min_hours hours (a day), so a quiet first day is not read as a quiet workload. System namespaces
 (kube-system and the cloud's own add-ons) are left out: their requests are set by the cloud or the add-on, not by the team.
 """
 from __future__ import annotations
@@ -19,45 +19,18 @@ import math
 import re
 from decimal import ROUND_HALF_EVEN, Decimal
 
+from .. import rules_store
 from .money_text import money
 
-MIN_HOURS = 24                 # a day of measurements before any check fires
-CPU_HEADROOM = Decimal("1.25")  # proposed CPU request: the p95 of hourly p95s, plus a quarter
-MEMORY_HEADROOM = Decimal("1.15")  # proposed memory request: the highest use seen, plus 15%
-CPU_FLOOR_M, MEMORY_FLOOR = 10, 32 * 2**20
-CPU_STEP_M, MEMORY_STEP = 5, 16 * 2**20
-MIN_FREED_CPU_M, MIN_FREED_MEMORY = 50, 64 * 2**20  # per pod: smaller changes are not worth a card
-OVER = Decimal("1.5")          # the request is at least this many times what is proposed
-NODE_FILL = Decimal("0.75")    # nodes are planned to be at most three quarters full of requests
-OOM_LIMIT = Decimal("1.5")     # a killed container's memory limit goes up by half
+# The thresholds (a day of measurements, headroom, floors and steps, what counts as over-requested, how full nodes are planned,
+# and so on) and each check's links are in the rules table, partition "k8s" (rules_store), never in the code (owner's decision,
+# 29 December 2026). _s(name) reads one; a check switched off there makes no card.
 SYSTEM = re.compile(r"^(kube-system|kube-public|kube-node-lease|gke-.+|gmp-.+|calico-.+|tigera-.+|aks-.+|azure-.+|amazon-.+|aws-.+|cattle-.+)$")
 KINDS = {"Deployment": "deployment", "StatefulSet": "statefulset", "DaemonSet": "daemonset", "ReplicaSet": "replicaset", "Job": "job"}
-LEARN = {
-    "k8s-rightsize": "https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/",
-    "k8s-requests-unset": "https://kubernetes.io/docs/concepts/workloads/pods/pod-qos/",
-    "k8s-oom": "https://kubernetes.io/docs/tasks/configure-pod-container/assign-memory-resource/",
-    "k8s-volume-unused": "https://kubernetes.io/docs/concepts/storage/persistent-volumes/#reclaiming",
-    "k8s-fewer-nodes": "https://kubernetes.io/docs/concepts/cluster-administration/node-autoscaling/",
-}
 SERVERLESS = ("fargate", "autopilot", "virtual")  # billed per pod, not per node
 FAMILY = {"k8s-rightsize": "k8s_workload", "k8s-requests-unset": "k8s_workload", "k8s-oom": "k8s_workload", "k8s-hpa-floor": "k8s_workload",
           "k8s-volume-unused": "k8s_volume", "k8s-fewer-nodes": "k8s_cluster", "k8s-spot": "k8s_cluster", "k8s-graviton": "k8s_cluster",
           "k8s-node-size": "k8s_cluster", "k8s-commitment": "k8s_cluster"}
-LEARN.update({
-    "k8s-hpa-floor": "https://kubernetes.io/docs/tasks/run-application/horizontal-pod-autoscale/",
-    "k8s-spot": {"aws": "https://docs.aws.amazon.com/eks/latest/userguide/managed-node-groups.html#managed-node-group-capacity-types",
-                 "gcp": "https://cloud.google.com/kubernetes-engine/docs/concepts/spot-vms",
-                 "azure": "https://learn.microsoft.com/azure/aks/spot-node-pool"},
-    "k8s-graviton": "https://aws.amazon.com/ec2/graviton/",
-    "k8s-node-size": "https://kubernetes.io/docs/concepts/scheduling-eviction/node-pressure-eviction/",
-    "k8s-commitment": {"aws": "https://docs.aws.amazon.com/savingsplans/latest/userguide/what-is-savings-plans.html",
-                       "gcp": "https://cloud.google.com/compute/docs/instances/committed-use-discounts-overview",
-                       "azure": "https://learn.microsoft.com/azure/cost-management-billing/savings-plan/savings-plan-compute-overview"},
-})
-HPA_BUSY = Decimal("0.5")      # the busiest container's p95 CPU, as a share of its request, below which the floor holds idle pods
-HPA_TARGET = Decimal("0.7")    # the share of the request each pod should be using after the floor is lowered
-DAEMON_SHARE = Decimal("0.15")  # what runs on every node takes at least this share of a node: larger nodes waste less
-COMMIT_HOURS = 168             # a week of hourly reports before a steady floor of nodes is called steady
 HOURS_A_MONTH = 730
 # x86 EC2 families and the Graviton family that does the same job, with the sizes the Graviton family has
 GRAVITON = {**{f: "t4g" for f in ("t3", "t3a")}, **{f: "m7g" for f in ("m5", "m5a", "m6i", "m6a", "m7i", "m7a")},
@@ -68,6 +41,19 @@ AWS_SIZES = ("nano", "micro", "small", "medium", "large", "xlarge", "2xlarge", "
 COMMITMENT = {"aws": "a Compute Savings Plan", "gcp": "a committed use discount", "azure": "an Azure savings plan for compute"}
 SPOT_LABEL = {"aws": "eks.amazonaws.com/capacityType: SPOT", "gcp": "cloud.google.com/gke-spot: \"true\"",
               "azure": "kubernetes.azure.com/scalesetpriority: spot (and its NoSchedule taint)"}
+
+
+def _s(name: str):
+    """One Kubernetes threshold from the rules table; fractions as Decimal, so money and requests stay exact."""
+    value = rules_store.setting("k8s", name)
+    if value is None:
+        raise rules_store.RulesUnavailable(f"The Kubernetes setting {name} is not in the rules table.")
+    return Decimal(str(value)) if isinstance(value, float) else value
+
+
+def _learn(rule: str, cloud: str) -> str | None:
+    doc = rules_store.by_id("k8s").get(rule) or {}
+    return (doc.get("sources_by_cloud") or {}).get(cloud) or next(iter(doc.get("sources") or []), None)
 
 
 def _up(value: Decimal, step: int, floor: int) -> int:
@@ -104,8 +90,8 @@ def _proposal(c: dict) -> dict:
     """What one container should ask for, from what it used. None for a dimension that was not measured."""
     cpu = c.get("cpu_used_m") or {}
     mem = c.get("memory_used") or {}
-    return {"cpu_request_m": _up(Decimal(cpu["p95"]) * CPU_HEADROOM, CPU_STEP_M, CPU_FLOOR_M) if cpu.get("p95") is not None else None,
-            "memory_request": _up(Decimal(mem["max"]) * MEMORY_HEADROOM, MEMORY_STEP, MEMORY_FLOOR) if mem.get("max") is not None else None}
+    return {"cpu_request_m": _up(Decimal(cpu["p95"]) * _s("cpu_headroom"), _s("cpu_step_m"), _s("cpu_floor_m")) if cpu.get("p95") is not None else None,
+            "memory_request": _up(Decimal(mem["max"]) * _s("memory_headroom"), _s("memory_step"), _s("memory_floor")) if mem.get("max") is not None else None}
 
 
 def _command(namespace: str, kind: str, name: str, container: str, requests: dict, limits: dict | None = None) -> str:
@@ -146,18 +132,19 @@ def check(summaries: list[dict], bill: dict | None, cloud: str, prices: dict | N
     for s in summaries:
         cluster = s["cluster"]
         measured = max((c.get("measured_hours") or 0 for c in s.get("containers") or []), default=0)
-        if measured < MIN_HOURS:  # the node checks read what the nodes are, not how they were used: they need no day of measurements
-            waiting.append({"cluster": cluster, "hours": measured, "needs": MIN_HOURS,
-                            "text": f"{cluster}: measured for {measured} of the {MIN_HOURS} hours the workload checks need. The node checks are below."})
+        if measured < _s("min_hours"):  # the node checks read what the nodes are, not how they were used: they need no day of measurements
+            waiting.append({"cluster": cluster, "hours": measured, "needs": _s("min_hours"),
+                            "text": f"{cluster}: measured for {measured} of the {_s("min_hours")} hours the workload checks need. The node checks are below."})
             cards += _node_cards(s, _bill_cluster(bill, cluster), cloud, prices or {})
             continue
         found = _cluster_cards(s, _bill_cluster(bill, cluster), cloud, prices or {})
         cards += found["cards"]
         notes += found["notes"]
+    cards = [c for c in cards if rules_store.on("k8s", c["rule_id"])]  # a check switched off in the rules table makes no card
     priced = [c for c in cards if c.get("monthly_savings_nanos") and c["counted"]]  # list-price estimates overlap the fewer-nodes card: shown, not added
     total = sum(c["monthly_savings_nanos"] for c in priced)
     cards.sort(key=lambda c: (-(c.get("monthly_savings_nanos") or 0), {"high": 0, "medium": 1, "low": 2}[c["severity"]], c["cluster"], c["title"]))  # the biggest saving first
-    return {"cards": cards, "waiting": waiting, "notes": notes, "min_hours": MIN_HOURS,
+    return {"cards": cards, "waiting": waiting, "notes": notes, "min_hours": _s("min_hours"),
             "totals": {"cards": len(cards), "priced": len(priced), "monthly_savings_nanos": total, "monthly_savings": money(total) if priced else None}}
 
 
@@ -167,7 +154,7 @@ def _card(cloud: str, rule: str, s: dict, bill: dict | None, key: tuple, **field
     saving = fields.pop("monthly_savings_nanos", None)
     return {"id": rec_id(cloud, rule, cluster, *key), "service": "kubernetes", "cloud": cloud, "rule_id": rule, "family": FAMILY[rule],
             "cluster": cluster, "region": s.get("region") or "", "account_id": (bill or {}).get("account") or "",
-            "resource_id": resource, "resource_arn": "k8s:" + resource, "learn": LEARN[rule][cloud] if isinstance(LEARN[rule], dict) else LEARN[rule],
+            "resource_id": resource, "resource_arn": "k8s:" + resource, "learn": _learn(rule, cloud),
             "counted": True,
             "monthly_savings_nanos": saving, "monthly_savings": money(saving) if saving else None,
             "monthly_savings_usd": float((Decimal(saving) / Decimal(10**9)).quantize(Decimal("0.01"), ROUND_HALF_EVEN)) if saving else None,
@@ -184,7 +171,7 @@ def _cluster_cards(s: dict, bill: dict | None, cloud: str, prices: dict | None =
         pods = max((c.get("pods") or 0 for c in containers), default=0) or 1
         floor = _hpa_floor(containers)  # idle pods held by the autoscaler's floor: lower the floor, not the requests the autoscaler scales on
         for c in containers:
-            if (c.get("measured_hours") or 0) < MIN_HOURS:
+            if (c.get("measured_hours") or 0) < _s("min_hours"):
                 continue
             want = _proposal(c)
             cpu_now, mem_now = c.get("cpu_request_m"), c.get("memory_request")
@@ -192,7 +179,7 @@ def _cluster_cards(s: dict, bill: dict | None, cloud: str, prices: dict | None =
                                                        "mem": mem_now if mem_now is not None else want["memory_request"] or 0, "pods": pods, "kind": kind}
             if c.get("oom_kills"):
                 limit = c.get("memory_limit")
-                new_limit = _up(Decimal(limit) * OOM_LIMIT, MEMORY_STEP, MEMORY_FLOOR) if limit else None
+                new_limit = _up(Decimal(limit) * _s("oom_limit"), _s("memory_step"), _s("memory_floor")) if limit else None
                 new_req = max(mem_now or 0, want["memory_request"] or 0)
                 oom.append((c, new_limit, new_req))
                 continue
@@ -201,8 +188,8 @@ def _cluster_cards(s: dict, bill: dict | None, cloud: str, prices: dict | None =
                 continue
             if floor:
                 continue
-            cpu_new = want["cpu_request_m"] if want["cpu_request_m"] and cpu_now >= want["cpu_request_m"] * OVER and cpu_now - want["cpu_request_m"] >= MIN_FREED_CPU_M else None
-            mem_new = want["memory_request"] if want["memory_request"] and mem_now >= want["memory_request"] * OVER and mem_now - want["memory_request"] >= MIN_FREED_MEMORY else None
+            cpu_new = want["cpu_request_m"] if want["cpu_request_m"] and cpu_now >= want["cpu_request_m"] * _s("over") and cpu_now - want["cpu_request_m"] >= _s("min_freed_cpu_m") else None
+            mem_new = want["memory_request"] if want["memory_request"] and mem_now >= want["memory_request"] * _s("over") and mem_now - want["memory_request"] >= _s("min_freed_memory") else None
             if mem_new and c.get("memory_limit") and mem_new > c["memory_limit"]:
                 mem_new = None
             if not (cpu_new or mem_new):
@@ -302,13 +289,13 @@ def _hpa_floor(containers: list[dict]) -> dict | None:
     low = scaler.get("min")
     if not low or low < 3:  # two pods stay for availability, so a floor of 2 or less is left alone
         return None
-    measured = [c for c in containers if (c.get("measured_hours") or 0) >= MIN_HOURS and c.get("cpu_request_m") and (c.get("cpu_used_m") or {}).get("p95") is not None]
+    measured = [c for c in containers if (c.get("measured_hours") or 0) >= _s("min_hours") and c.get("cpu_request_m") and (c.get("cpu_used_m") or {}).get("p95") is not None]
     if not measured or any(c.get("pods_max") is None or c["pods_max"] > low for c in containers):
         return None
     busy = max(Decimal(c["cpu_used_m"]["p95"]) / Decimal(c["cpu_request_m"]) for c in measured)
-    if busy > HPA_BUSY:
+    if busy > _s("hpa_busy"):
         return None
-    proposed = max(2, int(math.ceil(Decimal(low) * busy / HPA_TARGET)))
+    proposed = max(2, int(math.ceil(Decimal(low) * busy / _s("hpa_target"))))
     if proposed >= low:
         return None
     gone = low - proposed
@@ -434,7 +421,7 @@ def _node_size(s: dict, bill: dict | None, cloud: str) -> dict | None:
     cpu = sum(c.get("cpu_request_m") or 0 for c in daemons)
     mem = sum(c.get("memory_request") or 0 for c in daemons)
     share = max(Decimal(cpu) / Decimal(shape[1]), Decimal(mem) / Decimal(shape[2]))
-    if share < DAEMON_SHARE:
+    if share < _s("daemon_share"):
         return None
     cluster, bigger = s["cluster"], _next_size(shape[0], cloud)
     pct = f"{int(share * 100)}%"
@@ -460,7 +447,7 @@ def _commitment(s: dict, bill: dict | None, cloud: str) -> dict | None:
     hours, floor = s.get("node_hours") or 0, s.get("node_floor") or {}
     steady = sum(floor.values())
     nodes = [n for n in _servers(s) if not n.get("spot")]
-    if hours < COMMIT_HOURS or not steady or not nodes:
+    if hours < _s("commit_hours") or not steady or not nodes:
         return None
     cluster = s["cluster"]
     spent = int((Decimal((bill or {}).get("nodes_nanos") or 0) * min(steady, len(nodes)) / len(nodes)).to_integral_value(ROUND_HALF_EVEN)) if (bill or {}).get("nodes_nanos") else 0
@@ -501,7 +488,7 @@ def _fewer_nodes(s: dict, bill: dict | None, cloud: str, after: dict) -> dict:
     per_node = [v for v in after.values() if v["kind"] in ("DaemonSet", "Node")]
     rest = [v for v in after.values() if v["kind"] not in ("DaemonSet", "Node")]
     ds_cpu, ds_mem = sum(v["cpu"] for v in per_node), sum(v["mem"] for v in per_node)  # one pod of each on every node
-    room_cpu, room_mem = Decimal(cpu_node) * NODE_FILL - ds_cpu, Decimal(mem_node) * NODE_FILL - ds_mem
+    room_cpu, room_mem = Decimal(cpu_node) * _s("node_fill") - ds_cpu, Decimal(mem_node) * _s("node_fill") - ds_mem
     if room_cpu <= 0 or room_mem <= 0:
         return {"notes": [f"{cluster}: the add-ons on every node already fill three quarters of it, so fewer nodes are not worked out."]}
     need_cpu = sum(Decimal(v["cpu"]) * Decimal(str(v["pods"])) for v in rest)

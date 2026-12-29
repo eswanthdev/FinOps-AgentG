@@ -1,9 +1,13 @@
+import os
 import shutil
 from pathlib import Path
 
 import pytest
 
 from costlens import store
+
+# The rules live in the rules table, never in the code; the tests read the same documents from files.
+os.environ.setdefault("COSTLENS_RULES_DIR", str(Path(__file__).with_name("fixtures") / "rules"))
 
 
 @pytest.fixture()

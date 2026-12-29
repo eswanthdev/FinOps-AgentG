@@ -1,4 +1,7 @@
-"""Create and fill the CostLens optimization rules table: DynamoDB, one item per rule, keyed by service.
+"""Superseded on 29 December 2026: the rules live in the costlens-rules table of the costlens stack (application/costlens/rules_store.py),
+keyed by cloud. This older AgentCore tool was never deployed and its seed file no longer ships with the code.
+
+Create and fill the CostLens optimization rules table: DynamoDB, one item per rule, keyed by service.
 
     python infrastructure/agentcore/rules_table.py --config var/finops-lake.json plan     # print the table and its rules, change nothing
     python infrastructure/agentcore/rules_table.py --config var/finops-lake.json create   # create the table (on-demand, PITR, deletion protection)

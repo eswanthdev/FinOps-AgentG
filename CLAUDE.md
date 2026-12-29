@@ -72,6 +72,12 @@ Paths are inside `application/`.
   delete with an undo, scope by account, Region and tag, the `costlens:keep` tag always wins, a cap per run, a record of every run, and never an
   agent tool. Disks wait 7 days by default. Until acting is built and approved, rules only watch and call no AWS operation that changes anything.
 - One-off changes (resize, stop one idle server) live in Optimize, with the work queue reached from there.
+- Optimize rules are not in the code (owner's decision, 29 December 2026). Every rule of AWS, Azure, Google Cloud and Kubernetes (its
+  text, on or off, thresholds, sources, and for AWS its billing-check definition) is a document in the `costlens-rules` DynamoDB table,
+  partition key the cloud (`aws`, `azure`, `gcp`, `k8s`), sort key the rule id, earlier versions as `<id>#v<n>`. `costlens/rules_store.py`
+  reads it (a minute's cache, the last good copy in S3 if the table cannot be read, alarm `RulesUnavailable`). The code keeps only the
+  measuring routines and each threshold's allowed range. Only the CostLens team (`RuleEditors` on the stack) edits rules; customers and
+  their administrators never do. Tests read the same documents from `tests/fixtures/rules/`, which never ship.
 - Match surrounding style and add focused tests for behavior changes.
 
 ## Look of the screens

@@ -105,9 +105,9 @@ def test_load_reads_all_pages_and_converts_numbers():
 def test_unreadable_or_empty_table_falls_back_to_bundled_rules_with_a_note():
     error = type("ClientError", (Exception,), {"response": {"Error": {"Code": "AccessDeniedException"}}})()
     denied = RulesTable(FakeDynamo(fail=error), "t").load()
-    assert denied.source["type"] == "bundled" and "AccessDeniedException" in denied.notes[0] and len(denied.rules) == len(rules_mod.bundled())
+    assert denied.source["type"] == "folder" and "AccessDeniedException" in denied.notes[0] and len(denied.rules) == len(rules_mod.bundled())
     empty = RulesTable(FakeDynamo(), "t").load()
-    assert empty.source["type"] == "bundled" and "is empty" in empty.notes[0]
+    assert empty.source["type"] == "folder" and "is empty" in empty.notes[0]
 
 
 def test_parameters_are_validated_and_rules_without_code_are_never_evaluated():
@@ -178,10 +178,12 @@ def test_non_production_words_come_from_the_table():
     assert evaluate(Rules([{**rule, "parameters": {"non_prod_account_words": ["dev"]}}], {}), families, names)[0] == []
 
 
-def test_rules_come_from_the_bundled_copy_when_no_table_is_configured(monkeypatch):
-    monkeypatch.delenv("COSTLENS_RULES_TABLE", raising=False)
+def test_rules_come_from_the_rules_store_never_from_the_code(monkeypatch):
+    """Owner's decision, 29 December 2026: the rules live in the rules table; the tests read the same documents from files."""
     rules = cloud_tools._optimization_rules("eu-central-1")
-    assert rules.source["type"] == "bundled" and not rules.notes
+    assert rules.source["type"] == "folder" and not rules.notes and len(rules.rules) > 600
+    import pathlib
+    assert not list(pathlib.Path(rules_mod.__file__).parent.glob("*catalogue.json"))  # no rule list ships with the code
 
 def test_unused_resource_checks_use_billing_and_the_table_threshold():
     rule = {"id": "kms-delete-unused-customer-keys", "service": "kms", "source": "AWS documentation", "source_url": "https://aws.amazon.com/kms/pricing/"}

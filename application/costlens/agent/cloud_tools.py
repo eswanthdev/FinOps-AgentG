@@ -495,35 +495,19 @@ def _governance(backend):
 
 
 def _optimization_rules(region):
-    """Rules for the Optimize report: the DynamoDB table when configured (re-read at most once a minute), else the bundled copy."""
-    import time
-    from ..query.optimization_rules import Rules, RulesTable
-    table = os.environ.get("COSTLENS_RULES_TABLE", "").strip()
-    if not table:
-        return Rules.bundled()
-    hit = _RULES.get(table)
-    if hit and time.monotonic() - hit[0] < 60:
-        return hit[1]
-    try:
-        import boto3
-        from botocore.config import Config
-        client = boto3.client("dynamodb", region_name=region, config=Config(connect_timeout=3, read_timeout=10, retries={"max_attempts": 2}))
-        rules = RulesTable(client, table).load()
-    except Exception as exc:  # noqa: BLE001 - the bundled rules still work, with a visible note
-        rules = Rules.bundled(f"Rules table {table} could not be read ({type(exc).__name__}); the rules bundled with the code are used.")
-    _RULES[table] = (time.monotonic(), rules)
-    return rules
+    """Rules for the Optimize report, from the rules store (re-read at most once a minute there)."""
+    from ..query.optimization_rules import Rules
+    return Rules.bundled()
 
 
 def _code_version():
-    """Digest of the Optimize code and bundled rule files: a deploy invalidates cached reports from older code."""
+    """Digest of the Optimize code: a deploy invalidates cached reports from older code (a rules edit changes rules.digest)."""
     import hashlib
     from pathlib import Path
     root = Path(__file__).resolve().parents[1] / "query"
     digest = hashlib.sha256()
-    for name in ("optimize_lake.py", "optimization_rules.py", "cloudwatch_rules.py", "commitments.py", "optimization_definitions.json",
-                 "optimization_catalogue.json", "signal_engine.py", "ec2_other_rules.py", "ec2_other_plain.py", "vpc_rules.py", "vpc_plain.py",
-                 "network_firewall_rules.py", "network_firewall_catalogue.json", "rds_rules.py", "rds_catalogue.json"):
+    for name in ("optimize_lake.py", "optimization_rules.py", "cloudwatch_rules.py", "commitments.py", "signal_engine.py", "ec2_other_rules.py",
+                 "ec2_other_plain.py", "vpc_rules.py", "vpc_plain.py", "network_firewall_rules.py", "rds_rules.py"):  # the rules themselves: rules.digest
         path = root / name
         if path.exists():
             digest.update(path.read_bytes())

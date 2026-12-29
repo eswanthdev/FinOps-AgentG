@@ -42,7 +42,7 @@ WEB_DIR = Path(__file__).parent / "web"
 STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "explorer.js": "text/javascript", "topology.js": "text/javascript", "kpis.js": "text/javascript", "virtual.js": "text/javascript", "whatif.js": "text/javascript", "activity.js": "text/javascript", "aicost.js": "text/javascript", "kubernetes.js": "text/javascript", "workspaces.js": "text/javascript", "ai-providers.js": "text/javascript", "saas.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
           "optimize.js": "text/javascript", "commitments.js": "text/javascript", "azure-commitments.js": "text/javascript", "gcp-commitments.js": "text/javascript", "govern.js": "text/javascript", "aws-anomalies.js": "text/javascript", "azure-anomalies.js": "text/javascript", "aws-budgets.js": "text/javascript", "budget-settings.js": "text/javascript",
           "investigate.js": "text/javascript", "azure.js": "text/javascript", "gcp.js": "text/javascript", "agent.js": "text/javascript", "workflow.js": "text/javascript",
-          "onboarding.js": "text/javascript", "onboarding.css": "text/css", "users.js": "text/javascript", "actions.js": "text/javascript", "decisions.js": "text/javascript", "owner.css": "text/css",
+          "onboarding.js": "text/javascript", "onboarding.css": "text/css", "users.js": "text/javascript", "actions.js": "text/javascript", "decisions.js": "text/javascript", "rules.js": "text/javascript", "owner.css": "text/css",
           "shell.js": "text/javascript", "design.css": "text/css", "module-design.css": "text/css", "visualize.css": "text/css", "onest.woff2": "font/woff2",
           "gradientm.png": "image/png", "gradientm-dark.png": "image/png"}
 MAX_BODY = 64 * 1024
@@ -102,6 +102,7 @@ GCP_PATHS = frozenset({"/api/activity", "/api/status", "/api/gcp", "/api/ai-cost
                        "/api/anomalies", "/api/anomalies/feedback", "/api/anomalies/alerts", "/api/anomalies/alerts/remove", "/api/anomalies/monitors", "/api/anomalies/monitors/remove",
                        "/api/budgets", "/api/cost-budgets", "/api/cost-budgets/suggest", "/api/cost-budgets/delete", "/api/forecast", "/api/forecast/accuracy", "/api/gcp/sources", "/api/agent/runs",
                        "/api/decisions", "/api/decisions/options", "/api/decisions/approve", "/api/decisions/done", "/api/decisions/clear", "/api/decisions/ask-owner",
+                       "/api/rules", "/api/rules/history", "/api/rules/edit",
                        "/api/govern", "/api/govern/suggestions", "/api/govern/suggestions/accept", "/api/govern/suggestions/dismiss", "/api/govern/ledger", "/api/govern/costs", "/api/govern/ask", "/api/govern/rules",
                        "/api/govern/rules/exception", "/api/govern/rules/exception/end", "/api/govern/rules/remove",
                        "/api/govern/code", "/api/govern/code/credit", "/api/govern/code/keys", "/api/govern/code/keys/revoke", "/api/govern/code/modes", "/api/repositories"})
@@ -1133,6 +1134,54 @@ def make_handler(db_path: str, source_label: str):
             return {"state": "ok", "suggestions": policy_suggestions.find(inventory, taken, [(kind, field) for kind, fields in saved.items() for field in fields]), "read": counts, "notes": notes[:5],
                     "rule": f"A habit needs at least {policy_suggestions.MIN_RESOURCES} resources of a kind, and {round(policy_suggestions.SHARE * 10)} in 10 of them doing the same."}
 
+        def _optimize_rules(self, path: str, data: dict | None, user: str, orch) -> None:
+            """The Optimize rules: everyone signed in reads them; only the CostLens team (COSTLENS_RULE_EDITORS) changes them.
+            Customers and their administrators never edit a rule (owner's decision, 29 December 2026)."""
+            from . import rules_store
+            query = parse_qs(urlparse(self.path).query)
+            cloud = "k8s" if path.startswith("/api/kubernetes/rules") or (data or {}).get("set") == "k8s" or (query.get("set") or [""])[0] == "k8s" else clouds.current()
+            person = self._person(user)
+            may = rules_store.may_edit(person)
+            try:
+                if path in ("/api/rules", "/api/kubernetes/rules"):
+                    docs = rules_store.documents(cloud)
+                    evaluated = set()
+                    if cloud == "aws":
+                        from .query import optimization_rules
+                        optimization_rules.refresh(docs)
+                        evaluated = set(optimization_rules.CHECKS)
+                    keep = ("id", "title", "action", "service", "resource", "family", "enabled", "parameters", "sources", "source_url", "source_title",
+                            "confidence", "why", "risk", "effort", "note", "version", "edited_by", "edited_at", "criteria")
+                    rules = [{**{k: d.get(k) for k in keep if d.get(k) not in (None, "", [], {})}, **({"checked": d["id"] in evaluated} if cloud == "aws" else {})}
+                             for d in docs]
+                    return self._json(200, {"cloud": cloud, "rules": rules, "can_edit": may and rules_store.kind() == "dynamodb", "source": rules_store.source(cloud),
+                                            "editable": list(rules_store.EDITABLE)})
+                if path == "/api/rules/history":
+                    rule = (query.get("id") or [""])[0]
+                    if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,120}", rule):
+                        raise ApiError(400, "Choose a rule.")
+                    return self._json(200, {"cloud": cloud, "id": rule, "versions": rules_store.history(cloud, rule) if rules_store.kind() == "dynamodb" else []})
+                if path == "/api/rules/edit":
+                    if not may:
+                        raise ApiError(403, "Rules are changed by the CostLens team only.")
+                    rule, changes = data.get("id"), data.get("changes")
+                    if not isinstance(rule, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,120}", rule) or not isinstance(changes, dict) or not changes:
+                        raise ApiError(400, "Choose a rule and what changes.")
+                    if not isinstance(data.get("version"), int):
+                        raise ApiError(400, "Open the rule again before changing it.")
+                    saved = rules_store.write(cloud, rule, changes, person, str(data.get("note") or "").strip(), data["version"])
+                    orch.audit.record("rules.edit", {"user": person, "cloud": cloud, "rule": rule, "version": saved["version"], "fields": sorted(changes)})
+                    return self._json(200, {"rule": saved})
+            except rules_store.RulesUnavailable as exc:
+                raise ApiError(503, str(exc)) from exc
+            except ValueError as exc:
+                raise ApiError(400, str(exc)) from exc
+            except Exception as exc:  # noqa: BLE001 - a condition that failed: someone saved first
+                if "ConditionalCheckFailed" in str(exc) or "TransactionCanceled" in type(exc).__name__ + str(exc):
+                    raise ApiError(409, "Someone changed this rule since you opened it. Open it again.") from exc
+                raise
+            raise ApiError(404, "Not found")
+
         def _user(self) -> str:
             context = workflow_access.CURRENT.get()
             if context is not None:
@@ -1415,6 +1464,8 @@ def make_handler(db_path: str, source_label: str):
                     from .agent import code_credit
                     from .query import policy_costs
                     return self._json(200, code_credit.view(conn, policy_costs.money))
+                if path in ("/api/rules", "/api/kubernetes/rules", "/api/rules/history"):  # the Optimize rules, read by everyone signed in
+                    return self._optimize_rules(path, None, self._user(), None)
                 if path == "/api/decisions":  # every decision on an Optimize recommendation, with what needs attention
                     self._user()
                     from . import alerts_sns, mail_ses
@@ -1938,6 +1989,8 @@ def make_handler(db_path: str, source_label: str):
                         raise ApiError(400, str(exc)) from exc
                     orch.audit.record("kubernetes.cluster_connected", {"user": user, "cluster": made["cluster"], "cloud": clouds.current(), "hint": made["hint"]})
                     return self._json(201, made)
+                if path == "/api/rules/edit":  # the CostLens team changes a rule; customers cannot
+                    return self._optimize_rules(path, data, user, orch)
                 if path.startswith("/api/decisions"):  # decisions on Optimize recommendations, kept in CostLens only: nothing here changes AWS
                     from .workflow import decisions
                     rec_id, service = data.get("recommendation_id"), data.get("service")

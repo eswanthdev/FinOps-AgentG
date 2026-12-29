@@ -21,6 +21,7 @@ from decimal import ROUND_HALF_EVEN, Decimal
 
 NIGHTS = Decimal(108) / Decimal(168)  # off 20:00 to 08:00 on working days and all weekend, as decisions.NIGHTS
 
+from .. import rules_store
 from .athena import _literal
 
 KEY = "azure/advisor/recommendations.json"
@@ -70,90 +71,14 @@ RESERVED = {"virtualmachines": "Virtual Machines", "sqldatabases": "SQL Database
             "databricks": "Azure Databricks", "sqldatawarehouse": "Azure Synapse Analytics"}
 SAVINGS_PLAN = "Savings plan (compute)"
 PAISA = 10_000_000  # nano-units: one paisa or cent, the smallest cost a check reports
-OLD_SNAPSHOT_DAYS = 90
 # CostLens's own checks for Azure: resources that cost money and do nothing, found in the resource list Azure Resource Graph gives
-# every hour (azure_resources.facts) and priced with the resource's own cost in the last 30 days of the cost export. The saving is
-# that cost: what stops when the resource goes. A check fires only where the export shows a cost for the resource.
-# id: (title, action, confidence, why the confidence, risk, effort, kind of resource)
-RULES = {
-    "az-disk-unattached": ("Managed disk attached to nothing", "Delete the disk, after a snapshot if its data may be needed", "high",
-                           "Azure reports the disk as unattached", "medium", "Low", "Managed disk"),
-    "az-ip-unattached": ("Public IP address attached to nothing", "Delete the public IP address", "high",
-                         "Azure reports no network card, load balancer or NAT gateway using it", "low", "Low", "Public IP address"),
-    "az-vm-stopped": ("Virtual machine stopped but not deallocated", "Deallocate it: Stop in the Azure portal, or az vm deallocate", "high",
-                      "A machine stopped from inside the operating system keeps its compute billed until it is deallocated", "low", "Low", "Virtual machine"),
-    "az-vm-deallocated-disks": ("Deallocated virtual machine still paying for its disks", "Delete the machine and its disks, or keep a snapshot and delete the disks",
-                                "medium", "The machine had no compute cost in 30 days; it may be kept on purpose", "medium", "Medium", "Virtual machine"),
-    "az-snapshot-old": (f"Disk snapshot older than {OLD_SNAPSHOT_DAYS} days", "Delete the snapshot if it is no longer needed", "medium",
-                        "Old snapshots are often forgotten backups, but some are kept on purpose", "medium", "Low", "Disk snapshot"),
-    "az-plan-empty": ("App Service plan with no apps", "Delete the App Service plan", "high", "Azure reports no app on the plan", "low", "Low", "App Service plan"),
-    "az-plan-stopped": ("App Service plan whose apps are all stopped", "Delete the plan, or move its apps to a Free plan", "medium",
-                        "A plan is billed while its apps are stopped; they may be stopped for a while on purpose", "medium", "Low", "App Service plan"),
-    "az-lb-empty": ("Load balancer with no backends", "Delete the load balancer", "high", "Azure reports no backend in any of its pools", "low", "Low", "Load balancer"),
-    "az-appgw-empty": ("Application gateway with no backends", "Delete the application gateway", "high", "Azure reports no backend in any of its pools",
-                       "low", "Low", "Application gateway"),
-    "az-nat-unused": ("NAT gateway with no subnets", "Delete the NAT gateway", "high", "Azure reports no subnet using it", "low", "Low", "NAT gateway"),
-    # from the customer's Azure optimization sheet, where the resource list and the bill are enough (no metrics)
-    "az-vm-hybrid-benefit": ("Windows virtual machine without Azure Hybrid Benefit", "Apply Azure Hybrid Benefit if you hold Windows Server licences with Software Assurance",
-                             "medium", "It saves only with licences you hold; count them against the machines first", "low", "Low", "Virtual machine"),
-    "az-vm-nonprod-hours": ("Non-production virtual machine running all week", "Shut it down outside working hours (auto-shutdown or a schedule), or move it to Spot",
-                            "medium", "Read from the environment tag; check nobody uses it at night", "low", "Low", "Virtual machine"),
-    "az-storage-grs-nonprod": ("Geo-redundant storage for non-production data", "Change the redundancy to LRS or ZRS", "medium",
-                               "Read from the environment tag; check a second region is not needed", "medium", "Low", "Storage account"),
-    "az-storage-no-lifecycle": ("Storage account without a lifecycle policy", "Add a lifecycle policy that moves blobs to Cool, Cold or Archive and deletes old ones",
-                                "medium", "Azure reports no lifecycle management rule", "low", "Low", "Storage account"),
-    "az-sql-serverless-nonprod": ("Non-production SQL database on provisioned compute", "Move it to serverless with auto-pause", "medium",
-                                  "Read from the environment tag; serverless suits databases idle for long periods", "low", "Low", "SQL database"),
-    "az-sql-hybrid-benefit": ("SQL with the licence included", "Apply Azure Hybrid Benefit if you hold SQL Server licences with Software Assurance", "medium",
-                              "It saves only with licences you hold", "low", "Low", "SQL database"),
-    "az-sql-backup-local-nonprod": ("Geo-redundant backups for a non-production database", "Change backup storage redundancy to locally redundant", "medium",
-                                    "Read from the environment tag", "low", "Low", "SQL database"),
-    "az-sql-elastic-pool": ("Several single databases on one server", "Consider an elastic pool for databases busy at different times", "low",
-                            "A pool saves only when the databases' peaks do not overlap; check their use first", "medium", "Medium", "SQL server"),
-    "az-sqlmi-stop-nonprod": ("Non-production managed instance running all week", "Stop it outside working hours with a start and stop schedule", "medium",
-                              "Read from the environment tag; General Purpose instances can be stopped", "low", "Low", "SQL managed instance"),
-    "az-cosmos-regions-nonprod": ("Non-production Cosmos DB in several regions", "Remove the extra regions", "medium",
-                                  "Read from the environment tag; check nobody reads it from another region", "medium", "Low", "Cosmos DB account"),
-    "az-la-retention": ("Log Analytics data kept past the included 31 days", "Lower the retention, or move old data to the long-term (archive) tier", "medium",
-                        "Longer retention may be needed for audits; check first", "medium", "Low", "Log Analytics workspace"),
-    "az-la-no-cap-nonprod": ("Non-production workspace without a daily cap", "Set a daily ingestion cap", "medium", "Read from the environment tag", "low", "Low",
-                             "Log Analytics workspace"),
-    "az-la-commitment-tier": ("Log Analytics ingestion large enough for a commitment tier", "Move the workspace to a commitment tier", "high",
-                              "Its own ingestion in the bill passes 100 GB a day", "low", "Low", "Log Analytics workspace"),
-}
-RULES.update({
-    # from the sheet, where Azure Monitor's figures decide (the hourly read keeps 30 days of them)
-    "az-plan-underused": ("App Service plan larger than its load", "Move the plan to the next smaller size of its tier", "medium",
-                          "Read from 30 days of processor and memory; check the busiest hours of the week first", "medium", "Low", "App Service plan"),
-    "az-plan-scale-in": ("App Service plan with more instances than its load needs", "Remove one instance, or add autoscale rules", "medium",
-                         "Read from 30 days of processor; autoscale keeps the busiest hours covered", "low", "Low", "App Service plan"),
-    "az-vm-underused": ("Virtual machine almost idle", "Shut it down, or move it to a smaller size", "medium",
-                        "Read from 30 days of processor; programs inside may need it at times the figures do not show", "medium", "Medium", "Virtual machine"),
-    "az-registry-unused": ("Container registry nobody pulls from", "Delete the registry, after exporting any images you need", "high",
-                           "Azure Monitor counted no image pulls or pushes", "medium", "Low", "Container registry"),
-    "az-sql-underused": ("SQL database almost idle", "Scale it down, or move it to serverless", "medium",
-                         "Read from 30 days of processor", "low", "Low", "SQL database"),
-    "az-cosmos-ru-low": ("Cosmos DB throughput far above its use", "Lower the provisioned throughput, or switch to autoscale", "medium",
-                         "Read from 30 days of normalized RU use", "low", "Low", "Cosmos DB account"),
-})
-MEASURED_DAYS = 14  # a figure counts only when Azure Monitor has at least this many days of it
+# every hour (azure_resources.facts) and priced with the resource's own cost in the last 30 days of the cost export. What each check
+# is called and tells people, whether it is on, and its thresholds are in the rules table (rules_store, partition "azure"), never in
+# the code (owner's decision, 29 December 2026). id: (title, action, confidence, why the confidence, risk, effort, kind of resource)
+RULES = rules_store.Texts("azure")
 # sizes that have a smaller size in the same tier, which is priced at half (P2v3 -> P1v3 -> P0v3, B3 -> B2 -> B1, and so on)
 SMALLER = re.compile(r"^(B[23]|S[23]|P[23]|P[23]v2|P[1-3]v3|P[2-5]mv3|I[2-6]v2|I[2-5]mv2)$", re.I)
-_DOCS = "https://learn.microsoft.com/en-us/azure/"
-LEARN = {
-    "az-disk-unattached": _DOCS + "virtual-machines/disks-find-unattached-portal", "az-vm-stopped": _DOCS + "virtual-machines/states-billing",
-    "az-vm-deallocated-disks": _DOCS + "virtual-machines/states-billing", "az-plan-empty": _DOCS + "app-service/overview-hosting-plans",
-    "az-plan-stopped": _DOCS + "app-service/overview-hosting-plans", "az-vm-hybrid-benefit": _DOCS + "virtual-machines/windows/hybrid-use-benefit-licensing",
-    "az-vm-nonprod-hours": _DOCS + "virtual-machines/auto-shutdown-vm", "az-storage-grs-nonprod": _DOCS + "storage/common/storage-redundancy",
-    "az-storage-no-lifecycle": _DOCS + "storage/blobs/lifecycle-management-overview", "az-sql-serverless-nonprod": _DOCS + "azure-sql/database/serverless-tier-overview",
-    "az-sql-hybrid-benefit": _DOCS + "azure-sql/azure-hybrid-benefit", "az-sql-backup-local-nonprod": _DOCS + "azure-sql/database/automated-backups-overview",
-    "az-sql-elastic-pool": _DOCS + "azure-sql/database/elastic-pool-overview", "az-sqlmi-stop-nonprod": _DOCS + "azure-sql/managed-instance/instance-stop-start-how-to",
-    "az-cosmos-regions-nonprod": _DOCS + "cosmos-db/optimize-cost-regions", "az-la-retention": _DOCS + "azure-monitor/logs/data-retention-configure",
-    "az-la-no-cap-nonprod": _DOCS + "azure-monitor/logs/daily-cap", "az-la-commitment-tier": _DOCS + "azure-monitor/logs/cost-logs",
-    "az-plan-underused": _DOCS + "app-service/manage-scale-up", "az-plan-scale-in": _DOCS + "app-service/manage-automatic-scaling",
-    "az-vm-underused": _DOCS + "advisor/advisor-cost-recommendations", "az-registry-unused": _DOCS + "container-registry/container-registry-skus",
-    "az-sql-underused": _DOCS + "azure-sql/database/serverless-tier-overview", "az-cosmos-ru-low": _DOCS + "cosmos-db/optimize-cost-throughput",
-}
+LEARN = rules_store.Links("azure")
 
 
 def section_of(service: str) -> str:
@@ -362,7 +287,7 @@ class Report:
                     sites.setdefault(ref, []).append(r)
             if r["type"] == "microsoft.sql/servers/databases":
                 databases.setdefault(r["id"].split("/databases/")[0], []).append(r)
-        oldest = (self.today - timedelta(days=OLD_SNAPSHOT_DAYS)).isoformat()
+        oldest = (self.today - timedelta(days=int(rules_store.param("azure", "az-snapshot-old", "old_snapshot_days", 90)))).isoformat()
         # (rule, resource, ids whose cost is counted, what Azure reports, how the saving is worked out)
         # saving: "all" (the cost goes), ("share", fraction, why), ("meter", name, fraction, why), or None (not estimated, with why)
         found = []
@@ -437,15 +362,16 @@ class Report:
                         saving=(None, "Not estimated: a cap stops runaway ingestion; it saves only when ingestion would pass it."))
                 if f.get("sku") == "PerGB2018":
                     add("az-la-commitment-tier", r, "Pay-as-you-go ingestion.", saving=("tier", None, None, ""))
-        # what Azure Monitor measured: only figures with at least MEASURED_DAYS days count
+        # what Azure Monitor measured: only figures with at least the rules table's measured_days count
         from . import azure_load as load
         for r in items:
             f, kind = r.get("facts") or {}, r["type"]
-            cpu = lambda name: (load.average(r, name), load.busiest(r, name)) if load.measured(r, name) >= MEASURED_DAYS else (None, None)  # noqa: E731
+            measured_days = int(rules_store.setting("azure", "measured_days", 14))
+            cpu = lambda name: (load.average(r, name), load.busiest(r, name)) if load.measured(r, name) >= measured_days else (None, None)  # noqa: E731
             if kind == "microsoft.web/serverfarms":
                 running = [x for x in sites.get(r["id"], []) if (x.get("facts") or {}).get("state") == "Running"]
                 avg, top = cpu("CpuPercentage")
-                memory = load.average(r, "MemoryPercentage") if load.measured(r, "MemoryPercentage") >= MEASURED_DAYS else None
+                memory = load.average(r, "MemoryPercentage") if load.measured(r, "MemoryPercentage") >= measured_days else None
                 if running and avg is not None and avg < 10 and top < 40 and (memory is None or memory < 50) and SMALLER.match(f.get("sku") or ""):
                     add("az-plan-underused", r, f"{f['sku']} plan: processor {avg:.1f}% on average and {top:.1f}% at the busiest minute"
                         + (f", memory {memory:.1f}% on average" if memory is not None else "") + " over 30 days.",
@@ -461,7 +387,7 @@ class Report:
                         saving=("share", Decimal("0.5"), "Half of its cost: the next smaller size of a series is priced at half. Shutting it down saves all of it."))
             elif kind == "microsoft.containerregistry/registries":
                 pulls, pushes = load.total(r, "TotalPullCount"), load.total(r, "TotalPushCount")
-                if load.measured(r, "TotalPullCount") >= MEASURED_DAYS and pulls == 0 and (pushes or 0) == 0:
+                if load.measured(r, "TotalPullCount") >= measured_days and pulls == 0 and (pushes or 0) == 0:
                     add("az-registry-unused", r, f"No image pulled or pushed on any of {load.measured(r, 'TotalPullCount')} days measured.")
             elif kind == "microsoft.sql/servers/databases" and f.get("vcore") and not f.get("serverless"):
                 avg, top = cpu("cpu_percent")
@@ -489,6 +415,8 @@ class Report:
         through, read = window["through"].isoformat(), (doc.get("read_at") or "")[:10]
         recs = []
         for rule, r, ids, seen, saving in found:
+            if rule not in RULES:
+                continue  # switched off in the rules table
             if rule == "az-vm-deallocated-disks" and (costs.get(r["id"]) or {}).get("nanos", 0) >= PAISA:
                 continue  # it ran in the window, so it may be stopped only for now
             nanos = sum((costs.get(i) or {}).get("nanos", 0) for i in ids)
@@ -601,7 +529,7 @@ class Report:
             "hub_commitment_options": {"count": 0, "snapshot_date": None, "note": "Azure Advisor's reservation and savings plan recommendations are listed with the services they cover."},
             "sources": {"cost_export_through": window["through"].isoformat(), "azure_advisor": read_at[:10] if read_at else None,
                         "azure_resources": ((self.inventory or {}).get("read_at") or "")[:10] or None},
-            "catalogue": {"rules": len(RULES), "implemented": sorted(RULES), "source": {"type": "code"}, "digest": "", "by_service": {}},
+            "catalogue": {"rules": len(RULES), "implemented": sorted(RULES), "source": rules_store.source("azure"), "digest": "", "by_service": {}},
             "checks": [{"id": k, "title": v[0], "action": v[1], "resource": v[6]} for k, v in RULES.items()],
             "notes": list(dict.fromkeys(self.notes)),
             "method": {"Source": "Azure Advisor's cost recommendations, as Azure reports them, read every hour by the CostLens jobs function.",

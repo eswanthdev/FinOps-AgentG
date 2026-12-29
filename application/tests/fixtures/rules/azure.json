@@ -1,0 +1,468 @@
+[
+ {
+  "cloud": "azure",
+  "enabled": true,
+  "id": "_settings",
+  "parameters": {
+   "measured_days": 14
+  },
+  "sources": [],
+  "title": "Settings every check shares"
+ },
+ {
+  "action": "Delete the application gateway",
+  "cloud": "azure",
+  "confidence": "high",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-appgw-empty",
+  "parameters": {},
+  "resource": "Application gateway",
+  "risk": "low",
+  "sources": [],
+  "title": "Application gateway with no backends",
+  "why": "Azure reports no backend in any of its pools"
+ },
+ {
+  "action": "Remove the extra regions",
+  "cloud": "azure",
+  "confidence": "medium",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-cosmos-regions-nonprod",
+  "parameters": {},
+  "resource": "Cosmos DB account",
+  "risk": "medium",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/cosmos-db/optimize-cost-regions"
+  ],
+  "title": "Non-production Cosmos DB in several regions",
+  "why": "Read from the environment tag; check nobody reads it from another region"
+ },
+ {
+  "action": "Lower the provisioned throughput, or switch to autoscale",
+  "cloud": "azure",
+  "confidence": "medium",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-cosmos-ru-low",
+  "parameters": {},
+  "resource": "Cosmos DB account",
+  "risk": "low",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/cosmos-db/optimize-cost-throughput"
+  ],
+  "title": "Cosmos DB throughput far above its use",
+  "why": "Read from 30 days of normalized RU use"
+ },
+ {
+  "action": "Delete the disk, after a snapshot if its data may be needed",
+  "cloud": "azure",
+  "confidence": "high",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-disk-unattached",
+  "parameters": {},
+  "resource": "Managed disk",
+  "risk": "medium",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/virtual-machines/disks-find-unattached-portal"
+  ],
+  "title": "Managed disk attached to nothing",
+  "why": "Azure reports the disk as unattached"
+ },
+ {
+  "action": "Delete the public IP address",
+  "cloud": "azure",
+  "confidence": "high",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-ip-unattached",
+  "parameters": {},
+  "resource": "Public IP address",
+  "risk": "low",
+  "sources": [],
+  "title": "Public IP address attached to nothing",
+  "why": "Azure reports no network card, load balancer or NAT gateway using it"
+ },
+ {
+  "action": "Move the workspace to a commitment tier",
+  "cloud": "azure",
+  "confidence": "high",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-la-commitment-tier",
+  "parameters": {},
+  "resource": "Log Analytics workspace",
+  "risk": "low",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/azure-monitor/logs/cost-logs"
+  ],
+  "title": "Log Analytics ingestion large enough for a commitment tier",
+  "why": "Its own ingestion in the bill passes 100 GB a day"
+ },
+ {
+  "action": "Set a daily ingestion cap",
+  "cloud": "azure",
+  "confidence": "medium",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-la-no-cap-nonprod",
+  "parameters": {},
+  "resource": "Log Analytics workspace",
+  "risk": "low",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/azure-monitor/logs/daily-cap"
+  ],
+  "title": "Non-production workspace without a daily cap",
+  "why": "Read from the environment tag"
+ },
+ {
+  "action": "Lower the retention, or move old data to the long-term (archive) tier",
+  "cloud": "azure",
+  "confidence": "medium",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-la-retention",
+  "parameters": {},
+  "resource": "Log Analytics workspace",
+  "risk": "medium",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/azure-monitor/logs/data-retention-configure"
+  ],
+  "title": "Log Analytics data kept past the included 31 days",
+  "why": "Longer retention may be needed for audits; check first"
+ },
+ {
+  "action": "Delete the load balancer",
+  "cloud": "azure",
+  "confidence": "high",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-lb-empty",
+  "parameters": {},
+  "resource": "Load balancer",
+  "risk": "low",
+  "sources": [],
+  "title": "Load balancer with no backends",
+  "why": "Azure reports no backend in any of its pools"
+ },
+ {
+  "action": "Delete the NAT gateway",
+  "cloud": "azure",
+  "confidence": "high",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-nat-unused",
+  "parameters": {},
+  "resource": "NAT gateway",
+  "risk": "low",
+  "sources": [],
+  "title": "NAT gateway with no subnets",
+  "why": "Azure reports no subnet using it"
+ },
+ {
+  "action": "Delete the App Service plan",
+  "cloud": "azure",
+  "confidence": "high",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-plan-empty",
+  "parameters": {},
+  "resource": "App Service plan",
+  "risk": "low",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/app-service/overview-hosting-plans"
+  ],
+  "title": "App Service plan with no apps",
+  "why": "Azure reports no app on the plan"
+ },
+ {
+  "action": "Remove one instance, or add autoscale rules",
+  "cloud": "azure",
+  "confidence": "medium",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-plan-scale-in",
+  "parameters": {},
+  "resource": "App Service plan",
+  "risk": "low",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/app-service/manage-automatic-scaling"
+  ],
+  "title": "App Service plan with more instances than its load needs",
+  "why": "Read from 30 days of processor; autoscale keeps the busiest hours covered"
+ },
+ {
+  "action": "Delete the plan, or move its apps to a Free plan",
+  "cloud": "azure",
+  "confidence": "medium",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-plan-stopped",
+  "parameters": {},
+  "resource": "App Service plan",
+  "risk": "medium",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/app-service/overview-hosting-plans"
+  ],
+  "title": "App Service plan whose apps are all stopped",
+  "why": "A plan is billed while its apps are stopped; they may be stopped for a while on purpose"
+ },
+ {
+  "action": "Move the plan to the next smaller size of its tier",
+  "cloud": "azure",
+  "confidence": "medium",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-plan-underused",
+  "parameters": {},
+  "resource": "App Service plan",
+  "risk": "medium",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/app-service/manage-scale-up"
+  ],
+  "title": "App Service plan larger than its load",
+  "why": "Read from 30 days of processor and memory; check the busiest hours of the week first"
+ },
+ {
+  "action": "Delete the registry, after exporting any images you need",
+  "cloud": "azure",
+  "confidence": "high",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-registry-unused",
+  "parameters": {},
+  "resource": "Container registry",
+  "risk": "medium",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/container-registry/container-registry-skus"
+  ],
+  "title": "Container registry nobody pulls from",
+  "why": "Azure Monitor counted no image pulls or pushes"
+ },
+ {
+  "action": "Delete the snapshot if it is no longer needed",
+  "cloud": "azure",
+  "confidence": "medium",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-snapshot-old",
+  "parameters": {
+   "old_snapshot_days": 90
+  },
+  "resource": "Disk snapshot",
+  "risk": "medium",
+  "sources": [],
+  "title": "Disk snapshot older than {old_snapshot_days} days",
+  "why": "Old snapshots are often forgotten backups, but some are kept on purpose"
+ },
+ {
+  "action": "Change backup storage redundancy to locally redundant",
+  "cloud": "azure",
+  "confidence": "medium",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-sql-backup-local-nonprod",
+  "parameters": {},
+  "resource": "SQL database",
+  "risk": "low",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/azure-sql/database/automated-backups-overview"
+  ],
+  "title": "Geo-redundant backups for a non-production database",
+  "why": "Read from the environment tag"
+ },
+ {
+  "action": "Consider an elastic pool for databases busy at different times",
+  "cloud": "azure",
+  "confidence": "low",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "az-sql-elastic-pool",
+  "parameters": {},
+  "resource": "SQL server",
+  "risk": "medium",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/azure-sql/database/elastic-pool-overview"
+  ],
+  "title": "Several single databases on one server",
+  "why": "A pool saves only when the databases' peaks do not overlap; check their use first"
+ },
+ {
+  "action": "Apply Azure Hybrid Benefit if you hold SQL Server licences with Software Assurance",
+  "cloud": "azure",
+  "confidence": "medium",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-sql-hybrid-benefit",
+  "parameters": {},
+  "resource": "SQL database",
+  "risk": "low",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/azure-sql/azure-hybrid-benefit"
+  ],
+  "title": "SQL with the licence included",
+  "why": "It saves only with licences you hold"
+ },
+ {
+  "action": "Move it to serverless with auto-pause",
+  "cloud": "azure",
+  "confidence": "medium",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-sql-serverless-nonprod",
+  "parameters": {},
+  "resource": "SQL database",
+  "risk": "low",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/azure-sql/database/serverless-tier-overview"
+  ],
+  "title": "Non-production SQL database on provisioned compute",
+  "why": "Read from the environment tag; serverless suits databases idle for long periods"
+ },
+ {
+  "action": "Scale it down, or move it to serverless",
+  "cloud": "azure",
+  "confidence": "medium",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-sql-underused",
+  "parameters": {},
+  "resource": "SQL database",
+  "risk": "low",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/azure-sql/database/serverless-tier-overview"
+  ],
+  "title": "SQL database almost idle",
+  "why": "Read from 30 days of processor"
+ },
+ {
+  "action": "Stop it outside working hours with a start and stop schedule",
+  "cloud": "azure",
+  "confidence": "medium",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-sqlmi-stop-nonprod",
+  "parameters": {},
+  "resource": "SQL managed instance",
+  "risk": "low",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/azure-sql/managed-instance/instance-stop-start-how-to"
+  ],
+  "title": "Non-production managed instance running all week",
+  "why": "Read from the environment tag; General Purpose instances can be stopped"
+ },
+ {
+  "action": "Change the redundancy to LRS or ZRS",
+  "cloud": "azure",
+  "confidence": "medium",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-storage-grs-nonprod",
+  "parameters": {},
+  "resource": "Storage account",
+  "risk": "medium",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/storage/common/storage-redundancy"
+  ],
+  "title": "Geo-redundant storage for non-production data",
+  "why": "Read from the environment tag; check a second region is not needed"
+ },
+ {
+  "action": "Add a lifecycle policy that moves blobs to Cool, Cold or Archive and deletes old ones",
+  "cloud": "azure",
+  "confidence": "medium",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-storage-no-lifecycle",
+  "parameters": {},
+  "resource": "Storage account",
+  "risk": "low",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/storage/blobs/lifecycle-management-overview"
+  ],
+  "title": "Storage account without a lifecycle policy",
+  "why": "Azure reports no lifecycle management rule"
+ },
+ {
+  "action": "Delete the machine and its disks, or keep a snapshot and delete the disks",
+  "cloud": "azure",
+  "confidence": "medium",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "az-vm-deallocated-disks",
+  "parameters": {},
+  "resource": "Virtual machine",
+  "risk": "medium",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/virtual-machines/states-billing"
+  ],
+  "title": "Deallocated virtual machine still paying for its disks",
+  "why": "The machine had no compute cost in 30 days; it may be kept on purpose"
+ },
+ {
+  "action": "Apply Azure Hybrid Benefit if you hold Windows Server licences with Software Assurance",
+  "cloud": "azure",
+  "confidence": "medium",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-vm-hybrid-benefit",
+  "parameters": {},
+  "resource": "Virtual machine",
+  "risk": "low",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/virtual-machines/windows/hybrid-use-benefit-licensing"
+  ],
+  "title": "Windows virtual machine without Azure Hybrid Benefit",
+  "why": "It saves only with licences you hold; count them against the machines first"
+ },
+ {
+  "action": "Shut it down outside working hours (auto-shutdown or a schedule), or move it to Spot",
+  "cloud": "azure",
+  "confidence": "medium",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-vm-nonprod-hours",
+  "parameters": {},
+  "resource": "Virtual machine",
+  "risk": "low",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/virtual-machines/auto-shutdown-vm"
+  ],
+  "title": "Non-production virtual machine running all week",
+  "why": "Read from the environment tag; check nobody uses it at night"
+ },
+ {
+  "action": "Deallocate it: Stop in the Azure portal, or az vm deallocate",
+  "cloud": "azure",
+  "confidence": "high",
+  "effort": "Low",
+  "enabled": true,
+  "id": "az-vm-stopped",
+  "parameters": {},
+  "resource": "Virtual machine",
+  "risk": "low",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/virtual-machines/states-billing"
+  ],
+  "title": "Virtual machine stopped but not deallocated",
+  "why": "A machine stopped from inside the operating system keeps its compute billed until it is deallocated"
+ },
+ {
+  "action": "Shut it down, or move it to a smaller size",
+  "cloud": "azure",
+  "confidence": "medium",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "az-vm-underused",
+  "parameters": {},
+  "resource": "Virtual machine",
+  "risk": "medium",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/advisor/advisor-cost-recommendations"
+  ],
+  "title": "Virtual machine almost idle",
+  "why": "Read from 30 days of processor; programs inside may need it at times the figures do not show"
+ }
+]

@@ -898,7 +898,7 @@ button.cause-step:hover { border-color: var(--ink-3); }
 
 /* Actions: rules that clean up on a schedule; the work queue is reached from Optimize */
 .opt-head { position: relative; }
-.opt-queue { position: absolute; right: 0; top: 10px; }
+.opt-queue { position: absolute; right: 0; top: 10px; display: flex; gap: 8px; }
 .act-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
 .act-card { display: grid; gap: 6px; text-align: left; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); font: inherit; cursor: pointer; }
 .act-card:hover, .act-card:focus-visible { border-color: var(--accent); }
@@ -1013,3 +1013,21 @@ button.cause-step:hover { border-color: var(--ink-3); }
 .tp-memory p { margin: 0; }
 .tp-change summary { cursor: pointer; font-weight: 600; }
 .tp-change ul { margin: 6px 0 0; padding-left: 18px; }
+
+/* Optimize rules: read by everyone, changed by the CostLens team */
+.rl-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0 14px; }
+.rl-bar input[type=search] { flex: 1 1 260px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 8px; padding: 8px 10px; font: inherit; }
+.rl-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+.rl-list > li { border-bottom: 1px solid var(--line); }
+.rl-row { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; width: 100%; text-align: left; padding: 10px 2px; background: none; border: 0; color: var(--ink); font: inherit; cursor: pointer; }
+.rl-row small { color: var(--ink-2); font-size: 12px; }
+.rl-row .rl-off { color: var(--ink-2); }
+.rl-detail { padding: 4px 2px 16px; display: grid; gap: 10px; max-width: 860px; }
+.rl-detail dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; }
+.rl-detail dt { color: var(--ink-2); }
+.rl-detail dd { margin: 0; overflow-wrap: anywhere; }
+.rl-form { display: grid; gap: 8px; border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+.rl-form label { display: grid; gap: 4px; }
+.rl-form input, .rl-form textarea { border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 8px; padding: 8px 10px; font: inherit; }
+.rl-form .rl-check { display: flex; gap: 8px; align-items: center; }
+.rl-history { margin: 0; padding-left: 18px; color: var(--ink-2); }

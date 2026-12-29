@@ -1,4 +1,8 @@
-"""Optimization rules: the AWS_cost_Optimization.pdf catalogue, stored in DynamoDB one item per rule, keyed by service.
+"""Optimization rules for AWS: what each rule says, whether it is on and its thresholds come from the rules store (rules_store.py:
+the costlens-rules table, partition "aws"), never from the code (owner's decision, 29 December 2026). The code below keeps only the
+checks that measure (CHECKS) and the allowed range of each threshold.
+
+Earlier notes, still true of the fields:
 
 The table is the source of truth for what each rule says, whether it is enabled and which thresholds the CostLens
 check uses. The checks themselves are code (optimize_lake.Report.rules): a rule without a check in CHECKS is listed
@@ -6,7 +10,7 @@ as not evaluated, whatever the table says, so editing the table can never produc
 
 Item fields owned by the table (a refill never overwrites them): the PDF text, "source", "enabled", "parameters".
 Item fields owned by the code (rewritten on every fill): "check_status", "check_test", "check_evidence", "updated_at".
-If the table cannot be read, the copy bundled with the code (optimization_catalogue.json) is used and a note says so.
+If the table cannot be read, its last copy in S3 is used (rules_store); no copy of the rules ships with the code.
 """
 from __future__ import annotations
 
@@ -230,17 +234,15 @@ NOT_EVALUATED = {
 # CostLens categories: only "cost" rules appear in Optimize; "governance" rules appear in Govern; "guidance" is advice without a test.
 CATEGORY = {"ec2-untagged-instances": "governance", "ec2-enable-compute-optimizer": "governance", "ec2-cheapest-processor": "guidance"}
 
+_HAND_WRITTEN = frozenset(CHECKS)
 CUR_CHECK_TYPES = {"waste_present", "non_prod_present", "non_prod_always_on", "multi_region", "billed_unused", "top_cost"}
 _PATTERN = re.compile(r"[A-Za-z0-9%_:.\-]{2,80}")
 
 
-def _definitions():
-    """Reviewed definitions bundled with the code (title, condition, category, CUR check spec). Never read from the table."""
-    path = Path(__file__).with_name("optimization_definitions.json")
-    return json.loads(path.read_text(encoding="utf-8"))["definitions"] if path.exists() else {}
-
-
-DEFINITIONS = _definitions()
+# What each rule says and how its billing check is built (title, condition, category, the CUR check spec): read from the rules
+# table with the rules (each document's "definition"), filled in by refresh(). A CUR check spec is validated by _cur_check, so a
+# pattern from the table can only become a SQL LIKE literal of safe characters.
+DEFINITIONS = {}
 
 
 def _cur_check(spec):
@@ -261,36 +263,38 @@ def _cur_check(spec):
             "min_cost": spec["min_cost"] if isinstance(spec.get("min_cost"), (int, float)) and 0 <= spec["min_cost"] <= 1000000 else 1}
 
 
-def _register_definitions():
-    for rule_id, d in DEFINITIONS.items():
-        CATEGORY.setdefault(rule_id, d.get("category") or "cost")
-        check = _cur_check(d.get("cur_check")) if d.get("category") == "cost" else None
-        if not check or rule_id in CHECKS:
-            if d.get("not_evaluated_reason") and rule_id not in CHECKS:
-                NOT_EVALUATED.setdefault(rule_id, d["not_evaluated_reason"])
-            continue
-        params = {"min_cost_usd_30d": (check["min_cost"], 0, 1000000)}
-        if check["savings"] == "factor":
-            if check["factor_pct"] is None:
-                check["savings"] = "none"
-            else:
-                params["savings_factor_pct"] = (check["factor_pct"], 0, 100)
-        if check["type"] in ("non_prod_present", "non_prod_always_on"):
-            params["non_prod_account_words"] = NON_PROD_WORDS
-        if check["type"] == "non_prod_always_on":
-            params.update(min_running_share_pct=(95, 50, 100), scheduled_hours_per_week=(50, 1, 167))
-        savings = {"cost": "The charge itself over the last 30 days (avoidable).", "none": "Not calculable from billing alone.",
-                   "schedule": "On-demand cost × (1 − scheduled_hours_per_week / 168).",
-                   "factor": "Charge × savings_factor_pct / 100 (percentage stated by the source)."}[check["savings"]]
-        CHECKS[rule_id] = {"service": d["service"], "title": d.get("title"), "cur_check": check,
-                           "evidence": [f"CUR 2.0 usage types {', '.join(check['likes'] + ([check['used']] if check['used'] else []))}"]
-                                       + (["account names"] if check["type"].startswith("non_prod") else []),
-                           "test": d.get("condition") + " CostLens ignores amounts below min_cost_usd_30d (noise floor).",
-                           "savings": savings, "risk": d.get("risk"), "effort": (d.get("effort") or "").capitalize() or None,
-                           "notes": d.get("notes"), "parameters": params}
+def _register_definition(rule_id, d):
+    """One rule's billing check from its definition, unless the code owns the rule (its own check, or superseded)."""
+    CATEGORY.setdefault(rule_id, d.get("category") or "cost")
+    if rule_id in _STATIC["not_evaluated"]:
+        return
+    check = _cur_check(d.get("cur_check")) if d.get("category") == "cost" else None
+    if not check or rule_id in _HAND_WRITTEN:
+        if d.get("not_evaluated_reason") and rule_id not in _HAND_WRITTEN:
+            NOT_EVALUATED.setdefault(rule_id, d["not_evaluated_reason"])
+        return
+    if rule_id in CHECKS:
+        return
+    params = {"min_cost_usd_30d": (check["min_cost"], 0, 1000000)}
+    if check["savings"] == "factor":
+        if check["factor_pct"] is None:
+            check["savings"] = "none"
+        else:
+            params["savings_factor_pct"] = (check["factor_pct"], 0, 100)
+    if check["type"] in ("non_prod_present", "non_prod_always_on"):
+        params["non_prod_account_words"] = NON_PROD_WORDS
+    if check["type"] == "non_prod_always_on":
+        params.update(min_running_share_pct=(95, 50, 100), scheduled_hours_per_week=(50, 1, 167))
+    savings = {"cost": "The charge itself over the last 30 days (avoidable).", "none": "Not calculable from billing alone.",
+               "schedule": "On-demand cost × (1 − scheduled_hours_per_week / 168).",
+               "factor": "Charge × savings_factor_pct / 100 (percentage stated by the source)."}[check["savings"]]
+    CHECKS[rule_id] = {"service": d["service"], "title": d.get("title"), "cur_check": check,
+                       "evidence": [f"CUR 2.0 usage types {', '.join(check['likes'] + ([check['used']] if check['used'] else []))}"]
+                                   + (["account names"] if check["type"].startswith("non_prod") else []),
+                       "test": (d.get("condition") or "") + " CostLens ignores amounts below min_cost_usd_30d (noise floor).",
+                       "savings": savings, "risk": d.get("risk"), "effort": (d.get("effort") or "").capitalize() or None,
+                       "notes": d.get("notes"), "parameters": params}
 
-
-_register_definitions()
 
 
 def _register_cloudwatch():
@@ -377,16 +381,6 @@ def _register_network_firewall():
                        "exclusions": nf.VALIDATION, "risk": "medium", "effort": "Unknown",
                        "parameters": spec["parameters"]}
         CATEGORY[rid] = spec.get("category", "cost")
-    path = Path(__file__).with_name("network_firewall_catalogue.json")
-    for item in json.loads(path.read_text(encoding="utf-8"))["rules"]:
-        rid = item["id"]
-        DEFINITIONS[rid] = {"title": rid.removeprefix("network-firewall-").replace("-", " ").capitalize(),
-                            "condition": item["criteria"], "service": nf.SERVICE,
-                            "savings_method": "Not calculable from billing data alone.",
-                            "risk": "Security and network-owner validation required.", "effort": "Unknown"}
-        if rid not in CHECKS:
-            NOT_EVALUATED[rid] = ("Not implemented: the exact requested evaluation and its required attribution, history, "
-                                  "pricing or other evidence have not been verified. No finding is inferred.")
     for rid in ("networkfirewall-inactive-firewall", "networkfirewall-advanced-inspection-cost",
                 "networkfirewall-centralize-inspection", "networkfirewall-nat-gateway-waiver"):
         CHECKS.pop(rid, None)
@@ -406,24 +400,51 @@ def _register_rds():
                        "savings": rr.SAVINGS.get(rid, rr.DEFAULT_SAVINGS), "exclusions": rr.VALIDATION, "risk": "medium",
                        "effort": "Unknown", "kind": spec["kind"], "parameters": spec["parameters"]}
         CATEGORY[rid] = spec["category"]
-    path = Path(__file__).with_name("rds_catalogue.json")
-    for item in json.loads(path.read_text(encoding="utf-8"))["rules"]:
-        rid = item["id"]
-        spec = rr.RULES.get(rid) or {}
-        DEFINITIONS[rid] = {"title": spec.get("title") or rid.removeprefix("rds-").replace("-", " ").capitalize(),
-                            "condition": item["criteria"], "service": rr.SERVICE,
-                            "savings_method": rr.SAVINGS.get(rid, rr.DEFAULT_SAVINGS),
-                            "risk": "Database, application and availability owner validation required.", "effort": "Unknown"}
-        if rid not in CHECKS:
-            NOT_EVALUATED[rid] = rr.NOT_EVALUATED.get(rid) or ("Not implemented: the evidence this rule needs is not connected. "
-                                                                "No finding is inferred.")
-            CATEGORY.setdefault(rid, "cost")
     for rid, by in rr.SUPERSEDES.items():
         CHECKS.pop(rid, None)
         NOT_EVALUATED[rid] = f"Superseded by the customer-defined RDS rule {by}; this older rule is not evaluated."
 
 
+
 _register_rds()
+
+# What the code owns, before the rules' own definitions are read: refresh() starts again from here.
+_STATIC = {"checks": dict(CHECKS), "not_evaluated": dict(NOT_EVALUATED), "category": dict(CATEGORY)}
+_SEEN = {"digest": None}
+_REFRESH = __import__("threading").Lock()
+
+
+def refresh(docs):
+    """Rebuild the checks that come from the rules' definitions. Runs again only when the definitions change (an edit in the table)."""
+    digest = hashlib.sha256(json.dumps([(d.get("id"), d.get("definition")) for d in docs], sort_keys=True, default=str).encode()).hexdigest()
+    if _SEEN["digest"] == digest:
+        return
+    with _REFRESH:
+        if _SEEN["digest"] == digest:
+            return
+        checks, not_evaluated, categories = dict(_STATIC["checks"]), dict(_STATIC["not_evaluated"]), dict(_STATIC["category"])
+        definitions = {str(d["id"]): d["definition"] for d in docs if isinstance(d.get("definition"), dict) and d.get("id")}
+        CHECKS.clear(), CHECKS.update(checks)
+        NOT_EVALUATED.clear(), NOT_EVALUATED.update(not_evaluated)
+        CATEGORY.clear(), CATEGORY.update(categories)
+        DEFINITIONS.clear(), DEFINITIONS.update(definitions)
+        for rule_id, d in definitions.items():
+            _register_definition(rule_id, d)
+        _SEEN["digest"] = digest
+
+
+def ensure():
+    """The checks for the rules as the rules table has them now (read at most once a minute)."""
+    from .. import rules_store
+    refresh(rules_store.documents("aws"))
+
+
+try:  # a folder of rules (local runs and the tests) is read at once; the table is read by the first report
+    from .. import rules_store as _store
+    if _store.kind() == "folder":
+        ensure()
+except Exception:  # noqa: BLE001 - reported where the rules are used
+    pass
 
 
 def plain_text(rule_id, value):
@@ -472,10 +493,11 @@ def _dynamo(value):
 
 
 def bundled():
-    path = Path(__file__).with_name("optimization_catalogue.json")
-    extra = ("network_firewall_catalogue.json", "rds_catalogue.json")
-    return json.loads(path.read_text(encoding="utf-8"))["rules"] + [
-        rule for name in extra for rule in json.loads(Path(__file__).with_name(name).read_text(encoding="utf-8"))["rules"]]
+    """Every AWS rule, as the rules store has it now (the name is kept from when the rules shipped with the code)."""
+    from .. import rules_store
+    docs = rules_store.documents("aws")
+    refresh(docs)
+    return docs
 
 
 def _enabled(value):
@@ -507,6 +529,7 @@ class Rules:
 
     def __init__(self, items, source, notes=()):
         self.source, self.notes = source, list(notes)
+        ensure()
         self.rules, self.by_id = [], {}
         for raw in items:
             rule = normalise(raw)
@@ -523,7 +546,8 @@ class Rules:
 
     @classmethod
     def bundled(cls, note=None):
-        return cls(bundled(), {"type": "bundled", "file": "costlens/query/optimization_catalogue.json"}, [note] if note else [])
+        from .. import rules_store
+        return cls(bundled(), rules_store.source("aws"), [note] if note else [])
 
     def _resolve(self, rule_id):
         stored, out = self.by_id[rule_id]["parameters"], {}

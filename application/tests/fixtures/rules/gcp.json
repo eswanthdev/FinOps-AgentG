@@ -1,0 +1,366 @@
+[
+ {
+  "cloud": "gcp",
+  "enabled": true,
+  "id": "_settings",
+  "parameters": {
+   "measured_days": 14
+  },
+  "sources": [],
+  "title": "Settings every check shares"
+ },
+ {
+  "action": "Move the data to a bucket in one region",
+  "cloud": "gcp",
+  "confidence": "medium",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "gcp-bucket-multiregion-nonprod",
+  "parameters": {},
+  "resource": "Cloud Storage bucket",
+  "risk": "low",
+  "sources": [
+   "https://cloud.google.com/storage/docs/locations"
+  ],
+  "title": "Non-production bucket stored in several regions",
+  "why": "Read from the environment label"
+ },
+ {
+  "action": "Add lifecycle rules that move old objects to a colder class and delete what is no longer needed, or turn on Autoclass",
+  "cloud": "gcp",
+  "confidence": "medium",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-bucket-no-lifecycle",
+  "parameters": {},
+  "resource": "Cloud Storage bucket",
+  "risk": "low",
+  "sources": [
+   "https://cloud.google.com/storage/docs/lifecycle"
+  ],
+  "title": "Bucket without a lifecycle rule",
+  "why": "Google reports no lifecycle rule and no Autoclass; how old the objects are is not read"
+ },
+ {
+  "action": "Add a lifecycle rule that deletes noncurrent versions",
+  "cloud": "gcp",
+  "confidence": "medium",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-bucket-versions-kept",
+  "parameters": {},
+  "resource": "Cloud Storage bucket",
+  "risk": "low",
+  "sources": [
+   "https://cloud.google.com/storage/docs/object-versioning"
+  ],
+  "title": "Bucket keeping every old version",
+  "why": "Object versioning is on and no rule removes old versions; how many there are is not read"
+ },
+ {
+  "action": "Delete the disk, after a snapshot if its data may be needed",
+  "cloud": "gcp",
+  "confidence": "high",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-disk-unattached",
+  "parameters": {},
+  "resource": "Persistent disk",
+  "risk": "medium",
+  "sources": [
+   "https://cloud.google.com/compute/docs/disks/delete-persistent-disk"
+  ],
+  "title": "Persistent disk attached to no VM",
+  "why": "Google reports no VM using the disk"
+ },
+ {
+  "action": "Turn on the cluster autoscaler for its node pools, or move the workload to Autopilot",
+  "cloud": "gcp",
+  "confidence": "medium",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-gke-no-autoscaling",
+  "parameters": {},
+  "resource": "GKE cluster",
+  "risk": "low",
+  "sources": [
+   "https://cloud.google.com/kubernetes-engine/docs/concepts/cluster-autoscaler"
+  ],
+  "title": "GKE cluster with no autoscaling node pool",
+  "why": "Google reports no node pool with autoscaling; a fixed size may be on purpose"
+ },
+ {
+  "action": "Remove a node, or turn on the cluster autoscaler",
+  "cloud": "gcp",
+  "confidence": "medium",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "gcp-gke-nodes-underused",
+  "parameters": {},
+  "resource": "GKE cluster",
+  "risk": "medium",
+  "sources": [
+   "https://cloud.google.com/kubernetes-engine/docs/concepts/cluster-autoscaler"
+  ],
+  "title": "GKE cluster with nodes mostly idle",
+  "why": "From the nodes' daily processor figures; pod requests are not read"
+ },
+ {
+  "action": "Move its node pools to Spot VMs",
+  "cloud": "gcp",
+  "confidence": "medium",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "gcp-gke-nonprod-spot",
+  "parameters": {},
+  "resource": "GKE cluster",
+  "risk": "medium",
+  "sources": [
+   "https://cloud.google.com/kubernetes-engine/docs/concepts/spot-vms"
+  ],
+  "title": "Non-production GKE cluster on on-demand nodes",
+  "why": "Read from the environment label; Spot nodes can be taken back at any time"
+ },
+ {
+  "action": "Release the static address",
+  "cloud": "gcp",
+  "confidence": "high",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-ip-unused",
+  "parameters": {},
+  "resource": "Static IP address",
+  "risk": "low",
+  "sources": [
+   "https://cloud.google.com/compute/docs/ip-addresses/reserve-static-external-ip-address"
+  ],
+  "title": "Static IP address no one uses",
+  "why": "Google reports the address as reserved and not in use; an unused static address is charged by the hour"
+ },
+ {
+  "action": "Delete the forwarding rule and what is left of the load balancer",
+  "cloud": "gcp",
+  "confidence": "high",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-lb-no-backends",
+  "parameters": {},
+  "resource": "Forwarding rule",
+  "risk": "low",
+  "sources": [
+   "https://cloud.google.com/load-balancing/docs/forwarding-rule-concepts"
+  ],
+  "title": "Load balancer with no backends",
+  "why": "Google reports no backend behind the forwarding rule"
+ },
+ {
+  "action": "Lower the log buckets' retention to 30 days, or route old logs to Cloud Storage",
+  "cloud": "gcp",
+  "confidence": "medium",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-log-retention",
+  "parameters": {},
+  "resource": "Project",
+  "risk": "medium",
+  "sources": [
+   "https://cloud.google.com/logging/docs/buckets"
+  ],
+  "title": "Paying to keep logs longer than 30 days",
+  "why": "The bill shows a retention charge; logs may be kept for audit"
+ },
+ {
+  "action": "Add exclusion filters for logs nobody reads, such as debug and health-check lines",
+  "cloud": "gcp",
+  "confidence": "medium",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "gcp-log-volume",
+  "parameters": {},
+  "resource": "Project",
+  "risk": "low",
+  "sources": [
+   "https://cloud.google.com/stackdriver/docs/observability/pricing-optimize-and-monitor"
+  ],
+  "title": "Paying for log volume",
+  "why": "The bill shows the charge; which logs are read is not known"
+ },
+ {
+  "action": "Lengthen the scrape interval and filter out metrics nobody reads",
+  "cloud": "gcp",
+  "confidence": "medium",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "gcp-prometheus-samples",
+  "parameters": {},
+  "resource": "Project",
+  "risk": "low",
+  "sources": [
+   "https://cloud.google.com/stackdriver/docs/managed-prometheus/cost-controls"
+  ],
+  "title": "Paying for Prometheus samples",
+  "why": "The bill shows the charge; which metrics are read is not known"
+ },
+ {
+  "action": "Set its minimum instances to zero",
+  "cloud": "gcp",
+  "confidence": "medium",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-run-min-instances-nonprod",
+  "parameters": {},
+  "resource": "Cloud Run service",
+  "risk": "low",
+  "sources": [
+   "https://cloud.google.com/run/docs/configuring/min-instances"
+  ],
+  "title": "Non-production Cloud Run service with instances always kept warm",
+  "why": "Read from the environment label; the first request after a quiet spell will be slower"
+ },
+ {
+  "action": "Delete the snapshot if it is no longer needed",
+  "cloud": "gcp",
+  "confidence": "medium",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-snapshot-old",
+  "parameters": {
+   "old_snapshot_days": 90
+  },
+  "resource": "Disk snapshot",
+  "risk": "medium",
+  "sources": [
+   "https://cloud.google.com/compute/docs/disks/snapshots"
+  ],
+  "title": "Disk snapshot older than {old_snapshot_days} days",
+  "why": "Old snapshots are often forgotten backups, but some are kept on purpose"
+ },
+ {
+  "action": "Change its availability to a single zone",
+  "cloud": "gcp",
+  "confidence": "medium",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-sql-ha-nonprod",
+  "parameters": {},
+  "resource": "Cloud SQL instance",
+  "risk": "low",
+  "sources": [
+   "https://cloud.google.com/sql/pricing"
+  ],
+  "title": "High availability for a non-production database",
+  "why": "Read from the environment label"
+ },
+ {
+  "action": "Delete it after an export, or stop it",
+  "cloud": "gcp",
+  "confidence": "high",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-sql-idle",
+  "parameters": {},
+  "resource": "Cloud SQL instance",
+  "risk": "medium",
+  "sources": [
+   "https://cloud.google.com/sql/docs/mysql/recommender-sql-idle"
+  ],
+  "title": "Cloud SQL instance nobody connects to",
+  "why": "Cloud Monitoring counted no connection on any measured day"
+ },
+ {
+  "action": "Stop it outside working hours",
+  "cloud": "gcp",
+  "confidence": "medium",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-sql-nonprod-hours",
+  "parameters": {},
+  "resource": "Cloud SQL instance",
+  "risk": "low",
+  "sources": [
+   "https://cloud.google.com/sql/docs/mysql/start-stop-restart-instance"
+  ],
+  "title": "Non-production Cloud SQL instance running all week",
+  "why": "Read from the environment label; check nobody uses it at night"
+ },
+ {
+  "action": "Delete it after an export, or keep only a backup",
+  "cloud": "gcp",
+  "confidence": "medium",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-sql-stopped",
+  "parameters": {},
+  "resource": "Cloud SQL instance",
+  "risk": "medium",
+  "sources": [
+   "https://cloud.google.com/sql/pricing"
+  ],
+  "title": "Stopped Cloud SQL instance still paying for storage",
+  "why": "Its activation policy is NEVER; it may be kept on purpose"
+ },
+ {
+  "action": "Move it to a smaller machine type",
+  "cloud": "gcp",
+  "confidence": "medium",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "gcp-sql-underused",
+  "parameters": {},
+  "resource": "Cloud SQL instance",
+  "risk": "medium",
+  "sources": [
+   "https://cloud.google.com/sql/docs/mysql/recommender-sql-overprovisioned"
+  ],
+  "title": "Cloud SQL instance almost idle",
+  "why": "From daily processor figures only; memory is not read"
+ },
+ {
+  "action": "Stop it outside working hours with an instance schedule, or move it to Spot",
+  "cloud": "gcp",
+  "confidence": "medium",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-vm-nonprod-hours",
+  "parameters": {},
+  "resource": "VM",
+  "risk": "low",
+  "sources": [
+   "https://cloud.google.com/compute/docs/instances/schedule-instance-start-stop"
+  ],
+  "title": "Non-production VM running all week",
+  "why": "Read from the environment label; check nobody uses it at night"
+ },
+ {
+  "action": "Delete the VM and its disks, or keep a snapshot and delete the disks",
+  "cloud": "gcp",
+  "confidence": "medium",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "gcp-vm-stopped-disks",
+  "parameters": {},
+  "resource": "VM",
+  "risk": "medium",
+  "sources": [
+   "https://cloud.google.com/compute/docs/instances/stop-start-instance"
+  ],
+  "title": "Stopped VM still paying for its disks and addresses",
+  "why": "The VM had no compute cost in 30 days; it may be kept on purpose"
+ },
+ {
+  "action": "Stop it, or move it to a smaller machine type",
+  "cloud": "gcp",
+  "confidence": "medium",
+  "effort": "Low",
+  "enabled": true,
+  "id": "gcp-vm-underused",
+  "parameters": {},
+  "resource": "VM",
+  "risk": "medium",
+  "sources": [
+   "https://cloud.google.com/compute/docs/instances/idle-vm-recommendations-overview"
+  ],
+  "title": "VM almost idle",
+  "why": "From daily processor figures only; memory and disk activity are not read"
+ }
+]

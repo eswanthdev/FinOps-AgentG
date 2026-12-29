@@ -28,6 +28,7 @@ Parameters:
   CustomerLakePrefix: {Type: String, Default: costlens-lake, AllowedPattern: "^[a-z][a-z0-9-]{2,24}$", Description: Prefix parameter of customer-account.yaml in the customer's account}
   ExternalId: {Type: String, Default: "", AllowedPattern: "^([A-Za-z0-9-]{16,64})?$", Description: "The value the customer's read-only role opens with. Not a password, but unique per customer"}
   MailFrom: {Type: String, Default: "", AllowedPattern: "^([^@\\s]+@[^@\\s]+\\.[A-Za-z]{2,24})?$", Description: "Address CostLens sends owner emails from, verified in Amazon SES. Empty turns owner emails off"}
+  RuleEditors: {Type: String, Default: "", AllowedPattern: "^([^@\\s,]+@[^@\\s,]+(,[^@\\s,]+@[^@\\s,]+)*)?$", Description: "The CostLens team: sign-in emails, comma-separated, that may change the Optimize rules. Never a customer's people. Empty: nobody edits"}
   SecondFactor: {Type: String, Default: "OFF", AllowedValues: ["OFF", "ON"], Description: "ON asks every user for a code from an authenticator app at sign-in"}
 Conditions:
   HasAzure: !Not [!Equals [!Ref AzureStorageAccount, ""]]
@@ -102,6 +103,8 @@ Resources:
           - {Effect: Allow, Action: ["s3:GetObject", "s3:PutObject"], Resource: [!Sub "${StateBucket.Arn}/state/costlens.sqlite", !Sub "${StateBucket.Arn}/config/scope.json", !Sub "${StateBucket.Arn}/kubernetes/*"]}
           - {Effect: Allow, Action: "s3:ListBucket", Resource: !GetAtt StateBucket.Arn}
           - {Effect: Allow, Action: ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query"], Resource: !GetAtt Records.Arn}  # the second copy of records: never a delete
+          - {Effect: Allow, Action: ["dynamodb:GetItem", "dynamodb:Query"], Resource: !GetAtt Rules.Arn}  # the Optimize rules; only the web function writes, for the CostLens team
+          - {Effect: Allow, Action: ["s3:GetObject", "s3:PutObject"], Resource: !Sub "${StateBucket.Arn}/rules/*"}  # the last copy of the rules read
           - {Effect: Allow, Action: ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query", "dynamodb:DeleteItem", "dynamodb:BatchWriteItem"], Resource: !GetAtt Conversations.Arn}  # a person may delete their conversation
           - {Effect: Allow, Action: ["logs:CreateLogStream", "logs:PutLogEvents"], Resource: !GetAtt LogGroup.Arn}
   WebRole:
@@ -115,6 +118,7 @@ Resources:
             Version: "2012-10-17"
             Statement:
               - {Effect: Allow, Action: "cognito-idp:DescribeUserPoolClient", Resource: !GetAtt UserPool.Arn}
+              - {Effect: Allow, Action: "dynamodb:PutItem", Resource: !GetAtt Rules.Arn}  # a new version of a rule, for the CostLens team only (RuleEditors); never a delete
               # the People page: add a person, change a role, stop a sign-in. Passwords are set by the person, never here
               - {Effect: Allow, Action: ["cognito-idp:ListUsers", "cognito-idp:ListUsersInGroup", "cognito-idp:AdminCreateUser", "cognito-idp:AdminAddUserToGroup", "cognito-idp:AdminRemoveUserFromGroup", "cognito-idp:AdminDisableUser", "cognito-idp:AdminEnableUser", "cognito-idp:AdminUserGlobalSignOut"], Resource: !GetAtt UserPool.Arn}
               # budget alerts: register an email address and see whether it was confirmed. Sending is the jobs function's work
@@ -209,6 +213,8 @@ Resources:
           COSTLENS_STATE_URI: !Sub "s3://${StateBucket}/state/costlens.sqlite"
           COSTLENS_RECORDS_TABLE: !Ref Records  # every saved record is copied here too
           COSTLENS_CONVERSATIONS_TABLE: !Ref Conversations  # Ask conversations, out of the state file
+          COSTLENS_RULES_STORE: !Ref Rules  # the Optimize rules: none are in the code
+          COSTLENS_RULE_EDITORS: !Ref RuleEditors  # the CostLens team; a customer's administrator cannot change a rule
           COSTLENS_SCOPE_URI: !Sub "s3://${StateBucket}/config/scope.json"
           COSTLENS_BACKEND: cloud
           COSTLENS_RUNTIME: local
@@ -263,6 +269,7 @@ Resources:
           COSTLENS_STATE_URI: !Sub "s3://${StateBucket}/state/costlens.sqlite"
           COSTLENS_RECORDS_TABLE: !Ref Records  # every saved record is copied here too
           COSTLENS_CONVERSATIONS_TABLE: !Ref Conversations  # Ask conversations, out of the state file
+          COSTLENS_RULES_STORE: !Ref Rules  # the Optimize rules: none are in the code
           COSTLENS_JOBS_QUEUE: !Ref JobsQueue  # the hourly start queues one job per workspace
           COSTLENS_SCOPE_URI: !Sub "s3://${StateBucket}/config/scope.json"
           COSTLENS_BACKEND: cloud
@@ -567,6 +574,20 @@ Resources:
       DeletionProtectionEnabled: true
       SSESpecification: {SSEEnabled: true}
       StreamSpecification: {StreamViewType: NEW_AND_OLD_IMAGES}
+  Rules:  # the Optimize rules of every cloud, one item per rule (pk cloud, sk rule id) and one per earlier version (sk <id>#v<n>)
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata: {com.aws.cloudformation.Context: {why: "Rules are kept out of the code so they change without a release (owner's decision, 29 December 2026); only the CostLens team edits them", must: "Keep point-in-time recovery, deletion protection and the stream on. No function may delete an item"}}
+    Properties:
+      TableName: !Sub "${AWS::StackName}-rules"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{AttributeName: pk, AttributeType: S}, {AttributeName: sk, AttributeType: S}]
+      KeySchema: [{AttributeName: pk, KeyType: HASH}, {AttributeName: sk, KeyType: RANGE}]
+      PointInTimeRecoverySpecification: {PointInTimeRecoveryEnabled: true, RecoveryPeriodInDays: 35}
+      DeletionProtectionEnabled: true
+      SSESpecification: {SSEEnabled: true}
+      StreamSpecification: {StreamViewType: NEW_AND_OLD_IMAGES}
   Journal:  # every change to a record, as written, for a year; locked so nobody can change or remove it early
     Type: AWS::S3::Bucket
     DeletionPolicy: Retain
@@ -597,7 +618,7 @@ Resources:
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
-              - {Effect: Allow, Action: ["dynamodb:DescribeStream", "dynamodb:GetRecords", "dynamodb:GetShardIterator", "dynamodb:ListStreams"], Resource: !GetAtt Records.StreamArn}
+              - {Effect: Allow, Action: ["dynamodb:DescribeStream", "dynamodb:GetRecords", "dynamodb:GetShardIterator", "dynamodb:ListStreams"], Resource: [!GetAtt Records.StreamArn, !GetAtt Rules.StreamArn]}
               - {Effect: Allow, Action: "s3:PutObject", Resource: !Sub "${Journal.Arn}/journal/*"}
               - {Effect: Allow, Action: ["logs:CreateLogStream", "logs:PutLogEvents"], Resource: !GetAtt LogGroup.Arn}
   JournalFunction:
@@ -623,7 +644,7 @@ Resources:
               for r in event["Records"]:
                   d = r["dynamodb"]
                   at = datetime.fromtimestamp(float(d.get("ApproximateCreationDateTime", 0)), timezone.utc)
-                  key = "journal/" + d["Keys"]["pk"]["S"] + at.strftime("/%Y/%m/%d/%H%M%S-") + r["eventID"] + ".json"
+                  key = "journal/" + ("rules/" if "-rules/stream/" in r.get("eventSourceARN", "") else "") + d["Keys"]["pk"]["S"] + at.strftime("/%Y/%m/%d/%H%M%S-") + r["eventID"] + ".json"
                   body = {"event": r["eventName"], "at": at.isoformat(), "keys": d["Keys"], "new": d.get("NewImage"), "old": d.get("OldImage")}
                   s3.put_object(Bucket=os.environ["BUCKET"], Key=key, Body=json.dumps(body, default=plain).encode(), ServerSideEncryption="AES256", ChecksumAlgorithm="SHA256")
   JournalStream:
@@ -634,6 +655,15 @@ Resources:
       StartingPosition: TRIM_HORIZON
       BatchSize: 100
       MaximumRetryAttempts: -1  # a change is retried until it is written: the stream keeps it for 24 hours, and the alarm below fires long before
+      BisectBatchOnFunctionError: true
+  RulesStream:  # every change to a rule into the same locked journal, under journal/rules/
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: !GetAtt Rules.StreamArn
+      FunctionName: !Ref JournalFunction
+      StartingPosition: TRIM_HORIZON
+      BatchSize: 100
+      MaximumRetryAttempts: -1
       BisectBatchOnFunctionError: true
   BackupVault:
     Type: AWS::Backup::BackupVault
@@ -655,7 +685,7 @@ Resources:
     Type: AWS::Backup::BackupSelection
     Properties:
       BackupPlanId: !Ref BackupPlan
-      BackupSelection: {SelectionName: records, IamRoleArn: !GetAtt BackupRole.Arn, Resources: [!GetAtt Records.Arn]}
+      BackupSelection: {SelectionName: records, IamRoleArn: !GetAtt BackupRole.Arn, Resources: [!GetAtt Records.Arn, !GetAtt Rules.Arn]}
   StateShrinkAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
@@ -674,13 +704,14 @@ Resources:
   RecordCopyAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
-      AlarmDescription: Records were not copied to the second store or the journal, the monthly restore drill failed, or an owner email could not be sent after eight tries
+      AlarmDescription: Records were not copied to the second store or the journal, the monthly restore drill failed, an owner email could not be sent after eight tries, or the rules table could not be read (its last copy was used)
       Metrics:
         - {Id: mirror, ReturnData: false, MetricStat: {Metric: {Namespace: CostLens, MetricName: RecordMirrorFailed}, Period: 3600, Stat: Sum}}
         - {Id: journal, ReturnData: false, MetricStat: {Metric: {Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{Name: FunctionName, Value: !Ref JournalFunction}]}, Period: 3600, Stat: Sum}}
         - {Id: drill, ReturnData: false, MetricStat: {Metric: {Namespace: CostLens, MetricName: RestoreDrillFailed}, Period: 3600, Stat: Sum}}
         - {Id: mail, ReturnData: false, MetricStat: {Metric: {Namespace: CostLens, MetricName: MailGivenUp}, Period: 3600, Stat: Sum}}
-        - {Id: total, Expression: "FILL(mirror,0) + FILL(journal,0) + 3 * FILL(drill,0) + 3 * FILL(mail,0)", Label: "copies missed, failed drills, undelivered emails"}
+        - {Id: rules, ReturnData: false, MetricStat: {Metric: {Namespace: CostLens, MetricName: RulesUnavailable}, Period: 3600, Stat: Sum}}
+        - {Id: total, Expression: "FILL(mirror,0) + FILL(journal,0) + 3 * FILL(drill,0) + 3 * FILL(mail,0) + 3 * FILL(rules,0)", Label: "copies missed, failed drills, undelivered emails, rules unread"}
       EvaluationPeriods: 1
       DatapointsToAlarm: 1
       Threshold: 3

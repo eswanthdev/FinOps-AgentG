@@ -1391,7 +1391,7 @@ class Report:
                        "Source B": "CostLens rules from the AWS_cost_Optimization catalogue, evaluated only with connected evidence and only where AWS has no recommendation for the resource.",
                        "Rules": (f"DynamoDB table {self.catalogue.source['table']} ({len(catalogue)} rules): text, enabled flag and thresholds per rule."
                                  if self.catalogue.source.get("type") == "dynamodb" else
-                                 f"Rules bundled with the code ({len(catalogue)} rules); the DynamoDB rules table was not used."),
+                                 f"Rules from {self.catalogue.source.get('type')} ({len(catalogue)} rules): text, enabled flag and thresholds per rule."),
                        "Savings": "Each resource counts once (largest estimate). Commitments are shown separately and never added to resource savings.",
                        "Changes": "CostLens never changes resources. A Savings Plan is bought only when an administrator confirms it on the Commitments page."}}
 

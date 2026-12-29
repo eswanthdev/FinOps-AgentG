@@ -11,8 +11,11 @@
   function el(...a) { return U().h(...a); }
   // Every decision taken on a recommendation, service by service: owner, approval, done, confirmed and measured. Recurring clean-up rules are in Actions.
   function queueLink() {
-    return el("button", { type: "button", class: "btn small opt-queue", text: "Savings logbook", title: "What was decided on each recommendation, and what it saved",
-      onclick: () => U().showView("decisions") });
+    return el("div", { class: "opt-queue" },
+      el("button", { type: "button", class: "btn small", text: "Rules", title: "The rules CostLens checks, and their thresholds",
+        onclick: () => U().showView("rules") }),
+      el("button", { type: "button", class: "btn small", text: "Savings logbook", title: "What was decided on each recommendation, and what it saved",
+        onclick: () => U().showView("decisions") }));
   }
   function pill(cls, text) { return el("span", { class: "status-pill st-" + cls, text }); }
   function list(items) { return el("ul", {}, items.map(t => el("li", { text: t }))); }

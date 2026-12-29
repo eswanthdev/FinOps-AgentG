@@ -20,6 +20,7 @@ import time
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_EVEN, Decimal
 
+from .. import rules_store
 from .athena import _literal
 from .gcp_backend import PROJECT
 from .gcp_topology import bucket, collection
@@ -29,7 +30,6 @@ WINDOW_DAYS = 30
 CHUNK = 100
 MAX_RECS = 2000
 PAISA = 10_000_000  # nano-units: one paisa or cent, the smallest cost a check reports
-OLD_SNAPSHOT_DAYS = 90  # the owner's choice (24 December 2026)
 NIGHTS = Decimal(108) / Decimal(168)  # off 20:00 to 08:00 on working days and all weekend, as decisions.NIGHTS
 NONPROD = re.compile(r"^(dev|devel|development|test|testing|qa|uat|stage|staging|sandbox|nonprod|non-prod|demo|lab)$", re.I)
 # cost after discounts, before promotional and free-trial credits
@@ -51,61 +51,13 @@ RECOMMENDER_SERVICE = {"compute": "Compute Engine", "cloudsql": "Cloud SQL", "re
 RECOMMENDER_SERVICE.update({"container": "Kubernetes Engine", "run": "Cloud Run", "storage": "Cloud Storage", "bigquery": "BigQuery"})
 CHECKED = {"compute engine", "cloud sql", "kubernetes engine", "cloud run", "cloud storage", "bigquery"}  # services Google's Recommender has cost findings for
 CHECKS = {"compute engine", "kubernetes engine", "cloud storage", "cloud sql", "cloud run", "networking", "cloud monitoring", "cloud logging"}  # CostLens's own checks
-MEASURED_DAYS = 14  # a usage figure counts only when Cloud Monitoring has at least this many days of it, as for Azure
 ONE = 1_000_000_000  # nano-units: one unit of the bill's currency, the least a bill-wide check reports
 COMMITMENTS = "Committed use discounts"
 # CostLens's own checks: resources that cost money and do nothing, found in Google's hourly resource list (ingest/gcp_resources)
-# and priced with the resource's own cost in the last 30 days of the billing export. A check fires only where the export shows a cost.
+# and priced with the resource's own cost in the last 30 days of the billing export. What each check is called, whether it is on and
+# its thresholds are in the rules table (rules_store, partition "gcp"), never in the code (owner's decision, 29 December 2026).
 # id: (title, action, confidence, why the confidence, risk, effort, kind of resource)
-RULES = {
-    "gcp-disk-unattached": ("Persistent disk attached to no VM", "Delete the disk, after a snapshot if its data may be needed", "high",
-                            "Google reports no VM using the disk", "medium", "Low", "Persistent disk"),
-    "gcp-ip-unused": ("Static IP address no one uses", "Release the static address", "high",
-                      "Google reports the address as reserved and not in use; an unused static address is charged by the hour", "low", "Low", "Static IP address"),
-    "gcp-vm-stopped-disks": ("Stopped VM still paying for its disks and addresses", "Delete the VM and its disks, or keep a snapshot and delete the disks",
-                             "medium", "The VM had no compute cost in 30 days; it may be kept on purpose", "medium", "Medium", "VM"),
-    "gcp-snapshot-old": (f"Disk snapshot older than {OLD_SNAPSHOT_DAYS} days", "Delete the snapshot if it is no longer needed", "medium",
-                         "Old snapshots are often forgotten backups, but some are kept on purpose", "medium", "Low", "Disk snapshot"),
-    "gcp-vm-nonprod-hours": ("Non-production VM running all week", "Stop it outside working hours with an instance schedule, or move it to Spot",
-                             "medium", "Read from the environment label; check nobody uses it at night", "low", "Low", "VM"),
-    # from Cloud Monitoring's figures (the hourly read keeps 30 days of them)
-    "gcp-vm-underused": ("VM almost idle", "Stop it, or move it to a smaller machine type", "medium",
-                         "From daily processor figures only; memory and disk activity are not read", "medium", "Low", "VM"),
-    "gcp-sql-idle": ("Cloud SQL instance nobody connects to", "Delete it after an export, or stop it", "high",
-                     "Cloud Monitoring counted no connection on any measured day", "medium", "Low", "Cloud SQL instance"),
-    "gcp-sql-underused": ("Cloud SQL instance almost idle", "Move it to a smaller machine type", "medium",
-                          "From daily processor figures only; memory is not read", "medium", "Medium", "Cloud SQL instance"),
-    "gcp-gke-nodes-underused": ("GKE cluster with nodes mostly idle", "Remove a node, or turn on the cluster autoscaler", "medium",
-                                "From the nodes' daily processor figures; pod requests are not read", "medium", "Medium", "GKE cluster"),
-    # from the resource's own settings (Cloud Asset Inventory) and the bill
-    "gcp-gke-no-autoscaling": ("GKE cluster with no autoscaling node pool", "Turn on the cluster autoscaler for its node pools, or move the workload to Autopilot", "medium",
-                               "Google reports no node pool with autoscaling; a fixed size may be on purpose", "low", "Low", "GKE cluster"),
-    "gcp-gke-nonprod-spot": ("Non-production GKE cluster on on-demand nodes", "Move its node pools to Spot VMs", "medium",
-                             "Read from the environment label; Spot nodes can be taken back at any time", "medium", "Medium", "GKE cluster"),
-    "gcp-bucket-no-lifecycle": ("Bucket without a lifecycle rule", "Add lifecycle rules that move old objects to a colder class and delete what is no longer needed, or turn on Autoclass",
-                                "medium", "Google reports no lifecycle rule and no Autoclass; how old the objects are is not read", "low", "Low", "Cloud Storage bucket"),
-    "gcp-bucket-multiregion-nonprod": ("Non-production bucket stored in several regions", "Move the data to a bucket in one region", "medium",
-                                       "Read from the environment label", "low", "Medium", "Cloud Storage bucket"),
-    "gcp-bucket-versions-kept": ("Bucket keeping every old version", "Add a lifecycle rule that deletes noncurrent versions", "medium",
-                                 "Object versioning is on and no rule removes old versions; how many there are is not read", "low", "Low", "Cloud Storage bucket"),
-    "gcp-sql-stopped": ("Stopped Cloud SQL instance still paying for storage", "Delete it after an export, or keep only a backup", "medium",
-                        "Its activation policy is NEVER; it may be kept on purpose", "medium", "Low", "Cloud SQL instance"),
-    "gcp-sql-nonprod-hours": ("Non-production Cloud SQL instance running all week", "Stop it outside working hours", "medium",
-                              "Read from the environment label; check nobody uses it at night", "low", "Low", "Cloud SQL instance"),
-    "gcp-sql-ha-nonprod": ("High availability for a non-production database", "Change its availability to a single zone", "medium",
-                           "Read from the environment label", "low", "Low", "Cloud SQL instance"),
-    "gcp-run-min-instances-nonprod": ("Non-production Cloud Run service with instances always kept warm", "Set its minimum instances to zero", "medium",
-                                      "Read from the environment label; the first request after a quiet spell will be slower", "low", "Low", "Cloud Run service"),
-    "gcp-lb-no-backends": ("Load balancer with no backends", "Delete the forwarding rule and what is left of the load balancer", "high",
-                           "Google reports no backend behind the forwarding rule", "low", "Low", "Forwarding rule"),
-    # from the bill alone: charges no single resource carries
-    "gcp-prometheus-samples": ("Paying for Prometheus samples", "Lengthen the scrape interval and filter out metrics nobody reads", "medium",
-                               "The bill shows the charge; which metrics are read is not known", "low", "Medium", "Project"),
-    "gcp-log-volume": ("Paying for log volume", "Add exclusion filters for logs nobody reads, such as debug and health-check lines", "medium",
-                       "The bill shows the charge; which logs are read is not known", "low", "Medium", "Project"),
-    "gcp-log-retention": ("Paying to keep logs longer than 30 days", "Lower the log buckets' retention to 30 days, or route old logs to Cloud Storage", "medium",
-                          "The bill shows a retention charge; logs may be kept for audit", "medium", "Low", "Project"),
-}
+RULES = rules_store.Texts("gcp")
 BILL_RULES = {  # rule: (service in the bill, the SKUs it is about)
     "gcp-prometheus-samples": ("cloud monitoring", re.compile(r"prometheus samples", re.I)),
     "gcp-log-retention": ("cloud logging", re.compile(r"retention", re.I)),
@@ -113,17 +65,7 @@ BILL_RULES = {  # rule: (service in the bill, the SKUs it is about)
 }
 NOT_RUNNING = "storage|backup|ip address|network|egress|disk|pd capacity"  # SKUs still billed while an instance is stopped
 _DOCS = "https://cloud.google.com/"
-LEARN = {"gcp-vm-underused": _DOCS + "compute/docs/instances/idle-vm-recommendations-overview", "gcp-sql-idle": _DOCS + "sql/docs/mysql/recommender-sql-idle",
-         "gcp-sql-underused": _DOCS + "sql/docs/mysql/recommender-sql-overprovisioned", "gcp-gke-nodes-underused": _DOCS + "kubernetes-engine/docs/concepts/cluster-autoscaler",
-         "gcp-gke-no-autoscaling": _DOCS + "kubernetes-engine/docs/concepts/cluster-autoscaler", "gcp-gke-nonprod-spot": _DOCS + "kubernetes-engine/docs/concepts/spot-vms",
-         "gcp-bucket-no-lifecycle": _DOCS + "storage/docs/lifecycle", "gcp-bucket-multiregion-nonprod": _DOCS + "storage/docs/locations",
-         "gcp-bucket-versions-kept": _DOCS + "storage/docs/object-versioning", "gcp-sql-stopped": _DOCS + "sql/pricing", "gcp-sql-nonprod-hours": _DOCS + "sql/docs/mysql/start-stop-restart-instance",
-         "gcp-sql-ha-nonprod": _DOCS + "sql/pricing", "gcp-run-min-instances-nonprod": _DOCS + "run/docs/configuring/min-instances",
-         "gcp-lb-no-backends": _DOCS + "load-balancing/docs/forwarding-rule-concepts", "gcp-prometheus-samples": _DOCS + "stackdriver/docs/managed-prometheus/cost-controls",
-         "gcp-log-volume": _DOCS + "stackdriver/docs/observability/pricing-optimize-and-monitor", "gcp-log-retention": _DOCS + "logging/docs/buckets",
-         "gcp-disk-unattached": _DOCS + "compute/docs/disks/delete-persistent-disk", "gcp-ip-unused": _DOCS + "compute/docs/ip-addresses/reserve-static-external-ip-address",
-         "gcp-vm-stopped-disks": _DOCS + "compute/docs/instances/stop-start-instance", "gcp-snapshot-old": _DOCS + "compute/docs/disks/snapshots",
-         "gcp-vm-nonprod-hours": _DOCS + "compute/docs/instances/schedule-instance-start-stop"}
+LEARN = rules_store.Links("gcp")
 TITLES = {  # Google's recommenders, in plain words
     "google.compute.instance.IdleResourceRecommender": "Idle VM", "google.compute.instance.MachineTypeRecommender": "VM larger than its load",
     "google.compute.instanceGroupManager.MachineTypeRecommender": "Instance group with larger VMs than its load",
@@ -329,7 +271,7 @@ class Report:
         def measured(r, *names):
             """The resource's usage figures, when Cloud Monitoring has enough days of each."""
             load = r.get("load") or {}
-            return load if (load.get("days") or 0) >= MEASURED_DAYS and all(load.get(n) is not None for n in names) else None
+            return load if (load.get("days") or 0) >= int(rules_store.setting("gcp", "measured_days", 14)) and all(load.get(n) is not None for n in names) else None
 
         for r in items:
             f, kind, labels = r.get("facts") or {}, collection(r["id"]), low(r)
@@ -342,7 +284,7 @@ class Report:
                 add("gcp-ip-unused", r, f"Status RESERVED (not in use)" + (f", {f['address_type'].lower()} address" if f.get("address_type") else "") + ".")
             elif kind == "snapshots":
                 days = _days_since(f.get("created"), self.today)
-                if days is not None and days > OLD_SNAPSHOT_DAYS:
+                if days is not None and days > int(rules_store.param("gcp", "gcp-snapshot-old", "old_snapshot_days", 90)):
                     add("gcp-snapshot-old", r, f"Taken {days} days ago" + (f", {f['size_gb']} GB stored" if f.get("size_gb") else "") + ".")
             elif kind == "instances":
                 state = str(f.get("state") or "").upper()
@@ -443,6 +385,8 @@ class Report:
                 save, note = None, saving[1]
             service = "Kubernetes Engine" if rule.startswith("gcp-gke-") else max(((c["service"], c["nanos"]) for c in priced), key=lambda x: (x[1], x[0]))[0]
             usage = rule in ("gcp-vm-underused", "gcp-sql-idle", "gcp-sql-underused", "gcp-gke-nodes-underused")
+            if rule not in RULES:
+                continue  # switched off in the rules table
             recs.append(self._rec(rule, r["id"], r.get("name") or r["id"].rsplit("/", 1)[-1], "|".join(name_key(r["id"], r.get("name") or "")), r.get("location") or "",
                                   service, nanos, save, note, f"{seen} Google Cloud resource list{' and Cloud Monitoring' if usage else ''}, read on {read}. Cost from the 30 days to {through}.",
                                   ["Google Cloud resource list", *(["Cloud Monitoring"] if usage else []), "Cloud Billing export"], read or through, project, names))
@@ -482,6 +426,8 @@ class Report:
                                       "The retention charge in the 30 days: logs kept 30 days carry none.")}
         recs = []
         for rule, nanos in sorted(spent.items()):
+            if rule not in RULES:
+                continue  # switched off in the rules table
             if nanos < (PAISA if rule == "gcp-log-retention" else ONE):
                 continue
             service = next(s for s in ("Cloud Monitoring", "Cloud Logging") if s.lower() == BILL_RULES[rule][0])
@@ -559,13 +505,13 @@ class Report:
             "hub_commitment_options": {"count": 0, "snapshot_date": None, "note": "Google's committed use discount recommendations are listed under Committed use discounts."},
             "sources": {"cost_export_through": window["through"].isoformat(), "google_recommender": read_at[:10] if read_at else None,
                         "gcp_resources": ((self.inventory or {}).get("read_at") or "")[:10] or None},
-            "catalogue": {"rules": len(RULES), "implemented": sorted(RULES), "source": {"type": "code"}, "digest": "", "by_service": {}},
+            "catalogue": {"rules": len(RULES), "implemented": sorted(RULES), "source": rules_store.source("gcp"), "digest": "", "by_service": {}},
             "checks": [{"id": k, "title": v[0], "action": v[1], "resource": v[6]} for k, v in RULES.items()],
             "notes": list(dict.fromkeys(self.notes)),
             "method": {"Source": "Google's Recommender (idle VMs, disks, addresses and images, VM and Cloud SQL sizes, committed use discounts), read every hour by the CostLens jobs function.",
                        "CostLens checks": f"{len(RULES)} checks on Compute Engine, GKE, Cloud Storage, Cloud SQL, Cloud Run, load balancers, logging and monitoring: resources "
                                           f"that cost money and do nothing, settings that cost more than needed, and VMs, nodes and databases that Cloud Monitoring shows almost "
-                                          f"idle over at least {MEASURED_DAYS} days. Found in the resource list and settings Google gives every hour; nothing is read from inside a resource.",
+                                          f"idle over at least {rules_store.setting('gcp', 'measured_days', 14)} days. Found in the resource list and settings Google gives every hour; nothing is read from inside a resource.",
                        "Cost": f"The Cloud Billing export for the 30 days to {window['through'].isoformat()}, in {self.currency}, after sustained use and committed use "
                                "discounts and before promotional and free-trial credits.",
                        "Savings": "Google's estimate, or for a CostLens check the resource's own cost in the 30 days. Each resource counts once (largest estimate). "

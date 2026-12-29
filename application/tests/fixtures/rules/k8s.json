@@ -1,0 +1,141 @@
+[
+ {
+  "cloud": "k8s",
+  "enabled": true,
+  "id": "_settings",
+  "parameters": {
+   "commit_hours": 168,
+   "cpu_floor_m": 10,
+   "cpu_headroom": 1.25,
+   "cpu_step_m": 5,
+   "daemon_share": 0.15,
+   "hpa_busy": 0.5,
+   "hpa_target": 0.7,
+   "memory_floor": 33554432,
+   "memory_headroom": 1.15,
+   "memory_step": 16777216,
+   "min_freed_cpu_m": 50,
+   "min_freed_memory": 67108864,
+   "min_hours": 24,
+   "node_fill": 0.75,
+   "oom_limit": 1.5,
+   "over": 1.5
+  },
+  "sources": [],
+  "title": "Settings every Kubernetes check shares"
+ },
+ {
+  "cloud": "k8s",
+  "enabled": true,
+  "family": "k8s_cluster",
+  "id": "k8s-commitment",
+  "parameters": {},
+  "sources": [],
+  "sources_by_cloud": {
+   "aws": "https://docs.aws.amazon.com/savingsplans/latest/userguide/what-is-savings-plans.html",
+   "azure": "https://learn.microsoft.com/azure/cost-management-billing/savings-plan/savings-plan-compute-overview",
+   "gcp": "https://cloud.google.com/compute/docs/instances/committed-use-discounts-overview"
+  }
+ },
+ {
+  "cloud": "k8s",
+  "enabled": true,
+  "family": "k8s_cluster",
+  "id": "k8s-fewer-nodes",
+  "parameters": {},
+  "sources": [
+   "https://kubernetes.io/docs/concepts/cluster-administration/node-autoscaling/"
+  ],
+  "sources_by_cloud": {}
+ },
+ {
+  "cloud": "k8s",
+  "enabled": true,
+  "family": "k8s_cluster",
+  "id": "k8s-graviton",
+  "parameters": {},
+  "sources": [
+   "https://aws.amazon.com/ec2/graviton/"
+  ],
+  "sources_by_cloud": {}
+ },
+ {
+  "cloud": "k8s",
+  "enabled": true,
+  "family": "k8s_workload",
+  "id": "k8s-hpa-floor",
+  "parameters": {},
+  "sources": [
+   "https://kubernetes.io/docs/tasks/run-application/horizontal-pod-autoscale/"
+  ],
+  "sources_by_cloud": {}
+ },
+ {
+  "cloud": "k8s",
+  "enabled": true,
+  "family": "k8s_cluster",
+  "id": "k8s-node-size",
+  "parameters": {},
+  "sources": [
+   "https://kubernetes.io/docs/concepts/scheduling-eviction/node-pressure-eviction/"
+  ],
+  "sources_by_cloud": {}
+ },
+ {
+  "cloud": "k8s",
+  "enabled": true,
+  "family": "k8s_workload",
+  "id": "k8s-oom",
+  "parameters": {},
+  "sources": [
+   "https://kubernetes.io/docs/tasks/configure-pod-container/assign-memory-resource/"
+  ],
+  "sources_by_cloud": {}
+ },
+ {
+  "cloud": "k8s",
+  "enabled": true,
+  "family": "k8s_workload",
+  "id": "k8s-requests-unset",
+  "parameters": {},
+  "sources": [
+   "https://kubernetes.io/docs/concepts/workloads/pods/pod-qos/"
+  ],
+  "sources_by_cloud": {}
+ },
+ {
+  "cloud": "k8s",
+  "enabled": true,
+  "family": "k8s_workload",
+  "id": "k8s-rightsize",
+  "parameters": {},
+  "sources": [
+   "https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/"
+  ],
+  "sources_by_cloud": {}
+ },
+ {
+  "cloud": "k8s",
+  "enabled": true,
+  "family": "k8s_cluster",
+  "id": "k8s-spot",
+  "parameters": {},
+  "sources": [],
+  "sources_by_cloud": {
+   "aws": "https://docs.aws.amazon.com/eks/latest/userguide/managed-node-groups.html#managed-node-group-capacity-types",
+   "azure": "https://learn.microsoft.com/azure/aks/spot-node-pool",
+   "gcp": "https://cloud.google.com/kubernetes-engine/docs/concepts/spot-vms"
+  }
+ },
+ {
+  "cloud": "k8s",
+  "enabled": true,
+  "family": "k8s_volume",
+  "id": "k8s-volume-unused",
+  "parameters": {},
+  "sources": [
+   "https://kubernetes.io/docs/concepts/storage/persistent-volumes/#reclaiming"
+  ],
+  "sources_by_cloud": {}
+ }
+]

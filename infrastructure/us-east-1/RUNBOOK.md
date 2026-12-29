@@ -98,3 +98,19 @@ its last message, a message three times that. Which workspace a conversation bel
 conversations still in the state were moved with `{"maintenance": "move-conversations", "apply": true}`, which copies, checks
 every message, and only then removes them from the state.
 
+
+
+## Optimize rules (costlens-rules)
+
+Every Optimize rule of AWS, Azure, Google Cloud and Kubernetes is one item in the DynamoDB table `costlens-rules`: `pk` is the cloud
+(`aws`, `azure`, `gcp`, `k8s`), `sk` the rule id, and each earlier version is kept as `<id>#v000001` and so on. Nothing of the rules is
+in the code since 29 December 2026; the program keeps only the measuring and each threshold's allowed range.
+
+- Who edits: the emails in the stack parameter `RuleEditors` (the CostLens team), from Optimize > Rules. Customers and their
+  administrators can read the rules, never change them. Every edit is a new version with who and why, refused if someone saved first.
+- Safety: point-in-time recovery (35 days), deletion protection, daily backup with the records, every change in the locked journal under
+  `journal/rules/`. Each successful read is also kept in the state bucket at `rules/<cloud>.json`.
+- If the table cannot be read, CostLens uses that last copy and the alarm `RecordCopyAlarm` fires (metric `RulesUnavailable`).
+- To roll a rule back: open it in Optimize > Rules, read its earlier versions, and save the old values as a new version.
+- First fill: put the documents of `application/tests/fixtures/rules/<cloud>.json` with `attribute_not_exists(sk)`, so a rule already
+  in the table, edited or not, is never overwritten (rules_store.seed does the same).
