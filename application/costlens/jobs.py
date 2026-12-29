@@ -514,6 +514,7 @@ def maintenance(db: str, event: dict) -> dict:
     and the function has no public address.
 
     reconcile: compare every record with the second copy now (also the first fill of it).
+    restore-from-records: put back at once every live record of the second copy that the state lacks ("apply": true to write).
     clear-sample: remove SaaS and AI provider rows of vendors with no key set up: made-up data left in the state by the bad saves of
                26-29 December 2026. Nothing is removed unless "apply" is true.
     inspect:   counts per kind of record in saved copies of the state (bucket versions).
@@ -524,6 +525,12 @@ def maintenance(db: str, event: dict) -> dict:
     from . import records, recovery, shared_store
     from .store import connect
     what = event.get("maintenance")
+    if what == "restore-from-records":
+        conn = connect(db)
+        try:
+            return records.restore_all(conn, event.get("apply") is True)
+        finally:
+            conn.close()
     if what == "clear-sample":
         return clear_sample(db, event.get("apply") is True)
     if what == "reconcile":

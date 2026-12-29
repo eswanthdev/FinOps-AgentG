@@ -171,8 +171,9 @@ class Mirror:
             if "ConditionalCheckFailed" not in (getattr(exc, "response", {}) or {}).get("Error", {}).get("Code", ""):
                 raise
 
-    def sync(self, conn, which=None, seq: int = 0, fresh: bool = False, reason: str = "deleted") -> dict:
-        """Bring the second copy in line with this copy of the state for the given kinds of record (all when None)."""
+    def sync(self, conn, which=None, seq: int = 0, fresh: bool = False, reason: str = "deleted", mark_missing: bool = True) -> dict:
+        """Bring the second copy in line with this copy of the state for the given kinds of record (all when None). With
+        mark_missing=False a live item the state lacks is not marked deleted but listed under "missing", to be put back."""
         have = present(conn)
         tables = [t for t in (which or RECORDS) if t in RECORDS and t in have]
         if fresh:
@@ -183,7 +184,7 @@ class Mirror:
                 for t, found in zip(missing, pool.map(self._load, missing)):
                     self.seen[t] = found
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        report = {"put": 0, "tombstoned": 0}
+        report = {"put": 0, "tombstoned": 0, "missing": {}}
         work = []
         for t in tables:
             local, known = rows(conn, t), self.seen[t]
@@ -197,7 +198,10 @@ class Mirror:
             if t not in ROLLING:
                 for sk, (h, dead) in list(known.items()):
                     if not dead and sk not in local:
-                        work.append(("tomb", t, sk, None, h))
+                        if mark_missing:
+                            work.append(("tomb", t, sk, None, h))
+                        else:
+                            report["missing"].setdefault(t, []).append(sk)
 
         def run(job):
             kind, t, sk, row, h = job
@@ -214,6 +218,15 @@ class Mirror:
                 if done:
                     report[done] += 1
         return report
+
+    def items(self, table: str, keys) -> list[dict]:
+        """The rows of the given items (live ones only), for putting back."""
+        found = []
+        for sk in keys:
+            item = self.db.get_item(TableName=self.table, Key={"pk": {"S": self._pk(table)}, "sk": {"S": sk}}, ConsistentRead=True).get("Item")
+            if item and not item.get("d", {}).get("BOOL"):
+                found.append(json.loads(zlib.decompress(item["row"]["B"])))
+        return found
 
     def rows_of(self, table: str, include_deleted: bool = True) -> list[dict]:
         """The rows the second copy holds for a kind of record, for a restore."""
@@ -243,9 +256,17 @@ def mirror() -> Mirror | None:
     return _MIRROR
 
 
+HEAL_KEY = "heal_candidates"
+
+
 def reconcile(conn) -> dict:
-    """Hourly: compare every kind of record with the second copy from scratch, and log the counts. A live item the state no longer
-    holds means a delete that was never mirrored: it is marked, counted and alarmed on, never lost (the item keeps the row)."""
+    """Hourly: compare every kind of record with the second copy from scratch, and log the counts.
+
+    The second copy is where a record's existence is decided. Every delete a person makes is marked there before the answer is
+    sent, so a live item the state no longer holds was lost, not deleted: it is counted and alarmed on at once (RecordsMissing),
+    and put back into the state if it is still missing an hour later (RecordsHealed). The hour lets a delete whose mark was still
+    on its way land first. Kinds trimmed by age (ROLLING) are never put back."""
+    import json as _json
     found = counts(conn, RECORDS)
     for table, n in found.items():
         if n:
@@ -254,6 +275,46 @@ def reconcile(conn) -> dict:
     if copy is None:
         return {"records": sum(found.values())}
     seq = int((conn.execute("SELECT value FROM meta WHERE key = 'state_seq'").fetchone() or [0])[0] or 0)
-    report = copy.sync(conn, seq=seq, fresh=True, reason="missing at the hourly check")
-    metric("RecordsMissing", report["tombstoned"])
-    return {"records": sum(found.values()), **report}
+    report = copy.sync(conn, seq=seq, fresh=True, mark_missing=False)
+    missing = {t: sks for t, sks in report.pop("missing").items() if t not in ROLLING}
+    row = conn.execute("SELECT value FROM meta WHERE key = ?", (HEAL_KEY,)).fetchone()
+    before = _json.loads(row[0]) if row else {}
+    due = {t: [sk for sk in sks if sk in set(before.get(t, []))] for t, sks in missing.items()}
+    due = {t: sks for t, sks in due.items() if sks}
+    healed = heal(conn, copy, due) if due else 0
+    waiting = {t: [sk for sk in sks if sk not in set(due.get(t, []))] for t, sks in missing.items()}
+    waiting = {t: sks[:500] for t, sks in waiting.items() if sks}
+    conn.execute("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (HEAL_KEY, _json.dumps(waiting)))
+    metric("RecordsMissing", sum(len(v) for v in missing.values()))
+    metric("RecordsHealed", healed)
+    return {"records": sum(found.values()), **report, "missing": sum(len(v) for v in missing.values()), "healed": healed}
+
+
+def heal(conn, copy: Mirror, wanted: dict[str, list[str]]) -> int:
+    """Put the given records back into the state from the second copy. Returns how many came back."""
+    from . import recovery
+    rows_back = {t: copy.items(t, sks) for t, sks in wanted.items()}
+    rows_back = {t: r for t, r in rows_back.items() if r}
+    if not rows_back:
+        return 0
+    done = recovery.merge(conn, [rows_back], apply=True)
+    return sum(v["back"] + v["new_id"] for v in done["tables"].values())
+
+
+def restore_all(conn, apply: bool) -> dict:
+    """Operator: put back every live record of the second copy the state lacks, now (after the state itself was lost)."""
+    copy = mirror()
+    if copy is None:
+        raise ValueError("there is no second copy (COSTLENS_RECORDS_TABLE)")
+    missing = {}
+    for t in GUARDED:
+        if t not in present(conn):
+            continue
+        known = copy._load(t)
+        local = rows(conn, t)
+        lacking = [sk for sk, (h, dead) in known.items() if not dead and sk not in local]
+        if lacking:
+            missing[t] = lacking
+    if not apply:
+        return {"applied": False, "missing": {t: len(v) for t, v in missing.items()}}
+    return {"applied": True, "missing": {t: len(v) for t, v in missing.items()}, "back": heal(conn, copy, missing)}

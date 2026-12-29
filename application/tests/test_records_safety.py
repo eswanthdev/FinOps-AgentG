@@ -36,6 +36,10 @@ class Dynamo:
         old.update({"d": ExpressionAttributeValues[":t"], "s": ExpressionAttributeValues[":s"], "at": ExpressionAttributeValues[":at"],
                     "why": ExpressionAttributeValues[":why"]})
 
+    def get_item(self, TableName, Key, ConsistentRead=False):
+        found = self.items.get((Key["pk"]["S"], Key["sk"]["S"]))
+        return {"Item": found} if found else {}
+
     def query(self, TableName, KeyConditionExpression, ExpressionAttributeValues, ProjectionExpression=None, ExclusiveStartKey=None):
         pk = ExpressionAttributeValues[":p"]["S"]
         return {"Items": [v for (p, _), v in sorted(self.items.items()) if p == pk]}
@@ -121,16 +125,41 @@ def test_an_older_save_never_overwrites_a_newer_copy():
     assert [r["title"] for r, _ in db.kept("pins").values()] == ["new"]
 
 
-def test_the_hourly_check_marks_records_the_state_lost(shared, capsys):
+def test_a_record_the_state_lost_is_put_back_from_the_second_copy_an_hour_later(shared, capsys):
     _, db, open_state = shared
     conn = open_state()
     pin(conn, "a")
     pin(conn, "b")
     conn.flush()
-    sqlite3.Connection.execute(conn, "DELETE FROM pins WHERE title = 'b'")  # lost without a mirrored delete
-    report = records.reconcile(conn)
-    assert report["tombstoned"] == 1 and '"RecordsMissing": 1' in capsys.readouterr().out
-    assert sorted((r["title"], d) for r, d in db.kept("pins").values()) == [("a", False), ("b", True)]
+    sqlite3.Connection.execute(conn, "DELETE FROM pins WHERE title = 'b'")  # lost: no delete was asked for or mirrored
+    first = records.reconcile(conn)
+    assert first["missing"] == 1 and first["healed"] == 0 and '"RecordsMissing": 1' in capsys.readouterr().out  # alarmed at once
+    assert sorted((r["title"], d) for r, d in db.kept("pins").values()) == [("a", False), ("b", False)]  # never marked deleted
+    second = records.reconcile(conn)  # an hour later it is still missing: it comes back
+    assert second["healed"] == 1 and sorted(titles(conn)) == ["a", "b"]
+
+
+def test_a_record_deleted_on_purpose_is_never_put_back(shared):
+    _, _, open_state = shared
+    conn = open_state()
+    pin(conn, "a")
+    pin(conn, "b")
+    conn.flush()
+    conn.execute("DELETE FROM pins WHERE title = 'b'")
+    conn.flush()
+    records.reconcile(conn)
+    assert records.reconcile(conn)["healed"] == 0 and titles(conn) == ["a"]
+
+
+def test_every_lost_record_can_be_put_back_at_once(shared):
+    _, _, open_state = shared
+    conn = open_state()
+    for n in range(3):
+        pin(conn, f"p{n}")
+    conn.flush()
+    sqlite3.Connection.execute(conn, "DELETE FROM pins")
+    assert records.restore_all(conn, apply=False) == {"applied": False, "missing": {"pins": 3}}
+    assert records.restore_all(conn, apply=True)["back"] == 3 and len(titles(conn)) == 3
 
 
 def _copy(*dashboards):
