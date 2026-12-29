@@ -133,13 +133,15 @@ def test_a_deleted_resource_that_is_still_billed_is_found_only_with_a_complete_r
     rows = [row("az-managedhsm-deleted-billed", hsm, 90_000_000_000_000, meters="Standard B1 Instance", service="Key Vault"),
             row("az-managedhsm-deleted-billed", kept, 90_000_000_000_000, meters="Standard B1 Instance", service="Key Vault"),
             row("az-managedhsm-deleted-billed", hsm + "-earlier", 9_000_000_000_000, meters="Standard B1 Instance", service="Key Vault", last_day=DAYS[10])]
-    listing = {"read_at": "2026-12-21T01:00:00+00:00", "complete": True,
+    listing = {"read_at": "2026-12-21T01:00:00+00:00", "complete": True, "subscriptions": [{"id": SUB}],
                "resources": [{"id": kept, "name": "live-hsm", "type": "microsoft.keyvault/managedhsms", "subscription": SUB, "facts": {}}]}
     found = ours(report(rows, inventory=listing))
     assert set(found) == {("az-managedhsm-deleted-billed", hsm)}  # the live one is listed; the third stopped being billed days ago
     rec = found[("az-managedhsm-deleted-billed", hsm)]
     assert rec["monthly_savings_usd"] is None and "billed until it is purged" in rec["savings_note"] and f"Billed on {DAYS[-1]}" in rec["logic"]
     assert not ours(report(rows, inventory={**listing, "complete": False})) and not ours(report(rows))  # a partial list, or none, cannot say it is gone
+    assert not ours(report(rows, inventory={**listing, "read_at": "2026-12-10T01:00:00+00:00"}))  # a list read before the bill's latest day
+    assert not ours(report(rows, inventory={**listing, "subscriptions": [{"id": "another"}]}))  # its subscription was not listed
 
 
 def test_time_billed_cost_is_told_from_the_unit_or_the_word_hour_in_the_meter():

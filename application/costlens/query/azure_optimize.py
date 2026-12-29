@@ -560,6 +560,7 @@ class Report:
         env = {r["id"]: (r.get("facts") or {}).get("env") for r in (self.inventory or {}).get("resources") or []}
         listed = (self.inventory or {}).get("complete") is True  # only a complete resource list can say that something is gone
         read = ((self.inventory or {}).get("read_at") or "")[:10]
+        read_subs = {str(x.get("id") or "").lower() for x in (self.inventory or {}).get("subscriptions") or [] if isinstance(x, dict)}
         through, recs = window["through"].isoformat(), []
         for row in rows:
             doc, check = checks.get(row["rule"]) or (None, None)
@@ -573,7 +574,9 @@ class Report:
             sub_name = row.get("sub_name") or names.get(sub, sub)
             seen = []
             if check["gone"]:
-                if not listed or rid in env or not days or row.get("last_day") != days[-1]:
+                # gone only if its subscription was listed, and the list was read on or after the bill's latest day
+                if (not listed or rid in env or not days or row.get("last_day") != days[-1] or read < days[-1]
+                        or str(row.get("subscription_id") or "").lower() not in read_subs):
                     continue  # still there, not billed on the latest day, or the resource list cannot tell
                 seen.append(f"Billed on {days[-1]}, the latest day of the bill, but Azure's resource list (read {read}) no longer has it. "
                             "If it was deleted and purged after that day, nothing is left to do.")
