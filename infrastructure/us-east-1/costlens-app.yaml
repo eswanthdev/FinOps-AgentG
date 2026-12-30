@@ -119,6 +119,8 @@ Resources:
             Statement:
               - {Effect: Allow, Action: "cognito-idp:DescribeUserPoolClient", Resource: !GetAtt UserPool.Arn}
               - {Effect: Allow, Action: "dynamodb:PutItem", Resource: !GetAtt Rules.Arn}  # a new version of a rule, for the CostLens team only (RuleEditors); never a delete
+              # From usage to the bill: the month's invoices beside the bill. One read-only operation; it lists invoices and changes nothing
+              - {Effect: Allow, Action: "invoicing:ListInvoiceSummaries", Resource: "*"}
               # the People page: add a person, change a role, stop a sign-in. Passwords are set by the person, never here
               - {Effect: Allow, Action: ["cognito-idp:ListUsers", "cognito-idp:ListUsersInGroup", "cognito-idp:AdminCreateUser", "cognito-idp:AdminAddUserToGroup", "cognito-idp:AdminRemoveUserFromGroup", "cognito-idp:AdminDisableUser", "cognito-idp:AdminEnableUser", "cognito-idp:AdminUserGlobalSignOut"], Resource: !GetAtt UserPool.Arn}
               # budget alerts: register an email address and see whether it was confirmed. Sending is the jobs function's work

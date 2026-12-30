@@ -395,3 +395,12 @@ def test_engineers_get_one_line_and_the_strip_shows_without_the_invoice_check(pa
     assert strip.locator(".bill-steps").count() == 0 and strip.get_by_role("button", name="This month").count() == 1  # the switch stays, to go back
     page.set_viewport_size({"width": 390, "height": 900})
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1") and not page.errors
+
+
+def test_the_web_function_may_list_invoices_and_nothing_else_of_invoicing():
+    import pathlib
+    import re
+    text = (pathlib.Path(__file__).resolve().parents[2] / "infrastructure/us-east-1/costlens-app.yaml").read_text()
+    assert re.findall(r"invoicing:\w+", text) == ["invoicing:ListInvoiceSummaries"]  # read-only: one operation, in one place
+    web = text[text.index("  WebRole:"):text.index("  JobsRole:")]
+    assert '{Effect: Allow, Action: "invoicing:ListInvoiceSummaries", Resource: "*"}' in web
