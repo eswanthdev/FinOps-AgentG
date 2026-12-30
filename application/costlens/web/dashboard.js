@@ -506,6 +506,7 @@
       items = r.series.filter(x => x.key !== "Other").slice(0, 3).map(x => [x.name, x.total_display, "", x.key]);
     }
     const ahead = el("span", { class: "glance-sub" }), drawing = el("div", { class: "glance-month" }), dots = {};
+    const strip = el("div", { class: "bill-strip", hidden: true });
     const name = MONTHS[+start.slice(5, 7) - 1];
     const moved = change ? cents(change.current.total) - cents(change.baseline.total) : 0;
     const open = (question, filters, asked) => ask(question, { query: Object.assign({}, query, { kind: "explore", compare_start: null, compare_end: null, granularity: "daily", filters, group_by: filters.service ? "usage_type" : "service" }), asked });
@@ -520,7 +521,8 @@
         el("div", { class: "glance-movers" }, el("span", { class: "glance-label", text: change ? "Biggest changes" : "Largest services" }),
           items.length ? items.map(([n, v, cls, key]) => el("button", { class: "glance-mover", type: "button", onclick: () => open(change ? `Why did ${n} cost change?` : `${n} cost`, { service: [key] }, change ? "change" : null) },
             dots[key] = el("i", { class: "swatch" }), el("span", { text: n }), el("b", { class: cls, text: v }))) : el("span", { class: "glance-sub", text: "No service changed." }))),
-      drawing);
+      strip, drawing);
+    billStrip(strip, ask, true);
     U().api("/api/query", { method: "POST", body: { query: Object.assign({}, query, { kind: "explore", compare_start: null, compare_end: null, granularity: "daily", top_n: 5 }) } }).then(x => {
       if (x.result.status !== "ok") return;
       const p = early ? null : pace(x.result);
@@ -528,6 +530,63 @@
       daysOf(drawing, named(x.result), p, dots, ask);
     }, () => { /* the total is complete without it */ });
     holder.hidden = false;
+  }
+
+  // From usage to the bill: the steps that add up to the amount billed for one billing month, and for AWS the month's invoices.
+  const INVOICE_SAYS = { match: "matches the bill", close: "close to the bill", differs: "differs from the bill", not_in_bill: "not in the bill export yet",
+                         not_listed: "in the bill, but AWS lists no such invoice for this month", other_currency: "issued in another currency, so not compared", not_stated: "AWS states no amount" };
+  const billState = { month: "", open: null, kept: {} };
+  async function billStrip(holder, ask, fresh) {
+    if (fresh) billState.kept = {};  // read again each time the glance is drawn; opening, closing and going back to a month read nothing
+    let b = billState.kept[billState.month];
+    if (!b) {
+      try { b = await U().api("/api/bill" + (billState.month ? "?month=" + encodeURIComponent(billState.month) : "")); } catch (e) { holder.hidden = true; return; }  // a person limited to some accounts gets no strip
+      billState.kept[billState.month] = b;
+    }
+    if (!b || b.status === "not_connected" || !b.month) { holder.hidden = true; return; }
+    if (billState.open === null) billState.open = U().state.role !== "Engineering";  // engineers see one line until they open it
+    const money = c => C().money(c), ok = b.status === "ok";
+    const again = () => billStrip(holder, ask);
+    const toggle = el("button", { class: "bill-toggle", type: "button", "aria-expanded": String(billState.open), onclick: () => { billState.open = !billState.open; again(); } },
+      el("span", { class: "bill-title", text: "From usage to the bill" }),
+      el("span", { class: "bill-brief", text: ok ? `${b.month.label}${b.month.so_far ? " so far" : ""}: billed ${money(b.billed.cents)}` : b.month.label }),
+      el("span", { class: "bill-show", text: billState.open ? "Hide" : "Show" }));
+    holder.replaceChildren(toggle);
+    holder.hidden = false;
+    if (!billState.open) return;
+    holder.append(el("div", { class: "bill-months", role: "group", "aria-label": "Billing month" }, b.months.map(m =>
+      el("button", { type: "button", class: m.key === b.month.key ? "active" : "", "aria-pressed": String(m.key === b.month.key), text: m.name, title: m.label, onclick: () => { billState.month = m.key; again(); } }))));
+    if (!ok) { holder.append(el("div", { class: "notice neutral", text: b.reason || "The bill for this month could not be read." })); return; }
+    const view = s => ask(`${s.label} in ${b.month.label}`, { query: { start: s.open.start, end: s.open.end, kind: "explore", metric: "unblended", granularity: "daily", group_by: "service",
+      filters: { line_item_type: s.open.line_item_type }, top_n: 8, chart: "auto", compare_start: null, compare_end: null, credits: "include" } });
+    const step = (s, first) => {
+      const inner = [el("span", { class: "bill-name", text: s.label }), el("b", { class: "bill-amount", text: (first || s.cents < 0 ? "" : "+") + money(s.cents) })];
+      return s.open ? el("button", { class: "bill-step", type: "button", title: `Open ${s.label.toLowerCase()} in Ask`, onclick: () => view(s) }, inner) : el("div", { class: "bill-step" }, inner);
+    };
+    holder.append(el("div", { class: "bill-steps" }, b.steps.map((s, i) => step(s, i === 0)),
+      el("div", { class: "bill-step bill-total" }, el("span", { class: "bill-name", text: b.month.so_far ? "Billed so far" : "Billed" }), el("b", { class: "bill-amount", text: "= " + money(b.billed.cents) }))));
+    if (b.cloud === "aws" && b.invoices) {
+      const v = b.invoices, rows = [];
+      if (v.check === "off") rows.push(el("div", { class: "bill-note", text: "Invoice check is off. " + v.reason }));
+      else {
+        (v.invoices || []).forEach(i => {
+          const t = i.total, st = i.subtotal;
+          const parts = [`Invoice ${i.id}`, i.kind ? i.kind.toLowerCase() : "", /^\d{4}-\d{2}-\d{2}$/.test(i.issued) ? `issued ${+i.issued.slice(8)} ${MONTHS[+i.issued.slice(5, 7) - 1]} ${i.issued.slice(0, 4)}` : ""].filter(Boolean).join(", ");
+          const total = t.invoice_cents !== null && t.invoice_cents !== undefined ? `total ${money(t.invoice_cents)}` : (t.bill_cents !== null && t.bill_cents !== undefined ? `bill ${money(t.bill_cents)}` : "");
+          const sub = st && st.invoice_cents !== null && st.invoice_cents !== undefined ? `Sub-total ${money(st.invoice_cents)}, charges in the bill ${money(st.bill_cents)}: ${INVOICE_SAYS[st.status]}${st.status === "close" ? " (AWS rounds each invoice line)" : ""}.` : "";
+          rows.push(el("div", { class: "bill-invoice" + (i.status === "differs" || (st && st.status === "differs") ? " flag" : ""), "data-status": i.status },
+            el("span", { class: "bill-name", text: parts }),
+            el("b", { class: "bill-amount", text: total }),
+            el("span", { class: "bill-says", text: `${INVOICE_SAYS[t.status] || t.status}${t.status === "close" || t.status === "differs" ? `: bill ${money(t.bill_cents)}` : ""}` }),
+            sub ? el("span", { class: "bill-sub", text: sub }) : null));
+        });
+        if (!(v.invoices || []).length) rows.push(el("div", { class: "bill-note", text: "AWS has issued no invoice for this month yet." }));
+      }
+      if (b.not_invoiced && b.not_invoiced.cents !== 0) rows.push(el("div", { class: "bill-invoice", "data-status": "not_invoiced" }, el("span", { class: "bill-name", text: "Not invoiced yet" }), el("b", { class: "bill-amount", text: money(b.not_invoiced.cents) }),
+        el("span", { class: "bill-says", text: "lines in the bill that carry no invoice number" })));
+      holder.append(el("div", { class: "bill-invoices" }, el("span", { class: "glance-label", text: "Invoices" }), rows));
+    }
+    holder.append(U().how("How this is worked out", (b.how || []).join(" ")));
   }
 
   // Answers that are not a dashboard: what is missing and what to try.

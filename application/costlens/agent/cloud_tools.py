@@ -64,6 +64,7 @@ SPECS += [
     {"name":"dashboard_azure","description":"Sums behind the Azure page from the Azure cost export in the lake: total, previous period, daily cost by service, breakdowns and top resources. Azure only; never AWS.","input_schema":{"type":"object","additionalProperties":False,"properties":{"period":{"type":"string","description":"mtd, last_month, 30d or 90d"}},"required":["period"]}},
     {"name":"dashboard_gcp","description":"Sums behind the Google Cloud page from the GCP billing export in the lake: total after credits, previous period, credits, daily cost by service, breakdowns and top resources. GCP only; never AWS or Azure.","input_schema":{"type":"object","additionalProperties":False,"properties":{"period":{"type":"string","description":"mtd, last_month, 30d or 90d"}},"required":["period"]}},
     {"name":"dashboard_kubernetes","description":"Sums behind the Kubernetes page: each cluster's control plane, nodes, cost split by namespace and workload, and idle capacity, from the bill.","input_schema":{"type":"object","additionalProperties":False,"properties":{"days":{"type":"integer","description":"7, 30 or 90"}},"required":["days"]}},
+    {"name":"dashboard_bill","description":"From usage to the bill for one billing month: the steps (usage, commitments, Marketplace, support, fees, discounts, credits, refunds, tax; for Azure and Google Cloud their own) that add up exactly to the amount billed, and for AWS the sum of each invoice number in the bill.","input_schema":{"type":"object","additionalProperties":False,"properties":{"month":{"type":"string","description":"The billing month as YYYY-MM"}},"required":["month"]}},
     {"name":"dashboard_aicost","description":"Sums behind the AI costs page: each AI charge per day, agent runtimes on days without a model call, prompt cache use, callers and owners.","input_schema":{"type":"object","additionalProperties":False,"properties":{"days":{"type":"integer","description":"30, 60 or 90"},"virtual":{"type":"object","description":"Virtual tags that name an owner or an app"}},"required":["days"]}},
     {"name":"dashboard_commitments","description":"Commitments console (read-only, payer level): Savings Plans and Reservations overview, inventory, recommendations, utilization and coverage from AWS Cost Explorer, cached and capped.","input_schema":{"type":"object","additionalProperties":False,"properties":{
         "page":{"type":"string","description":"sp_overview | sp_inventory | sp_recs | sp_util | sp_cov | ri_overview | ri_inventory | ri_util | ri_cov | ri_recs | sp_analyze (Purchase Analyzer: start an analysis of one planned Savings Plan) | sp_analysis (its result, by id)"},
@@ -127,12 +128,12 @@ NAMES = frozenset(spec["name"] for spec in SPECS)
 # The tools that read the Azure cost export. Everything else reads an AWS source and is refused for Azure.
 AZURE_TOOLS = frozenset({"query_costs", "data_coverage", "dashboard_query", "dashboard_dimensions", "dashboard_status", "dashboard_virtual", "dashboard_azure",
                          "dashboard_optimization", "dashboard_sections", "dashboard_whatif", "dashboard_aicost", "dashboard_kubernetes", "dashboard_kpis",
-                         "dashboard_group_clues", "dashboard_topology", "recommendation_detail", "azure_resource_facts", "azure_resource_usage", "dashboard_safety", "dashboard_commitments"})
+                         "dashboard_group_clues", "dashboard_topology", "recommendation_detail", "azure_resource_facts", "azure_resource_usage", "dashboard_safety", "dashboard_commitments", "dashboard_bill"})
 
 
 # Google Cloud starts with its bill only: the overview, the cost explorer and the data page. Every other tool reads AWS and is refused.
 GCP_TOOLS = frozenset({"dashboard_commitments", "dashboard_optimization", "dashboard_safety", "dashboard_sections", "dashboard_whatif", "query_costs", "data_coverage", "dashboard_query", "dashboard_dimensions", "dashboard_status", "dashboard_gcp", "dashboard_virtual",
-                       "dashboard_kpis", "dashboard_aicost", "dashboard_kubernetes", "dashboard_topology", "recommendation_detail", "gcp_resource_facts", "gcp_resource_usage"})
+                       "dashboard_kpis", "dashboard_aicost", "dashboard_kubernetes", "dashboard_topology", "recommendation_detail", "gcp_resource_facts", "gcp_resource_usage", "dashboard_bill"})
 
 
 def azure_specs() -> list[dict]:
@@ -773,6 +774,10 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             from ..query import gcp_costs
             period = gcp_costs.check_period(arguments["period"])
             return _cached(backend, name + period, lambda: {"status": "ok", "facts": gcp_costs.athena_facts(backend, period, date.fromisoformat(backend.scope.reference_date))})
+        if name == "dashboard_bill":
+            from ..query import bill
+            month = bill.check_month(arguments["month"], date.fromisoformat(backend.scope.reference_date))
+            return _cached(backend, name + month, lambda: {"status": "ok", "facts": bill.athena_facts(backend, month)})
         if name == "dashboard_kubernetes":
             from ..query import kubernetes
             days = kubernetes.check_days(arguments["days"])

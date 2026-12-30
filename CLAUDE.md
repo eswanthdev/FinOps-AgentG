@@ -105,6 +105,11 @@ Paths are inside `application/`.
   It tests a workload, node pool, volume or cluster against a fixed list of measured facts (`FACTS`); a fact that was not measured never
   makes a card. A general check carries no amount: only the cluster's "fewer nodes" card is priced. Non-production is the workload's
   env or environment label, or else its namespace's name. A rule with neither a routine of its own (`MEASURED`) nor a check is advice.
+- "From usage to the bill" (owner's request, 30 December 2026) is `costlens/query/bill.py`: each bill line is in exactly one step, by a fixed
+  rule order, and the amount billed is the sum of the steps before rounding. AWS reads the CUR by billing period, Azure the charge type
+  and publisher type, Google Cloud the cost type and credit columns. A column the export lacks is named in `missing` and said on the
+  screen; nothing is guessed. AWS invoices come from `invoicing:ListInvoiceSummaries` alone (`costlens/query/invoices.py`), read-only and
+  kept an hour; without the permission the check is off and says so.
 - Match surrounding style and add focused tests for behavior changes.
 
 ## Look of the screens

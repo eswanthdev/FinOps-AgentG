@@ -64,6 +64,31 @@
 .glance-mover span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .glance-mover:hover { background: var(--surface); }
 .glance-month { min-height: 246px; margin-top: 26px; }
+.bill-strip { margin-top: 22px; padding: 4px 0 2px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); display: grid; gap: 10px; }
+.bill-strip[hidden] { display: none; }
+.bill-toggle { display: flex; align-items: baseline; gap: 6px 14px; flex-wrap: wrap; width: 100%; min-height: 44px; padding: 8px 0; border: 0; background: none; font: inherit; color: var(--ink); text-align: left; cursor: pointer; }
+.bill-title { font-weight: 600; font-size: 15px; }
+.bill-brief { flex: 1; min-width: 0; font-size: 14.5px; color: var(--ink-2); }
+.bill-show { font-size: 13.5px; color: var(--ink-3); }
+.bill-toggle:hover .bill-show { color: var(--accent); }
+.bill-months { display: flex; gap: 4px; }
+.bill-months button { border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 999px; padding: 5px 12px; min-height: 32px; font: inherit; font-size: 13px; cursor: pointer; }
+.bill-months button.active { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+.bill-steps { display: flex; flex-wrap: wrap; gap: 6px 26px; align-items: stretch; }
+.bill-step { display: grid; gap: 2px; justify-items: start; padding: 6px 0; border: 0; border-radius: 10px; background: none; font: inherit; color: var(--ink); text-align: left; }
+button.bill-step { cursor: pointer; }
+button.bill-step:hover .bill-amount { color: var(--accent); }
+.bill-name { font-size: 13.5px; color: var(--ink-2); }
+.bill-amount { font-size: 19px; font-weight: 650; letter-spacing: -.01em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bill-total { padding-left: 26px; border-left: 1px solid var(--line); border-radius: 0; }
+.bill-total .bill-amount { font-weight: 750; }
+.bill-invoices { display: grid; gap: 4px; padding-top: 4px; }
+.bill-invoice { display: grid; grid-template-columns: minmax(0, 1.6fr) auto minmax(0, 1.4fr); gap: 2px 18px; align-items: baseline; padding: 4px 0; }
+.bill-invoice .bill-amount { font-size: 15.5px; }
+.bill-says, .bill-sub, .bill-note { font-size: 13.5px; color: var(--ink-2); }
+.bill-sub { grid-column: 1 / -1; }
+.bill-invoice.flag .bill-says, .bill-invoice.flag .bill-amount { color: var(--up); }
+.bill-strip > .how { margin-bottom: 6px; }
 .glance-wait { min-height: 398px; display: grid; align-content: start; gap: 10px; }
 .glance-wait > i { width: 230px; height: 70px; border-radius: 12px; background: var(--line); animation: pulse 1.6s ease-in-out infinite; }
 .glance-wait .days { margin-top: 62px; animation: pulse 1.6s ease-in-out infinite; }
@@ -98,6 +123,11 @@
   .glance-top { flex-direction: column; align-items: stretch; }
   .glance-movers { flex: none; margin: 0 -10px; }
   .glance-month { min-height: 200px; }
+  .bill-steps { display: grid; gap: 0; }
+  .bill-step { grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 12px; width: 100%; min-height: 40px; padding: 8px 0; }
+  .bill-total { padding-left: 0; border-left: 0; border-top: 1px solid var(--line); }
+  .bill-invoice { grid-template-columns: minmax(0, 1fr) auto; }
+  .bill-says { grid-column: 1 / -1; }
   .days { height: 130px; gap: 2px; }
   .days-axis { gap: 2px; }
   .suggestions { grid-template-columns: 1fr; gap: 8px; }

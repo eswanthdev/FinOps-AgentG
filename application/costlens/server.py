@@ -93,7 +93,7 @@ def may_buy() -> bool:
 
 
 # The pages built for Google Cloud. Every other API reads AWS and is refused in the GCP workspace, so no AWS figure is shown there.
-GCP_PATHS = frozenset({"/api/activity", "/api/status", "/api/gcp", "/api/ai-costs", "/api/kubernetes", "/api/kubernetes/changes", "/api/kubernetes/connect", "/api/kubernetes/connect/revoke", "/api/home", "/api/k8s/overview", "/api/ai-providers", "/api/ai-providers/refresh", "/api/ai-providers/people", "/api/ai-providers/optimize", "/api/saas", "/api/saas/refresh", "/api/saas/upload", "/api/topology", "/api/query", "/api/dimensions", "/api/ask", "/api/ask/stream", "/api/dashboard/plan",
+GCP_PATHS = frozenset({"/api/activity", "/api/status", "/api/gcp", "/api/bill", "/api/ai-costs", "/api/kubernetes", "/api/kubernetes/changes", "/api/kubernetes/connect", "/api/kubernetes/connect/revoke", "/api/home", "/api/k8s/overview", "/api/ai-providers", "/api/ai-providers/refresh", "/api/ai-providers/people", "/api/ai-providers/optimize", "/api/saas", "/api/saas/refresh", "/api/saas/upload", "/api/topology", "/api/query", "/api/dimensions", "/api/ask", "/api/ask/stream", "/api/dashboard/plan",
                        "/api/virtual-tags", "/api/virtual-tags/preview", "/api/virtual-tags/together", "/api/virtual-tags/suggest",
                        "/api/audit", "/api/users", "/api/whatif", "/api/whatif/sections", "/api/whatif/stopped", "/api/whatif/check", "/api/whatif/ask",
                        "/api/optimize", "/api/recommendations/reviews", "/api/recommendations/safety", "/api/recommendations/investigate", "/api/recommendations/ask", "/api/recommendations/outcome",
@@ -183,6 +183,22 @@ def kubernetes_changes(conn, db_path) -> dict:
 
 _HOME: dict = {}
 HOME_SECONDS = 300
+
+
+def bill_strip(month: str) -> dict:
+    """From usage to the bill for the cloud in use, kept five minutes per person. For AWS the month's invoices are read beside it."""
+    from . import clouds
+    from .query import bill
+
+    def make():
+        if not cloud_app.enabled():
+            return {"status": "not_connected"}
+        found = bill.report(cloud_app.bill_facts(month), month, date.today())
+        if found["status"] == "ok" and found["cloud"] == "aws":
+            from .query import invoices
+            found["invoices"] = invoices.check(found)
+        return found
+    return home_cached(("bill", clouds.current(), month), make)
 
 
 def home_cached(key: tuple, make):
@@ -1794,6 +1810,14 @@ def make_handler(db_path: str, source_label: str):
                         else:
                             raise
                     return self._json(200, gcp_costs.report(facts, period, date.today()))
+                if path == "/api/bill":  # from usage to the bill: steps that add up to the amount billed, and for AWS the month's invoices
+                    self._user()
+                    from .query import bill
+                    try:
+                        month = bill.check_month(parse_qs(urlparse(self.path).query).get("month", [""])[0], date.today())
+                    except ValueError as exc:
+                        raise ApiError(400, "Choose this month or one of the 24 before it, as YYYY-MM.") from exc
+                    return self._json(200, bill_strip(month))
                 if path == "/api/kubernetes":  # Kubernetes cost from the bill: clusters, namespaces, workloads and idle capacity
                     self._user()
                     from .query import kubernetes

@@ -530,6 +530,13 @@ def ai_cost_facts(days):
 
 
 
+def bill_facts(month):
+    result = Client().invoke("bill", month=month)
+    if result.get("status") != "ok":
+        raise CloudUnavailable("The bill could not be read from the data lake")
+    return result["facts"]
+
+
 def gcp_facts(period):
     result = Client().invoke("gcp", period=period)
     if result.get("status") != "ok":
