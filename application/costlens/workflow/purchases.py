@@ -6,6 +6,10 @@ after AWS is asked. It is never an agent tool: no model can call this. Money is 
 
 Operator settings: COSTLENS_BUY_SAVINGS_PLANS=off switches buying off; COSTLENS_BUY_MAX_HOURLY_USD is the largest hourly commitment of
 one purchase (default 0.10, which is about 876 dollars over one year).
+
+One more buyer exists (owner's decision, 30 December 2026): the coverage policy in coverage_policy.py, a scheduled check and never an
+agent. An administrator switched it on with a typed confirmation of its monthly cap. Its purchases go through buy_for_policy here, with
+the same limit, the same single offering and the same record before and after.
 """
 from __future__ import annotations
 
@@ -148,15 +152,11 @@ def listing(conn) -> list[dict]:
              "savings_plan_id": r["savings_plan_id"], "error": r["error"], "created_at": r["created_at"]} for r in rows]
 
 
-def buy(conn, client, user: str, raw, token, confirm, today: date, now: str) -> dict:
-    """Buys one Savings Plan. The order is checked again here, the offering is looked up again, and the typed amount must match."""
-    if not enabled():
-        raise NotAllowed("Buying is switched off in CostLens.")
-    if not isinstance(token, str) or not TOKEN.fullmatch(token):
-        raise ValueError("The order has no valid number. Review it again.")
-    valid = check(raw, today)
-    if not isinstance(confirm, str) or confirm.strip() != valid["hourly_commitment"]:
-        raise ValueError(f"To confirm, type the hourly commitment exactly: {valid['hourly_commitment']}")
+POLICY_USER = "coverage policy"
+
+
+def _send(conn, client, user: str, valid: dict, token: str, now: str) -> dict:
+    """Writes the order down, asks AWS once, and writes down what AWS said."""
     offering_id = offering(client, valid)
     if not record(conn, token, user, valid, offering_id, now):
         raise ValueError("This order was already sent. Look at the purchases below before you order again.")
@@ -172,6 +172,39 @@ def buy(conn, client, user: str, raw, token, confirm, today: date, now: str) -> 
         raise ValueError("AWS did not accept the purchase, so nothing was bought. " + said) from exc
     settle(conn, token, "queued" if valid.get("start") else "bought", plan_id)
     return {"savings_plan_id": plan_id, "order": valid, "totals": totals(valid), "queued": bool(valid.get("start"))}
+
+
+def buy(conn, client, user: str, raw, token, confirm, today: date, now: str) -> dict:
+    """Buys one Savings Plan. The order is checked again here, the offering is looked up again, and the typed amount must match."""
+    if not enabled():
+        raise NotAllowed("Buying is switched off in CostLens.")
+    if not isinstance(token, str) or not TOKEN.fullmatch(token):
+        raise ValueError("The order has no valid number. Review it again.")
+    valid = check(raw, today)
+    if not isinstance(confirm, str) or confirm.strip() != valid["hourly_commitment"]:
+        raise ValueError(f"To confirm, type the hourly commitment exactly: {valid['hourly_commitment']}")
+    return _send(conn, client, user, valid, token, now)
+
+
+def buy_for_policy(conn, client, raw, token, approved_by: str, today: date, now: str) -> dict:
+    """One purchase of the coverage policy. The order passes the same check and limit as a person's order, and it starts now, never
+    on a later date. The confirmation is the one the administrator typed when switching the policy on; their name is kept with the order."""
+    if not enabled():
+        raise NotAllowed("Buying is switched off in CostLens.")
+    if not isinstance(token, str) or not TOKEN.fullmatch(token):
+        raise ValueError("The order has no valid number.")
+    if not isinstance(approved_by, str) or not approved_by.strip():
+        raise NotAllowed("No administrator switched this policy on.")
+    valid = check(raw, today)
+    if valid.get("start") or valid["plan_type"] not in ("COMPUTE_SP", "DATABASE_SP"):
+        raise NotAllowed("The coverage policy buys only Compute and Database Savings Plans that start now.")
+    return _send(conn, client, f"{POLICY_USER} (switched on by {approved_by.strip()[:120]})", valid, token, now)
+
+
+def by_policy(conn) -> list[dict]:
+    """Every order the coverage policy made, newest first."""
+    rows = conn.execute("SELECT * FROM sp_purchases WHERE user_id LIKE ? ORDER BY id DESC LIMIT 500", (POLICY_USER + "%",)).fetchall()
+    return [{"token": r["token"], "order": json.loads(r["order_json"]), "status": r["status"], "savings_plan_id": r["savings_plan_id"], "error": r["error"], "created_at": r["created_at"]} for r in rows]
 
 
 def client():

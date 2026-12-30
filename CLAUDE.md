@@ -59,6 +59,13 @@ Paths are inside `application/`.
 - The investigator must remain read-only; money in answers must be present in tool evidence.
 - Buying a Savings Plan is the only write to AWS (owner's decision, 19 December 2026). It lives in `costlens/workflow/purchases.py` alone:
   an administrator, a typed confirmation, an operator limit, and a record before and after. It is never an agent tool.
+- The coverage policy may buy by itself (owner's decision, 30 December 2026), in `costlens/workflow/coverage_policy.py`, with the purchase
+  itself still made in `purchases.py` (`buy_for_policy`). It is a daily job step and never an agent tool. Its rails: only Compute and
+  Database Savings Plans; watch mode first; buying switched on by an administrator who types the monthly cap again; an amount is bought
+  only when AWS's Purchase Analyzer shows the new plan used at least the policy's lowest utilisation; a cap per purchase, a cap per month
+  and the operator limit; one purchase a day for each kind of plan; no purchase until a week of use exists since the plans held last
+  changed (the look-back period starts the day after); a purchase with an unknown outcome stops it; a record of every check
+  (`sp_policy_checks`) and of every order before and after (`sp_purchases`). AWS only so far.
 - Buying an Azure savings plan (owner's decision, 23 December 2026) has the same rails, in `costlens/workflow/azure_purchases.py` alone:
   its own Azure identity (`AzureBuyerSecretName`; the reader identity never buys), Azure's validate check first, an administrator, a
   typed confirmation, an operator limit, and a record before and after. It is never an agent tool. Reservations are bought in the portal.

@@ -1598,6 +1598,13 @@ def make_handler(db_path: str, source_label: str):
                                             "setup": gcp_purchases.SETUP, "can_buy": may_buy(), "limit_vcpu": gcp_purchases.limit(),
                                             "projects": [p for p in (backend.scope.accounts if backend else ()) if p != "(no project)"],
                                             "plans": gcp_purchases.PLANS, "types": gcp_purchases.TYPES, "purchases": gcp_purchases.listing(conn)})
+                if path == "/api/commitments/policy":  # the coverage policy: what it is set to, and what each daily check found
+                    self._user()
+                    if clouds.is_azure() or clouds.is_gcp():
+                        raise ApiError(501, "The coverage policy is built for AWS Savings Plans so far.")
+                    from .workflow import coverage_policy
+                    return self._json(200, {"enabled": purchases.enabled() and cloud_app.enabled(), "can_buy": may_buy(), "limit_usd": str(purchases.limit()),
+                                            "policies": coverage_policy.listing(conn), "checks": coverage_policy.checks(conn)})
                 if path == "/api/commitments/purchases":  # what was ordered through CostLens, and whether this person may buy
                     self._user()
                     return self._json(200, {"enabled": purchases.enabled() and cloud_app.enabled(), "can_buy": may_buy(), "limit_usd": str(purchases.limit()), "purchases": purchases.listing(conn)})
@@ -2301,6 +2308,19 @@ def make_handler(db_path: str, source_label: str):
                         raise
                     orch.audit.record("commitments.gcp_purchase.bought", {"user": user, "token": data.get("token"), "commitment": bought["commitment"], "status": bought["status"], "order": bought["order"]})
                     return self._json(200, bought)
+                if path == "/api/commitments/policy":  # set by an administrator; letting it buy by itself needs the monthly cap typed again
+                    if clouds.is_azure() or clouds.is_gcp():
+                        raise ApiError(501, "The coverage policy is built for AWS Savings Plans so far.")
+                    if not may_buy():
+                        raise ApiError(403, "Only an administrator can set the coverage policy.")
+                    from .workflow import coverage_policy
+                    try:
+                        saved = coverage_policy.save(conn, user, data.get("policy"), data.get("confirm"), datetime.now(timezone.utc).isoformat(timespec="seconds"))
+                    except purchases.NotAllowed as exc:
+                        raise ApiError(403, str(exc)) from exc
+                    orch.audit.record("commitments.policy.saved", {"user": user, "plan_type": saved["plan_type"], "mode": saved["mode"], "settings": saved["settings"]})
+                    return self._json(200, {"enabled": purchases.enabled() and cloud_app.enabled(), "can_buy": may_buy(), "limit_usd": str(purchases.limit()),
+                                            "policies": coverage_policy.listing(conn), "checks": coverage_policy.checks(conn)})
                 if path in ("/api/commitments/quote", "/api/commitments/buy"):  # buying a Savings Plan: an administrator, a typed confirmation, a limit
                     if not cloud_app.enabled() or not purchases.enabled():
                         raise ApiError(403, "Buying is switched off in CostLens.")

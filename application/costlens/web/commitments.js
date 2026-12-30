@@ -8,7 +8,7 @@
   const st = { tab: "sp", page: { sp: "overview", ri: "overview" }, params: {}, cache: new Map(), seq: 0 };
 
   const PAGES = {
-    sp: [["overview", "Overview"], ["inventory", "Inventory"], ["recs", "Recommendations"], ["analyzer", "Purchase Analyzer"], ["buy", "Purchase Savings Plans"], ["util", "Utilization report"], ["cov", "Coverage report"]],
+    sp: [["overview", "Overview"], ["inventory", "Inventory"], ["recs", "Recommendations"], ["analyzer", "Purchase Analyzer"], ["buy", "Purchase Savings Plans"], ["policy", "Coverage policy"], ["util", "Utilization report"], ["cov", "Coverage report"]],
     ri: [["overview", "Overview"], ["inventory", "Inventory"], ["recs", "Recommendations"], ["util", "Utilization report"], ["cov", "Coverage report"]],
   };
   const PERIOD = [["7d", "Last 7 days"], ["30d", "Last 30 days"], ["90d", "Last 90 days"], ["mtd", "Month to date"], ["last_month", "Last month"],
@@ -167,7 +167,7 @@
     const seq = ++st.seq;
     page.textContent = "";
     page.appendChild(el("div", { class: "page-head" }, el("h2", { text: "Commitments" }),
-      el("p", { class: "muted", text: "Savings Plans and Reservations as in the AWS Billing and Cost Management console, from the same Cost Explorer APIs at payer level. CostLens changes nothing in AWS, except when an administrator buys a Savings Plan here." })));
+      el("p", { class: "muted", text: "Savings Plans and Reservations as in the AWS Billing and Cost Management console, from the same Cost Explorer APIs at payer level. CostLens changes nothing in AWS, except when an administrator buys a Savings Plan here or lets the coverage policy buy." })));
     page.appendChild(el("div", { class: "summary-row" },
       el("div", { class: "tabs", role: "tablist", "aria-label": "Commitment type" }, [["sp", "Savings Plans"], ["ri", "Reservations"]].map(([k, l]) =>
         el("button", { type: "button", role: "tab", class: st.tab === k ? "on" : "", "aria-selected": String(st.tab === k), text: l, onclick: () => go(k) })))));
@@ -177,6 +177,7 @@
     const k = key();
     if (k === "sp_analyzer") { analyzer(page, seq); return; }
     if (k === "sp_buy") { buyPage(page, seq); return; }
+    if (k === "sp_policy") { policyPage(page, seq); return; }
     const controls = selectors(k);
     if (controls) page.appendChild(controls);
     const body = el("div", { class: "stack" }, el("div", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), "Loading from AWS Cost Explorer…"));
@@ -542,6 +543,64 @@
       { label: "Hourly commitment", num: true, get: r => "$" + r.order.hourly_commitment, raw: r => r.order.hourly_commitment }, { label: "Whole term", num: true, get: r => money(r.totals.total_usd), raw: r => r.totals.total_usd },
       { label: "Result", get: r => STATUS[r.status] || r.status }, { label: "Savings Plan ID", get: r => r.savings_plan_id || (r.error ? r.error : "—") }], rows, { file: "savings-plans-ordered" })
       : empty("Nothing was ordered through CostLens yet.")));
+  }
+
+  // ------------------------------------------------------------ coverage policy: CostLens keeps coverage at a target
+  const POLICY_MODES = [["off", "Off"], ["watch", "Watch only: say what it would buy"], ["buy", "Buy by itself"]];
+  const POLICY_RESULT = { met: "Target met", waiting: "Waiting", capped: "Monthly cap reached", floor: "Use too low to buy", nothing: "No usage to cover", would_buy: "Would buy",
+                          bought: "Bought", refused: "Not bought: AWS refused", unknown: "Not known: check Inventory", failed: "Check failed", stopped: "Stopped" };
+  const policyState = { forms: {}, error: {}, saved: {} };
+  function policyCard(info, p, last, seq) {
+    const plan = p.plan_type, f = policyState.forms[plan] || (policyState.forms[plan] = Object.assign({ mode: p.mode, confirm: "" }, p.settings));
+    const locked = !info.can_buy, compute = plan === "COMPUTE_SP", d = last ? last.detail : {};
+    const field = (name, k, more) => { const box = el("input", Object.assign({ type: "text", "aria-label": name, value: String(f[k]), disabled: locked || null }, more || {})); box.addEventListener("input", () => { f[k] = box.value; }); return el("label", { class: "ctl" }, name, box); };
+    const pick = (name, k, list) => { const sel = el("select", { "aria-label": name, disabled: locked || null }, list.map(([v, t]) => el("option", { value: v, text: t }))); sel.value = f[k]; sel.addEventListener("change", () => { f[k] = sel.value; render(); }); return el("label", { class: "ctl" }, name, sel); };
+    const save = el("button", { class: "btn primary", type: "button", text: f.mode === "buy" ? "Save and let CostLens buy" : "Save", disabled: locked || null });
+    save.addEventListener("click", async () => {
+      save.disabled = true; policyState.error[plan] = ""; policyState.saved[plan] = "";
+      const whole = v => (/^\d+$/.test(String(v).trim()) ? Number(v) : String(v));
+      const policy = { plan_type: plan, mode: f.mode, target_coverage: whole(f.target_coverage), min_utilization: whole(f.min_utilization), term: f.term, payment: f.payment,
+                       max_purchase: String(f.max_purchase).trim(), max_month: String(f.max_month).trim(), wait_days: whole(f.wait_days) };
+      try { st.policyInfo = await U().api("/api/commitments/policy", { method: "POST", body: { policy, confirm: String(f.confirm || "").trim() } }); delete policyState.forms[plan]; policyState.saved[plan] = "Saved. The next hourly run starts a check with these settings."; }
+      catch (e) { policyState.error[plan] = e.message; }
+      if (seq === st.seq) render();
+    });
+    const state = p.mode === "off" ? "Off" : p.mode === "buy" ? `Buys by itself, switched on by ${p.updated_by}` : "Watches only";
+    const perMonth = Number(f.max_month) * (f.term === "THREE_YEARS" ? 26280 : 8760);
+    return card(label("plan_type", plan), state,
+      last ? kpis([["Coverage now", pct(d.coverage_now), `target ${d.target}%`], ["Last check", POLICY_RESULT[last.result] || last.result, day(last.day)],
+                   d.amount ? [last.result === "bought" ? "Bought" : "Amount", `$${d.amount} an hour`, d.totals ? `${money(d.totals.total_usd)} over the term` : ""] : null,
+                   d.utilization_with !== null && d.utilization_with !== undefined ? ["Use of the new plan", pct(d.utilization_with), `lowest allowed ${d.floor}%`] : null])
+           : el("div", { class: "notice neutral", text: p.mode === "off" ? "No check has run. Choose Watch only to see what the policy would buy, without buying anything." : (p.analysis_running ? "AWS is running today's analysis. The result is here after the next hourly run." : "The first check starts with the next hourly run.") }),
+      last && d.message ? el("div", { class: "notice neutral", text: d.message }) : null,
+      d.ending ? el("div", { class: "notice neutral", text: `${d.ending.plans} plan${d.ending.plans === 1 ? "" : "s"} of $${d.ending.hourly} an hour end${d.ending.plans === 1 ? "s" : ""} within 30 days, first on ${day(d.ending.first)}. Coverage drops then, and the policy measures again a week later.` }) : null,
+      el("div", { class: "cm-form" }, pick("Mode", "mode", POLICY_MODES), field("Target coverage (%)", "target_coverage", { inputmode: "numeric" }), field("Lowest use of a new plan (%)", "min_utilization", { inputmode: "numeric" }),
+        compute ? pick("Term", "term", OPTIONS.term) : null, compute ? pick("Payment option", "payment", OPTIONS.payment) : null,
+        field("Largest purchase ($ an hour)", "max_purchase", { inputmode: "decimal" }), field("Most added in a month ($ an hour)", "max_month", { inputmode: "decimal" }), field("Days to wait after plans change", "wait_days", { inputmode: "numeric" }),
+        f.mode === "buy" ? field(`Type the most added in a month (${String(f.max_month).trim()}) to confirm`, "confirm", { inputmode: "decimal", autocomplete: "off", placeholder: String(f.max_month).trim() }) : null),
+      f.mode === "buy" ? el("div", { class: "notice cm-warn", text: `A Savings Plan cannot be cancelled. In this mode CostLens buys without asking again: up to $${String(f.max_month).trim()} an hour in a month${Number.isFinite(perMonth) ? `, which is ${money(perMonth)} over the term` : ""}, and the same again each following month while coverage is below the target.` }) : null,
+      policyState.error[plan] ? el("div", { class: "notice error", text: policyState.error[plan] }) : null,
+      policyState.saved[plan] ? el("div", { class: "notice neutral", text: policyState.saved[plan] }) : null,
+      el("div", { class: "card-foot" }, save, locked ? el("span", { class: "muted", text: "Only an administrator can set the policy." }) : null));
+  }
+  async function policyPage(page, seq) {
+    const body = el("div", { class: "stack" }, el("div", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), "Loading…"));
+    page.appendChild(body);
+    try { st.policyInfo = st.policyInfo || await U().api("/api/commitments/policy"); } catch (e) { if (seq === st.seq) { body.textContent = ""; body.appendChild(el("div", { class: "notice error", text: e.message })); } return; }
+    if (seq !== st.seq) return;
+    const info = st.policyInfo; st.policyInfo = null;  // read again on the next visit
+    body.textContent = "";
+    if (!info.enabled) body.appendChild(el("div", { class: "notice neutral", text: "Buying is switched off in CostLens, so a policy can only watch." }));
+    const lastOf = plan => (info.checks || []).find(c => c.plan_type === plan);
+    (info.policies || []).forEach(p => body.appendChild(policyCard(info, p, lastOf(p.plan_type), seq)));
+    body.appendChild(U().how("How the policy works", `Once a day CostLens asks AWS's Purchase Analyzer what hourly commitment reaches the target coverage. It buys only Compute and Database Savings Plans, only when AWS's analysis shows the new plan would have been used at least as much as the lowest use you set, and never more than the caps here or the limit of $${info.limit_usd} an hour for any purchase in CostLens. After plans start or end it waits until a week of use with the new set of plans exists, so the same gap is never bought twice. A purchase is made at most once a day for each kind of plan.`));
+    const rows = info.checks || [];
+    body.appendChild(card("What the checks found", rows.length ? `${rows.length} check${rows.length === 1 ? "" : "s"}, newest first` : "", rows.length ? table([
+      { label: "Day", get: r => day(r.day), raw: r => r.day }, { label: "Savings Plan", get: r => label("plan_type", r.plan_type) }, { label: "Result", get: r => POLICY_RESULT[r.result] || r.result },
+      { label: "Coverage now", num: true, get: r => pct(r.detail.coverage_now), raw: r => r.detail.coverage_now }, { label: "With the purchase", num: true, get: r => pct(r.detail.coverage_with), raw: r => r.detail.coverage_with },
+      { label: "Use of the new plan", num: true, get: r => pct(r.detail.utilization_with), raw: r => r.detail.utilization_with },
+      { label: "Amount", num: true, get: r => (r.detail.amount ? "$" + r.detail.amount + " an hour" : "—"), raw: r => r.detail.amount || "" }, { label: "What happened", get: r => r.detail.message || "" }], rows, { file: "coverage-policy-checks" })
+      : empty("No check has run yet.", "A policy that watches or buys is checked once a day.")));
   }
 
   function noReservations(t) { return !t || !t.purchased_hours; }

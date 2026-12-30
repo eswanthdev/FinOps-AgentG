@@ -201,6 +201,14 @@ CREATE TABLE IF NOT EXISTS sp_purchases (
     id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL, order_json TEXT NOT NULL, offering_id TEXT NOT NULL,
     status TEXT NOT NULL, savings_plan_id TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
 
+-- The coverage policy: one row for each kind of Savings Plan it may keep at a target, and what each daily check found.
+CREATE TABLE IF NOT EXISTS sp_policies (
+    plan_type TEXT PRIMARY KEY, mode TEXT NOT NULL, settings_json TEXT NOT NULL, state_json TEXT NOT NULL DEFAULT '{}',
+    updated_by TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sp_policy_checks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, plan_type TEXT NOT NULL, day TEXT NOT NULL, result TEXT NOT NULL, detail_json TEXT NOT NULL,
+    token TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
+
 -- GitHub repositories connected for their Terraform code. No credential is kept here.
 CREATE TABLE IF NOT EXISTS repositories (
     id INTEGER PRIMARY KEY,

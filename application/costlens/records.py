@@ -36,7 +36,8 @@ RECORDS = (
     "conversations", "cost_budget_alerts", "cost_budgets", "dashboards", "decision_digests", "decisions", "gcp_cud_purchases",
     "gov_authored_rules", "gov_exceptions", "gov_guardrail_states", "gov_policies", "gov_rule_exceptions", "gov_rule_pull_requests",
     "gov_suggestions_dismissed", "kpi_goals", "kpi_targets", "memories", "notifications", "opt_changes", "opt_states", "pins",
-    "pipeline_keys", "rec_facts", "rec_investigations", "rec_outcomes", "rec_questions", "reports", "repositories", "sp_purchases",
+    "pipeline_keys", "rec_facts", "rec_investigations", "rec_outcomes", "rec_questions", "reports", "repositories", "sp_policies",
+    "sp_policy_checks", "sp_purchases",
     "user_workspaces", "virtual_tag_versions", "virtual_tags", "wf_events", "wf_objects", "wf_revisions",
 )
 # Trimmed by age on purpose (audit and conversation retention). Only added to the second copy, never tombstoned, and not guarded.

@@ -116,6 +116,21 @@ def run(db: str, group: str | None = None) -> dict:
             return rules.check_all(conn, lambda kinds: governance_inventory.survey(report, None, kinds=kinds), cloud_app.resource_costs)
         finally:
             conn.close()
+    def coverage_policy():
+        """Once a day each coverage policy that is not off asks AWS what reaches its target, and buys only when an administrator switched buying on."""
+        from datetime import date, datetime, timezone
+        from . import cloud_app
+        from .workflow import coverage_policy as policy
+        conn = connect(db)
+        try:
+            if not policy.active(conn):
+                return "no policy is switched on"
+            if not cloud_app.enabled():
+                return "skipped: no cloud data lake"
+            from .query import commitments_console
+            return policy.check_all(conn, commitments_console.from_environment(cloud_app.backend().scope), date.today(), datetime.now(timezone.utc))
+        finally:
+            conn.close()
     def budgets():
         """Once an hour every CostLens budget is measured against the bill and each reached alert level is told once."""
         from datetime import date, datetime, timezone
@@ -464,7 +479,7 @@ def run(db: str, group: str | None = None) -> dict:
         finally:
             conn.close()
     from .ingest import azure_export
-    steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("budgets", budgets), ("decisions", decisions), ("automations", automations), ("architecture", architecture), ("connections", connections), ("kubernetes", kubernetes), ("ai_providers", ai_providers), ("saas", saas), ("purge", purge), ("mail", mail), ("records", records_check), ("restore_drill", restore_drill)]
+    steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("budgets", budgets), ("decisions", decisions), ("automations", automations), ("coverage_policy", coverage_policy), ("architecture", architecture), ("connections", connections), ("kubernetes", kubernetes), ("ai_providers", ai_providers), ("saas", saas), ("purge", purge), ("mail", mail), ("records", records_check), ("restore_drill", restore_drill)]
     if azure_export.enabled():  # copies the Azure cost export into the lake when it changed; nothing is written to Azure
         from .ingest import azure_advisor, azure_resources
         steps[:0] = [("azure", azure_export.run), ("azure_advisor", azure_advisor.run), ("azure_resources", lambda: azure_resources.run(facts=azure_facts_inputs)),
