@@ -547,7 +547,7 @@
 
   // ------------------------------------------------------------ coverage policy: CostLens keeps coverage at a target
   const POLICY_MODES = [["off", "Off"], ["watch", "Watch only: say what it would buy"], ["buy", "Buy by itself"]];
-  const POLICY_RESULT = { met: "Target met", waiting: "Waiting", capped: "Monthly cap reached", floor: "Use too low to buy", nothing: "No usage to cover", would_buy: "Would buy",
+  const POLICY_RESULT = { met: "Target met", waiting: "Waiting", capped: "Monthly cap reached", floor: "Estimated utilization too low", nothing: "No usage to cover", would_buy: "Would buy",
                           bought: "Bought", refused: "Not bought: AWS refused", unknown: "Not known: check Inventory", failed: "Check failed", stopped: "Stopped" };
   const policyState = { forms: {}, error: {}, saved: {} };
   function policyCard(info, p, last, seq) {
@@ -570,11 +570,11 @@
     return card(label("plan_type", plan), state,
       last ? kpis([["Coverage now", pct(d.coverage_now), `target ${d.target}%`], ["Last check", POLICY_RESULT[last.result] || last.result, day(last.day)],
                    d.amount ? [last.result === "bought" ? "Bought" : "Amount", `$${d.amount} an hour`, d.totals ? `${money(d.totals.total_usd)} over the term` : ""] : null,
-                   d.utilization_with !== null && d.utilization_with !== undefined ? ["Use of the new plan", pct(d.utilization_with), `lowest allowed ${d.floor}%`] : null])
+                   d.utilization_with !== null && d.utilization_with !== undefined ? ["Estimated utilization", pct(d.utilization_with), `minimum ${d.floor}%`] : null])
            : el("div", { class: "notice neutral", text: p.mode === "off" ? "No check has run. Choose Watch only to see what the policy would buy, without buying anything." : (p.analysis_running ? "AWS is running today's analysis. The result is here after the next hourly run." : "The first check starts with the next hourly run.") }),
       last && d.message ? el("div", { class: "notice neutral", text: d.message }) : null,
       d.ending ? el("div", { class: "notice neutral", text: `${d.ending.plans} plan${d.ending.plans === 1 ? "" : "s"} of $${d.ending.hourly} an hour end${d.ending.plans === 1 ? "s" : ""} within 30 days, first on ${day(d.ending.first)}. Coverage drops then, and the policy measures again a week later.` }) : null,
-      el("div", { class: "cm-form" }, pick("Mode", "mode", POLICY_MODES), field("Target coverage (%)", "target_coverage", { inputmode: "numeric" }), field("Lowest use of a new plan (%)", "min_utilization", { inputmode: "numeric" }),
+      el("div", { class: "cm-form" }, pick("Mode", "mode", POLICY_MODES), field("Target coverage (%)", "target_coverage", { inputmode: "numeric" }), field("Minimum estimated utilization (%)", "min_utilization", { inputmode: "numeric" }),
         compute ? pick("Term", "term", OPTIONS.term) : null, compute ? pick("Payment option", "payment", OPTIONS.payment) : null,
         field("Largest purchase ($ an hour)", "max_purchase", { inputmode: "decimal" }), field("Most added in a month ($ an hour)", "max_month", { inputmode: "decimal" }), field("Days to wait after plans change", "wait_days", { inputmode: "numeric" }),
         f.mode === "buy" ? field(`Type the most added in a month (${String(f.max_month).trim()}) to confirm`, "confirm", { inputmode: "decimal", autocomplete: "off", placeholder: String(f.max_month).trim() }) : null),
@@ -593,12 +593,12 @@
     if (!info.enabled) body.appendChild(el("div", { class: "notice neutral", text: "Buying is switched off in CostLens, so a policy can only watch." }));
     const lastOf = plan => (info.checks || []).find(c => c.plan_type === plan);
     (info.policies || []).forEach(p => body.appendChild(policyCard(info, p, lastOf(p.plan_type), seq)));
-    body.appendChild(U().how("How the policy works", `Once a day CostLens asks AWS's Purchase Analyzer what hourly commitment reaches the target coverage. It buys only Compute and Database Savings Plans, only when AWS's analysis shows the new plan would have been used at least as much as the lowest use you set, and never more than the caps here or the limit of $${info.limit_usd} an hour for any purchase in CostLens. After plans start or end it waits until a week of use with the new set of plans exists, so the same gap is never bought twice. A purchase is made at most once a day for each kind of plan.`));
+    body.appendChild(U().how("How the policy works", `Once a day CostLens asks AWS's Purchase Analyzer what hourly commitment reaches the target coverage. It buys only Compute and Database Savings Plans, only when AWS's analysis gives the new plan an estimated utilization at or above your minimum, and never more than the caps here or the limit of $${info.limit_usd} an hour for any purchase in CostLens. After plans start or end it waits until a week of use with the new set of plans exists, so the same gap is never bought twice. A purchase is made at most once a day for each kind of plan.`));
     const rows = info.checks || [];
     body.appendChild(card("What the checks found", rows.length ? `${rows.length} check${rows.length === 1 ? "" : "s"}, newest first` : "", rows.length ? table([
       { label: "Day", get: r => day(r.day), raw: r => r.day }, { label: "Savings Plan", get: r => label("plan_type", r.plan_type) }, { label: "Result", get: r => POLICY_RESULT[r.result] || r.result },
       { label: "Coverage now", num: true, get: r => pct(r.detail.coverage_now), raw: r => r.detail.coverage_now }, { label: "With the purchase", num: true, get: r => pct(r.detail.coverage_with), raw: r => r.detail.coverage_with },
-      { label: "Use of the new plan", num: true, get: r => pct(r.detail.utilization_with), raw: r => r.detail.utilization_with },
+      { label: "Estimated utilization", num: true, get: r => pct(r.detail.utilization_with), raw: r => r.detail.utilization_with },
       { label: "Amount", num: true, get: r => (r.detail.amount ? "$" + r.detail.amount + " an hour" : "—"), raw: r => r.detail.amount || "" }, { label: "What happened", get: r => r.detail.message || "" }], rows, { file: "coverage-policy-checks" })
       : empty("No check has run yet.", "A policy that watches or buys is checked once a day.")));
   }

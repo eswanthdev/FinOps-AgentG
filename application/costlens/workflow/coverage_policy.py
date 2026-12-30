@@ -6,8 +6,8 @@ reaches the target coverage, and buys it only when every rail holds:
 - Only the wide plans: Compute and Database Savings Plans. Never a reservation, never an EC2 Instance plan.
 - Watch first. In watch mode the check writes down what it would buy and buys nothing.
 - Buying is switched on by an administrator who types the monthly cap again. Their name is kept with every purchase.
-- A utilisation floor: an amount is bought only when an AWS analysis of that amount, or of a larger one, shows the new plan would
-  have been used at least that much. A smaller commitment is never used less than a larger one, so a capped amount keeps the proof.
+- A minimum estimated utilization: an amount is bought only when an AWS analysis of that amount, or of a larger one, gives the
+  new plan at least that utilization. A smaller commitment is never used less than a larger one, so a capped amount keeps the proof.
 - Caps: the largest single purchase, the most added in a calendar month, and the operator's limit for any purchase in CostLens.
 - One purchase a day at most for each kind of plan, and none until a week of data exists in which the plans held did not change.
   The look-back period starts the day after the last plan started or ended, so a new plan is in every hour that is measured and
@@ -76,7 +76,7 @@ def check(raw) -> dict:
     if one > most:
         raise ValueError(f"The largest purchase is above the limit of ${most} an hour that is set for purchases in CostLens.")
     return {"plan_type": plan, "mode": mode, "settings": {
-        "target_coverage": _whole(raw, "target_coverage", 10, 100, "The target coverage"), "min_utilization": _whole(raw, "min_utilization", 50, 100, "The lowest utilisation"),
+        "target_coverage": _whole(raw, "target_coverage", 10, 100, "The target coverage"), "min_utilization": _whole(raw, "min_utilization", 50, 100, "The minimum estimated utilization"),
         "term": term, "payment": payment, "max_purchase": str(one), "max_month": str(_amount(raw, "max_month", "The most in a month", one)),
         "wait_days": _whole(raw, "wait_days", 7, 30, "The days to wait")}}
 
@@ -254,12 +254,12 @@ def _decide(conn, console, buyer, policy: dict, state: dict, today: date, now: d
     if analysed is None or analysed < STEP:
         return _finish(conn, plan, today, "met" if first else "floor", {**base, "message": "AWS's analysis gives no amount to buy for this target."}, stamp)
     if used is None:
-        return _finish(conn, plan, today, "failed", {**base, "message": "AWS's analysis gave no utilisation for the new plan, so nothing was bought."}, stamp)
+        return _finish(conn, plan, today, "failed", {**base, "message": "AWS's analysis gave no estimated utilization for the new plan, so nothing was bought."}, stamp)
     if used < s["min_utilization"]:
         tried = base["tried"] + [{"amount": _text(analysed), "utilization": float(used)}]
         smaller = min((analysed * used / s["min_utilization"]).quantize(STEP, ROUND_FLOOR), analysed - STEP)
         if state.get("round", 1) >= MAX_ROUNDS or smaller < STEP:
-            return _finish(conn, plan, today, "floor", {**base, "tried": tried, "message": f"No amount met the lowest utilisation of {s['min_utilization']}%: ${_text(analysed)} an hour would have been used {used}%. Use in this account moves too much for this floor."}, stamp)
+            return _finish(conn, plan, today, "floor", {**base, "tried": tried, "message": f"No amount reached the minimum estimated utilization of {s['min_utilization']}%: ${_text(analysed)} an hour has an estimated utilization of {used}%. Use in this account moves too much for this minimum."}, stamp)
         try:
             asked = _ask(console, plan, s, state["start"], state["end"], _text(smaller))
         except Exception as exc:  # noqa: BLE001

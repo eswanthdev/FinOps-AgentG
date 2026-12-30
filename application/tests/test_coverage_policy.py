@@ -65,7 +65,7 @@ def test_a_policy_has_only_known_parts_and_stays_under_the_limit():
         "target_coverage": 90, "min_utilization": 95, "term": "ONE_YEAR", "payment": "NO_UPFRONT", "max_purchase": "0.100", "max_month": "0.100", "wait_days": 7}
     for bad, said in (({"plan_type": "EC2_INSTANCE_SP", "mode": "watch"}, "Compute Savings Plans or Database"), ({"plan_type": "COMPUTE_SP", "mode": "always"}, "mode"),
                       ({"plan_type": "COMPUTE_SP", "mode": "watch", "max_purchase": "0.5"}, "above the limit"), ({"plan_type": "COMPUTE_SP", "mode": "watch", "target_coverage": 101}, "target coverage"),
-                      ({"plan_type": "COMPUTE_SP", "mode": "watch", "min_utilization": "95"}, "lowest utilisation"), ({"plan_type": "COMPUTE_SP", "mode": "watch", "wait_days": 3}, "days to wait"),
+                      ({"plan_type": "COMPUTE_SP", "mode": "watch", "min_utilization": "95"}, "minimum estimated utilization"), ({"plan_type": "COMPUTE_SP", "mode": "watch", "wait_days": 3}, "days to wait"),
                       ({"plan_type": "DATABASE_SP", "mode": "watch", "term": "THREE_YEARS"}, "1 year with no upfront"), ({"plan_type": "COMPUTE_SP", "mode": "watch", "sql": "x"}, "unknown part"),
                       ({"plan_type": "COMPUTE_SP", "mode": "watch", "max_month": "1e3"}, "most in a month")):
         with pytest.raises(ValueError, match=said):
@@ -144,7 +144,7 @@ def test_an_amount_used_too_little_is_made_smaller_or_not_bought(tmp_path):
     conn.execute("UPDATE sp_policies SET state_json = '{}'")
     never = Console([answer(used=50.0, hourly=0.05), answer(used=60.0), answer(used=70.0)])
     assert [run(conn, never, aws) for _ in range(4)][-1] == "floor" and len(never.asked) == 3 and len(aws.bought) == 1
-    assert "No amount met the lowest utilisation of 95%" in last(conn)[1]["message"]
+    assert "No amount reached the minimum estimated utilization of 95%" in last(conn)[1]["message"]
 
 
 def test_nothing_is_bought_when_the_target_is_met_or_aws_gives_no_answer(tmp_path):

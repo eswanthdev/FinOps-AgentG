@@ -62,7 +62,7 @@ Paths are inside `application/`.
 - The coverage policy may buy by itself (owner's decision, 30 December 2026), in `costlens/workflow/coverage_policy.py`, with the purchase
   itself still made in `purchases.py` (`buy_for_policy`). It is a daily job step and never an agent tool. Its rails: only Compute and
   Database Savings Plans; watch mode first; buying switched on by an administrator who types the monthly cap again; an amount is bought
-  only when AWS's Purchase Analyzer shows the new plan used at least the policy's lowest utilisation; a cap per purchase, a cap per month
+  only when AWS's Purchase Analyzer gives the new plan at least the policy's minimum estimated utilization; a cap per purchase, a cap per month
   and the operator limit; one purchase a day for each kind of plan; no purchase until a week of use exists since the plans held last
   changed (the look-back period starts the day after); a purchase with an unknown outcome stops it; a record of every check
   (`sp_policy_checks`) and of every order before and after (`sp_purchases`). AWS only so far.
