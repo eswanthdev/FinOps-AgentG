@@ -13,6 +13,9 @@ reaches the target coverage, and buys it only when every rail holds:
   The look-back period starts the day after the last plan started or ended, so a new plan is in every hour that is measured and
   the same gap is never bought twice.
 - A purchase whose outcome AWS did not tell stops the policy until the inventory shows what happened.
+- Waste first (owner's decision, 31 December 2026): what the open Optimize recommendations would remove of the use this kind of plan
+  pays for is held back from the amount, whole (query/waste_first.py). When the open fixes are as large as the amount, nothing is
+  bought, and when they cannot be read, nothing is bought that day.
 
 The purchase itself is made in purchases.py, the one place that buys. Nothing here is an agent tool, and every figure in a check
 comes from AWS's analysis. Money is exact decimal text.
@@ -228,7 +231,7 @@ def _start(conn, console, sp_client, plan: str, s: dict, today: date, now: datet
     return "analysis started"
 
 
-def _decide(conn, console, buyer, policy: dict, state: dict, today: date, now: datetime) -> str:
+def _decide(conn, console, buyer, policy: dict, state: dict, today: date, now: datetime, waste=None) -> str:
     plan, s, stamp = policy["plan_type"], policy["settings"], now.isoformat(timespec="seconds")
     base = {"target": s["target_coverage"], "floor": s["min_utilization"], "lookback": [state.get("start"), state.get("end")], "analyses": state.get("ids") or [], "tried": state.get("tried") or [], "ending": state.get("ending")}
     try:
@@ -266,16 +269,27 @@ def _decide(conn, console, buyer, policy: dict, state: dict, today: date, now: d
             return _finish(conn, plan, today, "failed", {**base, "tried": tried, "message": "AWS did not start the analysis of a smaller amount. " + _said(exc)}, stamp)
         _keep(conn, plan, {**state, "analysis_id": asked, "round": state.get("round", 1) + 1, "started": stamp, "asked": _text(smaller), "ids": base["analyses"] + [asked], "tried": tried})
         return "analysis of a smaller amount started"
+    held = Decimal(0)
+    if waste is not None:  # waste first: use that open fixes would remove is not committed to
+        try:
+            held = max(Decimal(waste(plan)), Decimal(0))
+        except Exception as exc:  # noqa: BLE001 - without the open fixes the amount is not known to be safe
+            return _finish(conn, plan, today, "failed", {**base, "message": "CostLens could not read the open Optimize recommendations, so it bought nothing. " + _said(exc)}, stamp)
+    wanted = analysed - held
+    base["open_fixes_hourly"] = _text(held)
+    if held and wanted < STEP:
+        return _finish(conn, plan, today, "fix_first", {**base, "message": f"Open Optimize recommendations would remove up to ${_text(held)} an hour of the use this plan pays for, as much as the ${_text(analysed)} an hour AWS's analysis gives. Nothing was bought. Fix them, or decide to keep those resources, and the policy measures again."}, stamp)
     caps = {"purchase": Decimal(s["max_purchase"]), "month": Decimal(s["max_month"]) - bought_this_month(conn, plan, today), "limit": purchases.limit()}
-    amount = min(analysed, *caps.values()).quantize(STEP, ROUND_FLOOR)
-    capped = next((name for name, value in caps.items() if value < analysed and value.quantize(STEP, ROUND_FLOOR) == amount), None)
+    amount = min(wanted, *caps.values()).quantize(STEP, ROUND_FLOOR)
+    capped = next((name for name, value in caps.items() if value < wanted and value.quantize(STEP, ROUND_FLOOR) == amount), None)
     base.update({"amount": _text(amount), "capped_by": capped})
     if amount < STEP:
         return _finish(conn, plan, today, "capped", {**base, "message": f"The policy already added ${s['max_month']} an hour this month, which is its monthly cap."}, stamp)
+    less = f", after holding back ${_text(held)} an hour that open Optimize recommendations would remove" if held else ""
     order = {"plan_type": plan, "term": s["term"], "payment": s["payment"], "hourly_commitment": _text(amount)}
     base["totals"] = purchases.totals(purchases.check(order, today))
     if policy["mode"] != "buy":
-        return _finish(conn, plan, today, "would_buy", {**base, "message": f"The policy would buy ${_text(amount)} an hour. It only watches, so nothing was bought."}, stamp)
+        return _finish(conn, plan, today, "would_buy", {**base, "message": f"The policy would buy ${_text(amount)} an hour{less}. It only watches, so nothing was bought."}, stamp)
     token = str(uuid.uuid5(uuid.NAMESPACE_URL, f"costlens-coverage-policy/{plan}/{today.isoformat()}"))  # one purchase a day for each kind of plan, whatever happens
     try:
         bought = purchases.buy_for_policy(conn, buyer(), order, token, policy["updated_by"], today, stamp)
@@ -285,11 +299,12 @@ def _decide(conn, console, buyer, policy: dict, state: dict, today: date, now: d
         row = conn.execute("SELECT status FROM sp_purchases WHERE token = ?", (token,)).fetchone()
         result = row["status"] if row and row["status"] in ("refused", "unknown") else "stopped"
         return _finish(conn, plan, today, result, {**base, "message": _said(exc)}, stamp, token if row else "")
-    return _finish(conn, plan, today, "bought", {**base, "savings_plan_id": bought["savings_plan_id"], "message": f"The policy bought ${_text(amount)} an hour."}, stamp, token)
+    return _finish(conn, plan, today, "bought", {**base, "savings_plan_id": bought["savings_plan_id"], "message": f"The policy bought ${_text(amount)} an hour{less}."}, stamp, token)
 
 
-def check_all(conn, console, today: date, now: datetime, sp_client=None, buyer=None) -> dict:
-    """One pass over every policy that is not off: start today's analysis, or read the one that is running and act on it."""
+def check_all(conn, console, today: date, now: datetime, sp_client=None, buyer=None, waste=None) -> dict:
+    """One pass over every policy that is not off: start today's analysis, or read the one that is running and act on it.
+    waste(plan_type) gives the hourly amount open Optimize recommendations would remove; the daily job always passes it."""
     done = {}
     for policy in listing(conn):
         if policy["mode"] == "off":
@@ -297,7 +312,7 @@ def check_all(conn, console, today: date, now: datetime, sp_client=None, buyer=N
         plan = policy["plan_type"]
         state = json.loads(conn.execute("SELECT state_json FROM sp_policies WHERE plan_type = ?", (plan,)).fetchone()["state_json"])
         if state.get("analysis_id"):
-            done[plan] = _decide(conn, console, buyer or purchases.client, policy, state, today, now)
+            done[plan] = _decide(conn, console, buyer or purchases.client, policy, state, today, now, waste)
         elif state.get("day") == today.isoformat():
             done[plan] = "checked today"
         else:

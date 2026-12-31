@@ -86,6 +86,16 @@ def may_approve() -> bool:
     return context is None or "approve" in workflow_access.ROLES[context.role]
 
 
+def fix_first(conn, plan_type=None, region="", commitment=None) -> dict:
+    """What is open in Optimize, shown before a commitment is bought. It informs and never stops a purchase: when the Optimize report
+    cannot be read, the page says so."""
+    try:
+        return cloud_app.waste_first(conn, plan_type, region, commitment)
+    except Exception as exc:  # noqa: BLE001 - the purchase page works without it and says the figures are missing
+        logging.getLogger(__name__).warning("fix first: the Optimize report was not read: %s", type(exc).__name__)
+        return {"unavailable": True}
+
+
 def may_buy() -> bool:
     """Buying stays with the administrator alone, whatever else a role may manage."""
     context = workflow_access.CURRENT.get()
@@ -1623,7 +1633,8 @@ def make_handler(db_path: str, source_label: str):
                                             "policies": coverage_policy.listing(conn), "checks": coverage_policy.checks(conn)})
                 if path == "/api/commitments/purchases":  # what was ordered through CostLens, and whether this person may buy
                     self._user()
-                    return self._json(200, {"enabled": purchases.enabled() and cloud_app.enabled(), "can_buy": may_buy(), "limit_usd": str(purchases.limit()), "purchases": purchases.listing(conn)})
+                    return self._json(200, {"enabled": purchases.enabled() and cloud_app.enabled(), "can_buy": may_buy(), "limit_usd": str(purchases.limit()), "purchases": purchases.listing(conn),
+                                            "fix_first": fix_first(conn) if cloud_app.enabled() and purchases.enabled() else None})
                 if path == "/api/commitments/analysis":  # Purchase Analyzer: where one analysis stands
                     if not cloud_app.enabled():
                         raise ApiError(501, "Purchase Analyzer needs the cloud data lake (AWS Cost Explorer).")
@@ -2352,7 +2363,9 @@ def make_handler(db_path: str, source_label: str):
                         raise ApiError(403, "Only an administrator can buy a Savings Plan.")
                     today = date.today()
                     if path == "/api/commitments/quote":
-                        return self._json(200, purchases.quote(savings_plans_client(), data.get("order"), today))
+                        quoted = purchases.quote(savings_plans_client(), data.get("order"), today)
+                        order = quoted["order"]
+                        return self._json(200, {**quoted, "fix_first": fix_first(conn, order["plan_type"], order.get("region", ""), order["hourly_commitment"])})
                     orch.audit.record("commitments.purchase.asked", {"user": user, "order": data.get("order") if isinstance(data.get("order"), dict) else None, "token": str(data.get("token"))[:36]})
                     try:
                         bought = purchases.buy(conn, savings_plans_client(), user, data.get("order"), data.get("token"), data.get("confirm"), today, datetime.now(timezone.utc).isoformat(timespec="seconds"))

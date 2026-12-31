@@ -797,17 +797,17 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
         if name == "dashboard_optimization":
             from ..query import optimize_lake
             view = arguments.get("view") or "overview"
-            if not isinstance(view, str) or not re.fullmatch(r"overview|actions|commitments|governance|applications|application|unplaced|idle|idle:[a-z]{1,20}|section:[a-z]{1,20}|service:[a-z0-9_]{1,40}", view):
-                raise ValueError("view must be overview, actions, commitments, governance, applications, application, unplaced, idle, idle:<id>, section:<id> or service:<key>")
+            if not isinstance(view, str) or not re.fullmatch(r"overview|actions|waste|commitments|governance|applications|application|unplaced|idle|idle:[a-z]{1,20}|section:[a-z]{1,20}|service:[a-z0-9_]{1,40}", view):
+                raise ValueError("view must be overview, actions, waste, commitments, governance, applications, application, unplaced, idle, idle:<id>, section:<id> or service:<key>")
             if getattr(backend, "source", "cur") == "azure":
                 from ..query import azure_optimize
                 # Actions, Commitments and Govern come later for Azure; the views by application read the Azure business groups
-                if view in ("actions", "commitments", "governance"):
+                if view in ("actions", "waste", "commitments", "governance"):
                     raise PermissionError("This is not available for Azure yet.")
                 report = azure_optimize.report(backend)
             elif getattr(backend, "source", "cur") == "gcp":  # Google Recommender and CostLens's own checks on Google's resource list
                 from ..query import gcp_optimize
-                if view in ("actions", "commitments", "governance", "applications", "application", "unplaced"):
+                if view in ("actions", "waste", "commitments", "governance", "applications", "application", "unplaced"):
                     raise PermissionError("This is not available for Google Cloud yet.")
                 report = gcp_optimize.report(backend)
             else:

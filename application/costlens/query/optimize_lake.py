@@ -1480,6 +1480,9 @@ def view(report, name="overview"):
     """A bounded slice of the report for one UI view (keeps tool responses well under 1 MB)."""
     if report.get("state") != "ok":
         return report
+    if name == "waste":  # what the open recommendations would remove, asked before a commitment is bought
+        from . import waste_first
+        return {"state": report["state"], **waste_first.view(report)}
     base = common(report)
     if name == "idle" or name.startswith("idle:"):  # what costs money while doing nothing, by kind of service
         from . import optimize_idle

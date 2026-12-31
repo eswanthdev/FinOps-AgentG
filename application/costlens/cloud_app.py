@@ -591,6 +591,14 @@ def optimization(view="overview", group="", value=""):
     return result["summary"]
 
 
+def waste_first(conn, plan_type=None, region="", commitment=None):
+    """What the open Optimize recommendations would remove, asked before a commitment is bought (query/waste_first.py). A recommendation
+    a person decided to keep, or marked as wrong, is not waste. AWS only so far."""
+    from .query import waste_first as rules
+    kept = {r[0] for r in conn.execute("SELECT recommendation_id FROM decisions WHERE status IN ('kept', 'wrong')")}
+    return rules.summary(optimization("waste"), kept, plan_type, region, commitment)
+
+
 def safety(ids, outcomes=None):
     """Go ahead, check first or keep, for up to twelve recommendations: a live read-only check, and what people recorded."""
     from .query import safety as rules

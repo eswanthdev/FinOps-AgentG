@@ -128,7 +128,8 @@ def run(db: str, group: str | None = None) -> dict:
             if not cloud_app.enabled():
                 return "skipped: no cloud data lake"
             from .query import commitments_console
-            return policy.check_all(conn, commitments_console.from_environment(cloud_app.backend().scope), date.today(), datetime.now(timezone.utc))
+            return policy.check_all(conn, commitments_console.from_environment(cloud_app.backend().scope), date.today(), datetime.now(timezone.utc),
+                                    waste=lambda plan: cloud_app.waste_first(conn, plan)["covered"]["hourly_usd"])
         finally:
             conn.close()
     def budgets():

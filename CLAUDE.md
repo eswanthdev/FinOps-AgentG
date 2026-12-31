@@ -66,6 +66,10 @@ Paths are inside `application/`.
   and the operator limit; one purchase a day for each kind of plan; no purchase until a week of use exists since the plans held last
   changed (the look-back period starts the day after); a purchase with an unknown outcome stops it; a record of every check
   (`sp_policy_checks`) and of every order before and after (`sp_purchases`). AWS only so far.
+- Waste first, then commit (owner's decision, 31 December 2026): `costlens/query/waste_first.py` says what the open, counted Optimize
+  recommendations would remove of the use a kind of Savings Plan pays for (the report's `waste` view). The purchase page shows it before
+  and at the review of an order and never stops a person's purchase. The coverage policy holds the whole amount back, and buys nothing
+  when the open fixes are as large as the amount or cannot be read. A recommendation a person kept or marked wrong is not waste. AWS only so far.
 - Buying an Azure savings plan (owner's decision, 23 December 2026) has the same rails, in `costlens/workflow/azure_purchases.py` alone:
   its own Azure identity (`AzureBuyerSecretName`; the reader identity never buys), Azure's validate check first, an administrator, a
   typed confirmation, an operator limit, and a record before and after. It is never an agent tool. Reservations are bought in the portal.

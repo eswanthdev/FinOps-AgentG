@@ -496,6 +496,24 @@
     if (seq !== st.seq) return;
     body.textContent = "";
     const info = b.info, set = (k, v, redraw) => { f[k] = v; b.quote = null; b.error = ""; if (redraw) render(); };
+    // Fix the waste first, then commit: what Optimize has open, before anything is bought.
+    const toOptimize = () => el("button", { class: "btn", type: "button", text: "Open Optimize", onclick: () => U().showView("optimize") });
+    const fixFirst = w => {
+      if (!w) return null;
+      if (w.unavailable) return el("div", { class: "notice neutral", text: "CostLens could not read the Optimize recommendations just now, so it cannot say what is still open. Look at Optimize before you commit." });
+      const open = w.open || { count: 0 }, idle = w.idle || { count: 0 }, c = w.covered;
+      if (!open.count) return el("div", { class: "notice neutral", text: "Optimize has no open recommendation with a saving, so nothing needs fixing before you commit." });
+      const recs = n => `${num(n, 0)} recommendation${n === 1 ? "" : "s"}`;
+      const lines = [`Optimize has ${recs(open.count)} open, worth ${money(open.monthly_usd)} a month${idle.count ? `. ${num(idle.count, 0)} of them ${idle.count === 1 ? "is an idle resource" : "are idle resources"}, costing ${money(idle.monthly_usd)} a month` : ""}.`];
+      if (c && c.count) {
+        lines.push(`${recs(c.count)} would remove use that this Savings Plan pays for: up to $${c.hourly_usd} an hour.`);
+        if (c.could_be_unused_hourly_usd) lines.push(Number(c.left_hourly_usd)
+          ? `If you buy now and fix them later, up to $${c.could_be_unused_hourly_usd} of the $${b.quote.order.hourly_commitment} an hour (${c.share_pct}%) could go unused for the whole term. After the fixes, $${c.left_hourly_usd} an hour is the amount still backed by use.`
+          : `If you buy now and fix them later, this whole commitment could go unused for the whole term.`);
+      } else if (c) lines.push("None of them removes use that this Savings Plan pays for, so they do not change this order.");
+      return el("div", { class: "notice cm-warn", role: "note", "aria-label": "Fix the waste first" }, el("strong", { text: "Fix the waste first, then commit. " }), lines.join(" "),
+        el("div", { class: "card-foot" }, toOptimize()));
+    };
     const pick = (name, k, list) => { const sel = el("select", { "aria-label": name }, OPTIONS[list].map(([v, t]) => el("option", { value: v, text: t }))); sel.value = f[k]; sel.addEventListener("change", () => set(k, sel.value, true)); return el("label", { class: "ctl" }, name, sel); };
     const text = (name, k, more) => { const box = el("input", Object.assign({ type: "text", "aria-label": name, value: f[k] }, more || {})); box.addEventListener("input", () => { f[k] = box.value; }); box.addEventListener("change", () => set(k, box.value, Boolean(b.quote))); return el("label", { class: "ctl" }, name, box); };
     if (!info.enabled) body.appendChild(el("div", { class: "notice neutral", text: "Buying is switched off in CostLens. You can still see what was ordered here." }));
@@ -519,6 +537,7 @@
           (() => { const sel = el("select", { "aria-label": "Start" }, el("option", { value: "now", text: "Now" }), el("option", { value: "later", text: "On a later date (queued)" })); sel.value = f.when; sel.addEventListener("change", () => set("when", sel.value, true)); return el("label", { class: "ctl" }, "Start", sel); })(),
           later ? text("Start date", "start", { type: "date", min: addDays(today(), 1) }) : null),
         b.error ? el("div", { class: "notice error", text: b.error }) : null,
+        b.quote ? null : fixFirst(info.fix_first),
         b.quote ? null : el("div", { class: "card-foot" }, review, el("span", { class: "muted", text: "Nothing is bought yet. The next step shows the whole cost." }))));
       if (b.quote) {
         const q = b.quote, typed = el("input", { type: "text", "aria-label": "Type the hourly commitment to confirm", placeholder: q.order.hourly_commitment, inputmode: "decimal", autocomplete: "off" });
@@ -531,6 +550,7 @@
           render();
         });
         body.appendChild(card("Review the order", "This is what you commit to", orderLines(q.order, q.totals),
+          fixFirst(q.fix_first),
           el("div", { class: "notice cm-warn", text: "A Savings Plan cannot be cancelled. You pay this commitment for the whole term, also in hours when you use less." }),
           el("div", { class: "cm-form" }, el("label", { class: "ctl" }, `Type the hourly commitment (${q.order.hourly_commitment}) to confirm`, typed)),
           el("div", { class: "card-foot" }, buy, el("button", { class: "btn", type: "button", text: "Change the order", onclick: () => { b.quote = null; render(); } }))));
@@ -547,7 +567,7 @@
 
   // ------------------------------------------------------------ coverage policy: CostLens keeps coverage at a target
   const POLICY_MODES = [["off", "Off"], ["watch", "Watch only: say what it would buy"], ["buy", "Buy by itself"]];
-  const POLICY_RESULT = { met: "Target met", waiting: "Waiting", capped: "Monthly cap reached", floor: "Estimated utilization too low", nothing: "No usage to cover", would_buy: "Would buy",
+  const POLICY_RESULT = { met: "Target met", waiting: "Waiting", capped: "Monthly cap reached", floor: "Estimated utilization too low", nothing: "No usage to cover", would_buy: "Would buy", fix_first: "Fix the waste first",
                           bought: "Bought", refused: "Not bought: AWS refused", unknown: "Not known: check Inventory", failed: "Check failed", stopped: "Stopped" };
   const policyState = { forms: {}, error: {}, saved: {} };
   function policyCard(info, p, last, seq) {
@@ -593,7 +613,7 @@
     if (!info.enabled) body.appendChild(el("div", { class: "notice neutral", text: "Buying is switched off in CostLens, so a policy can only watch." }));
     const lastOf = plan => (info.checks || []).find(c => c.plan_type === plan);
     (info.policies || []).forEach(p => body.appendChild(policyCard(info, p, lastOf(p.plan_type), seq)));
-    body.appendChild(U().how("How the policy works", `Once a day CostLens asks AWS's Purchase Analyzer what hourly commitment reaches the target coverage. It buys only Compute and Database Savings Plans, only when AWS's analysis gives the new plan an estimated utilization at or above your minimum, and never more than the caps here or the limit of $${info.limit_usd} an hour for any purchase in CostLens. After plans start or end it waits until a week of use with the new set of plans exists, so the same gap is never bought twice. A purchase is made at most once a day for each kind of plan.`));
+    body.appendChild(U().how("How the policy works", `Once a day CostLens asks AWS's Purchase Analyzer what hourly commitment reaches the target coverage. It buys only Compute and Database Savings Plans, only when AWS's analysis gives the new plan an estimated utilization at or above your minimum, and never more than the caps here or the limit of $${info.limit_usd} an hour for any purchase in CostLens. After plans start or end it waits until a week of use with the new set of plans exists, so the same gap is never bought twice. A purchase is made at most once a day for each kind of plan. Waste comes first: what the open Optimize recommendations would remove of the use a plan pays for is held back from the amount, and nothing is bought while that is as large as the amount itself.`));
     const rows = info.checks || [];
     body.appendChild(card("What the checks found", rows.length ? `${rows.length} check${rows.length === 1 ? "" : "s"}, newest first` : "", rows.length ? table([
       { label: "Day", get: r => day(r.day), raw: r => r.day }, { label: "Savings Plan", get: r => label("plan_type", r.plan_type) }, { label: "Result", get: r => POLICY_RESULT[r.result] || r.result },
