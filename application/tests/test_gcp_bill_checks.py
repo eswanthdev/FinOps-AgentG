@@ -98,6 +98,16 @@ def test_non_production_is_the_lines_own_label_or_the_projects_name():
     recs, _ = found(lines, project_name="Shop sandbox")
     assert set(recs) == {("gcp-run-idle-min-instances-nonprod", "api-dev"), ("gcp-run-idle-min-instances-nonprod", "jobs")}  # a production label still wins
     assert "In a project named as non-production (Shop sandbox)." in recs[("gcp-run-idle-min-instances-nonprod", "jobs")]["logic"]
+    from costlens.query import environment_facts
+    try:  # what Memory states about the project wins over its name; the line's own label still wins over both
+        environment_facts.put("gcp", {"environment": {PROJECT: "production"}})
+        assert set(found(lines, project_name="Shop sandbox")[0]) == {("gcp-run-idle-min-instances-nonprod", "api-dev")}
+        environment_facts.put("gcp", {"environment": {PROJECT: "development"}})
+        recs, _ = found(lines)
+        assert set(recs) == {("gcp-run-idle-min-instances-nonprod", "api-dev"), ("gcp-run-idle-min-instances-nonprod", "jobs")}
+        assert "In a project marked as non-production in Memory (My Shop)." in recs[("gcp-run-idle-min-instances-nonprod", "jobs")]["logic"]
+    finally:
+        environment_facts.put("gcp", {})
 
 
 def test_running_through_weekends_claims_only_the_weekend_cost():

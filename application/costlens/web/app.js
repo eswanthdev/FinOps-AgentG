@@ -249,7 +249,7 @@
   }
 
   // ------------------------------------------------------------ views
-  const VISUALIZE = ["chat", "explorer", "aicost", "kpis", "virtual", "showback", "topology"];  // the tabs of the Visualize section. What-if is part of Optimize (owner's decision, 1 January 2027)
+  const VISUALIZE = ["chat", "explorer", "aicost", "kpis", "virtual", "showback"];  // the tabs of the Visualize section. What-if is part of Optimize and Topology part of Memory (owner's decisions, 1 January 2027)
   // The pages that work on Azure data. The Azure workspace shows the same menu as AWS; the others say what is coming.
   // The Azure overview page ("azure") has no tab: Ask shows the month at a glance. It opens only to say Azure is not connected yet.
   const AZURE_VIEWS = ["home", "k8sws", "aiws", "saasws", "chat", "explorer", "whatif", "aicost", "kpis", "virtual", "showback", "topology", "dashboards", "data", "conversations", "reports", "memory", "optimize", "decisions", "rules", "commitments", "govern", "anomalies", "actions", "budgets", "runs", "workflow"];
@@ -292,14 +292,14 @@
     const soon = (state.cloud === "azure" && AZURE_SOON[v]) || (gcp && !GCP_VIEWS.includes(v));  // a module not built for this cloud yet: say so, never show AWS figures
     ["chat", "explorer", "whatif", "aicost", "kpis", "virtual", "showback", "topology", "dashboards", "data", "optimize", "commitments", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workqueue", "decisions", "rules", "workflow", "azure", "gcp", "home", "k8sws", "aiws", "saasws"].forEach(x => { $("view-" + x).hidden = soon || x !== v; });
     $("view-soon").hidden = !soon;
-    document.querySelectorAll(".nav-item[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === (VISUALIZE.includes(v) || v === "gcp" ? "chat" : v === "workqueue" || v === "decisions" || v === "rules" || v === "whatif" ? "optimize" : v)));  // the work queue and What-if are part of Optimize
+    document.querySelectorAll(".nav-item[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === (VISUALIZE.includes(v) || v === "gcp" ? "chat" : v === "workqueue" || v === "decisions" || v === "rules" || v === "whatif" ? "optimize" : v === "topology" ? "memory" : v)));  // the work queue and What-if are part of Optimize
     $("visualizeTabs").hidden = !VISUALIZE.includes(v);
     $("visualizeTabs").querySelectorAll("[data-tab]").forEach(b => {
       b.classList.toggle("active", b.dataset.tab === v);
       if (b.dataset.tab === v) { b.setAttribute("aria-current", "page"); b.parentNode.scrollLeft = b.offsetLeft - b.parentNode.offsetLeft - 40; } else b.removeAttribute("aria-current");
     });
     $("topbarKicker").textContent = v === "home" ? "CostLens" : v === "k8sws" ? "Kubernetes" : v === "aiws" ? "AI providers" : v === "saasws" ? "SaaS" : cloudName();  // the workspace; the way out is All workspaces
-    $("topbarTitle").textContent = { chat: "Visualize", explorer: "Cost explorer", whatif: "What-if", aicost: "AI costs", kpis: "KPI dashboard", virtual: "Business groups", showback: "Show/chargeback", topology: "Topology", dashboards: "Saved dashboards", data: "Data & coverage",
+    $("topbarTitle").textContent = { chat: "Visualize", explorer: "Cost explorer", whatif: "What-if", aicost: "AI costs", kpis: "KPI dashboard", virtual: "Business groups", showback: "Show/chargeback", topology: "Memory", dashboards: "Saved dashboards", data: "Data & coverage",
                                      conversations: "Conversations", reports: "Reports", memory: "Memory", runs: "Agent runs", actions:"Actions",workqueue:"Work queue",decisions:"Savings logbook",rules:"Optimize rules",workflow:"Workspace tools",
                                      azure: "Overview", gcp: "Overview", home: "Workspaces", k8sws: "Overview", aiws: "Overview", saasws: "Overview", optimize: "Optimize", commitments: "Commitments", govern: "Govern", anomalies: "Anomalies", budgets: "Budgets & forecasting" }[v];
     $("app").classList.remove("nav-open");

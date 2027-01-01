@@ -141,6 +141,8 @@ def run(db: str, group: str | None = None) -> dict:
         conn = connect(db)
         try:
             virtual_tags.CURRENT.set(virtual_tags.load(conn))
+            from .workflow import environment
+            environment.publish(conn)  # what Memory says about the accounts, for the reports this run builds
             send = alerts_sns.sender(alerts_sns.client(), alerts_sns.topic()) if alerts_sns.topic() else None
             site = "https://" + os.environ.get("COSTLENS_ALLOWED_HOSTS", "").split(",")[0].strip()
             return cost_budgets.check_all(conn, cloud_app.query, date.today(), datetime.now(timezone.utc).isoformat(timespec="seconds"), send, site)
@@ -363,6 +365,8 @@ def run(db: str, group: str | None = None) -> dict:
         conn = connect(db)
         try:
             virtual_tags.CURRENT.set(virtual_tags.load(conn))
+            from .workflow import environment
+            environment.publish(conn)  # what Memory says about the accounts, for the reports this run builds
             currency = cloud_app.azure_currency() or "USD"
             send = alerts_sns.sender(alerts_sns.client(), alerts_sns.topic()) if alerts_sns.topic() else None
             site = "https://" + os.environ.get("COSTLENS_ALLOWED_HOSTS", "").split(",")[0].strip()
@@ -400,6 +404,8 @@ def run(db: str, group: str | None = None) -> dict:
         conn = connect(db)
         try:
             virtual_tags.CURRENT.set(virtual_tags.load(conn))
+            from .workflow import environment
+            environment.publish(conn)  # what Memory says about the accounts, for the reports this run builds
             currency = cloud_app.gcp_currency() or "USD"
             send = alerts_sns.sender(alerts_sns.client(), alerts_sns.topic()) if alerts_sns.topic() else None
             site = "https://" + os.environ.get("COSTLENS_ALLOWED_HOSTS", "").split(",")[0].strip()

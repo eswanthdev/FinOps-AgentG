@@ -25,22 +25,77 @@
           try { await U().api("/api/conversations/" + c.id, { method: "DELETE", body: {} }); renderConversations(); } catch (e) { U().toast(e.message); } } }))))));
   }
 
+  // Memory. The shared part is what an administrator tells every agent about the environment: what each account is, who owns it,
+  // and notes. It reaches Ask, Optimize and Show/chargeback. Each person's own notes stay below it.
+  const memory = { search: "", all: false };
   async function renderMemory() {
-    const azure = (U().state || {}).cloud === "azure";
-    const p = page("memoryPage", "Memory", `Only you can add memory, here or by saying “remember that …” in chat. The agent cannot change it. Amounts are not kept, because they go stale. ` +
-      `These notes are for the ${azure ? "Azure" : "AWS"} workspace; the ${azure ? "AWS" : "Azure"} workspace has its own.`);
-    const input = el("input", { type: "text", maxlength: "300", placeholder: "e.g. I care about production accounts first", "aria-label": "New memory" });
-    const add = async () => {
-      if (!input.value.trim()) return;
-      try { await U().api("/api/memories", { method: "POST", body: { text: input.value } }); renderMemory(); } catch (e) { U().toast(e.message); }
+    const cloud = (U().state || {}).cloud || "aws";
+    const what = { azure: "subscription", gcp: "project" }[cloud] || "account";
+    const p = document.getElementById("memoryPage");
+    p.replaceChildren(U().memoryHead("memory"));
+    let d, mine;
+    try { [d, mine] = await Promise.all([U().api("/api/environment"), U().api("/api/memories")]); } catch (e) { return failed(p, e); }
+    const post = async (path, body, done) => { try { await U().api(path, { method: "POST", body }); U().toast(done); renderMemory(); } catch (e) { U().toast(e.message); } };
+    const envName = k => d.environments[k] || "";
+    const said = f => [envName(f.environment), f.shared ? "Shared by every team" : "", f.owner ? `Owner: ${f.owner}` : "", f.product ? `Product: ${f.product}` : ""].filter(Boolean).join(" · ");
+    const hint = h => [h.environment ? envName(h.environment).toLowerCase() : "", h.shared ? "shared by every team" : ""].filter(Boolean).join(" and ");
+
+    const c = d.counts;
+    p.appendChild(el("div", { class: "mem-top" }, el("div", null, el("span", { class: "glance-label", text: `${what}s described` }), el("div", { class: "mem-count", text: `${c.stated} of ${c.accounts}` })),
+      el("p", { class: "muted", text: c.suggested ? `${c.suggested} more ${c.suggested === 1 ? "has a name that suggests" : "have names that suggest"} what ${c.suggested === 1 ? "it is" : "they are"}. A suggestion counts for nothing until ${d.can_edit ? "you confirm it" : "an administrator confirms it"}.`
+        : d.can_edit ? "Nothing is guessed: an agent goes by what is stated here, and by the name only where nothing is stated." : "Only an administrator can change this." })));
+
+    const row = a => {
+      const f = a.stated || { environment: "", shared: false, owner: "", product: "" }, title = a.name && a.name !== a.account ? `${a.name} (${a.account})` : a.account;
+      if (!d.can_edit) return el("div", { class: "panel mem-row", "data-account": a.account }, el("strong", { text: title }), el("span", { class: a.stated ? "" : "muted", text: a.stated ? said(f) : a.suggested ? `Not described. Its name suggests ${hint(a.suggested)}.` : "Not described." }));
+      const env = el("select", { "aria-label": `Environment of ${title}` }, el("option", { value: "", text: "Not stated" }), Object.entries(d.environments).map(([k, v]) => el("option", { value: k, text: v })));
+      env.value = f.environment;
+      const shared = el("input", { type: "checkbox", "aria-label": `${title} is shared by every team` }); shared.checked = f.shared;
+      const owner = el("input", { type: "text", maxlength: "80", value: f.owner, placeholder: "Owner", "aria-label": `Owner of ${title}` });
+      const product = el("input", { type: "text", maxlength: "80", value: f.product, placeholder: "Product", "aria-label": `Product of ${title}` });
+      const save = fact => post("/api/environment/account", { fact: Object.assign({ account: a.account }, fact) }, `Saved for ${title}`);
+      return el("div", { class: "panel mem-row", "data-account": a.account },
+        el("div", { class: "mem-name" }, el("strong", { text: title }), a.known ? null : el("span", { class: "muted", text: "Not in the bill now" })),
+        el("div", { class: "mem-fields" }, env, el("label", { class: "mem-check" }, shared, el("span", { text: "Shared by every team" })), owner, product,
+          el("button", { class: "btn", type: "button", text: "Save", onclick: () => save({ environment: env.value, shared: shared.checked, owner: owner.value, product: product.value }) })),
+        a.suggested ? el("div", { class: "mem-hint" }, el("span", { class: "muted", text: `Its name suggests ${hint(a.suggested)}.` }),
+          el("button", { class: "btn small", type: "button", text: "Confirm", onclick: () => save({ environment: a.suggested.environment || f.environment, shared: a.suggested.shared || f.shared, owner: f.owner, product: f.product }) })) : null);
     };
-    p.appendChild(el("div", { class: "create-box agent-add" }, input, el("button", { class: "btn primary", type: "button", text: "Remember", onclick: add })));
-    let d;
-    try { d = await U().api("/api/memories"); } catch (e) { return failed(p, e); }
-    if (!d.memories.length) return p.appendChild(empty("Nothing remembered yet."));
-    p.appendChild(el("div", { class: "stack agent-list" }, d.memories.map(m => el("div", { class: "panel agent-row", "data-memory": m.id }, el("span", { text: m.text }),
+    const list = el("div", { class: "stack mem-list" });
+    const draw = () => {
+      const q = memory.search.trim().toLowerCase();
+      const found = d.accounts.filter(a => !q || (a.name + " " + a.account).toLowerCase().includes(q));
+      const shown = memory.all || q ? found : found.slice(0, 5);
+      list.replaceChildren(...(shown.length ? shown.map(row) : [empty(d.accounts.length ? "No account matches." : `No ${what} is in the bill yet.`)]),
+        found.length > shown.length ? el("button", { class: "btn-ghost", type: "button", text: `Show all ${found.length}`, onclick: () => { memory.all = true; draw(); } }) : "");
+    };
+    const search = el("input", { type: "search", value: memory.search, placeholder: `Search ${d.accounts.length} ${what}s`, "aria-label": `Search ${what}s`, oninput: e => { memory.search = e.target.value; draw(); } });
+    p.appendChild(el("h3", { class: "mem-head", text: `What each ${what} is` }));
+    if (d.accounts.length > 5) p.appendChild(el("div", { class: "agent-add" }, search));
+    p.appendChild(list);
+    draw();
+
+    p.appendChild(el("h3", { class: "mem-head", text: "Notes for every agent" }));
+    if (d.can_edit) {
+      const note = el("input", { type: "text", maxlength: "300", placeholder: "e.g. The checkout product runs in the payments and orders accounts", "aria-label": "New note for every agent" });
+      p.appendChild(el("div", { class: "create-box agent-add" }, note, el("button", { class: "btn primary", type: "button", text: "Tell every agent",
+        onclick: () => { if (note.value.trim()) post("/api/environment/notes", { text: note.value }, "Every agent now knows this"); } })));
+    }
+    p.appendChild(d.notes.length ? el("div", { class: "stack agent-list" }, d.notes.map(n => el("div", { class: "panel agent-row", "data-note": n.id }, el("span", { text: n.text }),
+      d.can_edit ? el("button", { class: "btn danger", type: "button", text: "Forget", onclick: async () => {
+        try { await U().api("/api/environment/notes/" + n.id, { method: "DELETE", body: {} }); renderMemory(); } catch (e) { U().toast(e.message); } } }) : null)))
+      : empty(d.can_edit ? "No notes yet. Describe your products, their components and anything an agent should know." : "An administrator has not added notes yet."));
+
+    p.appendChild(el("h3", { class: "mem-head", text: "Your own notes" }));
+    p.appendChild(el("p", { class: "muted", text: "Only for your questions in Ask, here or by saying “remember that …” in chat. Amounts are not kept, because they go stale." }));
+    const input = el("input", { type: "text", maxlength: "300", placeholder: "e.g. I care about production accounts first", "aria-label": "New memory" });
+    p.appendChild(el("div", { class: "create-box agent-add" }, input, el("button", { class: "btn primary", type: "button", text: "Remember",
+      onclick: () => { if (input.value.trim()) post("/api/memories", { text: input.value }, "Remembered"); } })));
+    p.appendChild(mine.memories.length ? el("div", { class: "stack agent-list" }, mine.memories.map(m => el("div", { class: "panel agent-row", "data-memory": m.id }, el("span", { text: m.text }),
       el("button", { class: "btn danger", type: "button", text: "Forget", onclick: async () => {
-        try { await U().api("/api/memories/" + m.id, { method: "DELETE", body: {} }); renderMemory(); } catch (e) { U().toast(e.message); } } })))));
+        try { await U().api("/api/memories/" + m.id, { method: "DELETE", body: {} }); renderMemory(); } catch (e) { U().toast(e.message); } } }))))
+      : empty("Nothing remembered yet."));
+    p.appendChild(U().how("How Memory is used", `Ask is given these facts and notes with every question. Optimize goes by the stated environment for its non-production rules and guesses from the name only where nothing is stated. Show/chargeback treats the cost of a ${what} marked shared as a shared cost. A note describes the environment and cannot change an agent's rules.`));
   }
 
   function markdown(r) {
@@ -122,6 +177,15 @@
       el("button", { class: "followup", type: "button", text: "Good answer", onclick: rate(1) }),
       el("button", { class: "followup", type: "button", text: "Bad answer", onclick: rate(-1) }));
   }
+
+  // Memory has two parts: what each account is, and the map of what is deployed, which an administrator can correct.
+  U().memoryHead = active => {
+    const cloud = (U().state || {}).cloud || "aws", what = { azure: "subscription", gcp: "project" }[cloud] || "account";
+    const tab = (view, text) => el("button", { class: "mem-tab" + (view === active ? " active" : ""), type: "button", "aria-pressed": String(view === active), text, onclick: () => U().showView(view) });
+    return el("div", { class: "page-head mem-page-head" }, el("h2", { text: "Memory" }),
+      el("p", { class: "muted", text: `What every agent knows about this environment. Ask, Optimize and Show/chargeback go by it, so tell it what no bill says: which ${what}s are production, which are shared, who owns them, and what each application really is.` }),
+      el("div", { class: "mem-tabs", role: "group", "aria-label": "Memory" }, tab("memory", "Environment"), tab("topology", "Topology")));
+  };
 
   window.CostLensAgent = { renderConversations, renderMemory, renderReports, renderRuns, runActions };
 })();

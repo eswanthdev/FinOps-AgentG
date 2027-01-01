@@ -75,6 +75,15 @@ def test_a_non_production_server_running_through_weekends_saves_only_its_weekend
     assert "Nights are not visible" in rec["savings_note"] and rec["evidence_source"] == ["Azure cost export"]
     assert rec["id"].startswith("azrule-") and rec["resource_id"] == "orders-dev" and rec["resource_type"] == "PostgreSQL flexible server"
     assert rec["learn_more"].startswith("https://learn.microsoft.com/")
+    from costlens.query import environment_facts
+    try:  # what Memory states about the subscription wins over its name
+        environment_facts.put("azure", {"environment": {SUB: "production"}})
+        assert ours(report(rows)) == {}
+        environment_facts.put("azure", {"environment": {SUB: "staging"}})
+        told = ours(report(rows))
+        assert set(told) == {(rule, PG), (rule, PG + "-prod")} and "marked as non-production in Memory (Production)" in told[(rule, PG + "-prod")]["logic"]
+    finally:
+        environment_facts.put("azure", {})
 
 
 def test_a_short_window_or_a_production_tag_makes_no_finding():

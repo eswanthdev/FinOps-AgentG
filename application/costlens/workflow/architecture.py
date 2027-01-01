@@ -123,6 +123,85 @@ def latest(conn, account: str | None) -> dict | None:
                                "new": rows("first_seen") if first != at else [], "gone": rows("gone_at")}}
 
 
+# ------------------------------------------------------------------------------------------------------------------ corrections
+# The map is read from the cloud, so it names an application as the cloud does (a stack, a resource group, a label) and cannot know
+# that two of them are one product. An administrator corrects it in Memory (owner's decision, 1 January 2027): a name, what it is, and
+# which other application it is part of. A correction is kept by the application's name as mapped, so the next day's map keeps it. It
+# changes what is shown and what the agents are told, never what was read: the map as read stays in arch_resources.
+MAX_NAME, MAX_WHAT = 80, 300
+
+
+class CorrectionError(ValueError):
+    pass
+
+
+def corrections(conn, account: str) -> dict:
+    return {r[0]: {"name": r[1], "description": r[2], "part_of": r[3], "by": r[4], "at": r[5]}
+            for r in conn.execute("SELECT app, name, description, part_of, updated_by, updated_at FROM arch_corrections WHERE account = ?", (account,))}
+
+
+def correct(conn, user: str, account: str, raw, now: str) -> dict:
+    """Keep one correction, or take it away when nothing is said. The application must be in the account's remembered map."""
+    from ..agent.session import _MONEY_RE, redact
+    row = conn.execute("SELECT data FROM arch_maps WHERE account = ?", (account,)).fetchone()
+    if not row or cloud_of(account) != _current():
+        raise CorrectionError("This account has no map yet.")
+    known = [t["name"] for t in json.loads(row[0]).get("topologies", [])]
+    if not isinstance(raw, dict) or raw.get("app") not in known:
+        raise CorrectionError("Choose an application from the map.")
+    app = raw["app"]
+    name, what, part_of = (" ".join(str(raw.get(k) or "").split()) for k in ("name", "description", "part_of"))
+    if len(name) > MAX_NAME or len(what) > MAX_WHAT:
+        raise CorrectionError(f"A name can be at most {MAX_NAME} characters and a description {MAX_WHAT}.")
+    if _MONEY_RE.search(name + " " + what):
+        raise CorrectionError("A correction cannot hold amounts, because they go stale.")
+    if redact(name) != name or redact(what) != what:
+        raise CorrectionError("This looks like a secret, so it was not saved.")
+    said = corrections(conn, account)
+    if part_of:
+        if part_of not in known or part_of == app:
+            raise CorrectionError("Choose another application of this map to put it in.")
+        if any(c["part_of"] == app for c in said.values()):
+            raise CorrectionError("Other applications are part of this one, so it cannot be put in another.")
+        if said.get(part_of, {}).get("part_of"):
+            raise CorrectionError(f"{part_of} is itself part of {said[part_of]['part_of']}. Put this one in that application.")
+    if not (name or what or part_of):
+        conn.execute("DELETE FROM arch_corrections WHERE account = ? AND app = ?", (account, app))
+        return {"app": app, "name": "", "description": "", "part_of": ""}
+    conn.execute("INSERT INTO arch_corrections(account, app, name, description, part_of, updated_by, updated_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(account, app) DO UPDATE SET "
+                 "name=excluded.name, description=excluded.description, part_of=excluded.part_of, updated_by=excluded.updated_by, updated_at=excluded.updated_at",
+                 (account, app, name, what, part_of, user, now))
+    return {"app": app, "name": name, "description": what, "part_of": part_of}
+
+
+def corrected(topologies: list[dict], said: dict) -> list[dict]:
+    """The applications as an administrator corrected them: named and described as stated, and one that is part of another drawn
+    inside it (its boxes, lines, resources and cost added). Each carries `key` (its name as mapped), `mapped_as` and `parts`."""
+    known = {t["name"] for t in topologies}
+    home = lambda name: said[name]["part_of"] if said.get(name, {}).get("part_of") in known else name  # noqa: E731
+    out, at = [], {}
+    for t in topologies:
+        if home(t["name"]) != t["name"]:
+            continue
+        c = said.get(t["name"]) or {}
+        made = {**t, "key": t["name"], "name": c.get("name") or t["name"], "description": c.get("description") or t["description"], "parts": [],
+                "mapped_as": {"name": t["name"], "description": t["description"]} if c.get("name") or c.get("description") else None,
+                "boxes": list(t.get("boxes") or []), "edges": list(t.get("edges") or [])}
+        at[t["name"]] = made
+        out.append(made)
+    for t in topologies:
+        whole = at.get(home(t["name"]))
+        if whole is None or home(t["name"]) == t["name"]:
+            continue
+        whole["parts"].append(t["name"])
+        whole["resources"] = int(whole.get("resources") or 0) + int(t.get("resources") or 0)
+        whole["nanos"] = int(whole.get("nanos") or 0) + int(t.get("nanos") or 0)
+        seen = {b["id"] for b in whole["boxes"]}
+        whole["boxes"] += [b for b in t.get("boxes") or [] if b["id"] not in seen]
+        whole["edges"] += [e for e in t.get("edges") or [] if e not in whole["edges"]]
+    return out
+
+
 def fresh(memory: dict | None, now: str) -> bool:
     return bool(memory) and _ago(memory["memory"]["scanned_at"], now) < timedelta(hours=FRESH_HOURS)
 
@@ -145,12 +224,14 @@ def brief(conn, cloud: str = "aws", money=None) -> str:
         what = {"azure": "Subscription", "gcp": "Project"}.get(cloud, "Account")
         parts.append(f"{what} {account}, mapped {at[:16].replace('T', ' ')} UTC: {len(data.get('topologies', []))} applications"
                      + (" (one for each resource group)." if cloud == "azure" else "."))
-        for t in data.get("topologies", [])[:15]:
+        for t in corrected(data.get("topologies", []), corrections(conn, account))[:15]:
             cost = f", about {money(t['nanos'])} in the last 30 days" if t.get("nanos") else ""
-            parts.append(f"- {t['name']}{cost}: {t['description']}")
+            told = " (named and described by an administrator)" if t["mapped_as"] else ""
+            inside = f" It includes what the cloud calls {', '.join(t['parts'])}." if t["parts"] else ""
+            parts.append(f"- {t['name']}{cost}: {t['description']}{told}{inside}")
             wires = conn.execute("SELECT r1.label, r2.label, l.why FROM arch_links l JOIN arch_resources r1 ON r1.account = l.account AND r1.resource = l.a "
-                                 "JOIN arch_resources r2 ON r2.account = l.account AND r2.resource = l.b WHERE l.account = ? AND l.gone_at IS NULL AND r1.app = ? "
-                                 "AND r1.glue = 0 AND r2.glue = 0 LIMIT 6", (account, t["name"])).fetchall()
+                                 "JOIN arch_resources r2 ON r2.account = l.account AND r2.resource = l.b WHERE l.account = ? AND l.gone_at IS NULL AND r1.app IN (" + ",".join("?" for _ in [t["key"], *t["parts"]]) + ") "
+                                 "AND r1.glue = 0 AND r2.glue = 0 LIMIT 6", (account, t["key"], *t["parts"])).fetchall()
             parts += [f"  {a} -> {b} ({why})" for a, b, why in wires]
         quiet = [label for (label,) in conn.execute(
             "SELECT r.label FROM arch_resources r WHERE r.account = ? AND r.gone_at IS NULL AND EXISTS (SELECT 1 FROM arch_usage u WHERE u.account = r.account AND u.resource = r.resource) "

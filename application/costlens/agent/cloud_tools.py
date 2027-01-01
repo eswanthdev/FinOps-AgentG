@@ -64,7 +64,7 @@ SPECS += [
     {"name":"dashboard_azure","description":"Sums behind the Azure page from the Azure cost export in the lake: total, previous period, daily cost by service, breakdowns and top resources. Azure only; never AWS.","input_schema":{"type":"object","additionalProperties":False,"properties":{"period":{"type":"string","description":"mtd, last_month, 30d or 90d"}},"required":["period"]}},
     {"name":"dashboard_gcp","description":"Sums behind the Google Cloud page from the GCP billing export in the lake: total after credits, previous period, credits, daily cost by service, breakdowns and top resources. GCP only; never AWS or Azure.","input_schema":{"type":"object","additionalProperties":False,"properties":{"period":{"type":"string","description":"mtd, last_month, 30d or 90d"}},"required":["period"]}},
     {"name":"dashboard_kubernetes","description":"Sums behind the Kubernetes page: each cluster's control plane, nodes, cost split by namespace and workload, and idle capacity, from the bill.","input_schema":{"type":"object","additionalProperties":False,"properties":{"days":{"type":"integer","description":"7, 30 or 90"}},"required":["days"]}},
-    {"name":"dashboard_showback","description":"Showback for one billing month: the bill summed by the groups of one business group and by the steps of From usage to the bill.","input_schema":{"type":"object","additionalProperties":False,"properties":{"month":{"type":"string","description":"The billing month as YYYY-MM"},"definition":{"type":"object","description":"The business group's rules and default"}},"required":["month","definition"]}},
+    {"name":"dashboard_showback","description":"Showback for one billing month: the bill summed by the groups of one business group and by the steps of From usage to the bill.","input_schema":{"type":"object","additionalProperties":False,"properties":{"month":{"type":"string","description":"The billing month as YYYY-MM"},"definition":{"type":"object","description":"The business group's rules and default"},"shared":{"type":"array","items":{"type":"string"},"description":"Accounts marked as shared: their cost is a shared cost"}},"required":["month","definition"]}},
     {"name":"dashboard_bill","description":"From usage to the bill for one billing month: the steps (usage, commitments, Marketplace, support, fees, discounts, credits, refunds, tax; for Azure and Google Cloud their own) that add up exactly to the amount billed, and for AWS the sum of each invoice number in the bill.","input_schema":{"type":"object","additionalProperties":False,"properties":{"month":{"type":"string","description":"The billing month as YYYY-MM"}},"required":["month"]}},
     {"name":"dashboard_aicost","description":"Sums behind the AI costs page: each AI charge per day, agent runtimes on days without a model call, prompt cache use, callers and owners.","input_schema":{"type":"object","additionalProperties":False,"properties":{"days":{"type":"integer","description":"30, 60 or 90"},"virtual":{"type":"object","description":"Virtual tags that name an owner or an app"}},"required":["days"]}},
     {"name":"dashboard_commitments","description":"Commitments console (read-only, payer level): Savings Plans and Reservations overview, inventory, recommendations, utilization and coverage from AWS Cost Explorer, cached and capped.","input_schema":{"type":"object","additionalProperties":False,"properties":{
@@ -273,7 +273,8 @@ def _cached(backend, name, build):
     """Reports change at most daily; reuse a result within one process for COSTLENS_REPORT_CACHE_SECONDS."""
     import time
     ttl = int(os.environ.get("COSTLENS_REPORT_CACHE_SECONDS", "3600"))
-    key = (name, backend.scope.workspace_id, backend.scope.accounts, backend.scope.reference_date)
+    from ..query import environment_facts
+    key = (name, backend.scope.workspace_id, backend.scope.accounts, backend.scope.reference_date, environment_facts.digest(environment_facts.of(backend)))  # a fact changed in Memory rebuilds it
     hit = _REPORTS.get(key)
     if hit and time.monotonic() - hit[0] < ttl:
         return copy.deepcopy(hit[1])
@@ -526,7 +527,9 @@ def _optimization_report(backend):
     import time
     ttl = float(os.environ.get("COSTLENS_OPT_REPORT_HOURS", "6")) * 3600
     rules = _optimization_rules(backend.scope.region)
-    key = ("optimization-report", backend.scope.workspace_id, backend.scope.accounts, backend.scope.reference_date, rules.digest, CODE_VERSION)
+    from ..query import environment_facts
+    stated = environment_facts.digest(environment_facts.of(backend))  # what Memory says about the accounts: a change rebuilds the report
+    key = ("optimization-report", backend.scope.workspace_id, backend.scope.accounts, backend.scope.reference_date, rules.digest, CODE_VERSION, stated)
     hit = _REPORTS.get(key)
     if hit and time.monotonic() - hit[0] < ttl:
         return hit[1]
@@ -541,7 +544,7 @@ def _optimization_report(backend):
         store = ce.S3Store(s3, bucket, prefix + "reports/", scope.account_id)
         cached = store.get(f"optimization-{scope.workspace_id}.json")
         if (cached and time.time() - cached.get("epoch", 0) < ttl and cached.get("reference_date") == scope.reference_date
-                and cached.get("rules_digest") == rules.digest and cached.get("code_version") == CODE_VERSION):
+                and cached.get("rules_digest") == rules.digest and cached.get("code_version") == CODE_VERSION and cached.get("environment", environment_facts.digest({"environment": {}, "shared": []})) == stated):
             _REPORTS[key] = (time.monotonic(), cached["report"])
             return cached["report"]
         commitments = ce.from_environment(scope)
@@ -555,7 +558,7 @@ def _optimization_report(backend):
             try:
                 store.put(f"optimization-{backend.scope.workspace_id}.json",
                           {"epoch": time.time(), "reference_date": backend.scope.reference_date, "rules_digest": rules.digest,
-                           "code_version": CODE_VERSION, "report": report})
+                           "code_version": CODE_VERSION, "environment": stated, "report": report})
             except Exception:  # noqa: BLE001 - the cache is an optimisation only
                 pass
     return report
@@ -780,7 +783,9 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             month = bill.check_month(arguments["month"], date.fromisoformat(backend.scope.reference_date))
             definition = virtual_tags.validate(arguments["definition"])
             import hashlib
-            return _cached(backend, name + month + hashlib.sha256(json.dumps(definition, sort_keys=True).encode()).hexdigest(), lambda: {"status": "ok", "facts": showback.athena_facts(backend, month, definition)})
+            shared = showback.check_shared(arguments.get("shared"))
+            return _cached(backend, name + month + hashlib.sha256(json.dumps([definition, shared], sort_keys=True).encode()).hexdigest(),
+                           lambda: {"status": "ok", "facts": showback.athena_facts(backend, month, definition, shared)})
         if name == "dashboard_bill":
             from ..query import bill
             month = bill.check_month(arguments["month"], date.fromisoformat(backend.scope.reference_date))

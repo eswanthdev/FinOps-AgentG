@@ -16,7 +16,7 @@ the UI on your own machine, use `infrastructure/agentcore/run_local_ui.ps1`; see
 
 ## Visualize
 
-Visualize is one menu entry with the tabs Ask, Cost explorer, AI costs, KPI dashboard, Business groups and Show/chargeback. What-if is opened from Optimize (1 January 2027) (`#visualizeTabs`, `VISUALIZE` in `app.js`).
+Visualize is one menu entry with the tabs Ask, Cost explorer, AI costs, KPI dashboard, Business groups and Show/chargeback. Topology is part of Memory (1 January 2027). What-if is opened from Optimize (1 January 2027) (`#visualizeTabs`, `VISUALIZE` in `app.js`).
 
 ## KPI dashboard
 

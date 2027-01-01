@@ -165,6 +165,8 @@ class Report:
         self.b, self.commitments_client, self.prices = backend, commitments, prices
         self.today = today or date.fromisoformat(backend.scope.reference_date)
         self.names = dict(backend.scope.account_names)
+        from . import environment_facts
+        self.environment = environment_facts.of(backend)  # what an administrator stated in Memory; a guess from the name only where nothing is stated
         self.catalogue = rules or Rules.bundled()
         self.notes = list(self.catalogue.notes)
         self.family_components = {}
@@ -303,8 +305,7 @@ class Report:
             through -= timedelta(days=1)
         self.cloudwatch_through = through
         where, params = self._cur_where({"start": through - timedelta(days=cw.LOOKBACK_DAYS - 1), "end": through + timedelta(days=1), "through": through})
-        words = "|".join(map(re.escape, cw.NON_PROD_WORDS))
-        nonprod = [a for a, n in self.names.items() if re.search(r"(?i)\b(" + words + r")\b", n)]
+        nonprod = self._non_production_accounts(cw.NON_PROD_WORDS)
         spike = self.catalogue.p("cloudwatch-log-ingestion-hourly-spike", "min_excess_gb") if self.catalogue.on("cloudwatch-log-ingestion-hourly-spike") else 5
         sql = cw.build_sql(self.b._table("cur"), where, through, nonprod, _literal, self.b.scope.max_rows, spike)
         rows, _ = self.b._execute("cur", sql, params)
@@ -425,8 +426,7 @@ class Report:
         through = self._complete_through(window, eo.QUERY_SCOPE_SQL)
         where, params = self._cur_where({"start": through - timedelta(days=engine.LOOKBACK_DAYS - 1), "end": through + timedelta(days=1), "through": through})
         t, max_rows = self.b._table("cur"), self.b.scope.max_rows
-        words = "|".join(map(re.escape, eo.NON_PROD_WORDS))
-        nonprod = [a for a, n in self.names.items() if re.search(r"(?i)\b(" + words + r")\b", n)]
+        nonprod = self._non_production_accounts(eo.NON_PROD_WORDS)
         accounts_sql = ",".join(_literal(a) for a in self.b.scope.accounts)
         jobs = {}
         for group in ("general", "volumes", "snapshots", "ipv4", "network"):
@@ -477,7 +477,7 @@ class Report:
         co = {eo._vol_id(r["arn"]): r for r in data.get("co_ebs", [])}
 
         def non_prod(rule_id, account):
-            return bool(re.search(r"(?i)\b(" + "|".join(map(re.escape, eo.NON_PROD_WORDS)) + r")\b", self.names.get(account, "")))
+            return self._non_production(account, eo.NON_PROD_WORDS)
 
         def co_filter(rule_id, row, refs):
             mode = eo.RULES[rule_id].get("co_filter")
@@ -546,8 +546,7 @@ class Report:
         through = self._complete_through(window, vr.QUERY_SCOPE_SQL)
         where, params = self._cur_where({"start": through - timedelta(days=engine.LOOKBACK_DAYS - 1), "end": through + timedelta(days=1), "through": through})
         t, max_rows = self.b._table("cur"), self.b.scope.max_rows
-        words = "|".join(map(re.escape, vr.NON_PROD_WORDS))
-        nonprod = [a for a, n in self.names.items() if re.search(r"(?i)\b(" + words + r")\b", n)]
+        nonprod = self._non_production_accounts(vr.NON_PROD_WORDS)
         jobs = {}
         for group in vr.GROUPS:
             if any(self.catalogue.on(rid) for rid in vr.engine_rules(group) if rid in vr.RULES):
@@ -588,7 +587,7 @@ class Report:
         period = f"CUR 2.0 hourly, {engine.LOOKBACK_DAYS} complete days to {through}"
 
         def non_prod(rule_id, account):
-            return bool(re.search(r"(?i)\b(" + "|".join(map(re.escape, vr.NON_PROD_WORDS)) + r")\b", self.names.get(account, "")))
+            return self._non_production(account, vr.NON_PROD_WORDS)
 
         def classify(spec, f):
             c = spec.get("classification")
@@ -641,7 +640,7 @@ class Report:
         def non_prod(rule_id, account):
             if "non_prod_account_words" in CHECKS[rule_id]["parameters"]:
                 return self._non_prod(account, rule_id)
-            return bool(re.search(r"(?i)\b(" + "|".join(map(re.escape, cw.NON_PROD_WORDS)) + r")\b", self.names.get(account, "")))
+            return self._non_production(account, cw.NON_PROD_WORDS)
 
         enabled = [r for r in rows if self.catalogue.on(r["rule"])]
         evaluated = {(r["account_id"], r["region"]) for r in enabled}
@@ -737,13 +736,35 @@ class Report:
         return f"{name} ({account_id})" if name else account_id
 
     def _non_prod(self, account_id, rule):
-        words = self.catalogue.p(rule, "non_prod_account_words")
-        return bool(re.search(r"(?i)\b(" + "|".join(map(re.escape, words)) + r")\b", self.names.get(account_id, "")))
+        return self._non_production(account_id, self.catalogue.p(rule, "non_prod_account_words"))
+
+    def _non_production(self, account_id, words):
+        """Non-production by what an administrator stated in Memory; by the words in the account's name only when nothing is stated."""
+        from . import environment_facts
+        by_name = bool(re.search(r"(?i)\b(" + "|".join(map(re.escape, words)) + r")\b", self.names.get(account_id, "")))
+        return environment_facts.non_production(self.environment, account_id, by_name)
+
+    def _non_production_accounts(self, words):
+        return sorted(a for a in set(self.names) | set(self.environment["environment"]) if self._non_production(a, words))
+
+    STATED = (("an account named as non-production", "an account marked as non-production in Memory"),
+              ("account name (non-production naming)", "Memory (environment stated by an administrator)"),
+              ("Environment inferred from the account name (no environment tags in CUR)", "Environment stated in Memory by an administrator"),
+              ("Environment inferred from the account name", "Environment stated in Memory by an administrator"))
+
+    def _as_stated(self, value):
+        if isinstance(value, str):
+            for old, new in self.STATED:
+                value = value.replace(old, new)
+            return value
+        return [self._as_stated(v) for v in value] if isinstance(value, list) else value
 
     def rec(self, **fields):
         fields.setdefault("overlaps", [])
         fields.setdefault("counted", False)
         fields["account"] = self._account(fields.get("account_id", ""))
+        if self.environment["environment"].get(fields.get("account_id", "")):  # the environment was stated, not read from the name: say so
+            fields = {k: self._as_stated(v) for k, v in fields.items()}
         fields["resource_key"] = resource_key(fields.get("resource_arn") or fields.get("resource_id"))
         return fields
 

@@ -531,7 +531,10 @@ def ai_cost_facts(days):
 
 
 def showback_facts(month, definition):
-    result = Client().invoke("showback", month=month, definition=definition)
+    from . import clouds
+    from .query import environment_facts
+    shared = environment_facts.get(clouds.current())["shared"]  # accounts an administrator marked as shared in Memory
+    result = Client().invoke("showback", month=month, definition=definition, **({"shared": shared} if shared else {}))
     if result.get("status") != "ok":
         raise CloudUnavailable("The bill could not be read from the data lake")
     return result["facts"]
@@ -805,6 +808,13 @@ def ask(conn,question,previous,user_id,conversation,past,on_event=None,anomaly_i
             known = ""
     else:
         known = architecture.brief(conn)
+    told = ""
+    try:  # Memory: what an administrator stated about the accounts, for every agent
+        from .workflow import environment
+        if environment.stated(conn) or environment.notes(conn):  # the account names are asked for only when there is something to tell
+            told = environment.brief(conn, {a["value"]: a["label"] for a in cached_dimensions().get("account", [])})[:6000]
+    except Exception:  # noqa: BLE001 - the question is answered without it
+        told = ""
     found = ""
     if clouds.is_azure() or clouds.is_gcp():  # what the hourly anomaly check found, so "why did it go up?" starts from it
         from . import azure_anomalies
@@ -827,7 +837,7 @@ def ask(conn,question,previous,user_id,conversation,past,on_event=None,anomaly_i
             on_event({"type":"step","text":f"Coordinator routed this to {names}. Investigating cloud evidence through AgentCore…"})
     started = time.monotonic()
     try:
-        response = Client().invoke("ask",question=question,previous=previous,history=past,notes=notes,**({"architecture":known} if known else {}),
+        response = Client().invoke("ask",question=question,previous=previous,history=past,notes=notes,**({"architecture":known} if known else {}),**({"environment":told} if told else {}),
                                    **({"anomalies":found} if found else {}),**({"anomaly":chosen,"anomaly_query":opening} if chosen else {}))
     except CloudUnavailable:
         session.record_run(conn,user_id,conversation,"AgentCore scoped investigator",question,

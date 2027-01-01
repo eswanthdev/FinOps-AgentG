@@ -36,7 +36,7 @@ from .store import connect, utc_now
 from .agent import authored_rules, governance_inventory, policy_ledger
 from .workflow import enabled as workflow_enabled, stages as workflow_stages
 from .workflow import api as workflow_api, access as workflow_access, storage as workflow_storage
-from .workflow import purchases, repositories, workspace_access
+from .workflow import environment, purchases, repositories, workspace_access
 
 WEB_DIR = Path(__file__).parent / "web"
 STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "explorer.js": "text/javascript", "topology.js": "text/javascript", "kpis.js": "text/javascript", "virtual.js": "text/javascript", "showback.js": "text/javascript", "whatif.js": "text/javascript", "activity.js": "text/javascript", "aicost.js": "text/javascript", "kubernetes.js": "text/javascript", "workspaces.js": "text/javascript", "ai-providers.js": "text/javascript", "saas.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
@@ -103,7 +103,7 @@ def may_buy() -> bool:
 
 
 # The pages built for Google Cloud. Every other API reads AWS and is refused in the GCP workspace, so no AWS figure is shown there.
-GCP_PATHS = frozenset({"/api/activity", "/api/status", "/api/gcp", "/api/bill", "/api/showback", "/api/showback.csv", "/api/showback/settings", "/api/showback/close", "/api/showback/reopen", "/api/ai-costs", "/api/kubernetes", "/api/kubernetes/changes", "/api/kubernetes/connect", "/api/kubernetes/connect/revoke", "/api/home", "/api/k8s/overview", "/api/ai-providers", "/api/ai-providers/refresh", "/api/ai-providers/people", "/api/ai-providers/optimize", "/api/saas", "/api/saas/refresh", "/api/saas/upload", "/api/topology", "/api/query", "/api/dimensions", "/api/ask", "/api/ask/stream", "/api/dashboard/plan",
+GCP_PATHS = frozenset({"/api/topology/correct", "/api/environment", "/api/environment/account", "/api/environment/notes", "/api/activity", "/api/status", "/api/gcp", "/api/bill", "/api/showback", "/api/showback.csv", "/api/showback/settings", "/api/showback/close", "/api/showback/reopen", "/api/ai-costs", "/api/kubernetes", "/api/kubernetes/changes", "/api/kubernetes/connect", "/api/kubernetes/connect/revoke", "/api/home", "/api/k8s/overview", "/api/ai-providers", "/api/ai-providers/refresh", "/api/ai-providers/people", "/api/ai-providers/optimize", "/api/saas", "/api/saas/refresh", "/api/saas/upload", "/api/topology", "/api/query", "/api/dimensions", "/api/ask", "/api/ask/stream", "/api/dashboard/plan",
                        "/api/virtual-tags", "/api/virtual-tags/preview", "/api/virtual-tags/together", "/api/virtual-tags/suggest",
                        "/api/audit", "/api/users", "/api/whatif", "/api/whatif/sections", "/api/whatif/stopped", "/api/whatif/check", "/api/whatif/ask",
                        "/api/optimize", "/api/recommendations/reviews", "/api/recommendations/safety", "/api/recommendations/investigate", "/api/recommendations/ask", "/api/recommendations/outcome",
@@ -116,7 +116,7 @@ GCP_PATHS = frozenset({"/api/activity", "/api/status", "/api/gcp", "/api/bill", 
                        "/api/govern", "/api/govern/suggestions", "/api/govern/suggestions/accept", "/api/govern/suggestions/dismiss", "/api/govern/ledger", "/api/govern/costs", "/api/govern/ask", "/api/govern/rules",
                        "/api/govern/rules/exception", "/api/govern/rules/exception/end", "/api/govern/rules/remove",
                        "/api/govern/code", "/api/govern/code/credit", "/api/govern/code/keys", "/api/govern/code/keys/revoke", "/api/govern/code/modes", "/api/repositories"})
-GCP_PREFIXES = ("/api/kpi-goals", "/api/kpis", "/api/conversations", "/api/reports", "/api/memories", "/api/dashboards", "/api/virtual-tags/", "/api/users/", "/api/agent/runs/")
+GCP_PREFIXES = ("/api/environment/", "/api/kpi-goals", "/api/kpis", "/api/conversations", "/api/reports", "/api/memories", "/api/dashboards", "/api/virtual-tags/", "/api/users/", "/api/agent/runs/")
 
 
 ACCOUNT_FORMS = {"azure": r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "gcp": r"[a-z][a-z0-9-]{4,28}[a-z0-9]", "aws": r"\d{12}"}
@@ -224,7 +224,9 @@ def showback_page(conn, month: str, group: str = "") -> dict:
         except Exception as exc:  # noqa: BLE001 - the month stands without the comparison
             logging.getLogger(__name__).warning("showback: the month before was not read: %s", type(exc).__name__)
         return showback.report(cloud_app.showback_facts(month, definition), definition, settings, month, date.today(), before)
-    return {**home_cached(("showback", clouds.current(), month, json.dumps([settings, definition], sort_keys=True)), make), **base}
+    from .query import environment_facts
+    shared = environment_facts.get(clouds.current())["shared"]  # accounts Memory marks as shared: their cost is a shared cost
+    return {**home_cached(("showback", clouds.current(), month, json.dumps([settings, definition, shared], sort_keys=True)), make), **base}
 
 
 def bill_strip(month: str) -> dict:
@@ -1364,6 +1366,7 @@ def make_handler(db_path: str, source_label: str):
                 if path.startswith("/api/") and workflow_access.CURRENT.get() is not None:  # access is by workspace: refused here, whatever the page asks
                     self.workspaces = workspace_access.check(conn, workflow_access.CURRENT.get(), path, clouds.current(), self.command)
                 virtual_tags.CURRENT.set(virtual_tags.load(conn))
+                environment.publish(conn)  # what Memory says about the accounts of this workspace, for every report this request builds
                 if path.startswith("/api/workflow/"):
                     if not workflow_enabled():
                         raise ApiError(404, "Workflow features are not enabled.")
@@ -1820,8 +1823,11 @@ def make_handler(db_path: str, source_label: str):
                                 log.warning("usage read: %s", type(exc).__name__)
                             found = architecture.latest(conn, live["account"])
                     memory = found["memory"]
+                    said = architecture.corrections(conn, found["account"])  # what an administrator corrected in Memory: names, descriptions, what is part of what
+                    found = {**found, "topologies": architecture.corrected(found["topologies"], said)}
                     text = lambda value, size: str(value)[:size]
-                    change = lambda rows: [{"resource": text(r["resource"], 200), "label": text(r["label"], 80), "kind": text(r["kind"], 40), "app": text(r["app"], 80)} for r in rows][:20]
+                    named = {part: t["name"] for t in found["topologies"] for part in (t["key"], *t["parts"])}  # an application is called what the corrected map calls it
+                    change = lambda rows: [{"resource": text(r["resource"], 200), "label": text(r["label"], 80), "kind": text(r["kind"], 40), "app": text(named.get(r["app"], r["app"]), 80)} for r in rows][:20]
                     return self._json(200, {"memory": None if memory is None else {"scanned_at": text(memory["scanned_at"], 30), "first_scanned_at": text(memory["first_scanned_at"], 30), "scans": int(memory["scans"]),
                                                        "applications": int(memory["applications"]), "resources": int(memory["resources"]), "links": int(memory["links"]),
                                                        "new_count": int(memory["new_count"]), "gone_count": int(memory["gone_count"]), "new": change(memory["new"]), "gone": change(memory["gone"]),
@@ -1830,7 +1836,10 @@ def make_handler(db_path: str, source_label: str):
                                             "config": {text(k, 30): text(v, 120) for k, v in list((found.get("config") or {}).items())[:12]},
                                             "account": text(found["account"], size), "accounts": [{"id": text(a["id"], size), "name": text(a.get("name") or "", 80)} for a in found["accounts"]][:200],
                                             "others": int(found.get("others") or 0), "unknown": [text(u, 240) for u in found.get("unknown") or []][:20], "notes": [text(u, 300) for u in found.get("notes") or []][:5],
-                                            "topologies": [{"name": text(t["name"], 80), "description": text(t["description"], 400), "resources": int(t["resources"]), "display": display(t["nanos"]) if t["nanos"] >= 5_000_000 else "less than 1 cent" if t["nanos"] else None,
+                                            "can_edit": may_buy(),
+                                            "topologies": [{"key": text(t["key"], 80), "parts": [text(p, 80) for p in t["parts"]][:20], "correction": ({k: text(said[t["key"]][k], 400) for k in ("name", "description", "by", "at")} if t["key"] in said else None),
+                                                            "mapped_as": ({k: text(v, 400) for k, v in t["mapped_as"].items()} if t["mapped_as"] else None),
+                                                            "name": text(t["name"], 80), "description": text(t["description"], 400), "resources": int(t["resources"]), "display": display(t["nanos"]) if t["nanos"] >= 5_000_000 else "less than 1 cent" if t["nanos"] else None,
                                                             "boxes": [{"id": text(b["id"], 200), "label": text(b["label"], 40), "kind": text(b["kind"], 40), "column": int(b["column"]), "count": int(b["count"])} for b in t["boxes"]],
                                                             "edges": [[text(a, 200), text(b, 200)] for a, b in t["edges"]]} for t in found["topologies"]]})
                 if path == "/api/whatif/stopped":
@@ -1885,6 +1894,13 @@ def make_handler(db_path: str, source_label: str):
                         else:
                             raise
                     return self._json(200, gcp_costs.report(facts, period, date.today()))
+                if path == "/api/environment":  # Memory, the shared part: what an administrator told every agent about the accounts
+                    try:
+                        names = {a["value"]: a["label"] for a in cloud_app.cached_dimensions().get("account", [])} if cloud_app.enabled() else engine.account_names(conn)
+                    except Exception as exc:  # noqa: BLE001 - what is stated is still shown
+                        logging.getLogger(__name__).warning("environment: the accounts were not listed: %s", type(exc).__name__)
+                        names = {}
+                    return self._json(200, environment.page(conn, names, may_buy()))
                 if path in ("/api/showback", "/api/showback.csv"):  # the month's bill by the groups of a business group; closed months are chargeback
                     self._user()
                     from .query import bill, showback
@@ -2640,6 +2656,33 @@ def make_handler(db_path: str, source_label: str):
                         raise ApiError(400, "This repository is already connected.") from exc
                     orch.audit.record("repository.connected", {"repository": f"{repo['owner']}/{repo['name']}", "branch": repo["branch"], "folder": repo["folder"], "user": user})
                     return self._json(201, {"id": cur.lastrowid, "name": f"{repo['owner']}/{repo['name']}", "folders": len(found)})
+                if path == "/api/topology/correct":  # an administrator corrects the map in Memory: a name, what it is, what it is part of
+                    from .workflow import architecture
+                    if not may_buy():
+                        raise ApiError(403, "Only an administrator can correct the map.")
+                    account = str(data.get("account") or "")
+                    if not re.fullmatch(ACCOUNT_FORMS.get(clouds.current(), r"\d{12}"), account):
+                        raise ApiError(400, "Choose an account from the list.")
+                    try:
+                        saved = architecture.correct(conn, user, account, data.get("correction"), utc_now())
+                    except architecture.CorrectionError as exc:
+                        raise ApiError(400, str(exc)) from exc
+                    orch.audit.record("topology.corrected", {"user": user, "account": account, "correction": saved})
+                    return self._json(200, saved)
+                if path in ("/api/environment/account", "/api/environment/notes"):  # an administrator tells every agent about the environment
+                    if not may_buy():
+                        raise ApiError(403, "Only an administrator can change what every agent is told about the environment.")
+                    try:
+                        if path == "/api/environment/account":
+                            saved = environment.save_account(conn, user, data.get("fact"), utc_now())
+                            orch.audit.record("environment.account.saved", {"user": user, "fact": saved})
+                        else:
+                            saved = environment.add_note(conn, user, data.get("text"), utc_now())
+                            orch.audit.record("environment.note.added", {"user": user, "id": saved["id"]})
+                    except session.SessionError as exc:
+                        raise ApiError(400, str(exc)[:1].upper() + str(exc)[1:]) from exc
+                    environment.publish(conn)
+                    return self._json(201 if path.endswith("/notes") else 200, saved)
                 if path in ("/api/showback/settings", "/api/showback/close", "/api/showback/reopen"):  # an administrator sets the split and closes a month
                     from .query import bill, showback
                     if not may_buy():
@@ -2827,6 +2870,14 @@ def make_handler(db_path: str, source_label: str):
                     if not budgets.delete(conn, int(mb.group(1))):
                         raise ApiError(404, "Budget not found")
                     return self._json(200, {"deleted": int(mb.group(1))})
+                told = re.match(r"^/api/environment/notes/(\d{1,12})$", path)
+                if told:
+                    if not may_buy():
+                        raise ApiError(403, "Only an administrator can change what every agent is told about the environment.")
+                    if not environment.delete_note(conn, int(told.group(1))):
+                        raise ApiError(404, "Note not found")
+                    Orchestrator(conn).audit.record("environment.note.deleted", {"id": int(told.group(1)), "user": user})
+                    return self._json(200, {"deleted": int(told.group(1))})
                 repo = re.match(r"^/api/repositories/(\d{1,12})$", path)
                 if repo:
                     if not conn.execute("DELETE FROM repositories WHERE id = ?", (int(repo.group(1)),)).rowcount:

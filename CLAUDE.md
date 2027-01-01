@@ -126,6 +126,20 @@ Paths are inside `application/`.
   follows the settings. AWS, Azure and Google Cloud, each read as its own From usage to the bill (owner's request, 1 January 2027):
   AWS shares support and tax, Azure and Google Cloud share tax, and Google Cloud's credits stay with the group whose lines they are on.
   Settings and closed months are kept per cloud. Sending statements to owners is not built yet.
+- Memory is what every agent knows about the environment (owner's decisions, 1 January 2027), `costlens/workflow/environment.py`: for each
+  account, subscription or project its environment (production, staging, test, development, sandbox), whether it is shared by every team,
+  its owner and its product, and plain notes. One set for each cloud, edited by administrators only and shared by everyone. A name only
+  suggests a fact; a suggestion counts for nothing until an administrator confirms it. It applies to every part: Ask is given it as
+  `<environment>`; Optimize's non-production rules go by it in all three clouds and fall back to the name only where nothing is stated
+  (a resource's own tag or label still wins in Azure and Google Cloud); Show/chargeback puts the cost of an account marked shared in
+  the shared pool. The facts reach the report builders through `costlens/query/environment_facts.py`, published at the start of each
+  request and job run, and a changed fact rebuilds cached reports. Govern is given the facts through Ask; policies by environment
+  are not built yet. Each person's own notes ("remember that …") stay as before, for Ask only.
+- Topology is part of Memory (owner's decision, 1 January 2027): the Memory page has two parts, Environment and Topology, and Topology
+  is no longer a Visualize tab. An administrator corrects the map there (`architecture.correct`, table `arch_corrections`): an
+  application's name, what it is, and which other application it is part of. A correction is kept by the name as mapped, so the next
+  day's map keeps it; it changes what is shown and what the agents are told (`architecture.corrected`, `architecture.brief`), never
+  what was read. Moving a single resource to another application is not built yet.
 - What-if is part of Optimize (owner's decision, 1 January 2027): it is opened from the Optimize page, not from a Visualize tab.
 - Ask in chat (owner's decision, 1 January 2027; Teams first, Slack next) is `costlens/chat/`. A question asked in Teams gets the Ask
   tab's own answer (`chat/answer.py`: the fixed planner and the query engine; no amount is computed there) as one card. Chat only

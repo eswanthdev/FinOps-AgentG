@@ -1,6 +1,8 @@
 """Topology: the shape of each application in one account, from stacks, template references and what is attached in AWS."""
 import json
 
+import pytest
+
 from costlens.query import topology
 
 from .test_belonging import ACCOUNT, ARN, REGION, USD, Client, one
@@ -131,9 +133,10 @@ def test_the_topology_tab_lists_applications_and_draws_the_open_one(page):  # no
         route.fulfill(status=200, content_type="application/json", body=json.dumps({"account": ACCOUNT, "accounts": [{"id": ACCOUNT, "name": "shop-prod"}, {"id": "222222222222", "name": "shop-staging"}], "others": 2, "unknown": first["unknown"],
             "topologies": [{**t, "display": "$9.00"}, {**lake, "display": None}]}))
     page.route("**/api/topology**", answer)
-    page.get_by_role("button", name="Topology", exact=True).click()
+    page.evaluate("window.CostLensUI.showView('memory')")
+    page.locator(".mem-tabs").get_by_role("button", name="Topology").click()  # Topology is part of Memory
     page.get_by_text("applications in shop-prod").wait_for()
-    assert page.locator("#topbarTitle").inner_text() == "Topology" and asked == [""]
+    assert page.locator("#topbarTitle").inner_text() == "Memory" and asked == [""] and page.locator("#topologyPage .mem-tab.active").inner_text() == "Topology"
     assert "null" not in page.locator("#topologyPage").inner_text()
     shop = page.locator('[data-topology="shop"]')
     assert "A function behind an API and a schedule, using a bucket and a table." in shop.inner_text() and "$9.00 in 30 days" in shop.inner_text()
@@ -157,3 +160,110 @@ def test_the_topology_tab_lists_applications_and_draws_the_open_one(page):  # no
     page.get_by_role("button", name="shop-staging (222222222222)").click()
     page.get_by_text("applications in shop-prod").wait_for()
     assert asked[-1] == "?account=222222222222" and not page.errors
+
+
+# ------------------------------------------------------------------ corrections, made in Memory
+def two():
+    base = found()
+    shop = base["topologies"][0]
+    lake = {"name": "shop-lake", "description": "5 buckets and a data catalog.", "resources": 31, "nanos": 4_000_000_000, "members": [], "links": [],
+            "boxes": [{"id": "bucket:2", "label": "5 buckets", "kind": "bucket", "column": 2, "count": 5}], "edges": []}
+    return {**base, "topologies": [shop, lake]}
+
+
+def test_an_administrator_names_describes_and_joins_applications_and_the_map_as_read_stays(tmp_path):
+    from costlens import store
+    from costlens.workflow import architecture
+    conn = store.connect(tmp_path / "t.sqlite")
+    now = "2027-01-01T10:00:00+00:00"
+    with pytest.raises(architecture.CorrectionError, match="no map yet"):
+        architecture.correct(conn, "me", ACCOUNT, {"app": "shop", "name": "Checkout"}, now)
+    architecture.remember(conn, two(), now)
+    for bad, word in (({"app": "nope", "name": "x"}, "from the map"), ({"app": "shop", "name": "x" * 81}, "at most 80"), ({"app": "shop", "description": "costs $500 a month"}, "amounts"),
+                      ({"app": "shop", "part_of": "shop"}, "another application"), ({"app": "shop", "part_of": "gone"}, "another application"), ("x", "from the map")):
+        with pytest.raises(architecture.CorrectionError, match=word):
+            architecture.correct(conn, "me", ACCOUNT, bad, now)
+    assert architecture.correct(conn, "me", ACCOUNT, {"app": "shop", "name": " Checkout ", "description": "The checkout API and its data"}, now) == {"app": "shop", "name": "Checkout", "description": "The checkout API and its data", "part_of": ""}
+    architecture.correct(conn, "me", ACCOUNT, {"app": "shop-lake", "part_of": "shop"}, now)
+    with pytest.raises(architecture.CorrectionError, match="cannot be put in another"):
+        architecture.correct(conn, "me", ACCOUNT, {"app": "shop", "part_of": "shop-lake"}, now)
+    read = architecture.latest(conn, ACCOUNT)["topologies"]
+    assert [t["name"] for t in read] == ["shop", "shop-lake"]  # what was read is kept as read
+    made = architecture.corrected(read, architecture.corrections(conn, ACCOUNT))
+    assert len(made) == 1 and (made[0]["key"], made[0]["name"], made[0]["description"], made[0]["parts"]) == ("shop", "Checkout", "The checkout API and its data", ["shop-lake"])
+    assert made[0]["mapped_as"]["name"] == "shop" and made[0]["resources"] == read[0]["resources"] + 31 and made[0]["nanos"] == read[0]["nanos"] + 4_000_000_000
+    assert len(made[0]["boxes"]) == len(read[0]["boxes"]) + 1 and len(made[0]["edges"]) == len(read[0]["edges"])
+    told = architecture.brief(conn)
+    assert "- Checkout, about $6.00 in the last 30 days: The checkout API and its data (named and described by an administrator) It includes what the cloud calls shop-lake." in told
+    architecture.remember(conn, two(), "2027-01-02T10:00:00+00:00")  # the next day's map keeps the correction
+    assert architecture.corrected(architecture.latest(conn, ACCOUNT)["topologies"], architecture.corrections(conn, ACCOUNT))[0]["name"] == "Checkout"
+    architecture.correct(conn, "me", ACCOUNT, {"app": "shop-lake"}, now)
+    architecture.correct(conn, "me", ACCOUNT, {"app": "shop"}, now)
+    assert architecture.corrections(conn, ACCOUNT) == {} and [t["name"] for t in architecture.corrected(read, {})] == ["shop", "shop-lake"]
+    assert architecture.corrected(read, {"shop-lake": {"part_of": "deleted-stack"}})[1]["name"] == "shop-lake"  # a home that is gone: it stands by itself again
+
+
+def test_the_route_serves_the_corrected_map_and_only_an_administrator_corrects(server, monkeypatch):  # noqa: F811
+    from costlens import server as app
+    monkeypatch.setattr(app.cloud_app, "enabled", lambda: True)
+    monkeypatch.setattr(app.cloud_app, "topology", lambda account=None: two())
+    made = call(server, "GET", f"/api/topology?account={ACCOUNT}")[1]
+    assert [(t["key"], t["name"], t["parts"], t["correction"], t["mapped_as"]) for t in made["topologies"]] == [("shop", "shop", [], None, None), ("shop-lake", "shop-lake", [], None, None)]
+    fix = {"account": ACCOUNT, "correction": {"app": "shop", "name": "Checkout", "description": "The checkout API"}}
+    monkeypatch.setattr(app, "may_buy", lambda: False)
+    assert call(server, "POST", "/api/topology/correct", fix)[0] == 403 and call(server, "GET", f"/api/topology?account={ACCOUNT}")[1]["can_edit"] is False
+    monkeypatch.setattr(app, "may_buy", lambda: True)
+    assert call(server, "POST", "/api/topology/correct", fix)[1] == {"app": "shop", "name": "Checkout", "description": "The checkout API", "part_of": ""}
+    assert call(server, "POST", "/api/topology/correct", {"account": "abc", "correction": fix["correction"]})[0] == 400
+    assert call(server, "POST", "/api/topology/correct", {"account": ACCOUNT, "correction": {"app": "nope", "name": "x"}})[0] == 400
+    assert call(server, "POST", "/api/topology/correct", {"account": ACCOUNT, "correction": {"app": "shop-lake", "part_of": "shop"}})[0] == 200
+    made = call(server, "GET", f"/api/topology?account={ACCOUNT}")[1]
+    only = made["topologies"][0]
+    assert len(made["topologies"]) == 1 and made["can_edit"] is True and (only["key"], only["name"], only["parts"], only["display"]) == ("shop", "Checkout", ["shop-lake"], "$6.00")
+    assert only["mapped_as"] == {"name": "shop", "description": found()["topologies"][0]["description"]} and only["correction"]["name"] == "Checkout" and only["correction"]["at"]
+
+
+@needs_browser
+def test_an_administrator_corrects_an_application_on_the_topology_part_of_memory(page):  # noqa: F811
+    import os
+    shop = {**{k: v for k, v in found()["topologies"][0].items() if k not in ("members", "links")}, "display": "$2.00"}
+    lake = {"name": "shop-lake", "description": "5 buckets and a data catalog.", "resources": 31, "display": "$4.00", "boxes": [{"id": "bucket:2", "label": "5 buckets", "kind": "bucket", "column": 2, "count": 5}], "edges": []}
+    state, posted = {"fixed": False}, []
+
+    def answer(route):
+        if route.request.method == "POST":
+            posted.append(json.loads(route.request.post_data))
+            state["fixed"] = True
+            return route.fulfill(status=200, content_type="application/json", body="{}")
+        apps = ([{**shop, "key": "shop", "name": "Checkout", "description": "The checkout API and its data", "parts": ["shop-lake"], "display": "$6.00", "boxes": shop["boxes"] + lake["boxes"],
+                  "mapped_as": {"name": "shop", "description": shop["description"]}, "correction": {"name": "Checkout", "description": "The checkout API and its data", "by": "me", "at": "now"}}] if state["fixed"]
+                else [{**shop, "key": "shop", "parts": [], "mapped_as": None, "correction": None}, {**lake, "key": "shop-lake", "parts": [], "mapped_as": None, "correction": None}])
+        route.fulfill(status=200, content_type="application/json", body=json.dumps({"account": ACCOUNT, "accounts": [{"id": ACCOUNT, "name": "shop-prod"}], "others": 0, "unknown": [], "can_edit": True, "topologies": apps}))
+    page.route("**/api/topology**", answer)
+    page.evaluate("window.CostLensUI.showView('memory')")
+    page.locator(".mem-tabs").get_by_role("button", name="Topology").click()
+    tp = page.locator("#topologyPage")
+    tp.get_by_text("applications in shop-prod").wait_for()
+    assert tp.locator(".mem-tab.active").inner_text() == "Topology" and not page.locator("#visualizeTabs").get_by_role("button", name="Topology").count()
+    card = tp.locator('[data-topology="shop"]')
+    card.get_by_role("button", name="Correct this").click()
+    card.get_by_label("Name of shop").fill("Checkout")
+    card.get_by_label("What shop is").fill("The checkout API and its data")
+    assert card.get_by_label("shop is part of").locator("option").all_inner_texts() == ["Its own application", "Part of shop-lake"]
+    if os.environ.get("SHOTS"):
+        page.set_viewport_size({"width": 1440, "height": 1000})
+        page.locator("#view-topology").screenshot(path=f"{os.environ['SHOTS']}/topology-correct-1440.png")
+    card.get_by_role("button", name="Save correction").click()
+    fixed = tp.locator('[data-topology="Checkout"]')
+    fixed.wait_for()
+    assert posted == [{"account": ACCOUNT, "correction": {"app": "shop", "name": "Checkout", "description": "The checkout API and its data", "part_of": ""}}]
+    text = fixed.inner_text()
+    assert "Corrected by an administrator. Mapped as shop. Includes shop-lake." in text and "$6.00 in 30 days" in text and tp.locator("[data-topology]").count() == 1
+    fixed.get_by_role("button", name="Correct this").click()  # the corrected application is open after the save
+    assert fixed.get_by_role("button", name="Remove correction").count() == 1 and fixed.get_by_role("button", name="Take shop-lake out").count() == 1 and fixed.get_by_label("Checkout is part of").count() == 0
+    for width in (1440, 390):
+        page.set_viewport_size({"width": width, "height": 1000})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    page.locator(".mem-tabs").get_by_role("button", name="Environment").click()
+    page.locator("#memoryPage .mem-tab.active").wait_for()
+    assert page.locator("#memoryPage .mem-tab.active").inner_text() == "Environment" and not page.errors

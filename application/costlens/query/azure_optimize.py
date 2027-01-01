@@ -96,6 +96,13 @@ BILL_TYPES = ("present", "non_prod_present", "always_on", "non_prod_always_on")
 BILL_SAVINGS = ("cost", "weekends", "factor", "none")
 PER_RULE = 25  # the largest items kept for each bill check
 _BILL_PATTERN = re.compile(r"[a-z0-9%_ ./:|()+-]{1,160}")
+def _stated(subscription) -> str | None:
+    """What an administrator stated in Memory about this subscription's environment, if anything (workflow/environment.py)."""
+    from . import environment_facts
+    said = environment_facts.get("azure")["environment"]
+    return said.get(str(subscription or "")) or said.get(str(subscription or "").lower())
+
+
 _NON_PROD = ("dev", "development", "test", "testing", "qa", "uat", "staging", "stage", "sandbox", "sbx", "nonprod", "non-prod", "demo", "poc", "lab")
 
 
@@ -584,7 +591,13 @@ class Report:
                 tagged = env.get(rid)
                 if tagged == "nonprod":
                     seen.append("Tagged as non-production.")
-                elif tagged != "prod" and _named_non_prod(sub_name, params.get("non_prod_words")):
+                elif tagged == "prod":
+                    continue
+                elif _stated(row.get("subscription_id")):  # Memory says what this subscription is: the name is not asked
+                    if _stated(row.get("subscription_id")) == "production":
+                        continue
+                    seen.append(f"In a subscription marked as non-production in Memory ({sub_name}).")
+                elif _named_non_prod(sub_name, params.get("non_prod_words")):
                     seen.append(f"In a subscription named as non-production ({sub_name}).")
                 else:
                     continue

@@ -133,7 +133,7 @@ def test_the_azure_workspace_has_the_aws_menu_and_says_which_modules_are_coming(
     assert [m.split("\n")[0] for m in menu] == ["Visualize", "Optimize", "Commitments", "Govern", "Actions", "Anomalies", "Budgets & forecasting",
                                                 "Conversations", "Reports", "Memory", "Agent runs", "Saved dashboards", "Data & coverage"]
     assert page.locator("#visualizeTabs .section-tab:visible").all_inner_texts() == ["Ask", "Cost explorer", "AI costs", "KPI dashboard", "Business groups",
-                                                                                         "Show/chargeback", "Topology"]  # no Overview tab: Ask has the month at a glance
+                                                                                         "Show/chargeback"]  # no Overview tab: Ask has the month at a glance
     assert page.locator("#onboardingNav").is_hidden()  # AWS account setup
     assert page.locator("#starterSuggestions").get_by_text("Cost by resource group this month").is_visible()  # the data starts this month
     assert {"Subscription", "Location", "Resource group", "Meter"} <= set(page.evaluate("window.CostLensUI.groupOptions(false).map(o => o[1])"))
@@ -356,7 +356,8 @@ def test_ai_costs_kpis_business_groups_and_topology_open_in_azure(page, app_url)
     tabs.get_by_role("button", name="Business groups").click()
     page.locator("#view-virtual").get_by_text("Find what belongs together").wait_for()
     # Topology: resource groups as applications
-    tabs.get_by_role("button", name="Topology").click()
+    page.evaluate("window.CostLensUI.showView('memory')")
+    page.locator(".mem-tabs").get_by_role("button", name="Topology").click()  # Topology is part of Memory
     tp = page.locator("#topologyPage")
     tp.locator(".tp").first.wait_for()
     assert "one for each resource group, read from Azure" in tp.inner_text() and "costlens + network" in tp.inner_text() and "₹3,000.00 in 30 days" in tp.inner_text()

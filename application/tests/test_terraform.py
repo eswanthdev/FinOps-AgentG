@@ -131,7 +131,8 @@ def test_connect_a_github_repository_on_the_topology_tab(page):  # noqa: F811
         route.fulfill(status=200, content_type="application/json", body=json.dumps({"can_edit": True, "unknown": [], "repositories": kept, "topologies": shown if kept else []}))
     page.route("**/api/topology**", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps({"account": "111111111111", "accounts": [{"id": "111111111111", "name": "shop-prod"}], "others": 0, "unknown": [], "topologies": []})))
     page.route("**/api/repositories**", repos)
-    page.get_by_role("button", name="Topology", exact=True).click()
+    page.evaluate("window.CostLensUI.showView('memory')")
+    page.locator(".mem-tabs").get_by_role("button", name="Topology").click()  # Topology is part of Memory
     page.get_by_text("No repository is connected.").wait_for()
     page.get_by_label("GitHub repository").fill("https://github.com/acme/shop")
     page.get_by_role("button", name="Connect GitHub repository").click()
