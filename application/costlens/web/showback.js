@@ -19,17 +19,17 @@
 
   async function render() {
     const root = page();
-    if (!root.firstChild) root.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "Showback" })), el("p", { class: "muted", text: "Reading the bill…" }));
+    if (!root.firstChild) root.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "Show/chargeback" })), el("p", { class: "muted", text: "Reading the bill…" }));
     let b;
     const asked = [state.month ? "month=" + encodeURIComponent(state.month) : "", state.group ? "group=" + encodeURIComponent(state.group) : ""].filter(Boolean).join("&");
     try { b = await U().api("/api/showback" + (asked ? "?" + asked : "")); }
-    catch (e) { root.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "Showback" })), el("div", { class: "notice neutral", text: e.message })); return; }
+    catch (e) { root.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "Show/chargeback" })), el("div", { class: "notice neutral", text: e.message })); return; }
     draw(root, b);
   }
 
   function head(b) {
     const closed = b.closed, label = b.month ? b.month.label : "";
-    return el("div", { class: "page-head" }, el("h2", { text: closed ? "Chargeback" : "Showback" }),
+    return el("div", { class: "page-head" }, el("h2", { text: closed ? "Chargeback" : "Show/chargeback" }),
       el("p", { class: "muted", text: closed ? `${label}, closed on ${U().fmtDate(closed.at.slice(0, 10))} by ${closed.by}. These amounts no longer change.`
         : "Who the bill belongs to: each group's own cost, its share of shared costs and the total. A month that has ended can be closed as chargeback." }));
   }
@@ -79,7 +79,7 @@
           names.map(n => el("label", null, el("span", { text: n }), el("input", { type: "text", inputmode: "decimal", value: s.percents[n] || "", placeholder: "%", "aria-label": `Percentage for ${n}`, oninput: e => { s.percents[n] = e.target.value.trim(); } })))) : null,
         el("div", { class: "card-foot" }, button("Save for everybody", async () => {
           const body = { settings: { group: s.group, split: s.split === "fixed" && s.group !== b.group ? "spend" : s.split, unallocated: s.unallocated, percents: s.split === "fixed" ? s.percents : {} } };
-          try { await U().api("/api/showback/settings", { method: "POST", body }); U().toast("Showback settings saved"); state.group = ""; state.settings = false; render(); }
+          try { await U().api("/api/showback/settings", { method: "POST", body }); U().toast("Show/chargeback settings saved"); state.group = ""; state.settings = false; render(); }
           catch (e) { U().toast(e.message); }
         }), button("Cancel", () => { state.settings = false; draw(page(), b); }, "btn-ghost")));
     };

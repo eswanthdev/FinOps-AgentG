@@ -254,7 +254,7 @@ def test_the_page_opens_with_the_month_and_each_group_at_390_and_1440(page):  # 
             found = {**found, "closed": state["closed"]}
         r.fulfill(status=200, content_type="application/json", body=json.dumps(found))
     page.route("**/api/showback**", route)
-    page.locator("#visualizeTabs").get_by_role("button", name="Showback").click()
+    page.locator("#visualizeTabs").get_by_role("button", name="Show/chargeback").click()
     root = page.locator("#showbackPage")
     root.locator(".sb-table").wait_for()
     text = root.inner_text()
@@ -290,5 +290,5 @@ def test_the_page_opens_with_the_month_and_each_group_at_390_and_1440(page):  # 
     if os.environ.get("SHOTS"):
         page.locator("#view-showback").screenshot(path=f"{os.environ['SHOTS']}/chargeback-1440-light.png")
     root.get_by_role("button", name="Reopen this month").click()
-    root.get_by_role("heading", name="Showback").wait_for()
+    root.get_by_role("heading", name="Show/chargeback").wait_for()
     assert "undefined" not in root.inner_text() and "NaN" not in root.inner_text() and page.errors == []

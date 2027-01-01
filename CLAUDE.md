@@ -117,7 +117,7 @@ Paths are inside `application/`.
   Every charge type is shown too (owner's request, 1 January 2027): each step split by the export's own charge type, named in
   `KIND_NAMES` (the Enterprise discount, private rate, bundled and the rest). The types of a step add up to the step, and a type
   with no name there is shown under the export's own name.
-- Showback and chargeback (owner's decisions, 1 January 2027) are `costlens/query/showback.py`, the Showback tab of Visualize: one billing
+- Showback and chargeback (owner's decisions, 1 January 2027) are `costlens/query/showback.py`, the Show/chargeback tab of Visualize: one billing
   month's bill by the groups of a business group, with the steps of `bill.py`. Each group keeps the Savings Plan, discount and credit
   amounts that landed on its own lines; they are not pooled. Shared costs are support, tax and, unless the setting keeps it apart,
   everything no rule placed; they are split in proportion to direct spend by default, or evenly, or by fixed percentages. A split is

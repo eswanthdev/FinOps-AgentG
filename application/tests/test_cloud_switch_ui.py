@@ -133,7 +133,7 @@ def test_the_azure_workspace_has_the_aws_menu_and_says_which_modules_are_coming(
     assert [m.split("\n")[0] for m in menu] == ["Visualize", "Optimize", "Commitments", "Govern", "Actions", "Anomalies", "Budgets & forecasting",
                                                 "Conversations", "Reports", "Memory", "Agent runs", "Saved dashboards", "Data & coverage"]
     assert page.locator("#visualizeTabs .section-tab:visible").all_inner_texts() == ["Ask", "Cost explorer", "AI costs", "KPI dashboard", "Business groups",
-                                                                                         "Showback", "Topology"]  # no Overview tab: Ask has the month at a glance
+                                                                                         "Show/chargeback", "Topology"]  # no Overview tab: Ask has the month at a glance
     assert page.locator("#onboardingNav").is_hidden()  # AWS account setup
     assert page.locator("#starterSuggestions").get_by_text("Cost by resource group this month").is_visible()  # the data starts this month
     assert {"Subscription", "Location", "Resource group", "Meter"} <= set(page.evaluate("window.CostLensUI.groupOptions(false).map(o => o[1])"))
