@@ -174,6 +174,22 @@ CREATE TABLE IF NOT EXISTS virtual_tags (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS showback_settings (
+    cloud TEXT PRIMARY KEY,
+    data_json TEXT NOT NULL,
+    updated_by TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS showback_closed (
+    cloud TEXT NOT NULL,
+    month TEXT NOT NULL,
+    data_json TEXT NOT NULL,
+    closed_by TEXT NOT NULL,
+    closed_at TEXT NOT NULL,
+    PRIMARY KEY (cloud, month)
+);
+
 CREATE TABLE IF NOT EXISTS virtual_tag_versions (
     key TEXT NOT NULL,
     version INTEGER NOT NULL,

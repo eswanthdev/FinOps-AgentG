@@ -64,6 +64,7 @@ SPECS += [
     {"name":"dashboard_azure","description":"Sums behind the Azure page from the Azure cost export in the lake: total, previous period, daily cost by service, breakdowns and top resources. Azure only; never AWS.","input_schema":{"type":"object","additionalProperties":False,"properties":{"period":{"type":"string","description":"mtd, last_month, 30d or 90d"}},"required":["period"]}},
     {"name":"dashboard_gcp","description":"Sums behind the Google Cloud page from the GCP billing export in the lake: total after credits, previous period, credits, daily cost by service, breakdowns and top resources. GCP only; never AWS or Azure.","input_schema":{"type":"object","additionalProperties":False,"properties":{"period":{"type":"string","description":"mtd, last_month, 30d or 90d"}},"required":["period"]}},
     {"name":"dashboard_kubernetes","description":"Sums behind the Kubernetes page: each cluster's control plane, nodes, cost split by namespace and workload, and idle capacity, from the bill.","input_schema":{"type":"object","additionalProperties":False,"properties":{"days":{"type":"integer","description":"7, 30 or 90"}},"required":["days"]}},
+    {"name":"dashboard_showback","description":"Showback for one billing month: the bill summed by the groups of one business group and by the steps of From usage to the bill. AWS only.","input_schema":{"type":"object","additionalProperties":False,"properties":{"month":{"type":"string","description":"The billing month as YYYY-MM"},"definition":{"type":"object","description":"The business group's rules and default"}},"required":["month","definition"]}},
     {"name":"dashboard_bill","description":"From usage to the bill for one billing month: the steps (usage, commitments, Marketplace, support, fees, discounts, credits, refunds, tax; for Azure and Google Cloud their own) that add up exactly to the amount billed, and for AWS the sum of each invoice number in the bill.","input_schema":{"type":"object","additionalProperties":False,"properties":{"month":{"type":"string","description":"The billing month as YYYY-MM"}},"required":["month"]}},
     {"name":"dashboard_aicost","description":"Sums behind the AI costs page: each AI charge per day, agent runtimes on days without a model call, prompt cache use, callers and owners.","input_schema":{"type":"object","additionalProperties":False,"properties":{"days":{"type":"integer","description":"30, 60 or 90"},"virtual":{"type":"object","description":"Virtual tags that name an owner or an app"}},"required":["days"]}},
     {"name":"dashboard_commitments","description":"Commitments console (read-only, payer level): Savings Plans and Reservations overview, inventory, recommendations, utilization and coverage from AWS Cost Explorer, cached and capped.","input_schema":{"type":"object","additionalProperties":False,"properties":{
@@ -774,6 +775,12 @@ def dispatch(backend: AthenaBackend, name: str, arguments: dict):
             from ..query import gcp_costs
             period = gcp_costs.check_period(arguments["period"])
             return _cached(backend, name + period, lambda: {"status": "ok", "facts": gcp_costs.athena_facts(backend, period, date.fromisoformat(backend.scope.reference_date))})
+        if name == "dashboard_showback":
+            from ..query import bill, showback, virtual_tags
+            month = bill.check_month(arguments["month"], date.fromisoformat(backend.scope.reference_date))
+            definition = virtual_tags.validate(arguments["definition"])
+            import hashlib
+            return _cached(backend, name + month + hashlib.sha256(json.dumps(definition, sort_keys=True).encode()).hexdigest(), lambda: {"status": "ok", "facts": showback.athena_facts(backend, month, definition)})
         if name == "dashboard_bill":
             from ..query import bill
             month = bill.check_month(arguments["month"], date.fromisoformat(backend.scope.reference_date))

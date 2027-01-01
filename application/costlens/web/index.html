@@ -29,6 +29,7 @@
 <script src="/static/ai-providers.js" defer></script>
 <script src="/static/saas.js" defer></script>
 <script src="/static/virtual.js" defer></script>
+<script src="/static/showback.js" defer></script>
 <script src="/static/topology.js" defer></script>
 <script src="/static/features.js" defer></script>
 <script src="/static/aws-anomalies.js" defer></script>
@@ -109,10 +110,10 @@
       <nav class="section-tabs" id="visualizeTabs" aria-label="Visualize">
         <button class="section-tab active" data-tab="chat" data-azure type="button" aria-current="page">Ask</button>
         <button class="section-tab" data-tab="explorer" type="button">Cost explorer</button>
-        <button class="section-tab" data-tab="whatif" type="button">What-if</button>
         <button class="section-tab" data-tab="aicost" type="button">AI costs</button>
         <button class="section-tab" data-tab="kpis" type="button">KPI dashboard</button>
         <button class="section-tab" data-tab="virtual" data-azure type="button">Business groups</button>
+        <button class="section-tab" data-tab="showback" type="button">Showback</button>
         <button class="section-tab" data-tab="topology" type="button">Topology</button>
       </nav>
       <div class="topbar-right">
@@ -178,6 +179,9 @@
 
     <section class="view view-virtual" id="view-virtual" hidden>
       <div class="page" id="virtualPage"></div>
+    </section>
+    <section class="view view-virtual" id="view-showback" hidden>
+      <div class="page" id="showbackPage"></div>
     </section>
     <section class="view view-virtual" id="view-topology" hidden>
       <div class="page" id="topologyPage"></div>

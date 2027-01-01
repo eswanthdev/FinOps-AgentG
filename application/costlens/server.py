@@ -39,7 +39,7 @@ from .workflow import api as workflow_api, access as workflow_access, storage as
 from .workflow import purchases, repositories, workspace_access
 
 WEB_DIR = Path(__file__).parent / "web"
-STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "explorer.js": "text/javascript", "topology.js": "text/javascript", "kpis.js": "text/javascript", "virtual.js": "text/javascript", "whatif.js": "text/javascript", "activity.js": "text/javascript", "aicost.js": "text/javascript", "kubernetes.js": "text/javascript", "workspaces.js": "text/javascript", "ai-providers.js": "text/javascript", "saas.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
+STATIC = {"app.js": "text/javascript", "dashboard.js": "text/javascript", "explorer.js": "text/javascript", "topology.js": "text/javascript", "kpis.js": "text/javascript", "virtual.js": "text/javascript", "showback.js": "text/javascript", "whatif.js": "text/javascript", "activity.js": "text/javascript", "aicost.js": "text/javascript", "kubernetes.js": "text/javascript", "workspaces.js": "text/javascript", "ai-providers.js": "text/javascript", "saas.js": "text/javascript", "styles.css": "text/css", "charts.js": "text/javascript", "features.js": "text/javascript",
           "optimize.js": "text/javascript", "commitments.js": "text/javascript", "azure-commitments.js": "text/javascript", "gcp-commitments.js": "text/javascript", "govern.js": "text/javascript", "aws-anomalies.js": "text/javascript", "azure-anomalies.js": "text/javascript", "aws-budgets.js": "text/javascript", "budget-settings.js": "text/javascript",
           "investigate.js": "text/javascript", "azure.js": "text/javascript", "gcp.js": "text/javascript", "agent.js": "text/javascript", "workflow.js": "text/javascript",
           "onboarding.js": "text/javascript", "onboarding.css": "text/css", "users.js": "text/javascript", "actions.js": "text/javascript", "decisions.js": "text/javascript", "rules.js": "text/javascript", "owner.css": "text/css",
@@ -193,6 +193,38 @@ def kubernetes_changes(conn, db_path) -> dict:
 
 _HOME: dict = {}
 HOME_SECONDS = 300
+
+
+def showback_page(conn, month: str, group: str = "") -> dict:
+    """Showback for one billing month: the closed statement when the month is closed, else the month as it stands (kept five minutes)."""
+    from .query import bill, showback
+    known = virtual_tags.load(conn)
+    this = date.today().isoformat()[:7]
+    base = {"can_edit": may_buy(), "groups": [{"key": k, "name": k.replace("_", " ").capitalize()} for k in sorted(known)],
+            "months": [{"key": m, "label": bill.label(m), "name": "This month" if m == this else "Last month"} for m in (this, bill.previous(this))]}
+    kept = showback.closed(conn, month)
+    if kept and (not group or group == kept.get("group")):
+        return {**kept, **base, "months": base["months"]}
+    if not cloud_app.enabled():
+        return {"status": "not_connected", **base}
+    if not known:
+        return {"status": "no_groups", "reason": "Showback needs a business group, so each line of the bill has one owner. Make one in Business groups.", "month": {"key": month, "label": bill.label(month)}, **base}
+    settings = showback.load(conn, known)
+    if group:
+        if group not in known:
+            raise ApiError(400, "This business group no longer exists.")
+        if group != settings["group"]:  # looking at another business group: the saved way of splitting, without percentages that belong to other groups
+            settings = {**settings, "group": group, **({"split": "spend", "percents": {}} if settings["split"] == "fixed" else {})}
+    definition = known[settings["group"]]
+
+    def make():
+        before = None
+        try:
+            before = cloud_app.showback_facts(bill.previous(month), definition)
+        except Exception as exc:  # noqa: BLE001 - the month stands without the comparison
+            logging.getLogger(__name__).warning("showback: the month before was not read: %s", type(exc).__name__)
+        return showback.report(cloud_app.showback_facts(month, definition), definition, settings, month, date.today(), before)
+    return {**home_cached(("showback", clouds.current(), month, json.dumps([settings, definition], sort_keys=True)), make), **base}
 
 
 def bill_strip(month: str) -> dict:
@@ -1821,6 +1853,25 @@ def make_handler(db_path: str, source_label: str):
                         else:
                             raise
                     return self._json(200, gcp_costs.report(facts, period, date.today()))
+                if path in ("/api/showback", "/api/showback.csv"):  # the month's bill by the groups of a business group; closed months are chargeback
+                    self._user()
+                    from .query import bill, showback
+                    if clouds.is_azure() or clouds.is_gcp():
+                        raise ApiError(501, "Showback is built for AWS so far.")
+                    asked = parse_qs(urlparse(self.path).query)
+                    try:
+                        month = bill.check_month(asked.get("month", [""])[0], date.today())
+                    except ValueError as exc:
+                        raise ApiError(400, "Choose this month or one of the 24 before it, as YYYY-MM.") from exc
+                    group = asked.get("group", [""])[0]
+                    if group and not re.fullmatch(r"[a-z0-9_]{1,40}", group):
+                        raise ApiError(400, "This business group no longer exists.")
+                    found = showback_page(conn, month, group)
+                    if path == "/api/showback":
+                        return self._json(200, found)
+                    if found.get("status") != "ok":
+                        raise ApiError(409, found.get("reason") or "There is no statement for this month yet.")
+                    return self._send(200, "text/csv; charset=utf-8", showback.csv(found).encode())
                 if path == "/api/bill":  # from usage to the bill: steps that add up to the amount billed, and for AWS the month's invoices
                     self._user()
                     from .query import bill
@@ -2557,6 +2608,27 @@ def make_handler(db_path: str, source_label: str):
                         raise ApiError(400, "This repository is already connected.") from exc
                     orch.audit.record("repository.connected", {"repository": f"{repo['owner']}/{repo['name']}", "branch": repo["branch"], "folder": repo["folder"], "user": user})
                     return self._json(201, {"id": cur.lastrowid, "name": f"{repo['owner']}/{repo['name']}", "folders": len(found)})
+                if path in ("/api/showback/settings", "/api/showback/close", "/api/showback/reopen"):  # an administrator sets the split and closes a month
+                    from .query import bill, showback
+                    if clouds.is_azure() or clouds.is_gcp():
+                        raise ApiError(501, "Showback is built for AWS so far.")
+                    if not may_buy():
+                        raise ApiError(403, "Only an administrator can change showback settings or close a month.")
+                    if path == "/api/showback/settings":
+                        saved = showback.save(conn, user, data.get("settings"), virtual_tags.load(conn), utc_now())
+                        orch.audit.record("showback.settings.saved", {"user": user, "settings": saved})
+                        return self._json(200, {"settings": saved})
+                    try:
+                        month = bill.check_month(data.get("month"), date.today())
+                    except ValueError as exc:
+                        raise ApiError(400, "Choose this month or one of the 24 before it, as YYYY-MM.") from exc
+                    if path == "/api/showback/reopen":
+                        showback.reopen(conn, month)
+                        orch.audit.record("showback.month.reopened", {"user": user, "month": month})
+                        return self._json(200, showback_page(conn, month))
+                    done = showback.close(conn, user, showback_page(conn, month), date.today(), utc_now())
+                    orch.audit.record("showback.month.closed", {"user": user, "month": month, "billed_nanos": done["billed"]["nanos"], "group": done["group"]})
+                    return self._json(200, showback_page(conn, month))
                 if path == "/api/virtual-tags/together":
                     if data:
                         raise ApiError(400, "Send nothing.")

@@ -249,11 +249,11 @@
   }
 
   // ------------------------------------------------------------ views
-  const VISUALIZE = ["chat", "explorer", "whatif", "aicost", "kpis", "virtual", "topology"];  // the tabs of the Visualize section
+  const VISUALIZE = ["chat", "explorer", "aicost", "kpis", "virtual", "showback", "topology"];  // the tabs of the Visualize section. What-if is part of Optimize (owner's decision, 1 January 2027)
   // The pages that work on Azure data. The Azure workspace shows the same menu as AWS; the others say what is coming.
   // The Azure overview page ("azure") has no tab: Ask shows the month at a glance. It opens only to say Azure is not connected yet.
   const AZURE_VIEWS = ["home", "k8sws", "aiws", "saasws", "chat", "explorer", "whatif", "aicost", "kpis", "virtual", "topology", "dashboards", "data", "conversations", "reports", "memory", "optimize", "decisions", "rules", "commitments", "govern", "anomalies", "actions", "budgets", "runs", "workflow"];
-  const AZURE_SOON = {};  // every page works in the Azure workspace (23 December 2026)
+  const AZURE_SOON = { showback: "Showback reads the AWS bill so far. The Azure cost export comes next." };  // every other page works in the Azure workspace (23 December 2026)
   const AZURE_LABELS = { account: "Subscription", region: "Location", usage_type: "Meter", line_item_type: "Charge type", operation: "Meter subcategory", resource_group: "Resource group" };
   // The pages built for Google Cloud so far. Every other page says it is coming and shows nothing, so no AWS or Azure figure appears there.
   // The GCP overview ("gcp") has no tab, as for Azure: Ask shows the month at a glance. It opens to say GCP is not connected yet.
@@ -284,16 +284,16 @@
     if (v !== "chat") cancelVoice();
     state.view = v;
     const soon = (state.cloud === "azure" && AZURE_SOON[v]) || (gcp && !GCP_VIEWS.includes(v));  // a module not built for this cloud yet: say so, never show AWS figures
-    ["chat", "explorer", "whatif", "aicost", "kpis", "virtual", "topology", "dashboards", "data", "optimize", "commitments", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workqueue", "decisions", "rules", "workflow", "azure", "gcp", "home", "k8sws", "aiws", "saasws"].forEach(x => { $("view-" + x).hidden = soon || x !== v; });
+    ["chat", "explorer", "whatif", "aicost", "kpis", "virtual", "showback", "topology", "dashboards", "data", "optimize", "commitments", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workqueue", "decisions", "rules", "workflow", "azure", "gcp", "home", "k8sws", "aiws", "saasws"].forEach(x => { $("view-" + x).hidden = soon || x !== v; });
     $("view-soon").hidden = !soon;
-    document.querySelectorAll(".nav-item[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === (VISUALIZE.includes(v) || v === "gcp" ? "chat" : v === "workqueue" || v === "decisions" || v === "rules" ? "optimize" : v)));  // the work queue is part of Optimize
+    document.querySelectorAll(".nav-item[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === (VISUALIZE.includes(v) || v === "gcp" ? "chat" : v === "workqueue" || v === "decisions" || v === "rules" || v === "whatif" ? "optimize" : v)));  // the work queue and What-if are part of Optimize
     $("visualizeTabs").hidden = !VISUALIZE.includes(v);
     $("visualizeTabs").querySelectorAll("[data-tab]").forEach(b => {
       b.classList.toggle("active", b.dataset.tab === v);
       if (b.dataset.tab === v) { b.setAttribute("aria-current", "page"); b.parentNode.scrollLeft = b.offsetLeft - b.parentNode.offsetLeft - 40; } else b.removeAttribute("aria-current");
     });
     $("topbarKicker").textContent = v === "home" ? "CostLens" : v === "k8sws" ? "Kubernetes" : v === "aiws" ? "AI providers" : v === "saasws" ? "SaaS" : cloudName();  // the workspace; the way out is All workspaces
-    $("topbarTitle").textContent = { chat: "Visualize", explorer: "Cost explorer", whatif: "What-if", aicost: "AI costs", kpis: "KPI dashboard", virtual: "Business groups", topology: "Topology", dashboards: "Saved dashboards", data: "Data & coverage",
+    $("topbarTitle").textContent = { chat: "Visualize", explorer: "Cost explorer", whatif: "What-if", aicost: "AI costs", kpis: "KPI dashboard", virtual: "Business groups", showback: "Showback", topology: "Topology", dashboards: "Saved dashboards", data: "Data & coverage",
                                      conversations: "Conversations", reports: "Reports", memory: "Memory", runs: "Agent runs", actions:"Actions",workqueue:"Work queue",decisions:"Savings logbook",rules:"Optimize rules",workflow:"Workspace tools",
                                      azure: "Overview", gcp: "Overview", home: "Workspaces", k8sws: "Overview", aiws: "Overview", saasws: "Overview", optimize: "Optimize", commitments: "Commitments", govern: "Govern", anomalies: "Anomalies", budgets: "Budgets & forecasting" }[v];
     $("app").classList.remove("nav-open");
@@ -308,6 +308,7 @@
     if (v === "aicost") window.CostLensAiCost.page();
     if (v === "kpis") window.CostLensKpis.render();
     if (v === "virtual") window.CostLensVirtual.render();
+    if (v === "showback") window.CostLensShowback.render();
     if (v === "topology") window.CostLensTopology.page();
     if (v === "data") renderDataPage();
     if (v === "conversations") window.CostLensAgent.renderConversations();

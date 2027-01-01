@@ -16,7 +16,7 @@ the UI on your own machine, use `infrastructure/agentcore/run_local_ui.ps1`; see
 
 ## Visualize
 
-Visualize is one menu entry with the tabs Ask, What-if, AI costs, KPI dashboard and Business groups (`#visualizeTabs`, `VISUALIZE` in `app.js`).
+Visualize is one menu entry with the tabs Ask, Cost explorer, AI costs, KPI dashboard, Business groups and Showback. What-if is opened from Optimize (1 January 2027) (`#visualizeTabs`, `VISUALIZE` in `app.js`).
 
 ## KPI dashboard
 
@@ -47,7 +47,7 @@ Ratios use public on-demand prices. They are never added to savings from Cost Op
 A question such as "what if I stop EC2 at night?" opens a What-if card instead of a dashboard. It reads the last 30 days of the bill
 and works for anything that is charged: a service, an account, a Region, a tag value or part of a resource name.
 
-- The What-if tab opens with sections (Compute, Storage, Network, Databases, AI, Monitoring, Security, Analytics, Other), each with its monthly cost
+- The What-if page (opened from Optimize) opens with sections (Compute, Storage, Network, Databases, AI, Monitoring, Security, Analytics, Other), each with its monthly cost
   and number of items. A section has groups such as Servers or Disks, and a search. Only the open section is read, so a large bill stays usable.
   `query/sections.py` holds the one list of rules; it runs in Athena and in Python. A question inside a section is about that section, or about
   the items that are ticked, unless it names something else. A question without a change is answered by the agent from the items of the section.

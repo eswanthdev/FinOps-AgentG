@@ -12,6 +12,8 @@
   // Every decision taken on a recommendation, service by service: owner, approval, done, confirmed and measured. Recurring clean-up rules are in Actions.
   function queueLink() {
     return el("div", { class: "opt-queue" },
+      el("button", { type: "button", class: "btn small", text: "What-if", title: "What a change would save before you make it: stop, resize or move something and see the month",
+        onclick: () => U().showView("whatif") }),
       el("button", { type: "button", class: "btn small", text: "Rules", title: "The rules CostLens checks, and their thresholds",
         onclick: () => U().showView("rules") }),
       el("button", { type: "button", class: "btn small", text: "Savings logbook", title: "What was decided on each recommendation, and what it saved",

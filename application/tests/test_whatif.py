@@ -161,7 +161,7 @@ def test_ask_change_and_choose(page):
     assert "off" not in sent[-1] and "Already stopped: 1" in card.inner_text()
     rows = [{"place": "storage/Disks", "items": 1, "now": 73 * USD}]
     page.route("**/api/whatif/sections", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps(sections.overview(rows, "2026-12-15 23"))))
-    page.locator('[data-tab="whatif"]').click()
+    page.evaluate("window.CostLensUI.showView('whatif')")  # What-if is part of Optimize, opened from its page
     page.locator('[data-section="storage"]').click()
     page.locator("#whatifPage").get_by_text("Choose one or more items below").wait_for()
     assert page.locator("#whatifPage .whatif-ask").count() == 0  # inside a section, only the card asks
@@ -283,7 +283,7 @@ def test_sections_on_the_page(page):
         route.fulfill(status=200, content_type="application/json", body=json.dumps(w.assess({"lines": [line(), line(resource="i-2")], "latest": "2026-12-15 23", "seen": 2}, w.validate(posted[-1]), NOW)))
     page.route("**/api/whatif", answer)
     page.on("request", lambda r: planned.append(json.loads(r.post_data)) if r.url.endswith("/api/dashboard/plan") else None)
-    page.locator('[data-tab="whatif"]').click()
+    page.evaluate("window.CostLensUI.showView('whatif')")  # What-if is part of Optimize, opened from its page
     page.locator(".whatif-section").first.wait_for()
     assert page.locator(".whatif-section").count() == 2 and "Servers 2, Functions 4" in page.locator('[data-section="compute"]').get_attribute("title")
     assert page.locator(".whatif-small .whatif-section").count() == 2  # every section the same small chip: colour, name, monthly cost
@@ -393,7 +393,7 @@ def test_stopped_servers_accounts_and_pages(page):
         facts = {"lines": [line(resource="vol-0aa", usage="EBS:VolumeUsage.gp3"), line(resource="i-2")], "latest": "2026-12-15 23", "seen": 2, "running_items": 170}
         route.fulfill(status=200, content_type="application/json", body=json.dumps(w.assess(facts, w.validate(posted[-1]), NOW)))
     page.route("**/api/whatif", answer)
-    page.locator('[data-tab="whatif"]').click()
+    page.evaluate("window.CostLensUI.showView('whatif')")  # What-if is part of Optimize, opened from its page
     page.get_by_text("1 stopped server still costs money").wait_for()
     page.get_by_text("What is not shown here").click()
     assert "No costs on the bill yet for staging" in page.locator("#whatifPage").inner_text()

@@ -89,6 +89,26 @@ button.bill-step:hover .bill-amount { color: var(--accent); }
 .bill-kind { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: baseline; padding: 4px 0; }
 .bill-kind .bill-amount { font-size: 14.5px; font-weight: 600; }
 .bill-invoices { display: grid; gap: 4px; padding-top: 4px; }
+/* Showback: the month's bill by group */
+.sb-controls { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin-bottom: 18px; }
+.sb-top { display: flex; flex-wrap: wrap; gap: 8px 40px; align-items: end; margin-bottom: 18px; }
+.sb-billed { font-size: 40px; font-weight: 750; letter-spacing: -.03em; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.sb-pool { flex: 1; min-width: 240px; margin: 0; font-size: 13.5px; }
+.sb-table th[scope="row"] { min-width: 220px; font-weight: 500; text-align: left; }
+.sb-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sb-table .sb-total { font-weight: 650; }
+.sb-table .up { color: var(--up); }
+.sb-name { border: 0; background: none; padding: 0; font: inherit; font-weight: 600; color: var(--ink); cursor: pointer; text-align: left; }
+.sb-name:hover { color: var(--accent); }
+.sb-track { display: block; height: 4px; margin-top: 6px; border-radius: 2px; background: var(--line-2); }
+.sb-bar { display: block; height: 4px; border-radius: 2px; background: var(--accent); }
+.sb-parts { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px 34px; padding: 4px 0 8px; }
+.sb-actions { flex-wrap: wrap; margin-top: 14px; }
+.sb-settings { display: grid; gap: 12px; max-width: 520px; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+.sb-settings label { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 12px; align-items: center; font-size: 13.5px; }
+.sb-percents { display: grid; gap: 8px; }
+.sb-controls select, .sb-settings select, .sb-settings input { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; min-height: 32px; font: inherit; font-size: 13px; background: var(--surface); color: var(--ink); }
+@media (max-width: 640px) { .sb-parts { position: sticky; left: 0; max-width: calc(100vw - 72px); } .sb-billed { font-size: 32px; } .sb-settings label { grid-template-columns: 1fr; gap: 4px; } .sb-table th[scope="row"] { min-width: 140px; } }
 .bill-invoice { display: grid; grid-template-columns: minmax(0, 1.6fr) auto minmax(0, 1.4fr); gap: 2px 18px; align-items: baseline; padding: 4px 0; }
 .bill-invoice .bill-amount { font-size: 15.5px; }
 .bill-says, .bill-sub, .bill-note { font-size: 13.5px; color: var(--ink-2); }

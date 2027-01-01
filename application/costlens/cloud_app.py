@@ -530,6 +530,13 @@ def ai_cost_facts(days):
 
 
 
+def showback_facts(month, definition):
+    result = Client().invoke("showback", month=month, definition=definition)
+    if result.get("status") != "ok":
+        raise CloudUnavailable("The bill could not be read from the data lake")
+    return result["facts"]
+
+
 def bill_facts(month):
     result = Client().invoke("bill", month=month)
     if result.get("status") != "ok":
