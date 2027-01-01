@@ -252,12 +252,12 @@
   const VISUALIZE = ["chat", "explorer", "aicost", "kpis", "virtual", "showback", "topology"];  // the tabs of the Visualize section. What-if is part of Optimize (owner's decision, 1 January 2027)
   // The pages that work on Azure data. The Azure workspace shows the same menu as AWS; the others say what is coming.
   // The Azure overview page ("azure") has no tab: Ask shows the month at a glance. It opens only to say Azure is not connected yet.
-  const AZURE_VIEWS = ["home", "k8sws", "aiws", "saasws", "chat", "explorer", "whatif", "aicost", "kpis", "virtual", "topology", "dashboards", "data", "conversations", "reports", "memory", "optimize", "decisions", "rules", "commitments", "govern", "anomalies", "actions", "budgets", "runs", "workflow"];
-  const AZURE_SOON = { showback: "Showback reads the AWS bill so far. The Azure cost export comes next." };  // every other page works in the Azure workspace (23 December 2026)
+  const AZURE_VIEWS = ["home", "k8sws", "aiws", "saasws", "chat", "explorer", "whatif", "aicost", "kpis", "virtual", "showback", "topology", "dashboards", "data", "conversations", "reports", "memory", "optimize", "decisions", "rules", "commitments", "govern", "anomalies", "actions", "budgets", "runs", "workflow"];
+  const AZURE_SOON = {};  // every page works in the Azure workspace (23 December 2026)
   const AZURE_LABELS = { account: "Subscription", region: "Location", usage_type: "Meter", line_item_type: "Charge type", operation: "Meter subcategory", resource_group: "Resource group" };
   // The pages built for Google Cloud so far. Every other page says it is coming and shows nothing, so no AWS or Azure figure appears there.
   // The GCP overview ("gcp") has no tab, as for Azure: Ask shows the month at a glance. It opens to say GCP is not connected yet.
-  const GCP_VIEWS = ["home", "k8sws", "aiws", "saasws", "chat", "explorer", "whatif", "aicost", "kpis", "virtual", "topology", "dashboards", "data", "conversations", "reports", "memory", "gcp", "optimize", "decisions", "rules", "commitments", "govern", "actions", "anomalies", "budgets", "runs", "workflow"];
+  const GCP_VIEWS = ["home", "k8sws", "aiws", "saasws", "chat", "explorer", "whatif", "aicost", "kpis", "virtual", "showback", "topology", "dashboards", "data", "conversations", "reports", "memory", "gcp", "optimize", "decisions", "rules", "commitments", "govern", "actions", "anomalies", "budgets", "runs", "workflow"];
   const GCP_LABELS = { account: "Project", region: "Location", usage_type: "SKU", line_item_type: "Cost type", operation: "Pricing model" };
   const cloudName = () => ({ azure: "Azure", gcp: "Google Cloud" })[state.cloud] || "AWS";
   // AWS, Azure and GCP are separate workspaces: each has its own pages, and no AWS page opens while another cloud is chosen.

@@ -14,7 +14,9 @@ The statements, plus anything that could not be shared, add up exactly to the am
 largest remainder, and the report checks the sum. Showback is the month as it stands. Chargeback is the same statement closed by an
 administrator after the month has ended; it is stored as it was and no longer changes (`showback_closed`).
 
-The steps are those of "From usage to the bill" (query/bill.py), so the two screens agree. AWS only so far.
+The steps are those of "From usage to the bill" (query/bill.py), and each cloud's bill is read the same way as there, so the two
+screens agree. AWS shares support and tax; Azure and Google Cloud have no support step on the bill, so they share tax. Amounts are in
+the bill's currency.
 """
 from __future__ import annotations
 
@@ -26,8 +28,13 @@ from .model import QueryError
 
 SPLITS = {"spend": "In proportion to each group's direct spend", "even": "Evenly between the groups", "fixed": "By fixed percentages"}
 UNALLOCATED = {"share": "Share it between the groups", "keep": "Show it as its own line"}
-SHARED_STEPS = ("support", "tax")
-POOL = (("support", "Support"), ("tax", "Tax"), ("unallocated", "Unallocated"))
+SHARED = {"aws": ("support", "tax"), "azure": ("tax",), "gcp": ("tax",)}
+NAMES = {"support": "Support", "tax": "Tax", "unallocated": "Unallocated"}
+BILL = {"aws": "bill", "azure": "cost export", "gcp": "billing export"}
+
+
+def pool_of(cloud: str) -> tuple:
+    return tuple((key, NAMES[key]) for key in (*SHARED[cloud], "unallocated"))
 DEFAULTS = {"group": "", "split": "spend", "unallocated": "share", "percents": {}}
 BASIS = 10_000  # percentages are kept as hundredths of a percent
 
@@ -84,10 +91,10 @@ def athena_facts(backend, month: str, definition: dict) -> dict:
     """The month's bill summed by group and step. One query, in the backend's fixed scope."""
     if not bill.MONTH.fullmatch(month):
         raise ValueError("month must be YYYY-MM")
+    definition = virtual_tags.validate(definition)
     cloud = {"azure": "azure", "gcp": "gcp"}.get(getattr(backend, "source", "cur"), "aws")
     if cloud != "aws":
-        return {"connected": True, "cloud": cloud, "month": month, "available": False, "reason": "Showback is built for AWS so far."}
-    definition = virtual_tags.validate(definition)
+        return _other(backend, cloud, month, definition)
     columns, parts = backend._describe("cur")
     known = set(columns) | set(parts)
     if "billing_period" in known:
@@ -111,6 +118,38 @@ def athena_facts(backend, month: str, definition: dict) -> dict:
             "rows": [{"group": r["grp"], "step": r["step"], "nanos": r["nanos"]} for r in rows]}
 
 
+def _other(backend, cloud: str, month: str, definition: dict) -> dict:
+    """Azure and Google Cloud: the same lines as their From usage to the bill, summed by group too."""
+    import re
+    if cloud not in backend.scope.tables:
+        return {"connected": False, "cloud": cloud, "month": month}
+    currency = getattr(backend, "currency", None)
+    if not isinstance(currency, str) or not re.fullmatch(r"[A-Z]{3}", currency):
+        raise ValueError("unexpected billing currency in the export")
+    group = virtual_tags.case(definition, backend._dimension)
+    where = f"billing_period = '{month}' AND currency = '{currency}'"
+    out = {"connected": True, "cloud": cloud, "month": month, "available": True, "currency": currency}
+    if cloud == "azure":
+        sql = (f"SELECT grp, step, CAST(SUM(n) AS VARCHAR) AS nanos, count(*) AS lines, max(d) AS through FROM (SELECT {group} AS grp, {bill.AZURE_STEP} AS step, "
+               f"{backend._nanos('cost')} AS n, day AS d FROM {backend._table('azure')} WHERE {where}) GROUP BY 1, 2")
+        rows, evidence = backend._execute("azure", sql, [])
+        found = [{"group": r["grp"], "step": r["step"], "nanos": r["nanos"]} for r in rows]
+    else:
+        kinds = ("credit_commitment", "credit_sustained", "credit_promotion")
+        amount = lambda name: backend._nanos(f"coalesce(nullif({name}, ''), '0')")  # noqa: E731
+        sql = (f"SELECT grp, kind, CAST(SUM(cost_n) AS VARCHAR) AS cost, CAST(SUM(credits_n) AS VARCHAR) AS credits, "
+               + ", ".join(f"CAST(SUM({k}_n) AS VARCHAR) AS {k}" for k in kinds) + ", count(*) AS lines, max(d) AS through "
+               f"FROM (SELECT {group} AS grp, coalesce(cost_type, '') AS kind, {amount('cost')} AS cost_n, {amount('credits')} AS credits_n, "
+               + ", ".join(f"{amount(k)} AS {k}_n" for k in kinds) + f", day AS d FROM {backend._table('gcp')} WHERE {where}) GROUP BY 1, 2")
+        rows, evidence = backend._execute("gcp", sql, [])
+        found = []
+        for r in rows:  # cost by its cost type, each kind of credit its own step, as on the strip
+            named = sum(int(r[k]) for k in kinds)
+            found += [{"group": r["grp"], "step": bill.GCP_COST_STEP.get(r["kind"].lower(), "other"), "nanos": r["cost"]},
+                      *[{"group": r["grp"], "step": k, "nanos": r[k]} for k in kinds], {"group": r["grp"], "step": "credit_other", "nanos": str(int(r["credits"]) - named)}]
+    return {**out, "lines": sum(int(r["lines"]) for r in rows), "through": max((r["through"] or "" for r in rows), default="") or None, "rows": found, "evidence": [evidence]}
+
+
 def split(amount: int, weights: dict) -> dict | None:
     """amount in whole nanos between the names, in proportion to their weights, adding up exactly: what rounding leaves goes one nano at a
     time to the largest remainders, ties by name. None when no name has a weight, so nothing can be said about whose it is."""
@@ -127,11 +166,12 @@ def split(amount: int, weights: dict) -> dict | None:
 
 def _statements(facts: dict, definition: dict, settings: dict) -> dict:
     default, names = definition["default"], [v for v in virtual_tags.values(definition) if v != definition["default"]]
+    POOL = pool_of(facts["cloud"])
     direct, steps, pool, billed = {n: 0 for n in names}, {n: {} for n in names}, {key: 0 for key, _ in POOL}, 0
     for r in facts["rows"]:
         nanos = int(r["nanos"])
         billed += nanos
-        if r["step"] in SHARED_STEPS:  # support and tax are shared costs wherever their lines landed
+        if r["step"] in SHARED[facts["cloud"]]:  # support and tax are shared costs wherever their lines landed
             pool[r["step"]] += nanos
         elif r["group"] == default or r["group"] not in direct:
             pool["unallocated"] += nanos
@@ -166,24 +206,28 @@ def report(facts: dict, definition: dict, settings: dict, month: str, today: dat
         return {"status": "no_data", "reason": f"No bill lines for {shown['label']} have arrived yet.", **base}
     now = _statements(facts, definition, settings)
     earlier = _statements(before, definition, settings) if before and before.get("available") and before.get("lines") else None
-    amount, labels = bill._amount, dict(bill.STEPS["aws"])
+    cloud = facts["cloud"]
+    POOL, amount, labels = pool_of(cloud), bill._amount, dict(bill.STEPS[cloud])
     rows = []
     for n in sorted(now["names"], key=lambda n: (-now["totals"][n], n)):
         rows.append({"group": n, "direct": amount(now["direct"][n]), "shared": amount(sum(now["shared"][n].values())), "total": amount(now["totals"][n]),
-                     "steps": [{"key": key, "label": labels[key], **amount(now["steps"][n][key])} for key, _ in bill.STEPS["aws"] if now["steps"][n].get(key)],
+                     "steps": [{"key": key, "label": labels[key], **amount(now["steps"][n][key])} for key, _ in bill.STEPS[cloud] if now["steps"][n].get(key)],
                      "shares": [{"key": key, "label": label, **amount(now["shared"][n][key])} for key, label in POOL if now["shared"][n].get(key)],
                      "change": amount(now["totals"][n] - earlier["totals"][n]) if earlier and n in earlier["totals"] else None})
     apart = [{"key": key, "label": label + (" (not shared)" if key != "unallocated" or settings["unallocated"] == "share" else ""), **amount(now["apart"][key])}
              for key, label in POOL if now["apart"].get(key)]
     placed = sum(now["totals"].values()) + sum(now["apart"].values())
-    how = [f"Each line of {shown['label']}'s bill is in exactly one group of the business group, by its rules, or in {definition['default']}. "
-           "Direct is what landed on a group's own lines, with the Savings Plan, discount and credit amounts that landed there.",
-           f"Shared costs are the support plans and tax of the whole bill{'' if settings['unallocated'] == 'keep' else ' and everything no rule placed'}. "
+    shared = "the support plans and tax" if cloud == "aws" else "the tax"
+    kept = "the Savings Plan, discount and credit amounts" if cloud == "aws" else "the credits and committed use discounts" if cloud == "gcp" else "the refunds and adjustments"
+    how = [f"Each line of {shown['label']}'s {BILL[cloud]} is in exactly one group of the business group, by its rules, or in {definition['default']}. "
+           f"Direct is what landed on a group's own lines, with {kept} that landed there.",
+           f"Shared costs are {shared} of the whole bill{'' if settings['unallocated'] == 'keep' else ' and everything no rule placed'}. "
            f"They are split {SPLITS[settings['split']].lower()}, in whole nanos, so the parts add up exactly.",
-           "The statements and the lines kept apart add up to the amount billed, the same amount as From usage to the bill. Amounts are unblended cost."]
+           "The statements and the lines kept apart add up to the amount billed, the same amount as From usage to the bill."
+           + (" Amounts are unblended cost." if cloud == "aws" else f" Amounts are in the bill's currency, {facts['currency']}.")]
     if settings["split"] == "spend" and not sum(now["weights"].values()):
         how.append("No group has a direct spend above zero this month, so there is nothing to split the shared costs by. They are shown apart.")
-    return {"status": "ok", "cloud": "aws", "currency": facts["currency"], "through": facts.get("through"), "group": settings["group"], "rows": rows, "apart": apart,
+    return {"status": "ok", "cloud": cloud, "currency": facts["currency"], "through": facts.get("through"), "group": settings["group"], "rows": rows, "apart": apart,
             "pool": [{"key": key, "label": label, **amount(now["pool"][key])} for key, label in POOL if now["pool"][key]],
             "billed": amount(now["billed"]), "adds_up": placed == now["billed"], "how": how, **base}
 
@@ -229,6 +273,7 @@ def _cell(text: str) -> str:
 
 def csv(found: dict) -> str:
     """The statement for finance: one line per group and per line kept apart, and the total. Amounts to the cent, in the bill's currency."""
+    POOL = pool_of(found.get("cloud") or "aws")
     keys = [key for key, _ in POOL]
     lines = [["Month", "Group", "Direct", *[label + " share" for _, label in POOL], "Total", "Currency"]]
     for r in found["rows"]:

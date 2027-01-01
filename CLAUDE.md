@@ -123,7 +123,9 @@ Paths are inside `application/`.
   everything no rule placed; they are split in proportion to direct spend by default, or evenly, or by fixed percentages. A split is
   made in whole nanos, and the statements plus what is kept apart must add up to the amount billed (`adds_up`). An administrator sets
   the split and closes a month that has ended; a closed month is chargeback, stored as it was (`showback_closed`) and no longer
-  follows the settings. AWS only so far. Sending statements to owners is not built yet.
+  follows the settings. AWS, Azure and Google Cloud, each read as its own From usage to the bill (owner's request, 1 January 2027):
+  AWS shares support and tax, Azure and Google Cloud share tax, and Google Cloud's credits stay with the group whose lines they are on.
+  Settings and closed months are kept per cloud. Sending statements to owners is not built yet.
 - What-if is part of Optimize (owner's decision, 1 January 2027): it is opened from the Optimize page, not from a Visualize tab.
 - Match surrounding style and add focused tests for behavior changes.
 

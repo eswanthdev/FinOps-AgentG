@@ -103,7 +103,7 @@ def may_buy() -> bool:
 
 
 # The pages built for Google Cloud. Every other API reads AWS and is refused in the GCP workspace, so no AWS figure is shown there.
-GCP_PATHS = frozenset({"/api/activity", "/api/status", "/api/gcp", "/api/bill", "/api/ai-costs", "/api/kubernetes", "/api/kubernetes/changes", "/api/kubernetes/connect", "/api/kubernetes/connect/revoke", "/api/home", "/api/k8s/overview", "/api/ai-providers", "/api/ai-providers/refresh", "/api/ai-providers/people", "/api/ai-providers/optimize", "/api/saas", "/api/saas/refresh", "/api/saas/upload", "/api/topology", "/api/query", "/api/dimensions", "/api/ask", "/api/ask/stream", "/api/dashboard/plan",
+GCP_PATHS = frozenset({"/api/activity", "/api/status", "/api/gcp", "/api/bill", "/api/showback", "/api/showback.csv", "/api/showback/settings", "/api/showback/close", "/api/showback/reopen", "/api/ai-costs", "/api/kubernetes", "/api/kubernetes/changes", "/api/kubernetes/connect", "/api/kubernetes/connect/revoke", "/api/home", "/api/k8s/overview", "/api/ai-providers", "/api/ai-providers/refresh", "/api/ai-providers/people", "/api/ai-providers/optimize", "/api/saas", "/api/saas/refresh", "/api/saas/upload", "/api/topology", "/api/query", "/api/dimensions", "/api/ask", "/api/ask/stream", "/api/dashboard/plan",
                        "/api/virtual-tags", "/api/virtual-tags/preview", "/api/virtual-tags/together", "/api/virtual-tags/suggest",
                        "/api/audit", "/api/users", "/api/whatif", "/api/whatif/sections", "/api/whatif/stopped", "/api/whatif/check", "/api/whatif/ask",
                        "/api/optimize", "/api/recommendations/reviews", "/api/recommendations/safety", "/api/recommendations/investigate", "/api/recommendations/ask", "/api/recommendations/outcome",
@@ -1856,8 +1856,6 @@ def make_handler(db_path: str, source_label: str):
                 if path in ("/api/showback", "/api/showback.csv"):  # the month's bill by the groups of a business group; closed months are chargeback
                     self._user()
                     from .query import bill, showback
-                    if clouds.is_azure() or clouds.is_gcp():
-                        raise ApiError(501, "Showback is built for AWS so far.")
                     asked = parse_qs(urlparse(self.path).query)
                     try:
                         month = bill.check_month(asked.get("month", [""])[0], date.today())
@@ -2610,8 +2608,6 @@ def make_handler(db_path: str, source_label: str):
                     return self._json(201, {"id": cur.lastrowid, "name": f"{repo['owner']}/{repo['name']}", "folders": len(found)})
                 if path in ("/api/showback/settings", "/api/showback/close", "/api/showback/reopen"):  # an administrator sets the split and closes a month
                     from .query import bill, showback
-                    if clouds.is_azure() or clouds.is_gcp():
-                        raise ApiError(501, "Showback is built for AWS so far.")
                     if not may_buy():
                         raise ApiError(403, "Only an administrator can change showback settings or close a month.")
                     if path == "/api/showback/settings":

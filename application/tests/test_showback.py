@@ -128,11 +128,58 @@ def test_the_file_for_finance_has_every_line_and_no_formula():
     assert lines[4:7] == ["2026-11,Unallocated,,,,,25.00,USD", "2026-11,Billed,,,,,925.00,USD", ""]
 
 
-def test_the_tool_and_the_runtime_operation_read_showback_for_aws_only():
+def other(kind, table, key, rows):
+    from types import SimpleNamespace
+    from .test_bill import AZURE, GCP, lake
+    columns = (*(AZURE if key == "azure" else GCP), "service")
+    backend = lake(kind, table, columns, rows)
+    backend.scope, backend.currency, backend.virtual = SimpleNamespace(accounts=("a",), tables={key: table}, tag_keys=()), "INR", {}
+    return backend
+
+
+GROUPS = {"rules": [{"value": "Shop", "when": [{"field": "service", "op": "is", "values": ["Virtual Machines", "Compute Engine"]}]},
+                    {"value": "Data", "when": [{"field": "service", "op": "is", "values": ["Storage", "Cloud Storage"]}]}], "default": "Unallocated"}
+
+
+def test_azure_shares_tax_and_each_group_keeps_its_own_lines():
+    from costlens.query.azure_backend import AzureBackend
+    from .test_bill import az
+    rows = [{**az("Usage", "Azure", "600"), "service": "Virtual Machines"}, {**az("Refund", "Azure", "-100"), "service": "Virtual Machines"}, {**az("Usage", "Marketplace", "200"), "service": "Storage"},
+            {**az("UnusedReservation", "Azure", "50"), "service": "Storage"}, {**az("Tax", "Azure", "90"), "service": "Virtual Machines"}, {**az("Usage", "Azure", "30"), "service": "Other"},
+            {**az("Usage", "Azure", "999", currency="USD"), "service": "Storage"}, {**az("Usage", "Azure", "77", day="2026-11-30"), "service": "Storage"}]
+    facts = json.loads(json.dumps(showback.athena_facts(other(AzureBackend, "azure_cost", "azure", rows), "2026-12", GROUPS)))
+    report = showback.report(facts, GROUPS, SETTINGS, "2026-12", TODAY)
+    assert by_group(report, "direct") == {"Shop": 50000, "Data": 25000} and {p["key"]: p["cents"] for p in report["pool"]} == {"tax": 9000, "unallocated": 3000}
+    assert by_group(report) == {"Shop": 58000, "Data": 29000} and report["billed"]["cents"] == 87000 and report["adds_up"] and report["currency"] == "INR" and report["cloud"] == "azure"
+    assert {s["label"]: s["cents"] for s in report["rows"][1]["steps"]} == {"Marketplace": 20000, "Unused commitments": 5000}
+    strip = bill.report(json.loads(json.dumps(bill.athena_facts(other(AzureBackend, "azure_cost", "azure", rows), "2026-12"))), "2026-12", TODAY)
+    assert strip["billed"]["nanos"] == report["billed"]["nanos"] and "cost export" in report["how"][0] and "the tax of the whole bill" in report["how"][1]
+    assert showback.csv(report).split("\r\n")[:2] == ["Month,Group,Direct,Tax share,Unallocated share,Total,Currency", "2026-12,Shop,500.00,60.00,20.00,580.00,INR"]
+
+
+def test_google_cloud_keeps_each_groups_credits_and_shares_tax():
+    from costlens.query.gcp_backend import GcpBackend
+    from .test_bill import g
+    rows = [{**g("regular", "700", "-200", commitment="-150", promotion="-40"), "service": "Compute Engine"}, {**g("regular", "250"), "service": "Cloud Storage"},
+            {**g("tax", "75"), "service": "Compute Engine"}, {**g("regular", "40", "-15", sustained="-15"), "service": "BigQuery"}, {**g("rounding_error", "0.004"), "service": "Invoice"},
+            {**g("regular", "5", day="2026-12-31", month="2027-01"), "service": "Cloud Storage"}]
+    facts = json.loads(json.dumps(showback.athena_facts(other(GcpBackend, "gcp_cost", "gcp", rows), "2026-12", GROUPS)))
+    report = showback.report(facts, GROUPS, SETTINGS, "2026-12", TODAY)
+    assert by_group(report, "direct") == {"Shop": 50000, "Data": 25000}  # the committed use discount and the other credits stay with the group they landed on
+    assert {s["key"]: s["cents"] for s in report["rows"][0]["steps"]} == {"usage": 70000, "credit_commitment": -15000, "credit_promotion": -4000, "credit_other": -1000}
+    assert {p["key"]: p["cents"] for p in report["pool"]} == {"tax": 7500, "unallocated": 2500} and by_group(report) == {"Shop": 56667, "Data": 28333}
+    strip = bill.report(json.loads(json.dumps(bill.athena_facts(other(GcpBackend, "gcp_cost", "gcp", rows), "2026-12"))), "2026-12", TODAY)
+    assert strip["billed"]["nanos"] == report["billed"]["nanos"] == "850004000000" and report["adds_up"] and report["cloud"] == "gcp"
+    gone = other(GcpBackend, "gcp_cost", "gcp", rows)
+    gone.scope.tables = {}
+    assert showback.report(showback.athena_facts(gone, "2026-12", GROUPS), GROUPS, SETTINGS, "2026-12", TODAY)["status"] == "not_connected"
+
+
+def test_the_tool_and_the_runtime_operation_read_showback():
     from costlens.agent import cloud_runtime, cloud_tools, telemetry
     from costlens.cloud_app import LocalTools
     assert "dashboard_showback" in cloud_tools.NAMES and "dashboard_showback" in telemetry._TOOLS
-    assert "dashboard_showback" not in cloud_tools.AZURE_TOOLS and "dashboard_showback" not in cloud_tools.GCP_TOOLS
+    assert "dashboard_showback" in cloud_tools.AZURE_TOOLS and "dashboard_showback" in cloud_tools.GCP_TOOLS
     got = cloud_runtime.invoke({"operation": "showback", "month": "2026-11", "definition": TEAMS}, tools=LocalTools(aws(NOVEMBER)))
     assert got["status"] == "ok" and {r["group"] for r in got["result"]["facts"]["rows"]} == {"Shop", "Data", "Unallocated"}
     with pytest.raises(ValueError):
