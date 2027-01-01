@@ -692,6 +692,39 @@ CREATE TABLE IF NOT EXISTS arch_corrections (
     updated_at TEXT NOT NULL,
     PRIMARY KEY (account, app)
 );
+CREATE TABLE IF NOT EXISTS arch_suggestions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account TEXT NOT NULL,
+    app TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    part_of TEXT NOT NULL DEFAULT '',
+    evidence TEXT NOT NULL,
+    source TEXT NOT NULL,
+    title TEXT NOT NULL,
+    url TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('open', 'accepted', 'dismissed')),
+    found_at TEXT NOT NULL,
+    decided_by TEXT,
+    decided_at TEXT
+);
+CREATE INDEX IF NOT EXISTS arch_suggestions_account ON arch_suggestions(account, status);
+CREATE TABLE IF NOT EXISTS doc_reads (
+    account TEXT PRIMARY KEY,
+    read_at TEXT NOT NULL,
+    read_by TEXT NOT NULL,
+    github_pages INTEGER NOT NULL,
+    confluence_pages INTEGER NOT NULL,
+    mentions INTEGER NOT NULL,
+    notes TEXT NOT NULL DEFAULT '[]'
+);
+CREATE TABLE IF NOT EXISTS doc_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_by TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS arch_scans (
     account TEXT NOT NULL,
     scanned_at TEXT NOT NULL,

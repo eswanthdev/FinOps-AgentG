@@ -434,6 +434,14 @@ button.bill-step:hover .bill-amount { color: var(--accent); }
 @media (max-width: 760px) { .tp-row { grid-template-columns: minmax(0, 1fr) auto; } .tp-row .muted { display: none; } }
 .tp-icon rect { fill: var(--line-2); stroke: none; }
 .tp-icon path { fill: none; stroke: var(--ink); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.tp-docs { margin: 18px 0 22px; }
+.tp-docs h3 { margin: 0 0 10px; font-size: 18px; }
+.tp-sugs { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 0; border-top: 1px solid var(--line); }
+.tp-sug { display: grid; gap: 4px; padding: 12px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+.tp-sug q { font-size: 13px; }
+.tp-sug .tp-from { font-size: 12.5px; overflow-wrap: anywhere; }
+.tp-sug .card-foot { padding: 4px 0 0; border: 0; justify-content: flex-start; }
+.tp-connect input#tpSpaces { width: 220px; }
 .tp-code { margin: 26px 0 8px; }
 .tp-code h3 { margin: 0 0 10px; font-size: 18px; }
 .tp-repos { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 6px; }

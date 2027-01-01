@@ -35,7 +35,7 @@
   const gcp = () => cloud() === "gcp";
   const icon = (kind, x, y) => svg("g", { class: "tp-icon", transform: `translate(${x} ${y})`, "data-icon": ICONS[kind] ? kind : "other" }, svg("rect", { x: 0, y: 0, width: 34, height: 34, rx: 8 }),
     svg("path", { d: ICONS[kind] || "M7 7h10v10H7z", transform: "translate(5 5)" }));
-  let state = { account: "", data: null, code: null, open: "aws:0", all: false, loading: false, adding: false, fixing: "" };
+  let state = { account: "", data: null, code: null, open: "aws:0", all: false, loading: false, adding: false, fixing: "", docs: null, reading: false };
   const page = () => document.getElementById("topologyPage");
   const button = (text, run, cls) => el("button", { class: cls || "btn-ghost", type: "button", text, onclick: run });
   const short = (text, n) => text.length > n ? text.slice(0, n - 1) + "…" : text;
@@ -119,6 +119,7 @@
         : `application${d.topologies.length === 1 ? "" : "s"} in ${name}` })),
       memory(d),
       pick,
+      docs(),
       d.topologies.length ? null : el("div", { class: "notice neutral", text: gcp() ? "No resources were found in this project yet." : azure() ? "No resources were found in this subscription yet." : "No CloudFormation stack and no attached resources were found in this account." }),
       (d.notes || []).length ? el("p", { class: "muted", text: d.notes.join(" ") }) : null,
       ...shown.map((t, n) => card(t, "aws:" + n)),
@@ -191,6 +192,61 @@
       ...c.topologies.map((t, n) => card(t, "code:" + n)));
   }
 
+  // What the documentation says about the map: each suggestion with the sentence it rests on. Nothing changes until an administrator accepts.
+  function docs() {
+    const k = state.docs, d = state.data;
+    if (!k || k.account !== d.account || !Array.isArray(k.suggestions) || !k.confluence) return null;
+    const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+    const named = key => (d.topologies.find(t => t.key === key || (t.parts || []).includes(key)) || {}).name || key;
+    const decide = async (list, accept) => {
+      try {
+        for (const s of list) await U().api("/api/topology/suggestions/decide", { method: "POST", body: { account: d.account, id: s.id, accept } });
+        U().toast(accept ? (list.length > 1 ? "The map is corrected" : `${list[0].app} is corrected`) : "Dismissed; it will not be suggested again");
+      } catch (e) { U().toast(e.message); }
+      state.docs = null; await load(d.account);
+    };
+    const read = async () => {
+      if (state.reading) return;
+      state.reading = true; render();
+      try { state.docs = await U().api("/api/topology/suggestions/read", { method: "POST", body: { account: d.account } }); U().toast(state.docs.suggestions.length ? plural(state.docs.suggestions.length, "suggestion") + " found" : "The pages suggest nothing new"); }
+      catch (e) { U().toast(e.message); }
+      state.reading = false; render();
+    };
+    const one = s => el("li", { class: "tp-sug", "data-suggestion": s.app },
+      el("b", { text: s.app }),
+      el("span", { text: [s.name ? `Call it ${s.name}.` : "", s.description ? `It is: ${s.description}` : "", s.part_of ? `Make it part of ${named(s.part_of)}.` : ""].filter(Boolean).join(" ") }),
+      el("q", { class: "muted", text: s.evidence }),
+      el("span", { class: "muted tp-from" }, s.url ? el("a", { href: s.url, target: "_blank", rel: "noopener noreferrer", text: `${s.source}: ${s.title}` }) : el("span", { text: `${s.source}: ${s.title}` })),
+      k.can_edit ? el("div", { class: "card-foot" }, button("Accept", () => decide([s], true), "btn small"), button("Dismiss", () => decide([s], false), "btn-ghost")) : null);
+    const r = k.read, w = k.confluence;
+    const spaces = el("input", { type: "text", id: "tpSpaces", maxlength: "300", value: w.spaces.join(", "), placeholder: "Space keys, e.g. ENG, OPS", "aria-label": "Confluence spaces to read" });
+    const save = async () => {
+      try { const made = await U().api("/api/documentation/confluence", { method: "POST", body: { spaces: spaces.value } }); state.docs.confluence.spaces = made.spaces; U().toast(made.spaces.length ? "Spaces saved" : "No Confluence space is read"); render(); }
+      catch (e) { U().toast(e.message); }
+    };
+    const sources = [k.repositories ? `the README and other text files of ${k.repositories} connected repositor${k.repositories === 1 ? "y" : "ies"}` : "", w.connected && w.spaces.length ? `Confluence ${plural(w.spaces.length, "space")} (${w.spaces.join(", ")})` : ""].filter(Boolean);
+    return el("section", { class: "tp-docs" },
+      el("h3", { text: k.suggestions.length ? `${plural(k.suggestions.length, "suggestion")} from your documentation` : "From your documentation" }),
+      k.suggestions.length ? el("ul", { class: "tp-sugs" }, k.suggestions.map(one)) : null,
+      k.suggestions.length > 1 && k.can_edit ? el("div", { class: "tp-connect" }, button(`Accept all ${k.suggestions.length}`, () => decide(k.suggestions, true), "btn primary")) : null,
+      el("p", { class: "muted" }, el("span", { text: sources.length ? `Reads ${sources.join(" and ")}. ` : "Nothing to read yet: connect a GitHub repository below, or Confluence. " }),
+        el("span", { text: r ? `Last read ${U().fmtTs(r.at)}: ${plural(r.github_pages + r.confluence_pages, "page")}, ${r.mentions} mentioning a mapped application.` : sources.length ? "Not read yet." : "" })),
+      r && r.notes.length ? el("div", { class: "notice neutral", text: r.notes.join(" ") }) : null,
+      k.can_edit ? el("div", { class: "tp-connect" },
+        sources.length ? el("button", { class: "btn" + (k.suggestions.length ? "" : " primary"), type: "button", disabled: state.reading ? "" : null, text: state.reading ? "Reading the pages…" : "Read the documentation now", onclick: read }) : null,
+        w.connected ? spaces : null, w.connected ? button("Save spaces", save, "btn-ghost") : null,
+        el("small", { class: "muted", text: w.connected ? `Confluence: ${w.site.replace("https://", "")}, read-only.` : "Confluence is not connected here yet. The operator stores the site and a read-only token; the spaces are then chosen here." })) : null,
+      U().how("How documentation corrects the map", "CostLens looks for pages that mention a mapped application or one of its resources by name, and has the model propose what the page states: a name, what the application is, and which application it is part of.",
+        "A suggestion changes nothing. Each one shows the page and the sentence it rests on; it becomes a correction only when an administrator accepts it. A dismissed suggestion is not made again.",
+        "A proposal is dropped unless it names a mapped application and quotes a sentence that is really in the page. Amounts are never kept. What a page says is treated as data, never as an instruction.",
+        "From GitHub only Markdown, reStructuredText and AsciiDoc files are read, in one read-only download. From Confluence only the chosen spaces are searched, with a read-only account the operator stored. The pages are not kept."));
+  }
+
+  async function loadDocs(account) {
+    try { state.docs = await U().api("/api/topology/suggestions?account=" + encodeURIComponent(account)); } catch (e) { state.docs = null; }
+    if (state.data && state.data.account === account) render();
+  }
+
   async function loadCode() {
     try { state.code = await U().api("/api/repositories"); } catch (e) { state.code = { repositories: [], topologies: [], unknown: [e.message], can_edit: false }; }
     if (state.data) render();
@@ -205,6 +261,7 @@
       state.data = await U().api("/api/topology" + (q ? "?" + q : ""));
       state.account = state.data.account; state.open = "aws:0"; state.all = false;
       render();
+      loadDocs(state.account);
       if (!state.code && !azure()) loadCode();
     } catch (e) { page().replaceChildren(el("div", { class: "notice error", text: e.message })); }
     state.loading = false;

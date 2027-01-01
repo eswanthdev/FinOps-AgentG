@@ -16,6 +16,7 @@ import urllib.request
 from ..query import terraform, topology
 
 MAX_REPOSITORIES, MAX_BYTES, MAX_TF_BYTES, CACHE_SECONDS = 10, 40_000_000, 300_000, 600
+MAX_DOC_BYTES, MAX_DOC_FILES = 200_000, 200
 NAME, BRANCH, FOLDER = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}", r"[A-Za-z0-9][A-Za-z0-9_./-]{0,99}", r"[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+){0,9}"
 _SEEN: dict[tuple, tuple[float, list, list]] = {}
 
@@ -95,7 +96,46 @@ def code_files(archive: bytes, folder: str = "") -> dict[str, str]:
     return files
 
 
+def doc_files(archive: bytes, folder: str = "") -> dict[str, str]:
+    """path -> text of the files people write about the code: README and other Markdown, reStructuredText and AsciiDoc files. Read in memory."""
+    files: dict[str, str] = {}
+    try:
+        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+            for member in tar:
+                path = member.name.split("/", 1)[1] if "/" in member.name else ""
+                if (not member.isfile() or not path.lower().endswith((".md", ".mdx", ".markdown", ".rst", ".adoc")) or member.size > MAX_DOC_BYTES or ".." in path
+                        or re.search(r"(^|/)(\.terraform|node_modules|\.git|cdk\.out|vendor|dist|build)/", path) or (folder and not path.startswith(folder + "/"))):
+                    continue
+                files[path] = tar.extractfile(member).read(MAX_DOC_BYTES).decode("utf-8", "replace")
+                if len(files) >= MAX_DOC_FILES:
+                    break
+    except (tarfile.TarError, EOFError, OSError) as exc:
+        raise RepositoryError("What GitHub sent could not be read as an archive.") from exc
+    return files
+
+
 _CODE: dict[tuple, tuple] = {}
+_DOCS: dict[tuple, tuple] = {}
+
+
+def docs(repos: list[dict], fetch=download, clock=time.monotonic) -> tuple[list[dict], list[str]]:
+    """[{"repository", "branch", "files"}] of written documentation for every connected repository, read at most every ten minutes."""
+    out, unknown = [], []
+    for repo in repos[:MAX_REPOSITORIES]:
+        key, label = (repo["owner"], repo["name"], repo.get("branch") or "", repo.get("folder") or ""), f"{repo['owner']}/{repo['name']}"
+        hit = _DOCS.get(key)
+        if hit and clock() - hit[0] < CACHE_SECONDS and fetch is download:
+            out.append({"repository": label, "branch": key[2], "files": hit[1]})
+            continue
+        try:
+            files = doc_files(fetch(repo), repo.get("folder") or "")
+        except RepositoryError as exc:
+            unknown.append(f"{label}: {exc}")
+            continue
+        if fetch is download:
+            _DOCS[key] = (clock(), files)
+        out.append({"repository": label, "branch": key[2], "files": files})
+    return out, unknown
 
 
 def code(repos: list[dict], fetch=download, clock=time.monotonic) -> tuple[list[dict], list[str]]:
