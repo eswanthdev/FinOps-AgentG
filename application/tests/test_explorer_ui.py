@@ -14,7 +14,7 @@ def months_result(q):
               for i, n in enumerate(names)]
     totals = [sum(s["values_cents"][k] for s in series) for k in range(6)]
     return {"status": "ok", "kind": "explore", "query": q, "buckets": buckets if q["granularity"] == "monthly" else ["2026-12-01", "2026-12-02"],
-            "series": series, "bucket_totals_cents": totals, "total_display": "$168.00", "range_label": "1 Jul – 18 Dec 2026", "metric_label": "Unblended cost",
+            "series": series, "bucket_totals_cents": totals, "bucket_totals_nanos": [str(c * 10**7) for c in totals], "total_display": "$168.00", "range_label": "1 Jul – 18 Dec 2026", "metric_label": "Unblended cost",
             "comparison": {"label": "1 Jan – 30 Jun 2026", "total_display": "$120.00", "change_pct": "40.0"}, "warnings": [], "group_label": "Service"}
 
 
