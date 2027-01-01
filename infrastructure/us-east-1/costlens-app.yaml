@@ -31,6 +31,10 @@ Parameters:
   RuleEditors: {Type: String, Default: "", AllowedPattern: "^([^@\\s,]+@[^@\\s,]+(,[^@\\s,]+@[^@\\s,]+)*)?$", Description: "The CostLens team: sign-in emails, comma-separated, that may change the Optimize rules. Never a customer's people. Empty: nobody edits"}
   TeamsAppId: {Type: String, Default: "", AllowedPattern: "^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$", Description: "Ask in Microsoft Teams: the bot's application (client) id. Empty keeps Teams off and creates none of the chat resources"}
   TeamsTenantId: {Type: String, Default: "", AllowedPattern: "^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$", Description: "The one Microsoft Entra tenant whose people may ask. Messages from any other tenant are dropped"}
+  SlackTeamId: {Type: String, Default: "", AllowedPattern: "^(T[A-Z0-9]{6,20})?$", Description: "Ask in Slack: the one workspace (team id, T...) whose people may ask. Empty keeps Slack off"}
+  SlackAppId: {Type: String, Default: "", AllowedPattern: "^(A[A-Z0-9]{6,20})?$", Description: "The CostLens Slack app's id (A...). Events for any other app are dropped"}
+  SlackSigningSecretName: {Type: String, Default: costlens/slack-signing, AllowedPattern: "^[A-Za-z0-9/_+=.@-]{1,200}$", Description: "Secrets Manager secret with the app's signing_secret. The web function reads it to check that a request is from Slack"}
+  SlackSecretName: {Type: String, Default: costlens/slack-bot, AllowedPattern: "^[A-Za-z0-9/_+=.@-]{1,200}$", Description: "Secrets Manager secret with the bot_token. Only the chat function reads it"}
   TeamsSecretName: {Type: String, Default: costlens/teams-bot, AllowedPattern: "^[A-Za-z0-9/_+=.@-]{1,200}$", Description: "Secrets Manager secret with the bot's client_secret. Only the chat function reads it"}
   SecondFactor: {Type: String, Default: "OFF", AllowedValues: ["OFF", "ON"], Description: "ON asks every user for a code from an authenticator app at sign-in"}
 Conditions:
@@ -40,6 +44,8 @@ Conditions:
   HasAzureBuyer: !And [!Condition HasAzure, !Not [!Equals [!Ref AzureBuyerSecretName, ""]]]
   HasGcpBuyer: !And [!Condition HasGcp, !Not [!Equals [!Ref GcpBuyer, ""]], !Not [!Equals [!Ref GcpAudience, ""]]]
   HasTeams: !And [!Not [!Equals [!Ref TeamsAppId, ""]], !Not [!Equals [!Ref TeamsTenantId, ""]]]
+  HasSlack: !And [!Not [!Equals [!Ref SlackTeamId, ""]], !Not [!Equals [!Ref SlackAppId, ""]]]
+  HasChat: !Or [!Condition HasTeams, !Condition HasSlack]
   SecondFactorOn: !Equals [!Ref SecondFactor, "ON"]
   HasMail: !Not [!Equals [!Ref MailFrom, ""]]
   HasDomain: !Not [!Equals [!Ref DomainName, ""]]
@@ -240,7 +246,9 @@ Resources:
           COSTLENS_READ_ROLE: !If [HasCustomer, !Sub "${CustomerLakePrefix}-reader", CostLensReadOnly]  # a customer's role is named after its prefix
           COSTLENS_AUDIT_LOCATION: !If [HasCustomer, "", !Sub "s3://${LakePrefix}-trail-${AWS::AccountId}/"]  # written by the stack costlens-audit; a customer's trail is not read
           COSTLENS_TEAMS: !If [HasTeams, !Sub '{"app_id": "${TeamsAppId}", "tenant_id": "${TeamsTenantId}"}', ""]  # empty: the Teams door answers 404
-          COSTLENS_CHAT_QUEUE: !If [HasTeams, !Ref ChatQueue, ""]  # a checked question goes here; the chat function answers it
+          COSTLENS_SLACK: !If [HasSlack, !Sub '{"team_id": "${SlackTeamId}", "app_id": "${SlackAppId}"}', ""]  # empty: the Slack doors answer 404
+          COSTLENS_SLACK_SIGNING_SECRET: !If [HasSlack, !Ref SlackSigningSecretName, ""]
+          COSTLENS_CHAT_QUEUE: !If [HasChat, !Ref ChatQueue, ""]  # a checked question goes here; the chat function answers it
           COSTLENS_LOGIN: cognito
           COSTLENS_LOGIN_URL: !Sub "https://${UserPoolDomain}.auth.${AWS::Region}.amazoncognito.com"
           COSTLENS_OIDC_CLIENT: !Ref UserPoolClient
@@ -555,14 +563,14 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
-  # ---- Ask in chat (Teams). Nothing below exists until TeamsAppId and TeamsTenantId are set.
+  # ---- Ask in chat (Teams, Slack). Nothing below exists until the ids of Teams or of Slack are set.
   ChatDeadLetter:
     Type: AWS::SQS::Queue
-    Condition: HasTeams
+    Condition: HasChat
     Properties: {SqsManagedSseEnabled: true, MessageRetentionPeriod: 1209600}
   ChatQueue:  # one message per question asked in chat, already checked by the web function
     Type: AWS::SQS::Queue
-    Condition: HasTeams
+    Condition: HasChat
     Properties:
       SqsManagedSseEnabled: true
       VisibilityTimeout: 360  # above the chat function's limit
@@ -570,7 +578,7 @@ Resources:
       RedrivePolicy: {deadLetterTargetArn: !GetAtt ChatDeadLetter.Arn, maxReceiveCount: 2}
   ChatRole:  # reads like the web function; cannot manage people, rules or keys, and is never given a buying identity
     Type: AWS::IAM::Role
-    Condition: HasTeams
+    Condition: HasChat
     Properties:
       AssumeRolePolicyDocument: {Version: "2012-10-17", Statement: [{Effect: Allow, Principal: {Service: lambda.amazonaws.com}, Action: "sts:AssumeRole"}]}
       ManagedPolicyArns: [!Ref ReadData]
@@ -582,14 +590,18 @@ Resources:
               - {Effect: Allow, Action: ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes", "sqs:ChangeMessageVisibility"], Resource: !GetAtt ChatQueue.Arn}
               # who is asking: the people in the sign-in service and their roles, read only
               - {Effect: Allow, Action: ["cognito-idp:ListUsers", "cognito-idp:ListUsersInGroup"], Resource: !GetAtt UserPool.Arn}
-              # the bot's secret, to reply as the bot; nothing else reads it
-              - {Effect: Allow, Action: "secretsmanager:GetSecretValue", Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${TeamsSecretName}-??????"}
+              # the bots' secrets, to reply as the bot; nothing else reads them
+              - Effect: Allow
+                Action: "secretsmanager:GetSecretValue"
+                Resource:
+                  - !If [HasTeams, !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${TeamsSecretName}-??????", !Ref AWS::NoValue]
+                  - !If [HasSlack, !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${SlackSecretName}-??????", !Ref AWS::NoValue]
               - Effect: Allow  # the same model as Ask on the website
                 Action: "bedrock:InvokeModel"
                 Resource: [!Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/us.amazon.ergo-1.0", "arn:aws:bedrock:us-*::foundation-model/amazon.ergo-1.0"]
   ChatSend:  # the web function may only put a checked question on the queue
     Type: AWS::IAM::Policy
-    Condition: HasTeams
+    Condition: HasChat
     Properties:
       PolicyName: chat-send
       Roles: [!Ref WebRole]
@@ -597,10 +609,20 @@ Resources:
         Version: "2012-10-17"
         Statement:
           - {Effect: Allow, Action: "sqs:SendMessage", Resource: !GetAtt ChatQueue.Arn}
-  Chat:  # answers questions asked in Teams. No public address: only the queue starts it
+  SlackSigning:  # the web function checks Slack's signature with the signing secret; it never gets the bot token
+    Type: AWS::IAM::Policy
+    Condition: HasSlack
+    Properties:
+      PolicyName: slack-signing
+      Roles: [!Ref WebRole]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Effect: Allow, Action: "secretsmanager:GetSecretValue", Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${SlackSigningSecretName}-??????"}
+  Chat:  # answers questions asked in Teams and Slack. No public address: only the queue starts it
     Type: AWS::Lambda::Function
-    Condition: HasTeams
-    Metadata: {com.aws.cloudformation.Context: {why: "Teams wants its reply within seconds and an answer can take longer, so the web function checks and queues, and this answers", must: "Read-only. Never give it the buying secrets, a public trigger, or rights over people"}}
+    Condition: HasChat
+    Metadata: {com.aws.cloudformation.Context: {why: "Teams and Slack want their reply within seconds and an answer can take longer, so the web function checks and queues, and this answers", must: "Read-only. Never give it the buying secrets, a public trigger, or rights over people"}}
     Properties:
       Description: CostLens answers in chat
       PackageType: Image
@@ -616,8 +638,10 @@ Resources:
           AWS_LWA_READINESS_CHECK_PATH: /healthz
           AWS_LWA_ASYNC_INIT: "true"
           AWS_LWA_ERROR_STATUS_CODES: "500-599"
-          COSTLENS_TEAMS: !Sub '{"app_id": "${TeamsAppId}", "tenant_id": "${TeamsTenantId}"}'
+          COSTLENS_TEAMS: !If [HasTeams, !Sub '{"app_id": "${TeamsAppId}", "tenant_id": "${TeamsTenantId}"}', ""]
           COSTLENS_TEAMS_SECRET: !Ref TeamsSecretName
+          COSTLENS_SLACK: !If [HasSlack, !Sub '{"team_id": "${SlackTeamId}", "app_id": "${SlackAppId}"}', ""]
+          COSTLENS_SLACK_SECRET: !Ref SlackSecretName
           COSTLENS_ALLOWED_HOSTS: !If [HasDomain, !Ref DomainName, !GetAtt Site.DomainName]  # links in answers point here
           COSTLENS_ACCOUNT: !Ref AWS::AccountId
           COSTLENS_ROLE_PREFIX: !Ref AWS::StackName  # every role of this stack starts with it; a customer's role lets in only these
@@ -650,7 +674,7 @@ Resources:
           COSTLENS_LOG_LEVEL: INFO
   ChatFromQueue:
     Type: AWS::Lambda::EventSourceMapping
-    Condition: HasTeams
+    Condition: HasChat
     Properties:
       EventSourceArn: !GetAtt ChatQueue.Arn
       FunctionName: !Ref Chat
@@ -658,7 +682,7 @@ Resources:
       ScalingConfig: {MaximumConcurrency: 5}
   ChatFailedAlarm:
     Type: AWS::CloudWatch::Alarm
-    Condition: HasTeams
+    Condition: HasChat
     Properties:
       AlarmDescription: A question asked in chat could not be answered twice and is waiting in the dead-letter queue
       Namespace: AWS/SQS

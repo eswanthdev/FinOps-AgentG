@@ -13,6 +13,7 @@ parquet = ["pyarrow>=18"]
 cloud = ["boto3>=1.43"]
 templates = ["PyYAML>=6,<7"]  # reading CloudFormation templates written in YAML for the code check
 workflow = ["PyJWT[crypto]>=2.10,<3", "pyarrow>=18", "boto3>=1.43"]
+chat = ["pillow>=11,<14"]  # draws an answer's chart as a picture for Slack; without it the answer goes out without the picture
 observability = ["aws-opentelemetry-distro==0.21.0"]
 
 [tool.pytest.ini_options]
