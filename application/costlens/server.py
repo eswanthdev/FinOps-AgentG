@@ -1098,6 +1098,38 @@ def make_handler(db_path: str, source_label: str):
                 if conn is not None:
                     conn.close()
 
+        def _teams(self) -> None:
+            """The one route Microsoft Teams calls. The token is checked in full before the message is read; the answer is sent later, by the chat worker."""
+            from .chat import teams, worker
+            try:
+                self._check_host()
+                config = teams.settings()
+                if config is None:
+                    raise ApiError(404, "Not found")
+                if not self.headers.get("Content-Type", "").startswith("application/json"):
+                    raise ApiError(415, "Content-Type must be application/json")
+                length = int(self.headers.get("Content-Length") or 0)
+                if not 0 < length <= teams.MAX_BODY:
+                    raise ApiError(413, "The message is empty or too large.")
+                try:
+                    activity = json.loads(self.rfile.read(length))
+                except ValueError as exc:
+                    raise ApiError(400, "The message is not JSON.") from exc
+                if not isinstance(activity, dict):
+                    raise ApiError(400, "The message is not JSON.")
+                teams.verify(self.headers.get("Authorization", ""), activity, config["app_id"])
+                asked = teams.read(activity, config["tenant_id"])
+                if asked is not None:
+                    worker.enqueue(asked, db_path)
+                self._json(200, {})
+            except PermissionError:
+                self._json(403, {"error": "This request is not from Microsoft Teams for this bot."})
+            except ApiError as exc:
+                self._json(exc.status, {"error": exc.message})
+            except Exception:  # noqa: BLE001
+                log.error("unhandled Teams error: %s", traceback.format_exc(limit=3))
+                self._json(500, {"error": "Internal error. Check the server log."})
+
         def _kubernetes_report(self) -> None:
             """The route a CostLens collector sends its hourly report to, with a pipeline key. It stores the report and answers 202; nothing is read back."""
             import io
@@ -2028,6 +2060,8 @@ def make_handler(db_path: str, source_label: str):
             path = urlparse(self.path).path
             if path == "/pipeline/code-check":
                 return self._pipeline()
+            if path == "/api/teams/messages":  # Microsoft Teams: no session, the Bot Connector's signed token is the key
+                return self._teams()
             if path == "/pipeline/kubernetes":
                 return self._kubernetes_report()
             if path == "/owner/answer":

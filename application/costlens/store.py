@@ -225,6 +225,23 @@ CREATE TABLE IF NOT EXISTS sp_policy_checks (
     id INTEGER PRIMARY KEY AUTOINCREMENT, plan_type TEXT NOT NULL, day TEXT NOT NULL, result TEXT NOT NULL, detail_json TEXT NOT NULL,
     token TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
 
+-- Ask in chat (Teams, then Slack): who a chat person is in CostLens, which channel is connected to which workspaces,
+-- every question asked (also what keeps a message from being answered twice), and what a thread last showed.
+CREATE TABLE IF NOT EXISTS chat_people (
+    platform TEXT NOT NULL, tenant TEXT NOT NULL, person TEXT NOT NULL, user_id TEXT NOT NULL, email TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '', linked_at TEXT NOT NULL, PRIMARY KEY (platform, tenant, person));
+CREATE TABLE IF NOT EXISTS chat_channels (
+    platform TEXT NOT NULL, tenant TEXT NOT NULL, channel TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', workspaces TEXT NOT NULL,
+    connected_by TEXT NOT NULL, connected_at TEXT NOT NULL, PRIMARY KEY (platform, tenant, channel));
+CREATE TABLE IF NOT EXISTS chat_questions (
+    platform TEXT NOT NULL, activity TEXT NOT NULL, tenant TEXT NOT NULL, place TEXT NOT NULL, kind TEXT NOT NULL, person TEXT NOT NULL,
+    user_id TEXT NOT NULL DEFAULT '', cloud TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, created_at TEXT NOT NULL,
+    PRIMARY KEY (platform, activity));
+CREATE INDEX IF NOT EXISTS chat_questions_day ON chat_questions(platform, created_at);
+CREATE TABLE IF NOT EXISTS chat_threads (
+    platform TEXT NOT NULL, thread TEXT NOT NULL, cloud TEXT NOT NULL, previous_json TEXT NOT NULL, conversation_id TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL, PRIMARY KEY (platform, thread));
+
 -- GitHub repositories connected for their Terraform code. No credential is kept here.
 CREATE TABLE IF NOT EXISTS repositories (
     id INTEGER PRIMARY KEY,

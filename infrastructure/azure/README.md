@@ -110,3 +110,9 @@ A colleague works on `feature/visualize-live-dashboards`, and both branches rele
 Claude fetches GitHub, merges `origin/feature/visualize-live-dashboards` (and any new `origin/feature/azure`) into
 `feature/azure`, and runs the tests. The script checks this before it pushes: if either branch on GitHub has work the release
 lacks, it lists those commits and stops with nothing changed. Azure releases never push to `feature/visualize-live-dashboards`.
+
+## Ask in Teams
+
+[`setup-costlens-teams.ps1`](setup-costlens-teams.ps1) registers the CostLens bot for one tenant (an app registration, a free Azure
+Bot resource with the Teams channel on, and the bot's secret stored in AWS Secrets Manager as `costlens/teams-bot`). The bot gets no
+Graph permission and no Azure role. See [Ask in chat](../../application/docs/CHAT.md).

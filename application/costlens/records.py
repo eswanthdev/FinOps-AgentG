@@ -31,7 +31,7 @@ log = logging.getLogger("costlens.records")
 # resources, ledgers) is not here: the next job run computes it again. Nor is sample data, which never reaches the state.
 RECORDS = (
     "agent_runs", "anomaly_states", "audit_events", "automation_rules", "automation_runs", "automation_seen", "aws_connections",
-    "azure_sp_purchases", "budgets", "cloud_items", "code_pulls", "gov_ledger_days", "gov_ledger_events", "pipeline_key_uses",
+    "azure_sp_purchases", "budgets", "chat_channels", "chat_people", "chat_questions", "cloud_items", "code_pulls", "gov_ledger_days", "gov_ledger_events", "pipeline_key_uses",
     "cloud_anomaly_alert_monitors", "cloud_anomaly_alerts", "cloud_anomaly_monitors", "cloud_anomaly_sent", "conversation_messages",
     "conversations", "cost_budget_alerts", "cost_budgets", "dashboards", "decision_digests", "decisions", "gcp_cud_purchases",
     "gov_authored_rules", "gov_exceptions", "gov_guardrail_states", "gov_policies", "gov_rule_exceptions", "gov_rule_pull_requests",
@@ -42,7 +42,7 @@ RECORDS = (
 )
 # Trimmed by age on purpose (audit and conversation retention). Only added to the second copy, never tombstoned, and not guarded.
 ROLLING = frozenset({"audit_events", "conversation_messages", "conversations", "notifications", "wf_events", "cloud_anomaly_sent",
-                     "agent_runs", "automation_seen", "code_pulls", "gov_ledger_days", "gov_ledger_events", "pipeline_key_uses"})
+                     "agent_runs", "automation_seen", "chat_questions", "code_pulls", "gov_ledger_days", "gov_ledger_events", "pipeline_key_uses"})
 GUARDED = tuple(t for t in RECORDS if t not in ROLLING)
 # Columns that name another record's counted id: a record put back under a new id takes its references along.
 REFERENCES = {

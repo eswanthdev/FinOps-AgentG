@@ -262,6 +262,12 @@
   const cloudName = () => ({ azure: "Azure", gcp: "Google Cloud" })[state.cloud] || "AWS";
   // AWS, Azure and GCP are separate workspaces: each has its own pages, and no AWS page opens while another cloud is chosen.
   const CLOUDS = ["aws", "azure", "gcp"];
+  function chatLink() {
+    try {
+      const p = new URLSearchParams(location.search), cloud = p.get("ask"), question = (p.get("q") || "").trim().slice(0, 500);
+      return CLOUDS.includes(cloud) && question ? { cloud, question } : null;
+    } catch (e) { return null; }
+  }
   function readCloud() { try { const c = localStorage.getItem("costlens-cloud"); return CLOUDS.includes(c) ? c : "aws"; } catch (e) { return "aws"; } }
   function setCloud(c, quiet) {
     if (!CLOUDS.includes(c)) return;
@@ -1114,8 +1120,10 @@
   async function boot() {
     wire();
     const W = window.CostLensWorkspaces;
-    const why = /^\?d=\d{1,12}$/.test(location.search) ? null : W.wantsHome();  // a link to a dashboard opens it, never the first page
-    let ws = W.current();
+    const fromChat = chatLink();  // "Open in CostLens" on an answer in Teams: the same question, asked here
+    const why = /^\?d=\d{1,12}$/.test(location.search) || fromChat ? null : W.wantsHome();  // a link to a dashboard or a question opens it, never the first page
+    let ws = fromChat ? null : W.current();
+    if (fromChat) { try { localStorage.setItem("costlens-cloud", fromChat.cloud); } catch (e) { /* storage is optional */ } }
     if (why) {  // the first page shows at once; which workspaces are connected arrives after it
       setCloud("aws", true);  // the first page is about no cloud: its own calls name each one
       $("app").dataset.workspace = "home";
@@ -1167,6 +1175,7 @@
     if (linked) showView("dashboards", linked[1]);
     window.CostLensDashboard.glance($("glance"), ask);
     await loadDims();
+    if (fromChat) { history.replaceState(null, "", location.pathname); ask(fromChat.question); }
     window.CostLensExplorer.refresh();
     refreshPinCount();
     if (state.cloud === "azure" || state.cloud === "gcp") {  // of the counts below, only Optimize has an Azure or Google Cloud source so far

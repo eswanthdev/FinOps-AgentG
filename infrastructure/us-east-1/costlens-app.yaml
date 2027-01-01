@@ -29,6 +29,9 @@ Parameters:
   ExternalId: {Type: String, Default: "", AllowedPattern: "^([A-Za-z0-9-]{16,64})?$", Description: "The value the customer's read-only role opens with. Not a password, but unique per customer"}
   MailFrom: {Type: String, Default: "", AllowedPattern: "^([^@\\s]+@[^@\\s]+\\.[A-Za-z]{2,24})?$", Description: "Address CostLens sends owner emails from, verified in Amazon SES. Empty turns owner emails off"}
   RuleEditors: {Type: String, Default: "", AllowedPattern: "^([^@\\s,]+@[^@\\s,]+(,[^@\\s,]+@[^@\\s,]+)*)?$", Description: "The CostLens team: sign-in emails, comma-separated, that may change the Optimize rules. Never a customer's people. Empty: nobody edits"}
+  TeamsAppId: {Type: String, Default: "", AllowedPattern: "^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$", Description: "Ask in Microsoft Teams: the bot's application (client) id. Empty keeps Teams off and creates none of the chat resources"}
+  TeamsTenantId: {Type: String, Default: "", AllowedPattern: "^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$", Description: "The one Microsoft Entra tenant whose people may ask. Messages from any other tenant are dropped"}
+  TeamsSecretName: {Type: String, Default: costlens/teams-bot, AllowedPattern: "^[A-Za-z0-9/_+=.@-]{1,200}$", Description: "Secrets Manager secret with the bot's client_secret. Only the chat function reads it"}
   SecondFactor: {Type: String, Default: "OFF", AllowedValues: ["OFF", "ON"], Description: "ON asks every user for a code from an authenticator app at sign-in"}
 Conditions:
   HasAzure: !Not [!Equals [!Ref AzureStorageAccount, ""]]
@@ -36,6 +39,7 @@ Conditions:
   HasCustomer: !Not [!Equals [!Ref CustomerAccountId, ""]]
   HasAzureBuyer: !And [!Condition HasAzure, !Not [!Equals [!Ref AzureBuyerSecretName, ""]]]
   HasGcpBuyer: !And [!Condition HasGcp, !Not [!Equals [!Ref GcpBuyer, ""]], !Not [!Equals [!Ref GcpAudience, ""]]]
+  HasTeams: !And [!Not [!Equals [!Ref TeamsAppId, ""]], !Not [!Equals [!Ref TeamsTenantId, ""]]]
   SecondFactorOn: !Equals [!Ref SecondFactor, "ON"]
   HasMail: !Not [!Equals [!Ref MailFrom, ""]]
   HasDomain: !Not [!Equals [!Ref DomainName, ""]]
@@ -235,6 +239,8 @@ Resources:
           COSTLENS_ALLOWED_HOSTS: !If [HasDomain, !Ref DomainName, !Sub "${Site.DomainName},${Api}.execute-api.${AWS::Region}.amazonaws.com"]  # the first is the address users open; CloudFront passes the API's own name
           COSTLENS_READ_ROLE: !If [HasCustomer, !Sub "${CustomerLakePrefix}-reader", CostLensReadOnly]  # a customer's role is named after its prefix
           COSTLENS_AUDIT_LOCATION: !If [HasCustomer, "", !Sub "s3://${LakePrefix}-trail-${AWS::AccountId}/"]  # written by the stack costlens-audit; a customer's trail is not read
+          COSTLENS_TEAMS: !If [HasTeams, !Sub '{"app_id": "${TeamsAppId}", "tenant_id": "${TeamsTenantId}"}', ""]  # empty: the Teams door answers 404
+          COSTLENS_CHAT_QUEUE: !If [HasTeams, !Ref ChatQueue, ""]  # a checked question goes here; the chat function answers it
           COSTLENS_LOGIN: cognito
           COSTLENS_LOGIN_URL: !Sub "https://${UserPoolDomain}.auth.${AWS::Region}.amazoncognito.com"
           COSTLENS_OIDC_CLIENT: !Ref UserPoolClient
@@ -542,6 +548,122 @@ Resources:
       Namespace: AWS/SQS
       MetricName: ApproximateNumberOfMessagesVisible
       Dimensions: [{Name: QueueName, Value: !GetAtt JobsDeadLetter.QueueName}]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+  # ---- Ask in chat (Teams). Nothing below exists until TeamsAppId and TeamsTenantId are set.
+  ChatDeadLetter:
+    Type: AWS::SQS::Queue
+    Condition: HasTeams
+    Properties: {SqsManagedSseEnabled: true, MessageRetentionPeriod: 1209600}
+  ChatQueue:  # one message per question asked in chat, already checked by the web function
+    Type: AWS::SQS::Queue
+    Condition: HasTeams
+    Properties:
+      SqsManagedSseEnabled: true
+      VisibilityTimeout: 360  # above the chat function's limit
+      MessageRetentionPeriod: 3600  # an answer an hour late helps nobody
+      RedrivePolicy: {deadLetterTargetArn: !GetAtt ChatDeadLetter.Arn, maxReceiveCount: 2}
+  ChatRole:  # reads like the web function; cannot manage people, rules or keys, and is never given a buying identity
+    Type: AWS::IAM::Role
+    Condition: HasTeams
+    Properties:
+      AssumeRolePolicyDocument: {Version: "2012-10-17", Statement: [{Effect: Allow, Principal: {Service: lambda.amazonaws.com}, Action: "sts:AssumeRole"}]}
+      ManagedPolicyArns: [!Ref ReadData]
+      Policies:
+        - PolicyName: chat
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - {Effect: Allow, Action: ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes", "sqs:ChangeMessageVisibility"], Resource: !GetAtt ChatQueue.Arn}
+              # who is asking: the people in the sign-in service and their roles, read only
+              - {Effect: Allow, Action: ["cognito-idp:ListUsers", "cognito-idp:ListUsersInGroup"], Resource: !GetAtt UserPool.Arn}
+              # the bot's secret, to reply as the bot; nothing else reads it
+              - {Effect: Allow, Action: "secretsmanager:GetSecretValue", Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${TeamsSecretName}-??????"}
+              - Effect: Allow  # the same model as Ask on the website
+                Action: "bedrock:InvokeModel"
+                Resource: [!Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/us.amazon.ergo-1.0", "arn:aws:bedrock:us-*::foundation-model/amazon.ergo-1.0"]
+  ChatSend:  # the web function may only put a checked question on the queue
+    Type: AWS::IAM::Policy
+    Condition: HasTeams
+    Properties:
+      PolicyName: chat-send
+      Roles: [!Ref WebRole]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Effect: Allow, Action: "sqs:SendMessage", Resource: !GetAtt ChatQueue.Arn}
+  Chat:  # answers questions asked in Teams. No public address: only the queue starts it
+    Type: AWS::Lambda::Function
+    Condition: HasTeams
+    Metadata: {com.aws.cloudformation.Context: {why: "Teams wants its reply within seconds and an answer can take longer, so the web function checks and queues, and this answers", must: "Read-only. Never give it the buying secrets, a public trigger, or rights over people"}}
+    Properties:
+      Description: CostLens answers in chat
+      PackageType: Image
+      Code: {ImageUri: !Sub "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/costlens:${ImageTag}"}
+      ImageConfig: {Command: [python, -m, costlens, chat, --db, /tmp/costlens.sqlite, --port, "8765"]}
+      Role: !GetAtt ChatRole.Arn
+      MemorySize: 2048
+      Timeout: 300
+      LoggingConfig: {LogGroup: !Ref LogGroup}
+      Environment:
+        Variables:
+          AWS_LWA_PORT: "8765"
+          AWS_LWA_READINESS_CHECK_PATH: /healthz
+          AWS_LWA_ASYNC_INIT: "true"
+          AWS_LWA_ERROR_STATUS_CODES: "500-599"
+          COSTLENS_TEAMS: !Sub '{"app_id": "${TeamsAppId}", "tenant_id": "${TeamsTenantId}"}'
+          COSTLENS_TEAMS_SECRET: !Ref TeamsSecretName
+          COSTLENS_ALLOWED_HOSTS: !If [HasDomain, !Ref DomainName, !GetAtt Site.DomainName]  # links in answers point here
+          COSTLENS_ACCOUNT: !Ref AWS::AccountId
+          COSTLENS_ROLE_PREFIX: !Ref AWS::StackName  # every role of this stack starts with it; a customer's role lets in only these
+          COSTLENS_CONNECTION_URI: !Sub "s3://${LakePrefix}-athena-${AWS::AccountId}/costlens/connection.json"  # the account chosen on Connect AWS; the lake refresh reads it too
+          COSTLENS_CUSTOMER_ACCOUNT: !Ref CustomerAccountId
+          COSTLENS_EXTERNAL_ID: !Ref ExternalId
+          COSTLENS_LAKE: !Ref LakePrefix
+          COSTLENS_LAKE_DATABASE: !Ref Database
+          COSTLENS_STATE_URI: !Sub "s3://${StateBucket}/state/costlens.sqlite"
+          COSTLENS_RECORDS_TABLE: !Ref Records  # every saved record is copied here too
+          COSTLENS_CONVERSATIONS_TABLE: !Ref Conversations  # Ask conversations, out of the state file
+          COSTLENS_RULES_STORE: !Ref Rules  # the Optimize rules: none are in the code
+          COSTLENS_SCOPE_URI: !Sub "s3://${StateBucket}/config/scope.json"
+          COSTLENS_BACKEND: cloud
+          COSTLENS_RUNTIME: local
+          COSTLENS_WORKSPACE_ID: production
+          COSTLENS_WORKFLOW_ENABLED: "true"
+          COSTLENS_WORKFLOW_SNAPSHOT_URI: !Sub "s3://${LakePrefix}-athena-${AWS::AccountId}/costlens/workflow/current.json"
+          COSTLENS_COLLECTOR_CONFIG: !If [HasCustomer, !Sub '{"accounts":["${CustomerAccountId}"],"regions":["${AWS::Region}"],"roles":{"${CustomerAccountId}":"arn:aws:iam::${CustomerAccountId}:role/${CustomerLakePrefix}-reader"}}', !Sub '{"accounts":["${AWS::AccountId}"],"regions":["${AWS::Region}"]}']
+          COSTLENS_CE_CACHE_DIR: /tmp/ce-cache
+          COSTLENS_CE_MONTHLY_USD: "1"  # chat rarely needs Cost Explorer; this caps what it may spend there
+          COSTLENS_NATIVE_PRICING: "true"
+          COSTLENS_MODEL_PROVIDER: bedrock-converse
+          COSTLENS_BEDROCK_REGION: !Ref AWS::Region
+          COSTLENS_BEDROCK_MODEL: us.amazon.ergo-1.0
+          COSTLENS_AUDIT_LOCATION: !If [HasCustomer, "", !Sub "s3://${LakePrefix}-trail-${AWS::AccountId}/"]  # written by the stack costlens-audit; a customer's trail is not read
+          COSTLENS_LOGIN: cognito
+          COSTLENS_OIDC_CLIENT: !Ref UserPoolClient
+          COSTLENS_OIDC_ISSUER: !Sub "https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}"
+          COSTLENS_LOG_LEVEL: INFO
+  ChatFromQueue:
+    Type: AWS::Lambda::EventSourceMapping
+    Condition: HasTeams
+    Properties:
+      EventSourceArn: !GetAtt ChatQueue.Arn
+      FunctionName: !Ref Chat
+      BatchSize: 1
+      ScalingConfig: {MaximumConcurrency: 5}
+  ChatFailedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: HasTeams
+    Properties:
+      AlarmDescription: A question asked in chat could not be answered twice and is waiting in the dead-letter queue
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions: [{Name: QueueName, Value: !GetAtt ChatDeadLetter.QueueName}]
       Statistic: Maximum
       Period: 300
       EvaluationPeriods: 1

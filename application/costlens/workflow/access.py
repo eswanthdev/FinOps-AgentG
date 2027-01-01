@@ -101,6 +101,17 @@ def resolve(headers):
     else:
         subject = verified_user(headers)
         entry = policy.get(subject)
+    return _context(subject, entry)
+
+
+def for_person(subject: str, role: str | None):
+    """The access of a person known by their sign-in id and role, when no browser session is at hand (a question asked in chat).
+    The same rule as a signed-in request: an explicit policy entry wins, otherwise the role covers all accounts."""
+    policy = json.loads(os.environ.get("COSTLENS_ACCESS_POLICY", "{}"))
+    return _context(subject, policy.get(subject) or (role in ROLES and {"role": role, "all_accounts": True}))
+
+
+def _context(subject, entry):
     if not isinstance(entry, dict) or entry.get("role") not in ROLES:
         raise PermissionError("No CostLens access has been assigned to this user.")
     accounts = entry.get("accounts", [])

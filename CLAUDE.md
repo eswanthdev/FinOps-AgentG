@@ -127,6 +127,15 @@ Paths are inside `application/`.
   AWS shares support and tax, Azure and Google Cloud share tax, and Google Cloud's credits stay with the group whose lines they are on.
   Settings and closed months are kept per cloud. Sending statements to owners is not built yet.
 - What-if is part of Optimize (owner's decision, 1 January 2027): it is opened from the Optimize page, not from a Visualize tab.
+- Ask in chat (owner's decision, 1 January 2027; Teams first, Slack next) is `costlens/chat/`. A question asked in Teams gets the Ask
+  tab's own answer (`chat/answer.py`: the fixed planner and the query engine; no amount is computed there) as one card. Chat only
+  reads: nothing is bought, changed or approved from a message, and it is never a way to reach `purchases.py` or any other write.
+  The door `/api/teams/messages` has no session: Microsoft's signed token is checked in full first, and it answers 404 until
+  `TeamsAppId` is set. A direct message is answered with the person's own access (matched by the work email Microsoft gives, read
+  again at every question); a channel only after an administrator connected it, and then with the channel's scope, never the
+  asker's. A person limited to some accounts gets no figures. Every question is recorded, without its words. The queue, the chat
+  function and its role exist only while `TeamsAppId` and `TeamsTenantId` are set; the chat role reads and cannot manage people,
+  rules or keys.
 - Match surrounding style and add focused tests for behavior changes.
 
 ## Look of the screens

@@ -101,6 +101,13 @@ def main(argv: list[str] | None = None) -> int:
     jb = sub.add_parser("jobs", help="scheduled work for the serverless deployment, started by the Lambda Web Adapter")
     jb.add_argument("--db", required=True)
     jb.add_argument("--port", type=int, default=8765)
+    ta = sub.add_parser("teams-app", help="write the Teams app package an administrator uploads in Teams (it holds no secret)")
+    ta.add_argument("--app-id", required=True)
+    ta.add_argument("--site", required=True)
+    ta.add_argument("--out", default="costlens-teams.zip")
+    ch = sub.add_parser("chat", help="answers questions asked in Teams, from the chat queue; started by the Lambda Web Adapter")
+    ch.add_argument("--db", required=True)
+    ch.add_argument("--port", type=int, default=8765)
 
     preview = sub.add_parser("plan-review", help="review Terraform JSON without executing Terraform")
     preview.add_argument("--file", required=True)
@@ -177,6 +184,15 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "jobs":
         from .jobs import serve as jobs
         jobs(a.db, a.port)
+        return 0
+    if a.cmd == "teams-app":
+        from .chat import teams_app
+        Path(a.out).write_bytes(teams_app.package(a.app_id.lower(), a.site.lower()))
+        print(f"Wrote {a.out}. In Teams: Apps, Manage your apps, Upload an app.")
+        return 0
+    if a.cmd == "chat":
+        from .chat.worker import serve as chat
+        chat(a.db, a.port)
         return 0
     if a.cmd == "serve":
         _run_server(Path(a.db), a.host, a.port, "local folder")

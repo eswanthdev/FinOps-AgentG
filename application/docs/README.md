@@ -25,6 +25,7 @@ configured with the actual AWS accounts, bucket prefixes, Glue tables, workgroup
 | [Cloud UI](CLOUD_UI.md) | Cloud UI and runtime configuration |
 | [Cloud governance](CLOUD_GOVERNANCE.md) | Governance boundaries and source requirements |
 | [Code check](CODE_CHECK.md) | Policies and cost for Terraform and CloudFormation before deployment; pipeline keys; the GitHub Action |
+| [Ask in chat](CHAT.md) | Questions asked in Microsoft Teams: the door's checks, who gets an answer, channel scope, switching it on |
 | [Module agents](MODULE_AGENTS.md) | Coordinator and specialist contracts |
 | [Security](SECURITY.md) | Security controls and remaining requirements |
 | [Roadmap](ROADMAP.md) | Implemented capabilities and outstanding integration work |

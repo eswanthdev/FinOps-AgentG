@@ -146,7 +146,7 @@ def test_our_side_never_writes_to_the_customer():
 
 def test_the_site_template_is_unchanged_without_a_customer():
     assert 'CustomerAccountId: {Type: String, Default: ""' in APP and 'SecondFactor: {Type: String, Default: "OFF"' in APP
-    assert APP.count("!If [HasCustomer, {Effect: Allow") == 2 and APP.count("COSTLENS_CUSTOMER_ACCOUNT: !Ref CustomerAccountId") == 2
+    assert APP.count("!If [HasCustomer, {Effect: Allow") == 2 and APP.count("COSTLENS_CUSTOMER_ACCOUNT: !Ref CustomerAccountId") == 3  # the web, jobs and chat functions
     assert 'Resource: !Sub "arn:aws:iam::${CustomerAccountId}:role/${CustomerLakePrefix}-reader"' in APP and 'RoleName: !Sub "${Prefix}-reader"' in CUSTOMER
 
 
