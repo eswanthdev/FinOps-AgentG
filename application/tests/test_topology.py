@@ -128,6 +128,8 @@ def test_the_topology_tab_lists_applications_and_draws_the_open_one(page):  # no
     asked = []
 
     def answer(route):
+        if "/suggestions" in route.request.url:  # what the documentation suggests is asked beside the map; its own tests are in test_documentation.py
+            return route.fulfill(status=200, content_type="application/json", body="{}")
         asked.append(route.request.url.split("/api/topology")[1])
         t = first["topologies"][0]
         route.fulfill(status=200, content_type="application/json", body=json.dumps({"account": ACCOUNT, "accounts": [{"id": ACCOUNT, "name": "shop-prod"}, {"id": "222222222222", "name": "shop-staging"}], "others": 2, "unknown": first["unknown"],

@@ -103,7 +103,7 @@ def may_buy() -> bool:
 
 
 # The pages built for Google Cloud. Every other API reads AWS and is refused in the GCP workspace, so no AWS figure is shown there.
-GCP_PATHS = frozenset({"/api/topology/correct", "/api/environment", "/api/environment/account", "/api/environment/notes", "/api/activity", "/api/status", "/api/gcp", "/api/bill", "/api/showback", "/api/showback.csv", "/api/showback/settings", "/api/showback/close", "/api/showback/reopen", "/api/ai-costs", "/api/kubernetes", "/api/kubernetes/changes", "/api/kubernetes/connect", "/api/kubernetes/connect/revoke", "/api/home", "/api/k8s/overview", "/api/ai-providers", "/api/ai-providers/refresh", "/api/ai-providers/people", "/api/ai-providers/optimize", "/api/saas", "/api/saas/refresh", "/api/saas/upload", "/api/topology", "/api/query", "/api/dimensions", "/api/ask", "/api/ask/stream", "/api/dashboard/plan",
+GCP_PATHS = frozenset({"/api/topology/correct", "/api/topology/suggestions", "/api/topology/suggestions/read", "/api/topology/suggestions/decide", "/api/documentation/confluence", "/api/environment", "/api/environment/account", "/api/environment/notes", "/api/activity", "/api/status", "/api/gcp", "/api/bill", "/api/showback", "/api/showback.csv", "/api/showback/settings", "/api/showback/close", "/api/showback/reopen", "/api/ai-costs", "/api/kubernetes", "/api/kubernetes/changes", "/api/kubernetes/connect", "/api/kubernetes/connect/revoke", "/api/home", "/api/k8s/overview", "/api/ai-providers", "/api/ai-providers/refresh", "/api/ai-providers/people", "/api/ai-providers/optimize", "/api/saas", "/api/saas/refresh", "/api/saas/upload", "/api/topology", "/api/query", "/api/dimensions", "/api/ask", "/api/ask/stream", "/api/dashboard/plan",
                        "/api/virtual-tags", "/api/virtual-tags/preview", "/api/virtual-tags/together", "/api/virtual-tags/suggest",
                        "/api/audit", "/api/users", "/api/whatif", "/api/whatif/sections", "/api/whatif/stopped", "/api/whatif/check", "/api/whatif/ask",
                        "/api/optimize", "/api/recommendations/reviews", "/api/recommendations/safety", "/api/recommendations/investigate", "/api/recommendations/ask", "/api/recommendations/outcome",
@@ -430,6 +430,12 @@ class ApiError(Exception):
 
 
 savings_plans_client = purchases.client  # the AWS client that buys a Savings Plan; tests put their own here
+def documentation_client():
+    """The model that reads documentation into suggestions; tests put their own here."""
+    from .agent.investigator import make_client
+    return make_client()
+
+
 fetch_repository = repositories.download  # one read-only download from GitHub; tests put their own archive here
 
 
@@ -1826,6 +1832,13 @@ def make_handler(db_path: str, source_label: str):
                                             "topologies": [{"name": text(t["name"], 120), "repository": text(t["repository"], 220), "description": text(t["description"], 400), "resources": int(t["resources"]), "display": None,
                                                             "boxes": [{"id": text(b["id"], 300), "label": text(b["label"], 40), "kind": text(b["kind"], 40), "column": int(b["column"]), "count": int(b["count"])} for b in t["boxes"]],
                                                             "edges": [[text(a, 300), text(b, 300)] for a, b in t["edges"]]} for t in found]})
+                if path == "/api/topology/suggestions":  # what the documentation suggests for the map; nothing changes until an administrator accepts
+                    self._user()
+                    from .workflow import documentation
+                    account = parse_qs(urlparse(self.path).query).get("account", [""])[0]
+                    if not re.fullmatch(ACCOUNT_FORMS.get(clouds.current(), r"\d{12}"), account):
+                        raise ApiError(400, "Choose an account from the list.")
+                    return self._json(200, documentation.page(conn, account, conn.execute("SELECT count(*) FROM repositories").fetchone()[0], may_buy()))
                 if path == "/api/topology":
                     self._user()
                     account = parse_qs(urlparse(self.path).query).get("account", [""])[0]
@@ -2691,6 +2704,28 @@ def make_handler(db_path: str, source_label: str):
                         raise ApiError(400, "This repository is already connected.") from exc
                     orch.audit.record("repository.connected", {"repository": f"{repo['owner']}/{repo['name']}", "branch": repo["branch"], "folder": repo["folder"], "user": user})
                     return self._json(201, {"id": cur.lastrowid, "name": f"{repo['owner']}/{repo['name']}", "folders": len(found)})
+                if path in ("/api/topology/suggestions/read", "/api/topology/suggestions/decide", "/api/documentation/confluence"):
+                    from .workflow import documentation
+                    if not may_buy():
+                        raise ApiError(403, "Only an administrator can read the documentation into suggestions and decide on them.")
+                    try:
+                        if path == "/api/documentation/confluence":
+                            keys = documentation.save_spaces(conn, user, data.get("spaces"), utc_now())
+                            orch.audit.record("documentation.confluence_spaces", {"user": user, "spaces": keys})
+                            return self._json(200, {"spaces": keys})
+                        account = str(data.get("account") or "")
+                        if not re.fullmatch(ACCOUNT_FORMS.get(clouds.current(), r"\d{12}"), account):
+                            raise ApiError(400, "Choose an account from the list.")
+                        if path == "/api/topology/suggestions/decide":
+                            made = documentation.decide(conn, user, account, data.get("id"), data.get("accept") is True, utc_now())
+                            orch.audit.record("topology.suggestion_" + ("accepted" if made["accepted"] else "dismissed"), {"user": user, "account": account, "app": made["app"], "correction": made["correction"]})
+                            return self._json(200, made)
+                        repos = [dict(r) for r in conn.execute("SELECT id, owner, name, branch, folder FROM repositories ORDER BY id")]
+                        done = documentation.read(conn, account, user, utc_now(), repos, documentation_client(), fetch=fetch_repository)
+                        orch.audit.record("documentation.read", {"user": user, "account": account, "pages": done["pages"], "mentions": done["mentions"]})
+                        return self._json(200, documentation.page(conn, account, len(repos), True))
+                    except documentation.DocumentationError as exc:
+                        raise ApiError(400, str(exc)) from exc
                 if path == "/api/topology/correct":  # an administrator corrects the map in Memory: a name, what it is, what it is part of
                     from .workflow import architecture
                     if not may_buy():

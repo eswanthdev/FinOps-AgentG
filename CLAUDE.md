@@ -140,6 +140,15 @@ Paths are inside `application/`.
   application's name, what it is, and which other application it is part of. A correction is kept by the name as mapped, so the next
   day's map keeps it; it changes what is shown and what the agents are told (`architecture.corrected`, `architecture.brief`), never
   what was read. Moving a single resource to another application is not built yet.
+- Documentation corrects the map (owner's decisions, 1 January 2027), `costlens/workflow/documentation.py`: the README and other text
+  files of the connected GitHub repositories, and Confluence Cloud, are searched for pages that mention a mapped application or one of
+  its resources, and the model proposes what the page states (a name, what it is, what it is part of). Suggest and confirm: a proposal
+  changes nothing until an administrator accepts it on the Topology part of Memory, and then it is an ordinary correction
+  (`architecture.correct`). A proposal is kept only if it names a mapped application, passes the checks of a typed correction and
+  quotes a sentence that is in the page; a page's words are data, never instructions; a dismissed proposal is not made again
+  (`arch_suggestions`). Confluence is operator configuration (`COSTLENS_CONFLUENCE_SECRET`: site, account, read-only token; only
+  `*.atlassian.net`); an administrator only chooses the spaces. It is read when an administrator asks; a daily read, Environment facts
+  from pages, and Confluence Data Center are not built yet.
 - What-if is part of Optimize (owner's decision, 1 January 2027): it is opened from the Optimize page, not from a Visualize tab.
 - Ask in chat (owner's decision, 1 January 2027; Teams and Slack) is `costlens/chat/`. A question asked in Teams or Slack gets the Ask
   tab's own answer (`chat/answer.py`: the fixed planner and the query engine; no amount is computed there) as one card. Chat only
