@@ -105,6 +105,9 @@ def main(argv: list[str] | None = None) -> int:
     ta.add_argument("--app-id", required=True)
     ta.add_argument("--site", required=True)
     ta.add_argument("--out", default="costlens-teams.zip")
+    sa = sub.add_parser("slack-app", help="write the Slack app manifest to paste at api.slack.com/apps (it holds no secret)")
+    sa.add_argument("--site", required=True)
+    sa.add_argument("--out", default="costlens-slack-manifest.json")
     ch = sub.add_parser("chat", help="answers questions asked in Teams, from the chat queue; started by the Lambda Web Adapter")
     ch.add_argument("--db", required=True)
     ch.add_argument("--port", type=int, default=8765)
@@ -189,6 +192,12 @@ def main(argv: list[str] | None = None) -> int:
         from .chat import teams_app
         Path(a.out).write_bytes(teams_app.package(a.app_id.lower(), a.site.lower()))
         print(f"Wrote {a.out}. In Teams: Apps, Manage your apps, Upload an app.")
+        return 0
+    if a.cmd == "slack-app":
+        import json as _json
+        from .chat import slack_app
+        Path(a.out).write_text(_json.dumps(slack_app.manifest(a.site.lower()), indent=2) + "\n", encoding="utf-8")
+        print(f"Wrote {a.out}. At api.slack.com/apps: Create New App, From a manifest, paste it.")
         return 0
     if a.cmd == "chat":
         from .chat.worker import serve as chat

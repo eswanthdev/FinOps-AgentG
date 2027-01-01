@@ -1138,6 +1138,39 @@ def make_handler(db_path: str, source_label: str):
                 log.error("unhandled Teams error: %s", traceback.format_exc(limit=3))
                 self._json(500, {"error": "Internal error. Check the server log."})
 
+        def _slack(self, clicked: bool) -> None:
+            """The two routes Slack calls: events (a message, a mention) and a click on a suggested question. The signature is checked
+            on the raw body before anything is read; the answer is sent later, by the chat worker."""
+            from urllib.parse import parse_qs
+            from .chat import slack, worker
+            try:
+                self._check_host()
+                config = slack.settings()
+                if config is None:
+                    raise ApiError(404, "Not found")
+                length = int(self.headers.get("Content-Length") or 0)
+                if not 0 < length <= slack.MAX_BODY:
+                    raise ApiError(413, "The message is empty or too large.")
+                raw = self.rfile.read(length)
+                slack.verify(self.headers.get("X-Slack-Request-Timestamp", ""), self.headers.get("X-Slack-Signature", ""), raw, slack.signing_secret())
+                try:
+                    body = json.loads((parse_qs(raw.decode()).get("payload") or ["null"])[0] if clicked else raw)
+                except (ValueError, UnicodeDecodeError) as exc:
+                    raise ApiError(400, "The message could not be read.") from exc
+                if not clicked and isinstance(body, dict) and body.get("type") == "url_verification":  # Slack checking the address, once, when it is set
+                    return self._json(200, {"challenge": str(body.get("challenge") or "")[:200]})
+                asked = slack.read_action(body, config) if clicked else slack.read(body, config)
+                if asked is not None:
+                    worker.enqueue(asked, db_path)
+                self._json(200, {})
+            except PermissionError:
+                self._json(403, {"error": "This request is not from Slack for this app."})
+            except ApiError as exc:
+                self._json(exc.status, {"error": exc.message})
+            except Exception:  # noqa: BLE001
+                log.error("unhandled Slack error: %s", traceback.format_exc(limit=3))
+                self._json(500, {"error": "Internal error. Check the server log."})
+
         def _kubernetes_report(self) -> None:
             """The route a CostLens collector sends its hourly report to, with a pipeline key. It stores the report and answers 202; nothing is read back."""
             import io
@@ -2092,6 +2125,8 @@ def make_handler(db_path: str, source_label: str):
                 return self._pipeline()
             if path == "/api/teams/messages":  # Microsoft Teams: no session, the Bot Connector's signed token is the key
                 return self._teams()
+            if path in ("/api/slack/events", "/api/slack/actions"):  # Slack: no session, Slack's signature on the request is the key
+                return self._slack(path.endswith("/actions"))
             if path == "/pipeline/kubernetes":
                 return self._kubernetes_report()
             if path == "/owner/answer":

@@ -63,8 +63,8 @@ def figures(text) -> bool:
 
 
 class Sent(list):
-    def __call__(self, card, summary=""):
-        self.append(card)
+    def __call__(self, found):
+        self.append(teams.card(found))
 
     def text(self):
         return json.dumps(self[-1])
@@ -253,12 +253,11 @@ class FakeTeams:
     def __init__(self, email="ada@example.com", fail=False):
         self.sent, self.address, self.fail = [], email, fail
 
-    def send(self, asked_, activity_):
-        if self.fail and activity_.get("type") == "message" and not self.sent:
+    def deliver(self, asked_, found):
+        if self.fail and not self.sent:
             self.sent.append("refused")
             raise OSError("Teams is down")
-        self.sent.append(activity_)
-        return {"id": "1"}
+        self.sent.append(teams.message(teams.card(found)))
 
     def typing(self, asked_):
         self.sent.append({"type": "typing"})
@@ -337,24 +336,30 @@ def test_the_teams_app_package_names_the_bot_and_holds_no_secret():
             teams_app.manifest(*bad)
 
 
-def test_nothing_for_chat_exists_in_aws_until_teams_is_switched_on_and_the_chat_function_only_reads():
+def test_nothing_for_chat_exists_in_aws_until_a_door_is_switched_on_and_the_chat_function_only_reads():
     import pathlib
     import re
     text = (pathlib.Path(__file__).resolve().parents[2] / "infrastructure/us-east-1/costlens-app.yaml").read_text()
-    assert 'TeamsAppId: {Type: String, Default: ""' in text and 'TeamsTenantId: {Type: String, Default: ""' in text
-    chat = text.split("  # ---- Ask in chat (Teams).")[1].split("  Conversations:  #")[0]
-    made = re.findall(r"^  (\w+):.*\n    Type: (AWS::[\w:]+)\n(.*)\n", chat, re.M)
-    assert [name for name, _, _ in made] == ["ChatDeadLetter", "ChatQueue", "ChatRole", "ChatSend", "Chat", "ChatFromQueue", "ChatFailedAlarm"]
-    assert all(following.strip() == "Condition: HasTeams" for _, _, following in made)
+    for name in ("TeamsAppId", "TeamsTenantId", "SlackTeamId", "SlackAppId"):
+        assert f'{name}: {{Type: String, Default: ""' in text
+    assert "HasChat: !Or [!Condition HasTeams, !Condition HasSlack]" in text
+    chat = text.split("  # ---- Ask in chat (Teams, Slack).")[1].split("  Conversations:  #")[0]
+    made = dict((name, following.strip()) for name, _, following in re.findall(r"^  (\w+):.*\n    Type: (AWS::[\w:]+)\n(.*)\n", chat, re.M))
+    assert made == {**dict.fromkeys(("ChatDeadLetter", "ChatQueue", "ChatRole", "ChatSend", "Chat", "ChatFromQueue", "ChatFailedAlarm"), "Condition: HasChat"),
+                    "SlackSigning": "Condition: HasSlack"}
     role = chat.split("  ChatRole:")[1].split("  ChatSend:")[0]
     assert re.findall(r'Action: (\[[^\]]*\]|"[^"]*")', role) == [
         '"sts:AssumeRole"', '["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes", "sqs:ChangeMessageVisibility"]',
         '["cognito-idp:ListUsers", "cognito-idp:ListUsersInGroup"]', '"secretsmanager:GetSecretValue"', '"bedrock:InvokeModel"']
-    assert "secret:${TeamsSecretName}-??????" in role and "BuyerSecret" not in chat and "COSTLENS_GCP_BUY" not in chat and "COSTLENS_RULE_EDITORS" not in chat
-    send = chat.split("  ChatSend:")[1].split("  Chat:")[0]
+    assert re.findall(r"secret:\$\{(\w+)\}-\?{6}", role) == ["TeamsSecretName", "SlackSecretName"]  # the bots' own secrets and no other
+    assert "BuyerSecret" not in chat and "COSTLENS_GCP_BUY" not in chat and "COSTLENS_RULE_EDITORS" not in chat
+    send = chat.split("  ChatSend:")[1].split("  SlackSigning:")[0]
     assert re.findall(r'Action: "([^"]*)"', send) == ["sqs:SendMessage"] and "Roles: [!Ref WebRole]" in send
+    signing = chat.split("  SlackSigning:")[1].split("  Chat:")[0]  # the web function checks signatures; it never gets a bot token
+    assert re.findall(r"secret:\$\{(\w+)\}", signing) == ["SlackSigningSecretName"] and "Roles: [!Ref WebRole]" in signing
     web = text.split("  Web:\n")[1].split("  Jobs:")[0]
-    assert "COSTLENS_TEAMS: !If [HasTeams," in web and 'COSTLENS_CHAT_QUEUE: !If [HasTeams, !Ref ChatQueue, ""]' in web and "COSTLENS_TEAMS_SECRET" not in web
+    assert "COSTLENS_TEAMS: !If [HasTeams," in web and "COSTLENS_SLACK: !If [HasSlack," in web and 'COSTLENS_CHAT_QUEUE: !If [HasChat, !Ref ChatQueue, ""]' in web
+    assert "COSTLENS_TEAMS_SECRET" not in web and "COSTLENS_SLACK_SECRET" not in web
 
 
 # ---------------------------------------------------------------- "Open in CostLens" on a card
@@ -371,3 +376,174 @@ def test_the_link_on_an_answer_opens_the_same_question_in_costlens(page, app_url
     page.wait_for_load_state("networkidle")
     assert page.locator(".msg-user").count() == 0
     assert not page.errors
+
+
+# ================================================================ Slack
+import hashlib  # noqa: E402
+import hmac  # noqa: E402
+from urllib.parse import urlencode  # noqa: E402
+
+from costlens.chat import chart, slack  # noqa: E402
+
+TEAM, SLACK_APP, SIGNING = "T0123ABCD", "A0123ABCD", "8f742231b10e8888abcd99yyyzzz85a5"
+CONFIG = {"team_id": TEAM, "app_id": SLACK_APP}
+
+
+def signed(raw: bytes, secret=SIGNING, at=None):
+    stamp = str(int(at if at is not None else time.time()))
+    return stamp, "v0=" + hmac.new(secret.encode(), b"v0:" + stamp.encode() + b":" + raw, hashlib.sha256).hexdigest()
+
+
+def event(text="<@U0BOT0001> cost by service last 7 days", kind="app_mention", channel="C0123CHAN", **more):
+    inner = {"type": kind, "user": "U0ADA0001", "text": text, "ts": "1767270000.000100", "channel": channel, "event_ts": "1767270000.000100", **more}
+    return {"type": "event_callback", "team_id": TEAM, "api_app_id": SLACK_APP, "event_id": "Ev0123ABCD", "event_time": 1767270000, "event": inner}
+
+
+def test_only_a_request_slack_signed_in_the_last_five_minutes_passes():
+    raw = b'{"type":"event_callback"}'
+    slack.verify(*signed(raw), raw, SIGNING)
+    stamp, signature = signed(raw)
+    for bad in ((stamp, signature, raw + b" ", SIGNING), (stamp, signature, raw, "another-secret"), (stamp, "v0=" + "0" * 64, raw, SIGNING), (stamp, "", raw, SIGNING),
+                ("", signature, raw, SIGNING), ("soon", signature, raw, SIGNING), (stamp, signature, raw, ""), (*signed(raw, at=time.time() - 400), raw, SIGNING),
+                (*signed(raw, at=time.time() + 400), raw, SIGNING)):
+        with pytest.raises(PermissionError):
+            slack.verify(*bad)
+
+
+def test_a_slack_question_is_a_mention_or_a_direct_message_from_the_configured_workspace_and_app():
+    found = slack.read(event(), CONFIG)
+    assert found["text"] == "cost by service last 7 days" and found["kind"] == "channel" and found["place"] == "C0123CHAN" and found["person"] == "U0ADA0001"
+    assert found["thread"] == "C0123CHAN:1767270000.000100" and found["reply_in"] == "1767270000.000100" and found["activity"] == "Ev0123ABCD"
+    threaded = slack.read(event(thread_ts="1767260000.000900"), CONFIG)
+    assert threaded["thread"] == "C0123CHAN:1767260000.000900" and threaded["reply_in"] == "1767260000.000900"  # a follow-up stays in its thread
+    direct = slack.read(event("what did we spend &amp; <https://x.example.com|why>", "message", "D0123DM00", channel_type="im"), CONFIG)
+    assert direct["kind"] == "personal" and direct["text"] == "what did we spend & why" and direct["thread"] == "D0123DM00" and direct["reply_in"] == ""
+    assert slack.read(event("cost by service", "message", channel_type="channel"), CONFIG) is None  # in a channel only a mention is a question
+    assert slack.read(event(bot_id="B01"), CONFIG) is None and slack.read(event(subtype="message_changed"), CONFIG) is None  # never its own or an edit
+    assert slack.read({**event(), "team_id": "T9999OTHER"}, CONFIG) is None and slack.read({**event(), "api_app_id": "A9999OTHER"}, CONFIG) is None
+    assert slack.read({"type": "url_verification", "challenge": "x"}, CONFIG) is None
+
+
+def test_a_clicked_suggestion_is_a_question_from_the_person_who_clicked():
+    payload = {"type": "block_actions", "team": {"id": TEAM}, "api_app_id": SLACK_APP, "user": {"id": "U0VIC0002"}, "channel": {"id": "C0123CHAN"}, "trigger_id": "1.2.abc",
+               "container": {"type": "message", "message_ts": "1767270001.000200", "channel_id": "C0123CHAN", "thread_ts": "1767270000.000100"},
+               "actions": [{"action_id": "ask_1", "value": "Now by account", "action_ts": "1767270005.111"}]}
+    found = slack.read_action(payload, CONFIG)
+    assert found["text"] == "Now by account" and found["person"] == "U0VIC0002" and found["thread"] == "C0123CHAN:1767270000.000100" and found["activity"] == "act-1767270005.111"
+    assert slack.read_action({**payload, "actions": [{"action_id": "open"}]}, CONFIG) is None  # the link button asks nothing
+    assert slack.read_action({**payload, "team": {"id": "T9999OTHER"}}, CONFIG) is None
+
+
+def test_the_slack_message_has_the_engines_amounts_and_nothing_in_it_can_become_a_link_or_a_mention(db):
+    found = answer.answer(Orchestrator(db), "cost by service last 7 days", "local", "aws", "https://costlens.example.com")
+    found["rows"][0]["name"] = "<!channel> <https://evil.example.com|AWSLambda> & co"
+    made = slack.blocks(found)
+    kinds = [b["type"] for b in made]
+    assert kinds[0] == "header" and kinds[-1] == "actions" and "context" in kinds and len(made) <= 50
+    text = json.dumps(made, ensure_ascii=False)
+    assert found["number"]["value"] in text and "&lt;!channel&gt; &lt;https://evil.example.com|AWSLambda&gt; &amp; co" in text and "<!channel>" not in text
+    buttons = made[-1]["elements"]
+    assert buttons[0]["url"] == found["link"] and all(b["action_id"].startswith("ask_") and b["value"] for b in buttons[1:]) and len(buttons) <= 4
+    assert slack.blocks(worker.note("Hello"))[0]["text"]["text"] == "Hello"
+
+
+def test_the_chart_is_a_picture_in_the_sites_colours(db):
+    found = answer.answer(Orchestrator(db), "cost by service last 7 days", "local", "aws")
+    picture = chart.png(found["chart"])
+    assert picture[:8] == b"\x89PNG\r\n\x1a\n" and 5_000 < len(picture) < 400_000
+    from PIL import Image
+    import io
+    image = Image.open(io.BytesIO(picture)).convert("RGB")
+    assert image.size == (1200, 630) and {(61, 90, 241), (244, 114, 48)} <= {colour for _, colour in image.getcolors(1 << 24)}  # --c1 and --c2 of web/design.css
+    assert chart.png(None) is None and chart.png({"kind": "line", "x": [], "series": []}) is None
+    assert chart._ticks(612345)[-1] >= 612345 and chart._label(200000) == "2k" and chart._label(1500) == "15"
+
+
+class FakeSlackApi:
+    """Stands in for Slack's Web API: keeps every call."""
+    def __init__(self, email="ada@example.com", refuse=()):
+        self.calls, self.address, self.refuse = [], email, refuse
+
+    def __call__(self, method, url, token=None, form=None, body=None, raw=None):
+        name = url.rsplit("/", 1)[-1] if url.startswith("https://slack.com/api/") else "upload"
+        self.calls.append((name, form or body or len(raw or b""), token))
+        if name in self.refuse:
+            return {"ok": False, "error": "not_allowed"}
+        return {"ok": True, "user": {"profile": {"email": self.address}}, "upload_url": "https://files.slack.com/upload/v1/abc", "file_id": "F0123FILE"}
+
+
+def test_slack_gets_the_answer_in_the_thread_then_the_chart_and_a_channel_must_be_connected_first(db, tmp_path, monkeypatch):
+    monkeypatch.setenv("COSTLENS_SLACK", json.dumps(CONFIG))
+    monkeypatch.setenv("COSTLENS_ALLOWED_HOSTS", "costlens.example.com")
+    monkeypatch.setattr(access, "people", PEOPLE)
+    path = str(tmp_path / "test.sqlite")
+    api = FakeSlackApi()
+    bot = slack.Connector(CONFIG, http=api, token=lambda: "xoxb-test")
+    assert worker.handle(path, slack.read(event(), CONFIG), bot) == "not_connected"
+    assert [c[0] for c in api.calls] == ["chat.postMessage"] and not figures(api.calls[0][1]) and api.calls[0][1]["thread_ts"] == "1767270000.000100"
+    assert worker.handle(path, slack.read({**event("<@U0BOT0001> connect"), "event_id": "Ev2"}, CONFIG), bot) == "connected"
+    assert api.calls[1][0] == "users.info" and api.calls[1][1] == {"user": "U0ADA0001"}  # the email comes from Slack, never from the message
+    api.calls.clear()
+    assert worker.handle(path, slack.read({**event(), "event_id": "Ev3"}, CONFIG), bot) == "ok"
+    assert [c[0] for c in api.calls] == ["chat.postMessage", "files.getUploadURLExternal", "upload", "files.completeUploadExternal"]
+    posted, done = api.calls[0][1], api.calls[3][1]
+    assert posted["channel"] == "C0123CHAN" and posted["thread_ts"] == "1767270000.000100" and figures(posted["blocks"]) and posted["text"]
+    assert done["channel_id"] == "C0123CHAN" and done["thread_ts"] == "1767270000.000100" and json.loads(done["files"])[0]["id"] == "F0123FILE"
+    assert api.calls[2][2] is None and all(c[2] == "xoxb-test" for c in api.calls if c[0] != "upload")  # the bot token never goes to the upload address
+    assert worker.handle(path, slack.read({**event(), "event_id": "Ev3"}, CONFIG), bot) == "seen"  # Slack retrying a delivery gets one answer
+    row = db.execute("SELECT status, cloud, kind FROM chat_questions WHERE platform='slack' AND activity='Ev3'").fetchone()
+    assert tuple(row) == ("ok", "aws", "channel")
+    no_files = FakeSlackApi(refuse=("files.getUploadURLExternal",))
+    assert worker.handle(path, slack.read({**event(), "event_id": "Ev4"}, CONFIG), slack.Connector(CONFIG, http=no_files, token=lambda: "x")) == "ok"  # no picture is not a failed answer
+    direct = FakeSlackApi(email="eve@elsewhere.com")
+    asked_ = slack.read({**event("cost by service", "message", "D0123DM00", channel_type="im", user="U0EVE0009"), "event_id": "Ev5"}, CONFIG)
+    assert worker.handle(path, asked_, slack.Connector(CONFIG, http=direct, token=lambda: "x")) == "unknown_person"
+    assert not figures(direct.calls[-1][1]) and "thread_ts" not in direct.calls[-1][1]
+
+
+def test_the_slack_doors_are_shut_until_configured_and_open_only_to_slacks_signature(tmp_path, monkeypatch):
+    from costlens import store
+    from costlens.server import serve
+    db_path = str(tmp_path / "door.sqlite")
+    store.connect(db_path).close()
+    monkeypatch.delenv("COSTLENS_SLACK", raising=False)
+    monkeypatch.setattr(slack, "signing_secret", lambda: SIGNING)
+    queued = []
+    monkeypatch.setattr(worker, "enqueue", lambda asked_, db_: queued.append(asked_))
+    httpd = serve(db_path, "127.0.0.1", 0)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+    def post(path, raw, stamp=None, signature=None, kind="application/json"):
+        made = signed(raw)
+        c = http.client.HTTPConnection("127.0.0.1", httpd.server_address[1])
+        c.request("POST", path, body=raw, headers={"Content-Type": kind, "X-Slack-Request-Timestamp": stamp or made[0], "X-Slack-Signature": signature or made[1]})
+        answer_ = c.getresponse()
+        return answer_.status, json.loads(answer_.read() or b"{}")
+    try:
+        raw = json.dumps(event()).encode()
+        assert post("/api/slack/events", raw)[0] == 404  # switched off
+        monkeypatch.setenv("COSTLENS_SLACK", json.dumps(CONFIG))
+        assert post("/api/slack/events", raw, signature="v0=" + "0" * 64)[0] == 403 and post("/api/slack/events", raw, *signed(raw, at=time.time() - 900))[0] == 403
+        check = json.dumps({"type": "url_verification", "challenge": "3eZbrw1aB"}).encode()
+        assert post("/api/slack/events", check, signature="v0=" + "0" * 64)[0] == 403  # the address check is answered only when signed too
+        assert post("/api/slack/events", check) == (200, {"challenge": "3eZbrw1aB"}) and not queued
+        assert post("/api/slack/events", raw)[0] == 200 and len(queued) == 1 and queued[0]["platform"] == "slack" and queued[0]["text"] == "cost by service last 7 days"
+        click = {"type": "block_actions", "team": {"id": TEAM}, "api_app_id": SLACK_APP, "user": {"id": "U0VIC0002"}, "channel": {"id": "D0123DM00"},
+                 "container": {"message_ts": "1767270001.000200"}, "actions": [{"action_id": "ask_0", "value": "Now by account", "action_ts": "1767270005.111"}]}
+        form = urlencode({"payload": json.dumps(click)}).encode()
+        assert post("/api/slack/actions", form, kind="application/x-www-form-urlencoded")[0] == 200 and queued[1]["text"] == "Now by account" and queued[1]["kind"] == "personal"
+        assert post("/api/slack/actions", form, signature="v0=" + "1" * 64, kind="application/x-www-form-urlencoded")[0] == 403 and len(queued) == 2
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_the_slack_manifest_asks_for_the_least_and_holds_no_secret():
+    from costlens.chat import slack_app
+    made = slack_app.manifest("costlens.example.com")
+    assert made["oauth_config"]["scopes"]["bot"] == ["app_mentions:read", "chat:write", "files:write", "im:history", "users:read", "users:read.email"]
+    assert made["settings"]["event_subscriptions"] == {"request_url": "https://costlens.example.com/api/slack/events", "bot_events": ["app_mention", "message.im"]}
+    assert made["settings"]["interactivity"]["request_url"] == "https://costlens.example.com/api/slack/actions" and made["settings"]["socket_mode_enabled"] is False
+    assert len(made["display_information"]["description"]) <= 140 and "secret" not in json.dumps(made).lower() and "token" not in json.dumps(made["oauth_config"]).lower()
+    with pytest.raises(ValueError):
+        slack_app.manifest("https://costlens.example.com")

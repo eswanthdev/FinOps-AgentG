@@ -26,7 +26,6 @@ _GUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}
 _ID = re.compile(r"[\x21-\x7e]{1,400}")
 _KEYS = {"at": 0.0, "keys": {}}
 _SECRET = {}
-STARTERS = ("What did we spend yesterday?", "Cost by service this month", "What changed in the last 7 days?")
 
 
 def settings() -> dict | None:
@@ -178,11 +177,6 @@ def card(found: dict) -> dict:
             "body": body or [_block("I have no answer to that.")], "actions": _actions(found)}
 
 
-def note(text: str, follow_ups=(), link: str = "") -> dict:
-    """A card with words only: a greeting, a refusal, or how to connect."""
-    return card({"sentence": text, "follow_ups": list(follow_ups), "link": link})
-
-
 def message(found_card: dict, summary: str = "") -> dict:
     return {"type": "message", "summary": summary[:150] or "CostLens", "attachments": [{"contentType": CARD_TYPE, "content": found_card}]}
 
@@ -226,6 +220,10 @@ class Connector:
     def send(self, asked: dict, activity: dict) -> dict:
         """Post into the conversation the question came from. A channel thread's id names the thread, so the reply lands in it."""
         return self.http("POST", f"{service_address(asked['service'])}v3/conversations/{quote(asked['thread'], safe='')}/activities", self.token(), body=activity)
+
+    def deliver(self, asked: dict, found: dict) -> None:
+        """An answer (chat/answer.py) as a card, in the conversation it was asked in."""
+        self.send(asked, message(card(found), str(found.get("sentence") or found.get("title") or "")))
 
     def typing(self, asked: dict) -> None:
         try:
