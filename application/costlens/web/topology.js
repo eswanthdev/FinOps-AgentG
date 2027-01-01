@@ -230,7 +230,7 @@
       k.suggestions.length ? el("ul", { class: "tp-sugs" }, k.suggestions.map(one)) : null,
       k.suggestions.length > 1 && k.can_edit ? el("div", { class: "tp-connect" }, button(`Accept all ${k.suggestions.length}`, () => decide(k.suggestions, true), "btn primary")) : null,
       el("p", { class: "muted" }, el("span", { text: sources.length ? `Reads ${sources.join(" and ")}. ` : "Nothing to read yet: connect a GitHub repository below, or Confluence. " }),
-        el("span", { text: r ? `Last read ${U().fmtTs(r.at)}: ${plural(r.github_pages + r.confluence_pages, "page")}, ${r.mentions} mentioning a mapped application.` : sources.length ? "Not read yet." : "" })),
+        el("span", { text: r ? `Last read ${U().fmtTs(r.at)}: ${plural(r.github_pages + r.confluence_pages, "page")}, ${r.mentions} mentioning a mapped application. Read again every week.` : sources.length ? "Not read yet." : "" })),
       r && r.notes.length ? el("div", { class: "notice neutral", text: r.notes.join(" ") }) : null,
       k.can_edit ? el("div", { class: "tp-connect" },
         sources.length ? el("button", { class: "btn" + (k.suggestions.length ? "" : " primary"), type: "button", disabled: state.reading ? "" : null, text: state.reading ? "Reading the pages…" : "Read the documentation now", onclick: read }) : null,
@@ -239,7 +239,7 @@
       U().how("How documentation corrects the map", "CostLens looks for pages that mention a mapped application or one of its resources by name, and has the model propose what the page states: a name, what the application is, and which application it is part of.",
         "A suggestion changes nothing. Each one shows the page and the sentence it rests on; it becomes a correction only when an administrator accepts it. A dismissed suggestion is not made again.",
         "A proposal is dropped unless it names a mapped application and quotes a sentence that is really in the page. Amounts are never kept. What a page says is treated as data, never as an instruction.",
-        "From GitHub only Markdown, reStructuredText and AsciiDoc files are read, in one read-only download. From Confluence only the chosen spaces are searched, with a read-only account the operator stored. The pages are not kept."));
+        "The pages are read again once a week by themselves, and whenever an administrator asks. " + "From GitHub only Markdown, reStructuredText and AsciiDoc files are read, in one read-only download. From Confluence only the chosen spaces are searched, with a read-only account the operator stored. The pages are not kept."));
   }
 
   async function loadDocs(account) {

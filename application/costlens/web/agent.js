@@ -59,7 +59,25 @@
         el("div", { class: "mem-fields" }, env, el("label", { class: "mem-check" }, shared, el("span", { text: "Shared by every team" })), owner, product,
           el("button", { class: "btn", type: "button", text: "Save", onclick: () => save({ environment: env.value, shared: shared.checked, owner: owner.value, product: product.value }) })),
         a.suggested ? el("div", { class: "mem-hint" }, el("span", { class: "muted", text: `Its name suggests ${hint(a.suggested)}.` }),
-          el("button", { class: "btn small", type: "button", text: "Confirm", onclick: () => save({ environment: a.suggested.environment || f.environment, shared: a.suggested.shared || f.shared, owner: f.owner, product: f.product }) })) : null);
+          el("button", { class: "btn small", type: "button", text: "Confirm", onclick: () => save({ environment: a.suggested.environment || f.environment, shared: a.suggested.shared || f.shared, owner: f.owner, product: f.product }) })) : null,
+        fromPage(a.account, title));
+    };
+    // What a page of the documentation says about an account: shown with its sentence, stated only when an administrator accepts.
+    const pages = d.pages || { suggestions: {}, repositories: 0, confluence: { connected: false, spaces: [] }, read: null };
+    const fromPage = (account, title) => {
+      const s = pages.suggestions[account];
+      if (!s) return null;
+      const decide = accept => post("/api/environment/suggestions/decide", { id: s.id, accept }, accept ? `Saved for ${title}` : "Dismissed; it will not be suggested again");
+      return el("div", { class: "mem-hint mem-page", "data-page-suggestion": account },
+        el("span", { text: `A page says: ${said(s)}.` }), el("q", { class: "muted", text: s.evidence }),
+        s.url ? el("a", { class: "muted", href: s.url, target: "_blank", rel: "noopener noreferrer", text: `${s.source}: ${s.title}` }) : el("span", { class: "muted", text: `${s.source}: ${s.title}` }),
+        el("span", { class: "mem-page-do" }, el("button", { class: "btn small", type: "button", text: "Accept", onclick: () => decide(true) }), el("button", { class: "btn-ghost", type: "button", text: "Dismiss", onclick: () => decide(false) })));
+    };
+    const readPages = async button => {
+      button.disabled = true; button.textContent = "Reading the pages…";
+      try { const done = await U().api("/api/environment/suggestions/read", { method: "POST", body: {} }); U().toast(done.suggestions ? `${done.suggestions} suggestion${done.suggestions === 1 ? "" : "s"} from your documentation` : "The pages say nothing new about these " + what + "s"); }
+      catch (e) { U().toast(e.message); }
+      renderMemory();
     };
     const list = el("div", { class: "stack mem-list" });
     const draw = () => {
@@ -71,6 +89,11 @@
     };
     const search = el("input", { type: "search", value: memory.search, placeholder: `Search ${d.accounts.length} ${what}s`, "aria-label": `Search ${what}s`, oninput: e => { memory.search = e.target.value; draw(); } });
     p.appendChild(el("h3", { class: "mem-head", text: `What each ${what} is` }));
+    const sources = pages.repositories || (pages.confluence.connected && pages.confluence.spaces.length);
+    if (d.can_edit && sources) p.appendChild(el("div", { class: "mem-docs" },
+      el("button", { class: "btn", type: "button", text: "Read the documentation now", onclick: e => readPages(e.currentTarget) }),
+      el("span", { class: "muted", text: pages.read ? `Last read ${U().fmtTs(pages.read.at)}: ${pages.read.mentions} mention${pages.read.mentions === 1 ? "" : "s"} found. Read again every week.` : "Your connected repositories and Confluence spaces are read for what they say about each " + what + "; again every week." }),
+      pages.read && pages.read.notes.length ? el("span", { class: "muted", text: pages.read.notes.join(" ") }) : null));
     if (d.accounts.length > 5) p.appendChild(el("div", { class: "agent-add" }, search));
     p.appendChild(list);
     draw();

@@ -171,6 +171,23 @@ def run(db: str, group: str | None = None) -> dict:
             return {"accounts": len(accounts), "mapped": mapped}
         finally:
             conn.close()
+    def documentation():
+        """Once a week the documentation is read again for each mapped account; it only suggests, an administrator confirms."""
+        from datetime import datetime, timezone
+        from . import cloud_app
+        from .agent.investigator import make_client
+        from .workflow import documentation as docs
+        conn = connect(db)
+        try:
+            repos = [dict(r) for r in conn.execute("SELECT id, owner, name, branch, folder FROM repositories ORDER BY id")]
+            try:
+                names = {a["value"]: a["label"] for a in cloud_app.cached_dimensions().get("account", [])} if cloud_app.enabled() else {}
+            except Exception:  # noqa: BLE001 - the map's suggestions are still read
+                names = {}
+            return docs.weekly(conn, datetime.now(timezone.utc).isoformat(timespec="seconds"), repos, make_client(), names)
+        finally:
+            conn.close()
+
     def connections():
         """Connections waiting for the customer's stack are checked again each hour, for a week."""
         from .workflow import connect as aws_connect
@@ -486,7 +503,7 @@ def run(db: str, group: str | None = None) -> dict:
         finally:
             conn.close()
     from .ingest import azure_export
-    steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("budgets", budgets), ("decisions", decisions), ("automations", automations), ("coverage_policy", coverage_policy), ("architecture", architecture), ("connections", connections), ("kubernetes", kubernetes), ("ai_providers", ai_providers), ("saas", saas), ("purge", purge), ("mail", mail), ("records", records_check), ("restore_drill", restore_drill)]
+    steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("budgets", budgets), ("decisions", decisions), ("automations", automations), ("coverage_policy", coverage_policy), ("architecture", architecture), ("documentation", documentation), ("connections", connections), ("kubernetes", kubernetes), ("ai_providers", ai_providers), ("saas", saas), ("purge", purge), ("mail", mail), ("records", records_check), ("restore_drill", restore_drill)]
     if azure_export.enabled():  # copies the Azure cost export into the lake when it changed; nothing is written to Azure
         from .ingest import azure_advisor, azure_resources
         steps[:0] = [("azure", azure_export.run), ("azure_advisor", azure_advisor.run), ("azure_resources", lambda: azure_resources.run(facts=azure_facts_inputs)),

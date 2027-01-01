@@ -31,6 +31,7 @@ Parameters:
   RuleEditors: {Type: String, Default: "", AllowedPattern: "^([^@\\s,]+@[^@\\s,]+(,[^@\\s,]+@[^@\\s,]+)*)?$", Description: "The CostLens team: sign-in emails, comma-separated, that may change the Optimize rules. Never a customer's people. Empty: nobody edits"}
   TeamsAppId: {Type: String, Default: "", AllowedPattern: "^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$", Description: "Ask in Microsoft Teams: the bot's application (client) id. Empty keeps Teams off and creates none of the chat resources"}
   TeamsTenantId: {Type: String, Default: "", AllowedPattern: "^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$", Description: "The one Microsoft Entra tenant whose people may ask. Messages from any other tenant are dropped"}
+  ConfluenceSecretName: {Type: String, Default: "", AllowedPattern: "^([A-Za-z0-9/_+=.@-]{1,200})?$", Description: "Documentation corrects the map: Secrets Manager secret with site (https://name.atlassian.net), email and token of a read-only Confluence Cloud account. Empty: Confluence is not read"}
   TeamsSecretName: {Type: String, Default: costlens/teams-bot, AllowedPattern: "^[A-Za-z0-9/_+=.@-]{1,200}$", Description: "Secrets Manager secret with the bot's client_secret. Only the chat function reads it"}
   SecondFactor: {Type: String, Default: "OFF", AllowedValues: ["OFF", "ON"], Description: "ON asks every user for a code from an authenticator app at sign-in"}
 Conditions:
@@ -39,6 +40,7 @@ Conditions:
   HasCustomer: !Not [!Equals [!Ref CustomerAccountId, ""]]
   HasAzureBuyer: !And [!Condition HasAzure, !Not [!Equals [!Ref AzureBuyerSecretName, ""]]]
   HasGcpBuyer: !And [!Condition HasGcp, !Not [!Equals [!Ref GcpBuyer, ""]], !Not [!Equals [!Ref GcpAudience, ""]]]
+  HasConfluence: !Not [!Equals [!Ref ConfluenceSecretName, ""]]
   HasTeams: !And [!Not [!Equals [!Ref TeamsAppId, ""]], !Not [!Equals [!Ref TeamsTenantId, ""]]]
   SecondFactorOn: !Equals [!Ref SecondFactor, "ON"]
   HasMail: !Not [!Equals [!Ref MailFrom, ""]]
@@ -228,6 +230,7 @@ Resources:
           COSTLENS_WORKFLOW_ENABLED: "true"
           COSTLENS_WORKFLOW_SNAPSHOT_URI: !Sub "s3://${LakePrefix}-athena-${AWS::AccountId}/costlens/workflow/current.json"
           COSTLENS_COLLECTOR_CONFIG: !If [HasCustomer, !Sub '{"accounts":["${CustomerAccountId}"],"regions":["${AWS::Region}"],"roles":{"${CustomerAccountId}":"arn:aws:iam::${CustomerAccountId}:role/${CustomerLakePrefix}-reader"}}', !Sub '{"accounts":["${AWS::AccountId}"],"regions":["${AWS::Region}"]}']
+          COSTLENS_CONFLUENCE_SECRET: !If [HasConfluence, !Ref ConfluenceSecretName, ""]  # read only when documentation is read into suggestions
           COSTLENS_AZURE_BUYER_SECRET: !If [HasAzureBuyer, !Ref AzureBuyerSecretName, ""]  # only an administrator's savings plan purchase reads it
           COSTLENS_GCP_BUY: !If [HasGcpBuyer, !Sub '{"project": "${GcpProject}", "audience": "${GcpAudience}", "buyer": "${GcpBuyer}"}', ""]  # only an administrator's commitment purchase uses it
           COSTLENS_CE_CACHE_DIR: /tmp/ce-cache
@@ -289,9 +292,31 @@ Resources:
           COSTLENS_READ_ROLE: !If [HasCustomer, !Sub "${CustomerLakePrefix}-reader", CostLensReadOnly]  # a customer's role is named after its prefix
           COSTLENS_AZURE: !If [HasAzure, !Sub '{"storage_account": "${AzureStorageAccount}", "container": "${AzureContainer}", "prefix": "${AzurePrefix}", "bucket": "${LakePrefix}-azure-${AWS::AccountId}", "key_prefix": "azure/cost"}', ""]
           COSTLENS_AZURE_SECRET: !If [HasAzure, !Ref AzureSecretName, ""]
+          COSTLENS_CONFLUENCE_SECRET: !If [HasConfluence, !Ref ConfluenceSecretName, ""]  # the weekly read of the documentation
           COSTLENS_GCP: !If [HasGcp, !Sub '{"project": "${GcpProject}", "dataset": "${GcpDataset}", "bucket": "${LakePrefix}-gcp-${AWS::AccountId}", "key_prefix": "gcp/cost", "audience": "${GcpAudience}"}', ""]
           COSTLENS_GCP_SECRET: !If [HasGcp, !Ref GcpSecretName, ""]
           COSTLENS_LOG_LEVEL: INFO
+  DocumentationRead:  # the weekly read of the documentation: the jobs function may ask the same model as Ask what a page states. It only suggests
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: documentation-read
+      Roles: [!Ref JobsRole]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow  # Amazon Ergo through its US profile: prompts stay in US regions
+            Action: "bedrock:InvokeModel"
+            Resource: [!Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/us.amazon.ergo-1.0", "arn:aws:bedrock:us-*::foundation-model/amazon.ergo-1.0"]
+  ConfluenceRead:  # only with a Confluence secret named: the web and jobs functions may read that one secret, to search the chosen spaces
+    Type: AWS::IAM::Policy
+    Condition: HasConfluence
+    Properties:
+      PolicyName: confluence-read
+      Roles: [!Ref WebRole, !Ref JobsRole]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Effect: Allow, Action: "secretsmanager:GetSecretValue", Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ConfluenceSecretName}-??????"}
   AzureCopy:  # only with Azure turned on: read the one secret, write only the Azure copy, Advisor's recommendations and the resource list in the lake
     Type: AWS::IAM::Policy
     Condition: HasAzure

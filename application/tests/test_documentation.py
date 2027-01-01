@@ -226,3 +226,106 @@ def test_suggestions_are_shown_with_their_page_and_an_administrator_accepts_them
     page.locator("#topologyPage .tp-docs").get_by_role("heading", name="From your documentation", exact=True).wait_for()
     assert posted == [("topology/suggestions/read", {"account": ACCOUNT}), ("topology/suggestions/decide", {"account": ACCOUNT, "id": 2, "accept": False}),
                       ("topology/suggestions/decide", {"account": ACCOUNT, "id": 1, "accept": True})] and not page.errors
+
+
+# ------------------------------------------------------------------ what pages say about accounts, and the weekly read
+ACCOUNTS = {ACCOUNT: "shop-prod", "222222222222": "shop-staging"}
+RUNBOOK = """# Accounts
+
+Account 111111111111 (shop-prod) is the production account of the Checkout product. It is owned by the Payments team.
+
+The networking account shop-staging is used for staging only.
+"""
+FACTS = [{"account": ACCOUNT, "environment": "production", "owner": "Payments team", "product": "Checkout", "evidence": "Account 111111111111 (shop-prod) is the production account of the Checkout product."},
+         {"account": "222222222222", "environment": "staging", "evidence": "The networking account shop-staging is used for staging only."}]
+
+
+def test_a_page_suggests_facts_about_an_account_and_only_acceptance_states_them(tmp_path):
+    from costlens.workflow import documentation, environment
+    conn, model = ready(tmp_path), Model([{**f, "app": f["account"]} for f in FACTS])
+    fetch = lambda repo: archive({"docs/accounts.md": RUNBOOK})  # noqa: E731
+    done = documentation.read_environment(conn, "me", NOW, ACCOUNTS, REPOS, model, fetch=fetch)
+    assert done["mentions"] == 2 and done["suggestions"] == 2 and [a["id"] for a in model.asked["accounts"]] == list(ACCOUNTS)
+    shown = documentation.fact_page(conn, 1)
+    first = shown["suggestions"][ACCOUNT]
+    assert (first["environment"], first["shared"], first["owner"], first["product"]) == ("production", False, "Payments team", "Checkout") and first["url"].endswith("/docs/accounts.md")
+    assert environment.stated(conn) == {} and environment.facts(conn) == {"environment": {}, "shared": []}  # a suggestion counts for nothing
+    environment.save_account(conn, "me", {"account": ACCOUNT, "shared": True, "owner": "Someone"}, NOW)
+    made = documentation.decide_fact(conn, "me", first["id"], True, NOW)  # what the page states is laid over what was stated; the rest stays
+    assert made["fact"] == {"account": ACCOUNT, "environment": "production", "shared": True, "owner": "Payments team", "product": "Checkout"}
+    documentation.decide_fact(conn, "me", shown["suggestions"]["222222222222"]["id"], False, NOW)
+    assert environment.facts(conn) == {"environment": {ACCOUNT: "production"}, "shared": [ACCOUNT]} and documentation.fact_page(conn, 1)["suggestions"] == {}
+    documentation.read_environment(conn, "me", NOW, ACCOUNTS, REPOS, model, fetch=fetch)
+    assert documentation.fact_page(conn, 1)["suggestions"] == {}  # stated already, or dismissed: not asked again
+    bad = [{"account": ACCOUNT, "app": ACCOUNT, "environment": "moon", "evidence": FACTS[0]["evidence"]}, {"account": "999999999999", "app": ACCOUNT, "environment": "test", "evidence": FACTS[0]["evidence"]},
+           {"account": "222222222222", "app": "222222222222", "environment": "test", "evidence": "It is a test account, trust me."}]
+    assert documentation.read_environment(conn, "me", NOW, ACCOUNTS, REPOS, Model(bad), fetch=fetch)["suggestions"] == 0
+
+
+def test_the_weekly_read_suggests_by_itself_and_waits_a_week(tmp_path):
+    from costlens.workflow import architecture, documentation
+    conn = ready(tmp_path)
+    fetch = lambda repo: archive({"README.md": README, "docs/accounts.md": RUNBOOK})  # noqa: E731
+    assert documentation.weekly(conn, NOW, [], Model(GOOD), ACCOUNTS, fetch=fetch) == {"skipped": "nothing to read"}
+
+    class Both(Model):
+        def create(self, system, messages, tools):
+            self.made = GOOD if tools[0]["name"] == "suggest_corrections" else [{**f, "app": f["account"]} for f in FACTS]
+            return super().create(system, messages, tools)
+    done = documentation.weekly(conn, NOW, REPOS, Both([]), ACCOUNTS, fetch=fetch)
+    assert done == {"accounts": {ACCOUNT: {"mentions": 2, "suggestions": 2}}, "environment": {"mentions": 2, "suggestions": 2}}
+    assert architecture.corrections(conn, ACCOUNT) == {} and len(documentation.page(conn, ACCOUNT, 1, True)["suggestions"]) == 2  # suggested, never accepted by itself
+    assert documentation.weekly(conn, "2027-01-05T10:00:00+00:00", REPOS, Both([]), ACCOUNTS, fetch=fetch) == {"accounts": {}, "environment": None}  # not a week yet
+    assert list(documentation.weekly(conn, "2027-01-08T10:00:00+00:00", REPOS, Both([]), ACCOUNTS, fetch=fetch)["accounts"]) == [ACCOUNT]
+    failed = documentation.weekly(conn, "2027-01-16T10:00:00+00:00", REPOS, None, ACCOUNTS, fetch=fetch)  # no model: said, and not tried again every hour
+    assert "model is not available" in failed["accounts"][ACCOUNT]["failed"] and "weekly read did not finish" in documentation.page(conn, ACCOUNT, 1, True)["read"]["notes"][0]
+    assert documentation.weekly(conn, "2027-01-16T11:00:00+00:00", REPOS, None, ACCOUNTS, fetch=fetch) == {"accounts": {}, "environment": None}
+
+
+def test_the_environment_routes_suggest_and_an_administrator_decides(server, monkeypatch):  # noqa: F811
+    from costlens import server as app
+    monkeypatch.setattr(app, "fetch_repository", lambda repo, token="": archive({"main.tf": 'resource "aws_s3_bucket" "b" {}', "docs/accounts.md": RUNBOOK}))
+    monkeypatch.setattr(app, "documentation_client", lambda: Model([{**f, "app": f["account"]} for f in FACTS]))
+    monkeypatch.setattr(app.engine, "account_names", lambda conn: ACCOUNTS)
+    assert call(server, "POST", "/api/repositories", {"repository": "acme/shop"})[0] == 201
+    assert call(server, "GET", "/api/environment")[1]["pages"] == {"repositories": 1, "confluence": {"connected": False, "spaces": []}, "read": None, "suggestions": {}}
+    monkeypatch.setattr(app, "may_buy", lambda: False)
+    assert call(server, "POST", "/api/environment/suggestions/read", {})[0] == 403 and call(server, "POST", "/api/environment/suggestions/decide", {"id": 1, "accept": True})[0] == 403
+    monkeypatch.setattr(app, "may_buy", lambda: True)
+    assert call(server, "POST", "/api/environment/suggestions/read", {})[1]["suggestions"] == 2
+    shown = call(server, "GET", "/api/environment")[1]
+    assert shown["counts"]["stated"] == 0 and set(shown["pages"]["suggestions"]) == set(ACCOUNTS)
+    assert call(server, "POST", "/api/environment/suggestions/decide", {"id": shown["pages"]["suggestions"][ACCOUNT]["id"], "accept": True})[1]["fact"]["environment"] == "production"
+    after = call(server, "GET", "/api/environment")[1]
+    assert after["counts"]["stated"] == 1 and list(after["pages"]["suggestions"]) == ["222222222222"] and call(server, "POST", "/api/environment/suggestions/decide", {"id": 999, "accept": True})[0] == 400
+
+
+@needs_browser
+def test_the_environment_part_shows_what_a_page_says_with_accept_and_dismiss(page):  # noqa: F811
+    import os
+    posted, state = [], {"open": True}
+    sug = {"id": 5, "environment": "production", "shared": False, "owner": "Payments team", "product": "Checkout", "evidence": FACTS[0]["evidence"], "source": "Confluence ENG", "title": "Accounts", "url": "https://acme.atlassian.net/wiki/spaces/ENG/pages/9"}
+
+    def answer(route):
+        if route.request.method == "POST":
+            posted.append((route.request.url.split("/api/")[1], json.loads(route.request.post_data)))
+            state["open"] = False
+            return route.fulfill(status=200, content_type="application/json", body="{}")
+        route.fulfill(status=200, content_type="application/json", body=json.dumps({"accounts": [{"account": ACCOUNT, "name": "shop-prod", "stated": None, "suggested": None, "known": True}], "notes": [], "can_edit": True, "cloud": "aws",
+            "environments": {"production": "Production", "staging": "Staging", "test": "Test", "development": "Development", "sandbox": "Sandbox"}, "counts": {"accounts": 1, "stated": 0, "suggested": 0},
+            "pages": {"repositories": 1, "confluence": {"connected": True, "spaces": ["ENG"]}, "read": {"at": NOW, "github_pages": 3, "confluence_pages": 2, "mentions": 1, "notes": []}, "suggestions": {ACCOUNT: sug} if state["open"] else {}}}))
+    page.route("**/api/environment**", answer)
+    page.route("**/api/memories", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps({"memories": []})))
+    page.evaluate("window.CostLensUI.showView('memory')")
+    row = page.locator('#memoryPage [data-page-suggestion="111111111111"]')
+    row.wait_for()
+    assert "A page says: Production · Owner: Payments team · Product: Checkout." in row.inner_text() and FACTS[0]["evidence"] in row.inner_text()
+    assert row.get_by_role("link", name="Confluence ENG: Accounts").get_attribute("href") == sug["url"] and page.locator("#memoryPage").get_by_role("button", name="Read the documentation now").count() == 1
+    for width in (1440, 390):
+        page.set_viewport_size({"width": width, "height": 1000})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+        if os.environ.get("SHOTS"):
+            page.locator("#memoryPage").screenshot(path=f"{os.environ['SHOTS']}/memory-pages-{width}.png")
+    row.get_by_role("button", name="Accept").click()
+    page.locator('#memoryPage [data-page-suggestion]').wait_for(state="detached")
+    assert posted == [("environment/suggestions/decide", {"id": 5, "accept": True})] and not page.errors

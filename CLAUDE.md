@@ -147,8 +147,11 @@ Paths are inside `application/`.
   (`architecture.correct`). A proposal is kept only if it names a mapped application, passes the checks of a typed correction and
   quotes a sentence that is in the page; a page's words are data, never instructions; a dismissed proposal is not made again
   (`arch_suggestions`). Confluence is operator configuration (`COSTLENS_CONFLUENCE_SECRET`: site, account, read-only token; only
-  `*.atlassian.net`); an administrator only chooses the spaces. It is read when an administrator asks; a daily read, Environment facts
-  from pages, and Confluence Data Center are not built yet.
+  `*.atlassian.net`, stack parameter `ConfluenceSecretName`); an administrator only chooses the spaces. Pages also suggest Environment
+  facts about an account (environment, shared, owner, product; `environment_suggestions`), confirmed the same way on the Environment
+  part. It is read when an administrator asks and once a week by the jobs step `documentation` (owner's decision, 1 January 2027:
+  weekly, not daily; AWS workspace only so far), which only suggests. Confluence Data Center, private GitHub repositories, moving a
+  single resource and adding a connection are not built yet.
 - What-if is part of Optimize (owner's decision, 1 January 2027): it is opened from the Optimize page, not from a Visualize tab.
 - Ask in chat (owner's decision, 1 January 2027; Teams first, Slack next) is `costlens/chat/`. A question asked in Teams gets the Ask
   tab's own answer (`chat/answer.py`: the fixed planner and the query engine; no amount is computed there) as one card. Chat only

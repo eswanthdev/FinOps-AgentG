@@ -1913,7 +1913,8 @@ def make_handler(db_path: str, source_label: str):
                     except Exception as exc:  # noqa: BLE001 - what is stated is still shown
                         logging.getLogger(__name__).warning("environment: the accounts were not listed: %s", type(exc).__name__)
                         names = {}
-                    return self._json(200, environment.page(conn, names, may_buy()))
+                    from .workflow import documentation
+                    return self._json(200, {**environment.page(conn, names, may_buy()), "pages": documentation.fact_page(conn, conn.execute("SELECT count(*) FROM repositories").fetchone()[0])})
                 if path in ("/api/showback", "/api/showback.csv"):  # the month's bill by the groups of a business group; closed months are chargeback
                     self._user()
                     from .query import bill, showback
@@ -2704,6 +2705,23 @@ def make_handler(db_path: str, source_label: str):
                         raise ApiError(400, str(exc)) from exc
                     orch.audit.record("topology.corrected", {"user": user, "account": account, "correction": saved})
                     return self._json(200, saved)
+                if path in ("/api/environment/suggestions/read", "/api/environment/suggestions/decide"):  # what pages say about an account: suggested, then confirmed
+                    from .workflow import documentation
+                    if not may_buy():
+                        raise ApiError(403, "Only an administrator can read the documentation into suggestions and decide on them.")
+                    try:
+                        if path.endswith("/decide"):
+                            made = documentation.decide_fact(conn, user, data.get("id"), data.get("accept") is True, utc_now())
+                            orch.audit.record("environment.suggestion_" + ("accepted" if made["accepted"] else "dismissed"), {"user": user, "account": made["account"], "fact": made["fact"]})
+                            environment.publish(conn)
+                            return self._json(200, made)
+                        names = {a["value"]: a["label"] for a in cloud_app.cached_dimensions().get("account", [])} if cloud_app.enabled() else engine.account_names(conn)
+                        repos = [dict(r) for r in conn.execute("SELECT id, owner, name, branch, folder FROM repositories ORDER BY id")]
+                        done = documentation.read_environment(conn, user, utc_now(), names, repos, documentation_client(), fetch=fetch_repository)
+                        orch.audit.record("documentation.read_environment", {"user": user, "pages": done["pages"], "mentions": done["mentions"]})
+                        return self._json(200, done)
+                    except documentation.DocumentationError as exc:
+                        raise ApiError(400, str(exc)) from exc
                 if path in ("/api/environment/account", "/api/environment/notes"):  # an administrator tells every agent about the environment
                     if not may_buy():
                         raise ApiError(403, "Only an administrator can change what every agent is told about the environment.")
