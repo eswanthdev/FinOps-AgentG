@@ -134,7 +134,12 @@ Paths are inside `application/`.
   (a resource's own tag or label still wins in Azure and Google Cloud); Show/chargeback puts the cost of an account marked shared in
   the shared pool. The facts reach the report builders through `costlens/query/environment_facts.py`, published at the start of each
   request and job run, and a changed fact rebuilds cached reports. Govern is given the facts through Ask; policies by environment
-  and corrections to the Topology map are not built yet. Each person's own notes ("remember that …") stay as before, for Ask only.
+  are not built yet. Each person's own notes ("remember that …") stay as before, for Ask only.
+- Topology is part of Memory (owner's decision, 1 January 2027): the Memory page has two parts, Environment and Topology, and Topology
+  is no longer a Visualize tab. An administrator corrects the map there (`architecture.correct`, table `arch_corrections`): an
+  application's name, what it is, and which other application it is part of. A correction is kept by the name as mapped, so the next
+  day's map keeps it; it changes what is shown and what the agents are told (`architecture.corrected`, `architecture.brief`), never
+  what was read. Moving a single resource to another application is not built yet.
 - What-if is part of Optimize (owner's decision, 1 January 2027): it is opened from the Optimize page, not from a Visualize tab.
 - Match surrounding style and add focused tests for behavior changes.
 

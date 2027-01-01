@@ -35,7 +35,7 @@
   const gcp = () => cloud() === "gcp";
   const icon = (kind, x, y) => svg("g", { class: "tp-icon", transform: `translate(${x} ${y})`, "data-icon": ICONS[kind] ? kind : "other" }, svg("rect", { x: 0, y: 0, width: 34, height: 34, rx: 8 }),
     svg("path", { d: ICONS[kind] || "M7 7h10v10H7z", transform: "translate(5 5)" }));
-  let state = { account: "", data: null, code: null, open: "aws:0", all: false, loading: false, adding: false };
+  let state = { account: "", data: null, code: null, open: "aws:0", all: false, loading: false, adding: false, fixing: "" };
   const page = () => document.getElementById("topologyPage");
   const button = (text, run, cls) => el("button", { class: cls || "btn-ghost", type: "button", text, onclick: run });
   const short = (text, n) => text.length > n ? text.slice(0, n - 1) + "…" : text;
@@ -78,8 +78,30 @@
     const head = el("button", { class: "tp-row", type: "button", "aria-expanded": String(open), onclick: () => { state.open = open ? "" : n; render(); } },
       el("b", { text: t.name }), el("span", { class: "muted", text: `${t.resources} resource${t.resources === 1 ? "" : "s"}` }), el("span", { class: "num", text: t.display ? t.display + " in 30 days" : "" }));
     return el("section", { class: "card tp" + (open ? " open" : ""), "data-topology": t.name }, head, el("p", { class: "tp-what", text: t.description }),
+      t.mapped_as || (t.parts || []).length ? el("p", { class: "muted tp-fixed", text: [t.mapped_as ? `Corrected by an administrator. Mapped as ${t.mapped_as.name}.` : "", (t.parts || []).length ? `Includes ${t.parts.join(", ")}.` : ""].filter(Boolean).join(" ") }) : null,
+      open && state.data.can_edit ? (state.fixing === t.key ? fix(t) : el("div", { class: "tp-fix-open" }, button("Correct this", () => { state.fixing = t.key; render(); }, "btn small"))) : null,
       open ? (t.boxes.length ? draw(t) : el("p", { class: "muted", text: "Nothing in it can be drawn." })) : null,
       open && t.boxes.length && !t.edges.length ? el("p", { class: "muted tp-note", text: "No connections between these could be read, so they are shown side by side." }) : null);
+  }
+
+  // Correct the map: what the application is really called, what it is, and which other application it is part of. Kept in Memory.
+  function fix(t) {
+    const d = state.data, c = t.correction || {};
+    const name = el("input", { type: "text", maxlength: "80", value: c.name || "", placeholder: t.mapped_as ? t.mapped_as.name : t.name, "aria-label": `Name of ${t.name}` });
+    const what = el("input", { type: "text", maxlength: "300", value: c.description || "", placeholder: "What it is, e.g. the checkout API and its database", "aria-label": `What ${t.name} is` });
+    const others = d.topologies.filter(o => o.key !== t.key);
+    const into = el("select", { "aria-label": `${t.name} is part of` }, el("option", { value: "", text: "Its own application" }), others.map(o => el("option", { value: o.key, text: `Part of ${o.name}` })));
+    const send = async correction => {
+      try { await U().api("/api/topology/correct", { method: "POST", body: { account: d.account, correction } }); U().toast("The map is corrected"); state.fixing = ""; state.open = ""; await load(d.account); }
+      catch (e) { U().toast(e.message); }
+    };
+    return el("div", { class: "tp-fix" },
+      el("label", null, el("span", { text: "Name" }), name), el("label", null, el("span", { text: "What it is" }), what),
+      (t.parts || []).length ? null : el("label", null, el("span", { text: "Belongs to" }), into),
+      el("div", { class: "card-foot" }, button("Save correction", () => send({ app: t.key, name: name.value, description: what.value, part_of: (t.parts || []).length ? "" : into.value }), "btn primary"),
+        t.correction ? button("Remove correction", () => send({ app: t.key }), "btn-ghost") : null,
+        (t.parts || []).map(p => button(`Take ${p} out`, () => send({ app: p }), "btn-ghost")),
+        button("Cancel", () => { state.fixing = ""; render(); }, "btn-ghost")));
   }
 
   function render() {
@@ -91,6 +113,7 @@
     const name = (d.accounts.find(a => a.id === d.account) || {}).name || d.account;
     const shown = state.all ? d.topologies : d.topologies.slice(0, 5);
     page().replaceChildren(...[
+      U().memoryHead("topology"),
       el("div", { class: "vt-owned" }, el("strong", { text: String(d.topologies.length) }), el("span", { text: gcp() ? `application${d.topologies.length === 1 ? "" : "s"} found in ${name}: one for each application label, read from Google Cloud within the last hour`
         : azure() ? `application${d.topologies.length === 1 ? "" : "s"} found in ${name}: one for each resource group, read from Azure within the last hour`
         : `application${d.topologies.length === 1 ? "" : "s"} in ${name}` })),

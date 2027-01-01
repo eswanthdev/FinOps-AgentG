@@ -665,6 +665,16 @@ CREATE TABLE IF NOT EXISTS arch_usage (
     read_at TEXT NOT NULL,
     PRIMARY KEY (account, resource, metric)
 );
+CREATE TABLE IF NOT EXISTS arch_corrections (
+    account TEXT NOT NULL,
+    app TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    part_of TEXT NOT NULL DEFAULT '',
+    updated_by TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (account, app)
+);
 CREATE TABLE IF NOT EXISTS arch_scans (
     account TEXT NOT NULL,
     scanned_at TEXT NOT NULL,

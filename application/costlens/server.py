@@ -103,7 +103,7 @@ def may_buy() -> bool:
 
 
 # The pages built for Google Cloud. Every other API reads AWS and is refused in the GCP workspace, so no AWS figure is shown there.
-GCP_PATHS = frozenset({"/api/environment", "/api/environment/account", "/api/environment/notes", "/api/activity", "/api/status", "/api/gcp", "/api/bill", "/api/showback", "/api/showback.csv", "/api/showback/settings", "/api/showback/close", "/api/showback/reopen", "/api/ai-costs", "/api/kubernetes", "/api/kubernetes/changes", "/api/kubernetes/connect", "/api/kubernetes/connect/revoke", "/api/home", "/api/k8s/overview", "/api/ai-providers", "/api/ai-providers/refresh", "/api/ai-providers/people", "/api/ai-providers/optimize", "/api/saas", "/api/saas/refresh", "/api/saas/upload", "/api/topology", "/api/query", "/api/dimensions", "/api/ask", "/api/ask/stream", "/api/dashboard/plan",
+GCP_PATHS = frozenset({"/api/topology/correct", "/api/environment", "/api/environment/account", "/api/environment/notes", "/api/activity", "/api/status", "/api/gcp", "/api/bill", "/api/showback", "/api/showback.csv", "/api/showback/settings", "/api/showback/close", "/api/showback/reopen", "/api/ai-costs", "/api/kubernetes", "/api/kubernetes/changes", "/api/kubernetes/connect", "/api/kubernetes/connect/revoke", "/api/home", "/api/k8s/overview", "/api/ai-providers", "/api/ai-providers/refresh", "/api/ai-providers/people", "/api/ai-providers/optimize", "/api/saas", "/api/saas/refresh", "/api/saas/upload", "/api/topology", "/api/query", "/api/dimensions", "/api/ask", "/api/ask/stream", "/api/dashboard/plan",
                        "/api/virtual-tags", "/api/virtual-tags/preview", "/api/virtual-tags/together", "/api/virtual-tags/suggest",
                        "/api/audit", "/api/users", "/api/whatif", "/api/whatif/sections", "/api/whatif/stopped", "/api/whatif/check", "/api/whatif/ask",
                        "/api/optimize", "/api/recommendations/reviews", "/api/recommendations/safety", "/api/recommendations/investigate", "/api/recommendations/ask", "/api/recommendations/outcome",
@@ -1791,8 +1791,11 @@ def make_handler(db_path: str, source_label: str):
                                 log.warning("usage read: %s", type(exc).__name__)
                             found = architecture.latest(conn, live["account"])
                     memory = found["memory"]
+                    said = architecture.corrections(conn, found["account"])  # what an administrator corrected in Memory: names, descriptions, what is part of what
+                    found = {**found, "topologies": architecture.corrected(found["topologies"], said)}
                     text = lambda value, size: str(value)[:size]
-                    change = lambda rows: [{"resource": text(r["resource"], 200), "label": text(r["label"], 80), "kind": text(r["kind"], 40), "app": text(r["app"], 80)} for r in rows][:20]
+                    named = {part: t["name"] for t in found["topologies"] for part in (t["key"], *t["parts"])}  # an application is called what the corrected map calls it
+                    change = lambda rows: [{"resource": text(r["resource"], 200), "label": text(r["label"], 80), "kind": text(r["kind"], 40), "app": text(named.get(r["app"], r["app"]), 80)} for r in rows][:20]
                     return self._json(200, {"memory": None if memory is None else {"scanned_at": text(memory["scanned_at"], 30), "first_scanned_at": text(memory["first_scanned_at"], 30), "scans": int(memory["scans"]),
                                                        "applications": int(memory["applications"]), "resources": int(memory["resources"]), "links": int(memory["links"]),
                                                        "new_count": int(memory["new_count"]), "gone_count": int(memory["gone_count"]), "new": change(memory["new"]), "gone": change(memory["gone"]),
@@ -1801,7 +1804,10 @@ def make_handler(db_path: str, source_label: str):
                                             "config": {text(k, 30): text(v, 120) for k, v in list((found.get("config") or {}).items())[:12]},
                                             "account": text(found["account"], size), "accounts": [{"id": text(a["id"], size), "name": text(a.get("name") or "", 80)} for a in found["accounts"]][:200],
                                             "others": int(found.get("others") or 0), "unknown": [text(u, 240) for u in found.get("unknown") or []][:20], "notes": [text(u, 300) for u in found.get("notes") or []][:5],
-                                            "topologies": [{"name": text(t["name"], 80), "description": text(t["description"], 400), "resources": int(t["resources"]), "display": display(t["nanos"]) if t["nanos"] >= 5_000_000 else "less than 1 cent" if t["nanos"] else None,
+                                            "can_edit": may_buy(),
+                                            "topologies": [{"key": text(t["key"], 80), "parts": [text(p, 80) for p in t["parts"]][:20], "correction": ({k: text(said[t["key"]][k], 400) for k in ("name", "description", "by", "at")} if t["key"] in said else None),
+                                                            "mapped_as": ({k: text(v, 400) for k, v in t["mapped_as"].items()} if t["mapped_as"] else None),
+                                                            "name": text(t["name"], 80), "description": text(t["description"], 400), "resources": int(t["resources"]), "display": display(t["nanos"]) if t["nanos"] >= 5_000_000 else "less than 1 cent" if t["nanos"] else None,
                                                             "boxes": [{"id": text(b["id"], 200), "label": text(b["label"], 40), "kind": text(b["kind"], 40), "column": int(b["column"]), "count": int(b["count"])} for b in t["boxes"]],
                                                             "edges": [[text(a, 200), text(b, 200)] for a, b in t["edges"]]} for t in found["topologies"]]})
                 if path == "/api/whatif/stopped":
@@ -2616,6 +2622,19 @@ def make_handler(db_path: str, source_label: str):
                         raise ApiError(400, "This repository is already connected.") from exc
                     orch.audit.record("repository.connected", {"repository": f"{repo['owner']}/{repo['name']}", "branch": repo["branch"], "folder": repo["folder"], "user": user})
                     return self._json(201, {"id": cur.lastrowid, "name": f"{repo['owner']}/{repo['name']}", "folders": len(found)})
+                if path == "/api/topology/correct":  # an administrator corrects the map in Memory: a name, what it is, what it is part of
+                    from .workflow import architecture
+                    if not may_buy():
+                        raise ApiError(403, "Only an administrator can correct the map.")
+                    account = str(data.get("account") or "")
+                    if not re.fullmatch(ACCOUNT_FORMS.get(clouds.current(), r"\d{12}"), account):
+                        raise ApiError(400, "Choose an account from the list.")
+                    try:
+                        saved = architecture.correct(conn, user, account, data.get("correction"), utc_now())
+                    except architecture.CorrectionError as exc:
+                        raise ApiError(400, str(exc)) from exc
+                    orch.audit.record("topology.corrected", {"user": user, "account": account, "correction": saved})
+                    return self._json(200, saved)
                 if path in ("/api/environment/account", "/api/environment/notes"):  # an administrator tells every agent about the environment
                     if not may_buy():
                         raise ApiError(403, "Only an administrator can change what every agent is told about the environment.")

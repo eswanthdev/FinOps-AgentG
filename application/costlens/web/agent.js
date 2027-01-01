@@ -31,7 +31,8 @@
   async function renderMemory() {
     const cloud = (U().state || {}).cloud || "aws";
     const what = { azure: "subscription", gcp: "project" }[cloud] || "account";
-    const p = page("memoryPage", "Memory", `What every agent knows about this environment. Ask, Optimize and Show/chargeback go by it, so tell it what no bill says: which ${what}s are production, which are shared, who owns them.`);
+    const p = document.getElementById("memoryPage");
+    p.replaceChildren(U().memoryHead("memory"));
     let d, mine;
     try { [d, mine] = await Promise.all([U().api("/api/environment"), U().api("/api/memories")]); } catch (e) { return failed(p, e); }
     const post = async (path, body, done) => { try { await U().api(path, { method: "POST", body }); U().toast(done); renderMemory(); } catch (e) { U().toast(e.message); } };
@@ -176,6 +177,15 @@
       el("button", { class: "followup", type: "button", text: "Good answer", onclick: rate(1) }),
       el("button", { class: "followup", type: "button", text: "Bad answer", onclick: rate(-1) }));
   }
+
+  // Memory has two parts: what each account is, and the map of what is deployed, which an administrator can correct.
+  U().memoryHead = active => {
+    const cloud = (U().state || {}).cloud || "aws", what = { azure: "subscription", gcp: "project" }[cloud] || "account";
+    const tab = (view, text) => el("button", { class: "mem-tab" + (view === active ? " active" : ""), type: "button", "aria-pressed": String(view === active), text, onclick: () => U().showView(view) });
+    return el("div", { class: "page-head mem-page-head" }, el("h2", { text: "Memory" }),
+      el("p", { class: "muted", text: `What every agent knows about this environment. Ask, Optimize and Show/chargeback go by it, so tell it what no bill says: which ${what}s are production, which are shared, who owns them, and what each application really is.` }),
+      el("div", { class: "mem-tabs", role: "group", "aria-label": "Memory" }, tab("memory", "Environment"), tab("topology", "Topology")));
+  };
 
   window.CostLensAgent = { renderConversations, renderMemory, renderReports, renderRuns, runActions };
 })();

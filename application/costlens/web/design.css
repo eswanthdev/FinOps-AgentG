@@ -254,6 +254,17 @@ table.tbl { font-size: 12px; }
 .create-box { padding: 22px; }
 .agent-row { padding: 4px 0; }
 /* Memory: what every agent is told about the environment */
+.mem-tabs { display: inline-flex; gap: 4px; margin-top: 14px; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.mem-tab { border: 0; border-radius: 7px; background: none; padding: 7px 14px; font: inherit; font-size: 13.5px; font-weight: 600; color: var(--ink-2); cursor: pointer; }
+.mem-tab.active { background: var(--ink); color: var(--surface); }
+.mem-page-head { margin-bottom: 18px; }
+.tp-fix { display: grid; gap: 10px; max-width: 684px; margin: 0; padding: 0 22px 16px; }
+.tp-fix label { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 12px; align-items: center; font-size: 13.5px; }
+.tp-fix input, .tp-fix select { border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; min-height: 36px; font: inherit; font-size: 13.5px; background: var(--surface); color: var(--ink); min-width: 0; }
+.tp-fix .card-foot { flex-wrap: wrap; }
+.tp-fix-open { padding: 0 22px 14px; }
+.tp-fixed { margin: 0; padding: 0 22px 12px; font-size: 13px; }
+@media (max-width: 520px) { .tp-fix label { grid-template-columns: 1fr; gap: 4px; } }
 .mem-top { display: flex; flex-wrap: wrap; gap: 8px 40px; align-items: end; margin-bottom: 8px; }
 .mem-top p { flex: 1; min-width: 240px; margin: 0; }
 .mem-count { font-size: 34px; font-weight: 750; letter-spacing: -.03em; line-height: 1.1; font-variant-numeric: tabular-nums; }
