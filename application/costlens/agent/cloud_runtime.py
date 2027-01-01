@@ -37,8 +37,8 @@ def invoke(payload: dict, *, tools=None, client=None):
         limits = dict(ROOT_CAUSE_LIMITS)
     budget = RunBudget(payload.pop("_run_budget", limits), ceiling=limits)
     context_token, budget_token = CURRENT.set(context), CURRENT_BUDGET.set(budget)
-    from .investigator import ANOMALIES, ANOMALY, ARCHITECTURE
-    asked = [(var, var.set("")) for var in (ANOMALIES, ANOMALY, ARCHITECTURE)]  # what one question was given never reaches the next run
+    from .investigator import ANOMALIES, ANOMALY, ARCHITECTURE, ENVIRONMENT
+    asked = [(var, var.set("")) for var in (ANOMALIES, ANOMALY, ARCHITECTURE, ENVIRONMENT)]  # what one question was given never reaches the next run
     try:
         with span("runtime.invoke", operation=payload.get("operation", "ask")) as active:
             result = _invoke(payload, tools=tools, client=client)
@@ -178,8 +178,8 @@ def _invoke(payload: dict, *, tools=None, client=None):
     if not isinstance(payload, dict):
         raise ValueError("invocation must be an object")
     operation = payload.get("operation","ask")
-    allowed = {"ask":{"question","previous","operation","history","notes","architecture","anomalies","anomaly","anomaly_query"},"health":{"operation"},
-               "query":{"operation","query","virtual"},"virtual":{"operation","definition"},"sections":{"operation","account"},"stopped":{"operation"},"whatif":{"operation","filters","words","topic","section","kind","find","page","virtual"},"prices":{"operation","wanted"},"checks":{"operation","items","action","off","zone","lines","trails"},"names":{"operation","places"},"whatif_ask":{"operation","question","context","history"},"audit_ask":{"operation","question","context","history"},"audit":{"operation","filters"},"aicost":{"operation","days","virtual"},"kubernetes":{"operation","days"},"bill":{"operation","month"},"showback":{"operation","month","definition"},"azure":{"operation","period"},"gcp":{"operation","period"},"dimensions":{"operation"},"status":{"operation"},"kpis":{"operation","virtual","group","goals"},"optimization":{"operation","view","virtual","value"},"safety":{"operation","ids"},"governance":{"operation"},"opportunities":{"operation","account"}}
+    allowed = {"ask":{"question","previous","operation","history","notes","architecture","environment","anomalies","anomaly","anomaly_query"},"health":{"operation"},
+               "query":{"operation","query","virtual"},"virtual":{"operation","definition"},"sections":{"operation","account"},"stopped":{"operation"},"whatif":{"operation","filters","words","topic","section","kind","find","page","virtual"},"prices":{"operation","wanted"},"checks":{"operation","items","action","off","zone","lines","trails"},"names":{"operation","places"},"whatif_ask":{"operation","question","context","history"},"audit_ask":{"operation","question","context","history"},"audit":{"operation","filters"},"aicost":{"operation","days","virtual"},"kubernetes":{"operation","days"},"bill":{"operation","month"},"showback":{"operation","month","definition","shared"},"azure":{"operation","period"},"gcp":{"operation","period"},"dimensions":{"operation"},"status":{"operation"},"kpis":{"operation","virtual","group","goals"},"optimization":{"operation","view","virtual","value"},"safety":{"operation","ids"},"governance":{"operation"},"opportunities":{"operation","account"}}
     allowed["compile_policy"] = {"operation", "instruction"}
     allowed["resource_costs"] = {"operation", "resources", "virtual", "daily"}
     allowed["code_prices"] = {"operation", "asks"}
@@ -311,14 +311,16 @@ def _invoke(payload: dict, *, tools=None, client=None):
         or sum(len(m["content"]) for m in history)>12_000 or not isinstance(notes,list) or len(notes)>50
         or any(not isinstance(note,str) or len(note)>300 for note in notes)
         or not isinstance(payload.get("architecture",""),str) or len(payload.get("architecture",""))>7000
+        or not isinstance(payload.get("environment",""),str) or len(payload.get("environment",""))>6000
         or not isinstance(payload.get("anomalies",""),str) or len(payload.get("anomalies",""))>4000
         or not isinstance(payload.get("anomaly",""),str) or len(payload.get("anomaly",""))>6000
         or not _opening_ok(payload.get("anomaly_query"))):
         raise ValueError("invalid bounded conversation context")
     # Root cause: the bill breakdown of the anomaly runs before the model's first turn, so the analysis starts from evidence
     opening = [{"type": "tool_use", "id": "anomaly_breakdown", "name": "query_costs", "input": payload["anomaly_query"]}] if payload.get("anomaly_query") else None
-    from .investigator import ANOMALIES, ANOMALY, ARCHITECTURE
+    from .investigator import ANOMALIES, ANOMALY, ARCHITECTURE, ENVIRONMENT
     ARCHITECTURE.set(payload.get("architecture",""))
+    ENVIRONMENT.set(payload.get("environment",""))
     ANOMALIES.set(payload.get("anomalies",""))
     ANOMALY.set(payload.get("anomaly",""))
     from .. import clouds

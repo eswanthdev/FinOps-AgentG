@@ -59,6 +59,23 @@ def test_the_statements_add_up_to_the_bill_to_the_last_nano_and_match_the_strip(
             assert sum(showback.split(amount, weights).values()) == amount
 
 
+def test_an_account_marked_shared_in_memory_is_a_shared_cost():
+    rows = NOVEMBER + [cur("Usage", 90.0, account="333333333333"), cur("Usage", 30.0, product="AmazonS3", account="333333333333"), cur("Tax", 6.0, account="333333333333")]
+    backend = aws(rows)
+    backend.scope.accounts = (ACCOUNT, "333333333333")
+    facts = json.loads(json.dumps(showback.athena_facts(backend, "2026-11", TEAMS, ["333333333333"])))
+    report = showback.report(facts, TEAMS, SETTINGS, "2026-11", TODAY)
+    assert by_group(report, "direct") == {"Shop": 50000, "Data": 25000, "Empty": 0}  # the shared account's servers and storage are not Shop's or Data's
+    assert {p["key"]: p["cents"] for p in report["pool"]} == {"support": 10000, "tax": 5600, "shared_accounts": 12000, "unallocated": 2500}
+    assert {s["key"]: s["cents"] for s in report["rows"][0]["shares"]} == {"support": 6667, "tax": 3733, "shared_accounts": 8000, "unallocated": 1667}
+    assert report["adds_up"] and report["billed"]["cents"] == 105100 and "the accounts marked as shared in Memory" in report["how"][1]
+    same = showback.report(json.loads(json.dumps(showback.athena_facts(backend, "2026-11", TEAMS))), TEAMS, SETTINGS, "2026-11", TODAY)
+    assert by_group(same, "direct") == {"Shop": 59000, "Data": 28000, "Empty": 0} and same["billed"] == report["billed"]  # not marked: it stays with the groups
+    for bad in (["1; DROP"], "333333333333", [1], ["x"] * 501):
+        with pytest.raises(ValueError):
+            showback.athena_facts(backend, "2026-11", TEAMS, bad)
+
+
 def test_even_fixed_and_kept_apart():
     even, _ = made(settings={**SETTINGS, "split": "even"})
     assert by_group(even, "shared") == {"Shop": 5833, "Data": 5833, "Empty": 5833} and even["adds_up"]
@@ -123,9 +140,9 @@ def test_the_file_for_finance_has_every_line_and_no_formula():
     report, _ = made(settings={**SETTINGS, "unallocated": "keep"})
     report["rows"][0]["group"] = '=cmd,"x"'
     lines = showback.csv(report).split("\r\n")
-    assert lines[0] == "Month,Group,Direct,Support share,Tax share,Unallocated share,Total,Currency"
-    assert lines[1] == '2026-11,"\'=cmd,""x""",500.00,66.67,33.33,0.00,600.00,USD' and lines[2] == "2026-11,Data,250.00,33.33,16.67,0.00,300.00,USD"
-    assert lines[4:7] == ["2026-11,Unallocated,,,,,25.00,USD", "2026-11,Billed,,,,,925.00,USD", ""]
+    assert lines[0] == "Month,Group,Direct,Support share,Tax share,Shared accounts share,Unallocated share,Total,Currency"
+    assert lines[1] == '2026-11,"\'=cmd,""x""",500.00,66.67,33.33,0.00,0.00,600.00,USD' and lines[2] == "2026-11,Data,250.00,33.33,16.67,0.00,0.00,300.00,USD"
+    assert lines[4:7] == ["2026-11,Unallocated,,,,,,25.00,USD", "2026-11,Billed,,,,,,925.00,USD", ""]
 
 
 def other(kind, table, key, rows):
@@ -154,7 +171,7 @@ def test_azure_shares_tax_and_each_group_keeps_its_own_lines():
     assert {s["label"]: s["cents"] for s in report["rows"][1]["steps"]} == {"Marketplace": 20000, "Unused commitments": 5000}
     strip = bill.report(json.loads(json.dumps(bill.athena_facts(other(AzureBackend, "azure_cost", "azure", rows), "2026-12"))), "2026-12", TODAY)
     assert strip["billed"]["nanos"] == report["billed"]["nanos"] and "cost export" in report["how"][0] and "the tax of the whole bill" in report["how"][1]
-    assert showback.csv(report).split("\r\n")[:2] == ["Month,Group,Direct,Tax share,Unallocated share,Total,Currency", "2026-12,Shop,500.00,60.00,20.00,580.00,INR"]
+    assert showback.csv(report).split("\r\n")[:2] == ["Month,Group,Direct,Tax share,Shared accounts share,Unallocated share,Total,Currency", "2026-12,Shop,500.00,60.00,0.00,20.00,580.00,INR"]
 
 
 def test_google_cloud_keeps_each_groups_credits_and_shares_tax():
@@ -207,7 +224,7 @@ def test_the_routes_give_the_page_the_file_and_close_a_month_for_an_administrato
     assert call(server, "GET", "/api/showback?month=2026-11")[1]["billed"] == found["billed"] and asked == ["2026-10", "2026-11"]  # kept five minutes
     assert call(server, "GET", "/api/showback?month=2031-01")[0] == 400 and call(server, "GET", "/api/showback?month=2026-11&group=x;y")[0] == 400
     status, text, _ = call(server, "GET", "/api/showback.csv?month=2026-11")
-    assert status == 200 and text.decode().split("\r\n")[1] == "2026-11,Shop,500.00,66.67,33.33,16.67,616.67,USD"
+    assert status == 200 and text.decode().split("\r\n")[1] == "2026-11,Shop,500.00,66.67,33.33,0.00,16.67,616.67,USD"
     even = {"settings": {"group": "teams", "split": "even", "unallocated": "keep"}}
     monkeypatch.setattr(app, "may_buy", lambda: False)  # signed in, but not as an administrator
     assert call(server, "POST", "/api/showback/settings", even)[0] == 403 and call(server, "POST", "/api/showback/close", {"month": "2026-11"})[0] == 403
@@ -283,7 +300,7 @@ def test_the_page_opens_with_the_month_and_each_group_at_390_and_1440(page):  # 
     assert posted == [("/settings", {"settings": {"group": "teams", "split": "fixed", "unallocated": "share", "percents": {"Shop": "60", "Data": "40", "Empty": "0"}}})]
     root.get_by_role("button", name="Last month").click()
     root.get_by_role("button", name="Close November 2026 as chargeback").click()
-    root.get_by_role("heading", name="Chargeback").wait_for()
+    root.get_by_role("heading", name="Chargeback", exact=True).wait_for()
     text = root.inner_text()
     assert "closed on 17 Dec 2026 by owner@example.com. These amounts no longer change." in text and "Settings" not in text and posted[-1] == ("/close", {"month": "2026-11"})
     assert root.get_by_role("link", name="Download for finance").get_attribute("href") == "/api/showback.csv?month=2026-11"

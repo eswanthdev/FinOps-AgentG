@@ -253,6 +253,19 @@ table.tbl { font-size: 12px; }
 .aws-help { line-height: 1.7; }
 .create-box { padding: 22px; }
 .agent-row { padding: 4px 0; }
+/* Memory: what every agent is told about the environment */
+.mem-top { display: flex; flex-wrap: wrap; gap: 8px 40px; align-items: end; margin-bottom: 8px; }
+.mem-top p { flex: 1; min-width: 240px; margin: 0; }
+.mem-count { font-size: 34px; font-weight: 750; letter-spacing: -.03em; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.mem-head { margin: 28px 0 10px; font-size: 16px; }
+.mem-row { display: grid; gap: 10px; padding: 14px 16px; overflow-wrap: anywhere; }
+.mem-name { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+.mem-fields { display: grid; grid-template-columns: 170px auto minmax(120px, 1fr) minmax(120px, 1fr) auto; gap: 10px; align-items: center; }
+.mem-fields select, .mem-fields input[type="text"] { border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; min-height: 36px; font: inherit; font-size: 13.5px; background: var(--surface); color: var(--ink); min-width: 0; }
+.mem-check { display: inline-flex; gap: 8px; align-items: center; font-size: 13.5px; white-space: nowrap; }
+.mem-hint { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; font-size: 13.5px; }
+@media (max-width: 900px) { .mem-fields { grid-template-columns: 1fr 1fr; } .mem-fields .btn { justify-self: start; } }
+@media (max-width: 520px) { .mem-fields { grid-template-columns: 1fr; } }
 .agent-actions { flex-wrap: wrap; }
 .toast { padding: 12px 20px; border-radius: 11px; max-width: calc(100vw - 32px); box-shadow: 0 8px 30px #14163a26; font-size: 13px; }
 

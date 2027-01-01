@@ -29,12 +29,23 @@ from .model import QueryError
 SPLITS = {"spend": "In proportion to each group's direct spend", "even": "Evenly between the groups", "fixed": "By fixed percentages"}
 UNALLOCATED = {"share": "Share it between the groups", "keep": "Show it as its own line"}
 SHARED = {"aws": ("support", "tax"), "azure": ("tax",), "gcp": ("tax",)}
-NAMES = {"support": "Support", "tax": "Tax", "unallocated": "Unallocated"}
+NAMES = {"support": "Support", "tax": "Tax", "shared_accounts": "Shared accounts", "unallocated": "Unallocated"}
+ACCOUNT = __import__("re").compile(r"[A-Za-z0-9][A-Za-z0-9 ._:/-]{0,127}")
+MAX_SHARED = 500
 BILL = {"aws": "bill", "azure": "cost export", "gcp": "billing export"}
 
 
 def pool_of(cloud: str) -> tuple:
-    return tuple((key, NAMES[key]) for key in (*SHARED[cloud], "unallocated"))
+    return tuple((key, NAMES[key]) for key in (*SHARED[cloud], "shared_accounts", "unallocated"))
+
+
+def check_shared(raw) -> list[str]:
+    """The accounts Memory marks as shared (workflow/environment.py), or a ValueError: only plain account ids reach a query."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or len(raw) > MAX_SHARED or any(not isinstance(a, str) or not ACCOUNT.fullmatch(a) for a in raw):
+        raise ValueError("shared accounts must be a short list of account ids")
+    return sorted(set(raw))
 DEFAULTS = {"group": "", "split": "spend", "unallocated": "share", "percents": {}}
 BASIS = 10_000  # percentages are kept as hundredths of a percent
 
@@ -87,14 +98,15 @@ def save(conn, user: str, raw, known: dict, now: str) -> dict:
     return settings
 
 
-def athena_facts(backend, month: str, definition: dict) -> dict:
-    """The month's bill summed by group and step. One query, in the backend's fixed scope."""
+def athena_facts(backend, month: str, definition: dict, shared: list | None = None) -> dict:
+    """The month's bill summed by group and step. One query, in the backend's fixed scope. shared: accounts whose whole cost is a shared cost."""
+    shared = check_shared(shared)
     if not bill.MONTH.fullmatch(month):
         raise ValueError("month must be YYYY-MM")
     definition = virtual_tags.validate(definition)
     cloud = {"azure": "azure", "gcp": "gcp"}.get(getattr(backend, "source", "cur"), "aws")
     if cloud != "aws":
-        return _other(backend, cloud, month, definition)
+        return _other(backend, cloud, month, definition, shared)
     columns, parts = backend._describe("cur")
     known = set(columns) | set(parts)
     if "billing_period" in known:
@@ -105,20 +117,25 @@ def athena_facts(backend, month: str, definition: dict) -> dict:
         return {"connected": True, "cloud": "aws", "month": month, "available": False, "reason": "This Cost and Usage Report has no billing period column, so its lines cannot be put in a billing month."}
     from .athena import _literal
     currency = "coalesce(nullif(line_item_currency_code, ''), 'USD')" if "line_item_currency_code" in known else "'USD'"
-    sql = (f"SELECT grp, step, currency, CAST(SUM(n) AS VARCHAR) AS nanos, count(*) AS lines, max(d) AS through "
-           f"FROM (SELECT {virtual_tags.case(definition, backend._dimension)} AS grp, {bill.aws_step(known)} AS step, {currency} AS currency, "
+    mine = f"line_item_usage_account_id IN ({','.join(map(_literal, shared))})" if shared else "false"
+    sql = (f"SELECT grp, step, currency, shared, CAST(SUM(n) AS VARCHAR) AS nanos, count(*) AS lines, max(d) AS through "
+           f"FROM (SELECT {virtual_tags.case(definition, backend._dimension)} AS grp, {bill.aws_step(known)} AS step, {currency} AS currency, ({mine}) AS shared, "
            f"{backend._nanos('line_item_unblended_cost')} AS n, {backend._day()} AS d "
-           f"FROM {backend._table('cur')} WHERE {period} AND line_item_usage_account_id IN ({','.join('?' for _ in backend.scope.accounts)})) GROUP BY 1, 2, 3")
+           f"FROM {backend._table('cur')} WHERE {period} AND line_item_usage_account_id IN ({','.join('?' for _ in backend.scope.accounts)})) GROUP BY 1, 2, 3, 4")
     rows, evidence = backend._execute("cur", sql, list(map(_literal, backend.scope.accounts)))
     out = {"connected": True, "cloud": "aws", "month": month, "available": True, "evidence": [evidence]}
     currencies = sorted({r["currency"] for r in rows})
     if len(currencies) > 1:
         return {**out, "available": False, "reason": "This bill has lines in more than one currency (" + ", ".join(currencies) + "), so they are not added together."}
     return {**out, "currency": currencies[0] if currencies else "USD", "lines": sum(int(r["lines"]) for r in rows), "through": max((r["through"] or "" for r in rows), default="") or None,
-            "rows": [{"group": r["grp"], "step": r["step"], "nanos": r["nanos"]} for r in rows]}
+            "rows": [{"group": r["grp"], "step": r["step"], "nanos": r["nanos"], "shared": _yes(r["shared"])} for r in rows]}
 
 
-def _other(backend, cloud: str, month: str, definition: dict) -> dict:
+def _yes(value) -> bool:
+    return value is True or str(value).lower() in ("true", "1")
+
+
+def _other(backend, cloud: str, month: str, definition: dict, shared: list) -> dict:
     """Azure and Google Cloud: the same lines as their From usage to the bill, summed by group too."""
     import re
     if cloud not in backend.scope.tables:
@@ -126,27 +143,30 @@ def _other(backend, cloud: str, month: str, definition: dict) -> dict:
     currency = getattr(backend, "currency", None)
     if not isinstance(currency, str) or not re.fullmatch(r"[A-Z]{3}", currency):
         raise ValueError("unexpected billing currency in the export")
+    from .athena import _literal
     group = virtual_tags.case(definition, backend._dimension)
+    mine = f"({backend._dimension('account')} IN ({','.join(map(_literal, shared))}))" if shared else "(false)"
     where = f"billing_period = '{month}' AND currency = '{currency}'"
     out = {"connected": True, "cloud": cloud, "month": month, "available": True, "currency": currency}
     if cloud == "azure":
-        sql = (f"SELECT grp, step, CAST(SUM(n) AS VARCHAR) AS nanos, count(*) AS lines, max(d) AS through FROM (SELECT {group} AS grp, {bill.AZURE_STEP} AS step, "
-               f"{backend._nanos('cost')} AS n, day AS d FROM {backend._table('azure')} WHERE {where}) GROUP BY 1, 2")
+        sql = (f"SELECT grp, step, shared, CAST(SUM(n) AS VARCHAR) AS nanos, count(*) AS lines, max(d) AS through FROM (SELECT {group} AS grp, {bill.AZURE_STEP} AS step, {mine} AS shared, "
+               f"{backend._nanos('cost')} AS n, day AS d FROM {backend._table('azure')} WHERE {where}) GROUP BY 1, 2, 3")
         rows, evidence = backend._execute("azure", sql, [])
-        found = [{"group": r["grp"], "step": r["step"], "nanos": r["nanos"]} for r in rows]
+        found = [{"group": r["grp"], "step": r["step"], "nanos": r["nanos"], "shared": _yes(r["shared"])} for r in rows]
     else:
         kinds = ("credit_commitment", "credit_sustained", "credit_promotion")
         amount = lambda name: backend._nanos(f"coalesce(nullif({name}, ''), '0')")  # noqa: E731
-        sql = (f"SELECT grp, kind, CAST(SUM(cost_n) AS VARCHAR) AS cost, CAST(SUM(credits_n) AS VARCHAR) AS credits, "
+        sql = (f"SELECT grp, kind, shared, CAST(SUM(cost_n) AS VARCHAR) AS cost, CAST(SUM(credits_n) AS VARCHAR) AS credits, "
                + ", ".join(f"CAST(SUM({k}_n) AS VARCHAR) AS {k}" for k in kinds) + ", count(*) AS lines, max(d) AS through "
-               f"FROM (SELECT {group} AS grp, coalesce(cost_type, '') AS kind, {amount('cost')} AS cost_n, {amount('credits')} AS credits_n, "
-               + ", ".join(f"{amount(k)} AS {k}_n" for k in kinds) + f", day AS d FROM {backend._table('gcp')} WHERE {where}) GROUP BY 1, 2")
+               f"FROM (SELECT {group} AS grp, coalesce(cost_type, '') AS kind, {mine} AS shared, {amount('cost')} AS cost_n, {amount('credits')} AS credits_n, "
+               + ", ".join(f"{amount(k)} AS {k}_n" for k in kinds) + f", day AS d FROM {backend._table('gcp')} WHERE {where}) GROUP BY 1, 2, 3")
         rows, evidence = backend._execute("gcp", sql, [])
         found = []
         for r in rows:  # cost by its cost type, each kind of credit its own step, as on the strip
             named = sum(int(r[k]) for k in kinds)
-            found += [{"group": r["grp"], "step": bill.GCP_COST_STEP.get(r["kind"].lower(), "other"), "nanos": r["cost"]},
-                      *[{"group": r["grp"], "step": k, "nanos": r[k]} for k in kinds], {"group": r["grp"], "step": "credit_other", "nanos": str(int(r["credits"]) - named)}]
+            one = {"group": r["grp"], "shared": _yes(r["shared"])}
+            found += [{**one, "step": bill.GCP_COST_STEP.get(r["kind"].lower(), "other"), "nanos": r["cost"]},
+                      *[{**one, "step": k, "nanos": r[k]} for k in kinds], {**one, "step": "credit_other", "nanos": str(int(r["credits"]) - named)}]
     return {**out, "lines": sum(int(r["lines"]) for r in rows), "through": max((r["through"] or "" for r in rows), default="") or None, "rows": found, "evidence": [evidence]}
 
 
@@ -173,6 +193,8 @@ def _statements(facts: dict, definition: dict, settings: dict) -> dict:
         billed += nanos
         if r["step"] in SHARED[facts["cloud"]]:  # support and tax are shared costs wherever their lines landed
             pool[r["step"]] += nanos
+        elif r.get("shared"):  # an account Memory marks as shared: all of its cost is shared between the groups
+            pool["shared_accounts"] += nanos
         elif r["group"] == default or r["group"] not in direct:
             pool["unallocated"] += nanos
         else:
@@ -221,7 +243,7 @@ def report(facts: dict, definition: dict, settings: dict, month: str, today: dat
     kept = "the Savings Plan, discount and credit amounts" if cloud == "aws" else "the credits and committed use discounts" if cloud == "gcp" else "the refunds and adjustments"
     how = [f"Each line of {shown['label']}'s {BILL[cloud]} is in exactly one group of the business group, by its rules, or in {definition['default']}. "
            f"Direct is what landed on a group's own lines, with {kept} that landed there.",
-           f"Shared costs are {shared} of the whole bill{'' if settings['unallocated'] == 'keep' else ' and everything no rule placed'}. "
+           f"Shared costs are {shared} of the whole bill{', the accounts marked as shared in Memory' if now['pool']['shared_accounts'] else ''}{'' if settings['unallocated'] == 'keep' else ' and everything no rule placed'}. "
            f"They are split {SPLITS[settings['split']].lower()}, in whole nanos, so the parts add up exactly.",
            "The statements and the lines kept apart add up to the amount billed, the same amount as From usage to the bill."
            + (" Amounts are unblended cost." if cloud == "aws" else f" Amounts are in the bill's currency, {facts['currency']}.")]

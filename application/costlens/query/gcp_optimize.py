@@ -81,6 +81,12 @@ SKU_TYPES = ("present", "non_prod_present", "always_on", "non_prod_always_on")
 SKU_SAVINGS = ("cost", "weekends", "factor", "none")
 PER_RULE = 25  # the largest items kept for each bill check
 _SKU_PATTERN = re.compile(r"[a-z0-9% ./:|()+-]{1,160}")
+def _stated(project) -> str | None:
+    """What an administrator stated in Memory about this project's environment, if anything (workflow/environment.py)."""
+    from . import environment_facts
+    return environment_facts.get("gcp")["environment"].get(str(project or ""))
+
+
 _NON_PROD_WORDS = ("dev", "development", "test", "testing", "qa", "uat", "staging", "stage", "sandbox", "sbx", "nonprod", "non-prod", "demo", "poc", "lab")
 _ENV_LABELS = ("env", "environment", "stage", "tier")
 _PROD = "^(prod|production|prd|live)$"
@@ -566,7 +572,13 @@ class Report:
             if check["type"].startswith("non_prod"):
                 if str(row.get("nonprod") or "0") == "1":
                     seen.append("Labelled as non-production.")
-                elif str(row.get("prod") or "0") != "1" and (_named_non_prod(project_name, params.get("non_prod_words")) or _named_non_prod(project, params.get("non_prod_words"))):
+                elif str(row.get("prod") or "0") == "1":
+                    continue
+                elif _stated(project):  # Memory says what this project is: the name is not asked
+                    if _stated(project) == "production":
+                        continue
+                    seen.append(f"In a project marked as non-production in Memory ({project_name}).")
+                elif _named_non_prod(project_name, params.get("non_prod_words")) or _named_non_prod(project, params.get("non_prod_words")):
                     seen.append(f"In a project named as non-production ({project_name}).")
                 else:
                     continue

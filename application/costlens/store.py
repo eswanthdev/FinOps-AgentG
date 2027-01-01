@@ -174,6 +174,26 @@ CREATE TABLE IF NOT EXISTS virtual_tags (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS environment_accounts (
+    cloud TEXT NOT NULL,
+    account TEXT NOT NULL,
+    environment TEXT NOT NULL DEFAULT '',
+    shared INTEGER NOT NULL DEFAULT 0,
+    owner TEXT NOT NULL DEFAULT '',
+    product TEXT NOT NULL DEFAULT '',
+    updated_by TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (cloud, account)
+);
+
+CREATE TABLE IF NOT EXISTS environment_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cloud TEXT NOT NULL,
+    text TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS showback_settings (
     cloud TEXT PRIMARY KEY,
     data_json TEXT NOT NULL,

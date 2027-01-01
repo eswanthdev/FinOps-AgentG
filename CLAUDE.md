@@ -126,6 +126,15 @@ Paths are inside `application/`.
   follows the settings. AWS, Azure and Google Cloud, each read as its own From usage to the bill (owner's request, 1 January 2027):
   AWS shares support and tax, Azure and Google Cloud share tax, and Google Cloud's credits stay with the group whose lines they are on.
   Settings and closed months are kept per cloud. Sending statements to owners is not built yet.
+- Memory is what every agent knows about the environment (owner's decisions, 1 January 2027), `costlens/workflow/environment.py`: for each
+  account, subscription or project its environment (production, staging, test, development, sandbox), whether it is shared by every team,
+  its owner and its product, and plain notes. One set for each cloud, edited by administrators only and shared by everyone. A name only
+  suggests a fact; a suggestion counts for nothing until an administrator confirms it. It applies to every part: Ask is given it as
+  `<environment>`; Optimize's non-production rules go by it in all three clouds and fall back to the name only where nothing is stated
+  (a resource's own tag or label still wins in Azure and Google Cloud); Show/chargeback puts the cost of an account marked shared in
+  the shared pool. The facts reach the report builders through `costlens/query/environment_facts.py`, published at the start of each
+  request and job run, and a changed fact rebuilds cached reports. Govern is given the facts through Ask; policies by environment
+  and corrections to the Topology map are not built yet. Each person's own notes ("remember that …") stay as before, for Ask only.
 - What-if is part of Optimize (owner's decision, 1 January 2027): it is opened from the Optimize page, not from a Visualize tab.
 - Match surrounding style and add focused tests for behavior changes.
 
