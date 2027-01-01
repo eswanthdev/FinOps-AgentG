@@ -114,6 +114,9 @@ Paths are inside `application/`.
   and publisher type, Google Cloud the cost type and credit columns. A column the export lacks is named in `missing` and said on the
   screen; nothing is guessed. AWS invoices come from `invoicing:ListInvoiceSummaries` alone (`costlens/query/invoices.py`), read-only and
   kept an hour; without the permission the check is off and says so.
+  Every charge type is shown too (owner's request, 1 January 2027): each step split by the export's own charge type, named in
+  `KIND_NAMES` (the Enterprise discount, private rate, bundled and the rest). The types of a step add up to the step, and a type
+  with no name there is shown under the export's own name.
 - Match surrounding style and add focused tests for behavior changes.
 
 ## Look of the screens

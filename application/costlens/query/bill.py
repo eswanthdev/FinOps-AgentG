@@ -30,6 +30,19 @@ OPENABLE = frozenset({"credits", "tax", "refunds", "discounts", "fees", "commitm
 NOT_CHARGES = frozenset({"credits", "discounts", "tax"})  # an AWS invoice's sub-total is the charges before these
 AWS_COMMITMENT_TYPES = ("SavingsPlanRecurringFee", "SavingsPlanUpfrontFee", "RIFee")
 BILL_TYPES = {"Anniversary": "Monthly bill", "Purchase": "One-off purchase", "Refund": "Refund"}
+# Every charge type, by name (owner's request, 1 January 2027): each step is also shown split by the export's own charge type. The keys
+# are lower case. A type that is not here is shown under the export's own name, never left out and never put with another.
+KIND_NAMES = {
+    "aws": {"usage": "Usage", "discountedusage": "Usage covered by a reservation", "savingsplancoveredusage": "Usage covered by a Savings Plan, at its on-demand price",
+            "savingsplannegation": "Savings Plan offset", "savingsplanrecurringfee": "Savings Plan monthly fee", "savingsplanupfrontfee": "Savings Plan upfront fee",
+            "rifee": "Reservation monthly fee", "fee": "Fees", "edpdiscount": "Enterprise discount (EDP)", "privateratediscount": "Private rate discount",
+            "bundleddiscount": "Bundled discount", "sppdiscount": "Solution Provider Program discount", "rivolumediscount": "Reservation volume discount",
+            "distributordiscount": "Distributor discount", "credit": "Credits", "refund": "Refunds", "tax": "Tax"},
+    "azure": {"usage": "Usage", "purchase": "Purchases", "refund": "Refunds", "adjustment": "Adjustments", "roundingadjustment": "Rounding adjustment",
+              "unusedreservation": "Unused reservation", "unusedsavingsplan": "Unused savings plan", "tax": "Tax", "": "No charge type"},
+    "gcp": {"regular": "Usage", "": "Usage", "tax": "Tax", "adjustment": "Adjustments", "rounding_error": "Rounding"},
+}
+STEP_KIND_NAMES = {("aws", "usage", "usage"): "Usage at on-demand prices", ("aws", "commitments", "fee"): "Reservation upfront fee", ("aws", "support", "fee"): "Support plan fee"}
 
 
 def check_month(month, today: date) -> str:
@@ -76,15 +89,17 @@ GCP_COST_STEP = {"regular": "usage", "": "usage", "tax": "tax", "adjustment": "a
 
 
 def _steps(found: dict) -> list[dict]:
-    return [{"key": key, "nanos": str(v["nanos"]), "in_month": str(v["in_month"]), "kinds": sorted(v["kinds"])} for key, v in found.items()]
+    return [{"key": key, "nanos": str(v["nanos"]), "in_month": str(v["in_month"]), "kinds": sorted(v["kinds"]),
+             "parts": [{"kind": kind, "nanos": str(n)} for kind, n in sorted(v["parts"].items())]} for key, v in found.items()]
 
 
 def _add(found: dict, key: str, nanos: int, in_month: int, kind: str | None) -> None:
-    step = found.setdefault(key, {"nanos": 0, "in_month": 0, "kinds": set()})
+    step = found.setdefault(key, {"nanos": 0, "in_month": 0, "kinds": set(), "parts": {}})
     step["nanos"] += nanos
     step["in_month"] += in_month
     if kind is not None:
         step["kinds"].add(kind)
+        step["parts"][kind] = step["parts"].get(kind, 0) + nanos  # the step's amount by the export's own charge type; the parts add up to the step
 
 
 def _aws(backend, month: str) -> dict:
@@ -207,6 +222,8 @@ def _how(facts: dict) -> list[str]:
             ("product", "This export has no product code column, so support plans cannot be told apart and are counted in the other steps."),
             ("reservation", "This export has no reservation column, so a reservation's upfront fee is counted under Other fees."),
             ("invoice", "This export has no invoice number column, so the bill cannot be compared with AWS's invoices.")) if name in missing]
+        said.append("Every charge type shows each step split by AWS's own line item type, so each discount is named: the Enterprise discount (EDP), private rate, "
+                    "bundled and any other. The types of a step add up to the step. A type CostLens has no name for is shown under AWS's name.")
         return said
     if cloud == "azure":
         said = ["Each line of the Azure cost export for this billing month is counted in exactly one step, by the first rule it meets: tax, refund, adjustment, unused "
@@ -215,9 +232,22 @@ def _how(facts: dict) -> list[str]:
             said.append("This export has no charge type on its lines, so purchases, refunds, adjustments and tax cannot be told apart. Every line is shown as one step.")
         if "publisher_type" in missing:
             said.append("This export has no publisher type on its lines, so Marketplace charges cannot be told apart.")
+        if "charge_type" not in missing:
+            said.append("Every charge type shows each step split by the export's own charge type. The types of a step add up to the step.")
         return said
     return ["Each line of the Google Cloud billing export for this invoice month has a cost and the credits taken off it. Cost is counted by its cost type: usage, adjustment, "
             "rounding or tax. Each kind of credit is its own step: committed use discounts, sustained use discounts, free tier and free trial, and all other credits.", close]
+
+
+def _parts(cloud: str, step: dict) -> list[dict]:
+    """One step split by charge type, the largest amount first. Types that differ only in letter case are one; a part of nothing is left out."""
+    sums, said = {}, {}
+    for p in step.get("parts") or []:
+        low = p["kind"].lower()
+        sums[low] = sums.get(low, 0) + int(p["nanos"])
+        said.setdefault(low, p["kind"])
+    return [{"kind": said[low], "label": STEP_KIND_NAMES.get((cloud, step["key"], low)) or KIND_NAMES[cloud].get(low) or said[low], **_amount(n)}
+            for low, n in sorted(sums.items(), key=lambda x: (-abs(x[1]), x[0])) if n]
 
 
 def report(facts: dict, month: str, today: date) -> dict:
@@ -244,7 +274,7 @@ def report(facts: dict, month: str, today: date) -> dict:
             continue
         total += int(s["nanos"])
         exact = (cloud != "gcp" and key in OPENABLE and s["kinds"] and all(k and shared[k] == 1 for k in s["kinds"]) and s["in_month"] == s["nanos"])
-        steps.append({"key": key, "label": "All charges" if plain and key == "usage" else name, **_amount(int(s["nanos"])),
+        steps.append({"key": key, "label": "All charges" if plain and key == "usage" else name, **_amount(int(s["nanos"])), "parts": [] if plain else _parts(cloud, s),
                       "open": {"line_item_type": s["kinds"], "start": month + "-01", "end": _next(month) + "-01"} if exact else None})
     out = {"status": "ok", "cloud": cloud, "currency": facts["currency"], "through": facts.get("through"), "steps": steps, "billed": _amount(total), "how": _how(facts), **base}
     if cloud == "aws" and "invoices" in facts:

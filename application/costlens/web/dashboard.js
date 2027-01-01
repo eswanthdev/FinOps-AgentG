@@ -565,6 +565,11 @@
     };
     holder.append(el("div", { class: "bill-steps" }, b.steps.map((s, i) => step(s, i === 0)),
       el("div", { class: "bill-step bill-total" }, el("span", { class: "bill-name", text: b.month.so_far ? "Billed so far" : "Billed" }), el("b", { class: "bill-amount", text: "= " + money(b.billed.cents) }))));
+    // Every charge type: each step split by the export's own type, so each discount is named. A step that is one type of its own name adds nothing.
+    const split = b.steps.filter(s => (s.parts || []).length > 1 || ((s.parts || []).length === 1 && s.parts[0].label !== s.label));
+    if (split.length) holder.append(el("div", { class: "bill-kinds" }, el("span", { class: "glance-label", text: "Every charge type" }), split.map(s =>
+      el("div", { class: "bill-kind-group", "data-step": s.key }, el("span", { class: "bill-kind-step", text: s.label }),
+        s.parts.map(p => el("div", { class: "bill-kind", "data-kind": p.kind }, el("span", { class: "bill-name", text: p.label }), el("b", { class: "bill-amount", text: money(p.cents) })))))));
     if (b.cloud === "aws" && b.invoices) {
       const v = b.invoices, rows = [];
       if (v.check === "off") rows.push(el("div", { class: "bill-note", text: "Invoice check is off. " + v.reason }));

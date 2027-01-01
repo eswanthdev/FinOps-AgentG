@@ -299,7 +299,13 @@ def test_the_strip_sits_under_the_months_number_at_390_and_1440(page):  # noqa: 
                           {"key": "credits", "label": "Credits", **amount(-7867), "open": None}],
                 "billed": {"cents": 0, "nanos": "-3755"}, "bill_invoices": [], "not_invoiced": {"cents": 0, "nanos": "-3755"}, "invoices": {"check": "on", "invoices": []}}
     november = {"status": "ok", "cloud": "aws", "currency": "USD", "month": month("2026-11", "November 2026", False), "months": months, "how": how, "payers": ["1"],
-                "steps": [{"key": "usage", "label": "Usage", **amount(5964), "open": None}, {"key": "credits", "label": "Credits", **amount(-5964), "open": {"line_item_type": ["Credit"], "start": "2026-11-01", "end": "2026-12-01"}}],
+                "steps": [{"key": "usage", "label": "Usage", **amount(5964), "open": None, "parts": [
+                              {"kind": "Usage", "label": "Usage at on-demand prices", **amount(5964)}, {"kind": "SavingsPlanCoveredUsage", "label": "Usage covered by a Savings Plan, at its on-demand price", **amount(2000)},
+                              {"kind": "SavingsPlanNegation", "label": "Savings Plan offset", **amount(-2000)}]},
+                          {"key": "discounts", "label": "Discounts", **amount(-1300), "open": None, "parts": [
+                              {"kind": "EdpDiscount", "label": "Enterprise discount (EDP)", **amount(-1000)}, {"kind": "PrivateRateDiscount", "label": "Private rate discount", **amount(-250)},
+                              {"kind": "BundledDiscount", "label": "Bundled discount", **amount(-50)}]},
+                          {"key": "credits", "label": "Credits", **amount(-5964), "open": {"line_item_type": ["Credit"], "start": "2026-11-01", "end": "2026-12-01"}, "parts": [{"kind": "Credit", "label": "Credits", **amount(-5964)}]}],
                 "billed": {"cents": 0, "nanos": "-209"}, "bill_invoices": [], "not_invoiced": None,
                 "invoices": {"check": "on", "invoices": [
                     {"id": "2926592217", "kind": "Monthly bill", "issued": "2026-12-03", "currency": "USD", "status": "match", "total": {"status": "match", "invoice_cents": 0, "bill_cents": 0, "gap_cents": 0},
@@ -342,6 +348,10 @@ def test_the_strip_sits_under_the_months_number_at_390_and_1440(page):  # noqa: 
     assert "November 2026: billed $0.00" in text and "$59.64" in text and "-$59.64" in text and "Invoice 2926592217, monthly bill, issued 3 December 2026" in text and "matches the bill" in text
     assert "Sub-total $59.62, charges in the bill $59.64: close to the bill (AWS rounds each invoice line)." in text and "differs from the bill: bill $80.00" in text
     assert strip.locator(".bill-invoice.flag").count() == 1 and asked == ["", "?month=2026-11"]
+    kinds = strip.locator(".bill-kinds")  # every charge type, each discount by name; a step that is one type of its own name is not repeated
+    assert [g.get_attribute("data-step") for g in kinds.locator(".bill-kind-group").all()] == ["usage", "discounts"]
+    assert "Every charge type" in kinds.inner_text() and kinds.locator("[data-kind='EdpDiscount']").inner_text().split("\n") == ["Enterprise discount (EDP)", "-$10.00"]
+    assert kinds.locator("[data-kind='PrivateRateDiscount'] .bill-amount").inner_text() == "-$2.50" and kinds.locator(".bill-kind").count() == 6
     for width, scheme in ((1440, "light"), (390, "dark"), (390, "light"), (1440, "dark")):
         page.set_viewport_size({"width": width, "height": 1200}); page.emulate_media(color_scheme=scheme)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
@@ -404,3 +414,30 @@ def test_the_web_function_may_list_invoices_and_nothing_else_of_invoicing():
     assert re.findall(r"invoicing:\w+", text) == ["invoicing:ListInvoiceSummaries"]  # read-only: one operation, in one place
     web = text[text.index("  WebRole:"):text.index("  JobsRole:")]
     assert '{Effect: Allow, Action: "invoicing:ListInvoiceSummaries", Resource: "*"}' in web
+
+
+def test_every_charge_type_is_named_and_the_types_of_a_step_add_up_to_it():
+    report, _ = shown(aws(NOVEMBER + [cur("SppDiscount", -1.0), cur("SomethingNew", 0.25), cur("DiscountedUsage", 0.0)]))
+    steps = {s["key"]: s for s in report["steps"]}
+    assert all(sum(int(p["nanos"]) for p in s["parts"]) == int(s["nanos"]) for s in report["steps"])  # nothing is left out and nothing is counted twice
+    assert [(p["label"], p["cents"]) for p in steps["discounts"]["parts"]] == [("Enterprise discount (EDP)", -1000), ("Private rate discount", -250),
+                                                                               ("Solution Provider Program discount", -100), ("Bundled discount", -50)]
+    assert [(p["kind"], p["label"], p["cents"]) for p in steps["usage"]["parts"]] == [
+        ("Usage", "Usage at on-demand prices", 10000), ("SavingsPlanCoveredUsage", "Usage covered by a Savings Plan, at its on-demand price", 2000),
+        ("SavingsPlanNegation", "Savings Plan offset", -2000), ("SomethingNew", "SomethingNew", 25)]  # a type with no name keeps AWS's; a type of nothing is left out
+    assert [(p["label"], p["cents"]) for p in steps["commitments"]["parts"]] == [("Savings Plan upfront fee", 8760), ("Reservation upfront fee", 5000),
+                                                                                 ("Savings Plan monthly fee", 720), ("Reservation monthly fee", 300)]
+    assert [(p["label"], p["cents"]) for p in steps["support"]["parts"]] == [("Support plan fee", 2900), ("Usage", 100)]
+    assert [p["label"] for p in steps["credits"]["parts"]] == ["Credits"] and [p["label"] for p in steps["fees"]["parts"]] == ["Fees"]
+    assert "Every charge type" in " ".join(report["how"])
+
+
+def test_azure_charge_types_are_named_and_an_export_without_them_shows_none():
+    rows = [az("Usage", "Azure", "10"), az("usage", "Azure", "5"), az("UnusedReservation", "Azure", "2"), az("UnusedSavingsPlan", "Azure", "1"),
+            az("RoundingAdjustment", "Azure", "0.01"), az("Adjustment", "Azure", "-0.5")]
+    steps = {s["key"]: s for s in shown(azure(rows), "2026-12")[0]["steps"]}
+    assert [(p["label"], p["cents"]) for p in steps["unused"]["parts"]] == [("Unused reservation", 200), ("Unused savings plan", 100)]
+    assert [(p["label"], p["cents"]) for p in steps["adjustments"]["parts"]] == [("Adjustments", -50), ("Rounding adjustment", 1)]
+    assert [(p["label"], p["cents"]) for p in steps["usage"]["parts"]] == [("Usage", 1500)]  # the same type in two letter cases is one
+    plain = shown(azure([az("", "", "10"), az("", "", "5")]), "2026-12")[0]
+    assert [s["parts"] for s in plain["steps"]] == [[]]

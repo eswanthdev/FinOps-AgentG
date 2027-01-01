@@ -82,6 +82,12 @@ button.bill-step:hover .bill-amount { color: var(--accent); }
 .bill-amount { font-size: 19px; font-weight: 650; letter-spacing: -.01em; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .bill-total { padding-left: 26px; border-left: 1px solid var(--line); border-radius: 0; }
 .bill-total .bill-amount { font-weight: 750; }
+.bill-kinds { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px 34px; align-items: start; padding-top: 4px; }
+.bill-kinds > .glance-label { grid-column: 1 / -1; }
+.bill-kind-group { display: grid; gap: 0; }
+.bill-kind-step { font-size: 13.5px; font-weight: 600; padding-bottom: 2px; border-bottom: 1px solid var(--line); }
+.bill-kind { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: baseline; padding: 4px 0; }
+.bill-kind .bill-amount { font-size: 14.5px; font-weight: 600; }
 .bill-invoices { display: grid; gap: 4px; padding-top: 4px; }
 .bill-invoice { display: grid; grid-template-columns: minmax(0, 1.6fr) auto minmax(0, 1.4fr); gap: 2px 18px; align-items: baseline; padding: 4px 0; }
 .bill-invoice .bill-amount { font-size: 15.5px; }
