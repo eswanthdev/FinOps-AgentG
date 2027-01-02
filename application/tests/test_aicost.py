@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.ai_pages import open_ai_cloud
 from costlens.agent.aicost import read
 from costlens.query import aicost as a
 from costlens.query import kpis
@@ -153,11 +154,12 @@ def test_the_page_the_ask_tab_and_the_periods(page, db):
         asked.append(route.request.url.split("days=")[1])
         route.fulfill(status=200, content_type="application/json", body=json.dumps(a.report(a.local_facts(db, 30, DAY), 30)))
     page.route("**/api/ai-costs?*", answer)
-    page.locator('[data-tab="aicost"]').click()
-    root = page.locator("#aicostPage")
+    assert [t.strip() for t in page.locator("#visualizeTabs .section-tab:visible").all_inner_texts()] == ["Ask", "Cost explorer", "KPI dashboard", "Business groups", "Show/chargeback"]  # AI costs are in the AI providers workspace
+    root = open_ai_cloud(page)
     root.locator('[data-tile="idle"]').get_by_text("$7.00").wait_for()
-    assert [t.strip() for t in page.locator("#visualizeTabs .section-tab:visible").all_inner_texts()] == ["Ask", "Cost explorer", "AI costs", "KPI dashboard", "Business groups", "Show/chargeback"]
-    assert page.locator("#topbarTitle").inner_text() == "AI costs" and root.locator(".ai-section").count() == 6 and root.locator(".ai-col").count() == 3
+    assert page.locator("#topbarKicker").inner_text() == "AI providers" and page.locator("#topbarTitle").inner_text() == "AI through AWS"
+    assert [t.split("\n")[0] for t in page.locator("#k8sNav [data-ai]").all_inner_texts()][:4] == ["Overview", "People", "Optimize", "AWS"]
+    assert root.locator(".ai-section").count() == 6 and root.locator(".ai-col").count() == 3 and root.locator(".followup").count() == 0  # questions are asked in the cloud's own Ask
     assert root.locator(".ai-section:visible").count() == 1 and root.locator('[data-section="bill"]').is_visible()  # one topic at a time
     root.locator('[data-topic="cache"]').click()
     assert root.locator(".ai-section:visible").count() == 1
@@ -168,10 +170,13 @@ def test_the_page_the_ask_tab_and_the_periods(page, db):
     page.set_viewport_size({"width": 390, "height": 844})
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
     page.set_viewport_size({"width": 1300, "height": 900})
-    page.locator('[data-tab="chat"]').click()
+    page.evaluate("window.CostLensWorkspaces.enter('aws')")  # back in the AWS workspace: Ask still answers about the AI on its bill
+    page.locator("#question").wait_for()
     page.locator("#question").fill("Which agents are idle?")
     page.keyboard.press("Enter")
     page.locator('.msg [data-section="idle"]').wait_for()
     assert page.locator(".msg .ai-section").count() == 1 and not page.errors
-    page.locator(".msg").get_by_role("button", name="Open AI costs").click()
-    assert page.locator("#view-aicost").is_visible()
+    page.locator(".msg").get_by_role("button", name="Open AI costs").click()  # the page itself is in the AI providers workspace
+    page.locator('#k8sNav [data-ai="aws"].active').wait_for()
+    page.locator('#aiWorkspacePage .ai-cloud-body [data-tile="idle"]').get_by_text("$7.00").wait_for()
+    assert page.locator("#view-aiws").is_visible() and not page.errors

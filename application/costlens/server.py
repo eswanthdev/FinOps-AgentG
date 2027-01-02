@@ -1525,12 +1525,13 @@ def make_handler(db_path: str, source_label: str):
                     self._user()
                     query = parse_qs(urlparse(self.path).query)
                     views = query.get("view") or ["service:" + s for s in query.get("service", []) if s != "all"] or ["overview"]
-                    if len(views) != 1 or not re.fullmatch(r"overview|commitments|governance|applications|application|unplaced|idle|idle:[a-z]{1,20}|section:[a-z]{1,20}|service:[a-z0-9_]{1,40}", views[0]):
+                    if len(views) != 1 or not re.fullmatch(r"overview|commitments|governance|(ai/)?(overview|applications|application|unplaced|idle|idle:[a-z]{1,20}|section:[a-z]{1,20}|service:[a-z0-9_]{1,40})", views[0]):
                         raise ApiError(400, "Select one optimization view.")
-                    if views[0] in ("applications", "application", "unplaced"):  # by application: the values of one business group
+                    if views[0].removeprefix("ai/") in ("applications", "application", "unplaced"):  # by application: the values of one business group
                         group, value = (query.get("group") or [""])[0], (query.get("value") or [""])[0]
                         known = virtual_tags.CURRENT.get()
-                        if group not in known or (views[0] == "application") != (value in virtual_tags.values(known[group])) or views[0] != "application" and value:
+                        one = views[0].removeprefix("ai/") == "application"
+                        if group not in known or one != (value in virtual_tags.values(known[group])) or not one and value:
                             raise ApiError(400, "Choose a business group and one of its applications.")
                         return self._json(200, cloud_app.optimization(views[0], group, value))
                     return self._json(200, cloud_app.optimization(views[0]))

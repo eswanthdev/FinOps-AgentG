@@ -220,30 +220,72 @@
   }
 
   // ------------------------------------------------------------ the AI providers workspace
-  let aiTabNow = "overview";
-  const AI_TABS = [["overview", "Overview"], ["people", "People"], ["optimize", "Optimize"], ["anthropic", "Anthropic"], ["openai", "OpenAI"], ["github_copilot", "GitHub Copilot"],
-    ["m365_copilot", "Microsoft 365 Copilot"], ["cursor", "Cursor"], ["connect", "Connect a provider"]];
+  // Every AI cost is here (owner's decision, 2 January 2027): what is bought straight from a provider or a tool, and what each
+  // cloud bills for AI. A cloud's page is that cloud's own AI bill and its AI recommendations; they are no longer in the cloud's
+  // Visualize and Optimize. Each cloud stays in its own bill's currency and is never added to the others.
+  let aiTabNow = "overview", aiClouds = null;  // aiClouds: the clouds that are connected; null until the list is read, and then every cloud is offered
+  const AI_MAIN = [["overview", "Overview"], ["people", "People"], ["optimize", "Optimize"]];
+  const AI_DIRECT = [["anthropic", "Anthropic"], ["openai", "OpenAI"], ["github_copilot", "GitHub Copilot"], ["m365_copilot", "Microsoft 365 Copilot"], ["cursor", "Cursor"]];
+  const AI_TABS = [...AI_MAIN, ...CLOUDS.map(c => [c, NAMES[c]]), ...AI_DIRECT, ["connect", "Connect a provider"]];
+  const aiTitle = key => CLOUDS.includes(key) ? `AI through ${NAMES[key]}` : AI_TABS.find(([k]) => k === key)[1];
   function aiNav() {
-    document.getElementById("k8sNav").replaceChildren(el("div", { class: "nav-label", text: "AI providers" }), ...AI_TABS.map(([key, label]) =>
-      el("button", { class: "nav-item" + (key === aiTabNow ? " active" : ""), type: "button", "data-ai": key, text: label,
-        "aria-current": key === aiTabNow ? "page" : null, onclick: () => aiTab(key) })));
+    const item = ([key, label]) => el("button", { class: "nav-item" + (key === aiTabNow ? " active" : ""), type: "button", "data-ai": key, text: label,
+      "aria-current": key === aiTabNow ? "page" : null, onclick: () => aiTab(key) });
+    const clouds = CLOUDS.filter(c => !aiClouds || aiClouds.includes(c) || c === aiTabNow);
+    document.getElementById("k8sNav").replaceChildren(...[el("div", { class: "nav-label", text: "AI providers" }), ...AI_MAIN.map(item),
+      clouds.length ? el("div", { class: "nav-label", text: "Through your clouds" }) : null, ...clouds.map(c => item([c, NAMES[c]])),
+      el("div", { class: "nav-label", text: "Bought directly" }), ...AI_DIRECT.map(item), item(["connect", "Connect a provider"])].filter(Boolean));
+  }
+  // One cloud's AI: what its bill says, and what to change. Both were pages of the cloud's own workspace before.
+  function aiCloud(page, cloud) {
+    const now = read("sessionStorage", "costlens-ai-part") === "optimize" ? "optimize" : "costs";
+    const holder = el("div", { class: "ai-cloud-body" });
+    const pick = (key, label) => el("button", { class: "ai-period" + (key === now ? " active" : ""), type: "button", "aria-pressed": String(key === now), "data-part": key, text: label,
+      onclick: () => { store("sessionStorage", "costlens-ai-part", key); aiTab(cloud); } });
+    page.classList.remove("aip-overview");
+    page.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: `AI through ${NAMES[cloud]}` }),
+      el("p", { class: "muted", text: `What ${NAMES[cloud]} bills for AI, in that bill's currency. It is part of the ${NAMES[cloud]} bill and is not added to what you buy directly.` })),
+      el("div", { class: "ai-periods ai-cloud-parts", role: "group", "aria-label": "What to show" }, pick("costs", "Costs"), pick("optimize", "Optimize")), holder);
+    U().useCloud(cloud);  // the calls of this page name the cloud it shows
+    if (now === "optimize") window.CostLensOptimize.mountAi(holder);
+    else window.CostLensAiCost.render(holder, { cloud });
   }
   function aiTab(key) {
     aiTabNow = AI_TABS.some(([k]) => k === key) ? key : "overview";
     store("sessionStorage", "costlens-ai-tab", aiTabNow);
     aiNav();
     document.getElementById("app").classList.remove("nav-open");
-    document.getElementById("topbarTitle").textContent = AI_TABS.find(([k]) => k === aiTabNow)[1];
+    document.getElementById("topbarTitle").textContent = aiTitle(aiTabNow);
     const page = document.getElementById("aiWorkspacePage");
     let bar = document.getElementById("aiSampleBar");
     if (!bar) { bar = el("div", { id: "aiSampleBar" }); page.parentNode.insertBefore(bar, page); }
-    bar.replaceChildren(...[aiTabNow !== "connect" && window.CostLensAIProviders.sampleBar()].filter(Boolean));
+    window.CostLensOptimize.unmount();  // a cloud's page was left: its answers are no longer drawn
+    U().useCloud("aws");  // the providers' own pages read no cloud
+    const cloud = CLOUDS.includes(aiTabNow);
+    bar.replaceChildren(...[aiTabNow !== "connect" && !cloud && window.CostLensAIProviders.sampleBar()].filter(Boolean));  // the sample has no cloud bill
+    if (cloud) return aiCloud(page, aiTabNow);
     if (aiTabNow === "connect") return window.CostLensAIProviders.connect(page);
     if (aiTabNow === "people") return window.CostLensAIProviders.people(page);
     if (aiTabNow === "optimize") return window.CostLensAIProviders.optimize(page);
     window.CostLensAIProviders.page(page, aiTabNow === "overview" ? null : aiTabNow);
   }
-  function ai() { aiTab(read("sessionStorage", "costlens-ai-tab") || "overview"); }
+  function ai() {
+    aiTab(read("sessionStorage", "costlens-ai-tab") || "overview");
+    doors().then(found => {  // only the clouds that are connected get a page; until the list is read every cloud is offered
+      if (!found) return;
+      aiClouds = found.filter(d => CLOUDS.includes(d.workspace) && LIVE.includes(d.state)).map(d => d.workspace);
+      aiNav();
+    });
+  }
+  // From a cloud's workspace: open the AI providers workspace on that cloud's page. part: "costs" or "optimize".
+  function openAi(cloud, part) {
+    store("sessionStorage", "costlens-ai-tab", CLOUDS.includes(cloud) ? cloud : "overview");
+    store("sessionStorage", "costlens-ai-part", part === "optimize" ? "optimize" : "costs");
+    enter("ai");
+  }
+  const aiCloudsNow = () => aiClouds;
+  // Inside the workspace: a cloud's page, on its costs or on what to change.
+  function aiCloudPage(cloud, part) { store("sessionStorage", "costlens-ai-part", part === "optimize" ? "optimize" : "costs"); aiTab(cloud); }
 
   // ------------------------------------------------------------ the SaaS workspace
   let saasTabNow = "overview";
@@ -272,5 +314,5 @@
   }
   function saas() { saasTab(read("sessionStorage", "costlens-saas-tab") || "overview"); }
 
-  window.CostLensWorkspaces = { current, wantsHome, doors, choose, mark, enter, leave, home, kubernetes, ai, aiTab, saas, saasTab, NAMES };
+  window.CostLensWorkspaces = { current, wantsHome, doors, choose, mark, enter, leave, home, kubernetes, ai, aiTab, openAi, aiCloudsNow, aiCloudPage, saas, saasTab, NAMES };
 })();

@@ -153,6 +153,15 @@ Paths are inside `application/`.
   weekly, not daily; AWS workspace only so far), which only suggests. Confluence Data Center, private GitHub repositories, moving a
   single resource and adding a connection are not built yet.
 - What-if is part of Optimize (owner's decision, 1 January 2027): it is opened from the Optimize page, not from a Visualize tab.
+- Every AI cost is in the AI providers workspace (owner's decision, 2 January 2027): what is bought straight from a provider or a tool,
+  and what each cloud bills for AI. A cloud's page there ("AI through AWS", `workspaces.js` `aiCloud`) has Costs, the former AI costs tab
+  of Visualize (`aicost.js`, asked with that cloud's name), and Optimize, the cloud's Optimize report for the AI kind of service alone.
+  `costlens/query/optimize_ai.py` splits the report: the cloud's Optimize page, its count and its Ask get everything but AI, the
+  workspace gets AI alone (views asked as `ai/<view>`), and a recommendation is in exactly one half, so no saving is shown twice.
+  The work queue, the waste-first check, Commitments and Govern read the whole report, and one service is read from the half it is
+  in, so a decision works from either side. A cloud's AI stays in that cloud's total and currency: it is never added to the providers'
+  dollars or to another cloud. Access is unchanged: a cloud's AI bill opens with that cloud or with AI providers, its AI
+  recommendations with that cloud. Govern had no AI part to move; the Cost explorer's AI board and What-if for AI usage are still in the cloud.
 - Ask in chat (owner's decision, 1 January 2027; Teams and Slack) is `costlens/chat/`. A question asked in Teams or Slack gets the Ask
   tab's own answer (`chat/answer.py`: the fixed planner and the query engine; no amount is computed there) as one card. Chat only
   reads: nothing is bought, changed or approved from a message, and it is never a way to reach `purchases.py` or any other write.

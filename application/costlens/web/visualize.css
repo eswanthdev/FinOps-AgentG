@@ -214,7 +214,10 @@ button.bill-step:hover .bill-amount { color: var(--accent); }
 .ai-page { position: relative; gap: 20px; }
 .ai-page > [hidden] { display: none; }
 .ai-periods { justify-self: start; }
-@media (min-width: 761px) { #aicostPage .ai-periods { position: absolute; right: 0; top: -60px; } }
+/* a cloud's page of the AI providers workspace: its costs or what to change */
+.ai-cloud-parts { margin: 0 0 18px; }
+.ai-cloud-body { min-width: 0; }
+.ai-cloud-body > .opt-nav { margin-top: 12px; }
 .ai-lead { font-size: 17px; line-height: 1.5; max-width: 72ch; }
 .ai-tiles { display: grid; grid-template-columns: 1.35fr 1fr 1fr 1fr; gap: 0 28px; align-items: end; }
 .ai-tile { display: grid; gap: 3px; align-content: end; min-width: 0; }

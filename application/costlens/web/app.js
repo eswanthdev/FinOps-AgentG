@@ -238,8 +238,8 @@
     }
     catch (e) {
       state.status = null; $("dataCard").textContent = ""; $("dataCard").appendChild(h("div", { class: "notice error", text: e.message }));
-      if (state.cloud === "azure") state.azureDown = e.message;  // the Azure workspace shows how to connect instead
-      if (state.cloud === "gcp") state.gcpDown = e.message;
+      if ($("app").dataset.workspace === "azure") state.azureDown = e.message;  // the Azure workspace shows how to connect instead
+      if ($("app").dataset.workspace === "gcp") state.gcpDown = e.message;  // by the workspace, not the cloud a page of the AI providers workspace names
       return;
     }
     renderDataCard();
@@ -249,15 +249,15 @@
   }
 
   // ------------------------------------------------------------ views
-  const VISUALIZE = ["chat", "explorer", "aicost", "kpis", "virtual", "showback"];  // the tabs of the Visualize section. What-if is part of Optimize and Topology part of Memory (owner's decisions, 1 January 2027)
+  const VISUALIZE = ["chat", "explorer", "kpis", "virtual", "showback"];  // the tabs of the Visualize section. What-if is part of Optimize and Topology part of Memory (owner's decisions, 1 January 2027). AI costs are in the AI providers workspace (2 January 2027)
   // The pages that work on Azure data. The Azure workspace shows the same menu as AWS; the others say what is coming.
   // The Azure overview page ("azure") has no tab: Ask shows the month at a glance. It opens only to say Azure is not connected yet.
-  const AZURE_VIEWS = ["home", "k8sws", "aiws", "saasws", "chat", "explorer", "whatif", "aicost", "kpis", "virtual", "showback", "topology", "dashboards", "data", "conversations", "reports", "memory", "optimize", "decisions", "rules", "commitments", "govern", "anomalies", "actions", "budgets", "runs", "workflow"];
+  const AZURE_VIEWS = ["home", "k8sws", "aiws", "saasws", "chat", "explorer", "whatif", "kpis", "virtual", "showback", "topology", "dashboards", "data", "conversations", "reports", "memory", "optimize", "decisions", "rules", "commitments", "govern", "anomalies", "actions", "budgets", "runs", "workflow"];
   const AZURE_SOON = {};  // every page works in the Azure workspace (23 December 2026)
   const AZURE_LABELS = { account: "Subscription", region: "Location", usage_type: "Meter", line_item_type: "Charge type", operation: "Meter subcategory", resource_group: "Resource group" };
   // The pages built for Google Cloud so far. Every other page says it is coming and shows nothing, so no AWS or Azure figure appears there.
   // The GCP overview ("gcp") has no tab, as for Azure: Ask shows the month at a glance. It opens to say GCP is not connected yet.
-  const GCP_VIEWS = ["home", "k8sws", "aiws", "saasws", "chat", "explorer", "whatif", "aicost", "kpis", "virtual", "showback", "topology", "dashboards", "data", "conversations", "reports", "memory", "gcp", "optimize", "decisions", "rules", "commitments", "govern", "actions", "anomalies", "budgets", "runs", "workflow"];
+  const GCP_VIEWS = ["home", "k8sws", "aiws", "saasws", "chat", "explorer", "whatif", "kpis", "virtual", "showback", "topology", "dashboards", "data", "conversations", "reports", "memory", "gcp", "optimize", "decisions", "rules", "commitments", "govern", "actions", "anomalies", "budgets", "runs", "workflow"];
   const GCP_LABELS = { account: "Project", region: "Location", usage_type: "SKU", line_item_type: "Cost type", operation: "Pricing model" };
   const cloudName = () => ({ azure: "Azure", gcp: "Google Cloud" })[state.cloud] || "AWS";
   // AWS, Azure and GCP are separate workspaces: each has its own pages, and no AWS page opens while another cloud is chosen.
@@ -280,7 +280,10 @@
     // Each cloud is its own workspace: its own data, conversations, dashboards and business groups. Start it fresh.
     if (!quiet) { window.CostLensWorkspaces.mark(c); try { sessionStorage.removeItem("costlens-thread"); } catch (e) { /* optional */ } location.replace(location.pathname); }
   }
+  // The AI providers workspace shows pages of each cloud (its AI bill, its AI recommendations): the calls of such a page name that cloud.
+  function useCloud(c) { if (CLOUDS.includes(c)) state.cloud = c; }
   function showView(v, id) {
+    if (v === "aicost") { window.CostLensWorkspaces.openAi(state.cloud); return; }  // every AI cost is in the AI providers workspace: this cloud's own AI bill is a page of it
     const gcp = state.cloud === "gcp";
     if (!gcp && v === "gcp") v = "chat";
     if (state.cloud === "azure" && !AZURE_VIEWS.includes(v) && !AZURE_SOON[v]) v = "chat";
@@ -290,7 +293,7 @@
     if (v !== "chat") cancelVoice();
     state.view = v;
     const soon = (state.cloud === "azure" && AZURE_SOON[v]) || (gcp && !GCP_VIEWS.includes(v));  // a module not built for this cloud yet: say so, never show AWS figures
-    ["chat", "explorer", "whatif", "aicost", "kpis", "virtual", "showback", "topology", "dashboards", "data", "optimize", "commitments", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workqueue", "decisions", "rules", "workflow", "azure", "gcp", "home", "k8sws", "aiws", "saasws"].forEach(x => { $("view-" + x).hidden = soon || x !== v; });
+    ["chat", "explorer", "whatif", "kpis", "virtual", "showback", "topology", "dashboards", "data", "optimize", "commitments", "govern", "anomalies", "budgets", "conversations", "reports", "memory", "runs", "actions", "workqueue", "decisions", "rules", "workflow", "azure", "gcp", "home", "k8sws", "aiws", "saasws"].forEach(x => { $("view-" + x).hidden = soon || x !== v; });
     $("view-soon").hidden = !soon;
     document.querySelectorAll(".nav-item[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === (VISUALIZE.includes(v) || v === "gcp" ? "chat" : v === "workqueue" || v === "decisions" || v === "rules" || v === "whatif" ? "optimize" : v === "topology" ? "memory" : v)));  // the work queue and What-if are part of Optimize
     $("visualizeTabs").hidden = !VISUALIZE.includes(v);
@@ -299,7 +302,7 @@
       if (b.dataset.tab === v) { b.setAttribute("aria-current", "page"); b.parentNode.scrollLeft = b.offsetLeft - b.parentNode.offsetLeft - 40; } else b.removeAttribute("aria-current");
     });
     $("topbarKicker").textContent = v === "home" ? "CostLens" : v === "k8sws" ? "Kubernetes" : v === "aiws" ? "AI providers" : v === "saasws" ? "SaaS" : cloudName();  // the workspace; the way out is All workspaces
-    $("topbarTitle").textContent = { chat: "Visualize", explorer: "Cost explorer", whatif: "What-if", aicost: "AI costs", kpis: "KPI dashboard", virtual: "Business groups", showback: "Show/chargeback", topology: "Memory", dashboards: "Saved dashboards", data: "Data & coverage",
+    $("topbarTitle").textContent = { chat: "Visualize", explorer: "Cost explorer", whatif: "What-if", kpis: "KPI dashboard", virtual: "Business groups", showback: "Show/chargeback", topology: "Memory", dashboards: "Saved dashboards", data: "Data & coverage",
                                      conversations: "Conversations", reports: "Reports", memory: "Memory", runs: "Agent runs", actions:"Actions",workqueue:"Work queue",decisions:"Savings logbook",rules:"Optimize rules",workflow:"Workspace tools",
                                      azure: "Overview", gcp: "Overview", home: "Workspaces", k8sws: "Overview", aiws: "Overview", saasws: "Overview", optimize: "Optimize", commitments: "Commitments", govern: "Govern", anomalies: "Anomalies", budgets: "Budgets & forecasting" }[v];
     $("app").classList.remove("nav-open");
@@ -311,7 +314,6 @@
     if (v === "gcp") { window.CostLensGcp.render(); return; }
     if (v === "explorer") window.CostLensExplorer.page(ask);
     if (v === "whatif") window.CostLensWhatIf.page();
-    if (v === "aicost") window.CostLensAiCost.page();
     if (v === "kpis") window.CostLensKpis.render();
     if (v === "virtual") window.CostLensVirtual.render();
     if (v === "showback") window.CostLensShowback.render();
@@ -1148,8 +1150,8 @@
       setCloud("aws", true);  // the providers bill in US dollars; no cloud is read here
       $("app").dataset.workspace = "ai";
       showView("aiws");
+      loadStatus();  // before the workspace's pages, which may name another cloud
       W.ai();
-      loadStatus();
       return;
     }
     if (ws === "kubernetes") {
@@ -1211,5 +1213,5 @@
   window.CostLens = { ask, showView };
   window.CostLensCloud = { get: () => state.cloud, set: setCloud, name: cloudName, label: (dim, fallback) => state.cloud === "azure" && AZURE_LABELS[dim] || state.cloud === "gcp" && GCP_LABELS[dim] || fallback };
   window.CostLensUI = { datePair, presets, groupOptions, downloadCsv, pin, saveDashboard, observeResize, h, api, toast, kpi, statusPill, fmtDate, fmtTs, localTimes, addDays, mountCard, showView, ask, askAnomaly, openQuery, openConversation,
-                        state, icon, how, loadStatus, loadDims };
+                        state, icon, how, loadStatus, loadDims, useCloud };
 })();

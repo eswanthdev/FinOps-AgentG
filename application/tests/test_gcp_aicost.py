@@ -9,6 +9,7 @@ import pytest
 
 from costlens import clouds
 from costlens.query import aicost, gcp_aicost
+from tests.ai_pages import open_ai_cloud
 from tests.test_azure_whatif import bind
 from tests.test_cloud_switch_ui import app_url, browser, chrome, open_workspace, page, playwright  # noqa: F401 - fixtures
 from tests.test_gcp_workspace import PROJECT, TODAY, backend
@@ -111,8 +112,8 @@ def test_the_google_cloud_page_shows_models_services_and_caching(page, app_url, 
     page.wait_for_load_state("networkidle")
     open_workspace(page, "GCP")
     page.wait_for_load_state("networkidle")
-    page.locator("#visualizeTabs").get_by_role("button", name="AI costs").click()
-    ai = page.locator("#aicostPage")
+    assert page.locator("#visualizeTabs").get_by_role("button", name="AI costs").count() == 0  # a page of the AI providers workspace now
+    ai = open_ai_cloud(page, "gcp")
     ai.locator(".ai-tile").first.wait_for()
     assert ai.locator(".ai-topic").all_inner_texts() == ["What it pays for", "Models", "Services", "Caching", "Owners"]
     assert "Other Google Cloud cost around your AI apps" in ai.inner_text() and "AWS" not in ai.inner_text() and "Azure" not in ai.inner_text()

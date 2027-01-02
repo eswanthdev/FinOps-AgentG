@@ -257,7 +257,7 @@
 
   const DRAW = { bill, parts, idle, answers, cache, owners, models, services };
 
-  // only: one section, for an answer in the Ask tab.
+  // only: one section, for an answer in the Ask tab. cloud: the cloud whose AI bill is shown, on its page of the AI providers workspace.
   async function render(holder, opts) {
     opts = opts || {};
     const token = holder._aicost = {};
@@ -268,7 +268,7 @@
       if (holder.firstChild && holder.querySelector(".ai-page")) holder.querySelector(".ai-page").classList.add("loading");
       else holder.replaceChildren(waiting("Reading AI charges from your bill…"));
       let r;
-      try { r = await U().api("/api/ai-costs?days=" + days); }
+      try { r = await U().api("/api/ai-costs?days=" + days, opts.cloud ? { headers: { "X-CostLens-Cloud": opts.cloud } } : undefined); }
       catch (e) {
         if (holder._aicost !== token || token.turn !== turn) return;
         holder.replaceChildren(el("div", { class: "notice error" }, el("div", { text: e.message }), el("button", { class: "btn-ghost", type: "button", text: "Retry", onclick: load })));
@@ -291,18 +291,12 @@
         el("div", { class: "ai-tiles" }, r.tiles.map(t => el("div", { class: "ai-tile", "data-tile": t.id }, el("span", { text: t.label }), el("strong", { class: t.value ? "" : "none", text: t.value || "—" }), el("small", { text: t.note })))),
         topics, boxes,
         el("div", { class: "followups" }, opts.only ? el("button", { class: "followup", type: "button", text: "Open AI costs", onclick: () => U().showView("aicost") }) : null,
-          (gcp(r) ? ["AI cost by SKU", "AI cost by resource"] : azure(r) ? ["AI cost by meter", "AI cost by resource"] : ["What if Bedrock usage doubles?", "AI cost by model"]).map(q => el("button", { class: "followup", type: "button", text: q, onclick: () => window.CostLens.ask(q) }))),
+          opts.cloud ? null : (gcp(r) ? ["AI cost by SKU", "AI cost by resource"] : azure(r) ? ["AI cost by meter", "AI cost by resource"] : ["What if Bedrock usage doubles?", "AI cost by model"]).map(q => el("button", { class: "followup", type: "button", text: q, onclick: () => window.CostLens.ask(q) }))),
         el("p", { class: "dash-foot ai-foot", text: gcp(r) ? `From your Google Cloud billing export, ${U().fmtDate(r.start)} to ${U().fmtDate(r.data_through)}, before credits.`
           : azure(r) ? `From your Azure cost export, ${U().fmtDate(r.start)} to ${U().fmtDate(r.data_through)}, actual cost.`
           : `From your AWS bill, ${U().fmtDate(r.start)} to ${U().fmtDate(r.data_through)}, before credits and tax.` })));
     }
   }
 
-  function page() {
-    const root = document.getElementById("aicostPage"), holder = el("div");
-    root.replaceChildren(el("div", { class: "page-head" }, el("h2", { text: "AI costs" })), holder);
-    render(holder);
-  }
-
-  window.CostLensAiCost = { render, page };
+  window.CostLensAiCost = { render };
 })();

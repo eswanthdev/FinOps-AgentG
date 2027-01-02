@@ -3,7 +3,8 @@ import json
 
 import pytest
 
-from costlens.query import optimization_rules, optimize_lake, optimize_sections, sections
+from costlens.query import optimization_rules, optimize_ai, optimize_lake, optimize_sections, sections
+from tests.ai_pages import open_ai_cloud
 from tests.test_optimize_v2 import rec, report
 from tests.test_ui import app_url, browser, page, playwright  # noqa: F401 - shared fixtures
 from tests.test_ui import chrome
@@ -68,8 +69,8 @@ def test_sections_on_the_page(page):  # noqa: F811
     asked = []
 
     def answer(route):
-        asked.append(route.request.url.split("view=")[1].replace("%3A", ":"))
-        route.fulfill(status=200, content_type="application/json", body=json.dumps(optimize_lake.view(full(), asked[-1])))
+        asked.append(route.request.url.split("view=")[1].replace("%3A", ":").replace("%2F", "/"))
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(optimize_lake.view(*optimize_ai.choose(full(), asked[-1]))))  # as the server answers
     page.route("**/api/optimize?view=*", answer)
     page.route("**/api/recommendations/safety", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps({"verdicts": {}})))
     page.route("**/api/recommendations/reviews?*", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps({"service": "ec2_other", "reviews": {}, "outcomes": {}, "investigation_available": False})))
@@ -78,8 +79,8 @@ def test_sections_on_the_page(page):  # noqa: F811
     root = page.locator("#optimizePage")
     page.evaluate("window.CostLensUI.showView('optimize')")
     root.locator(".opt-section-card").first.wait_for()
-    assert root.locator(".opt-section-head h3").all_inner_texts() == ["Compute", "Storage", "Network", "AI", "Security"]
-    assert "No check for this yet" in root.locator('[data-section="ai"]').inner_text() and "Save $3.48" in root.locator('[data-section="storage"]').inner_text()
+    assert root.locator(".opt-section-head h3").all_inner_texts() == ["Compute", "Storage", "Network", "Security"]  # AI is in the AI providers workspace
+    assert "Save $3.48" in root.locator('[data-section="storage"]').inner_text() and root.get_by_role("button", name="AI recommendations").is_visible()
     root.locator('[data-section="storage"] .opt-section-head').click()
     root.get_by_text("You could save in Storage").wait_for()
     root.get_by_role("button", name="Disks", exact=True).click()
@@ -97,3 +98,36 @@ def test_sections_on_the_page(page):  # noqa: F811
         page.set_viewport_size({"width": 1440, "height": 1000}); page.wait_for_timeout(300); page.screenshot(path="/tmp/o_l.png")
         page.emulate_media(color_scheme="dark"); page.wait_for_timeout(400); page.screenshot(path="/tmp/o_d.png")
         page.emulate_media(color_scheme="light"); root.locator('[data-section="storage"] .opt-section-head').click(); page.wait_for_timeout(500); page.screenshot(path="/tmp/o_s.png")
+
+
+@needs_browser
+def test_ai_recommendations_are_a_page_of_the_ai_workspace(page):  # noqa: F811
+    asked = []
+
+    def answer(route):
+        asked.append((route.request.headers.get("x-costlens-cloud"), route.request.url.split("view=")[1].replace("%3A", ":").replace("%2F", "/")))
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(optimize_lake.view(*optimize_ai.choose(full(), asked[-1][1]))))
+    page.route("**/api/optimize?view=*", answer)
+    page.route("**/api/recommendations/safety", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps({"verdicts": {}})))
+    page.route("**/api/recommendations/reviews?*", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps({"service": "ec2_other", "reviews": {}, "outcomes": {}, "investigation_available": False})))
+    page.evaluate("window.CostLensUI.showView('optimize')")
+    page.locator("#optimizePage").get_by_role("button", name="AI recommendations").click()  # from the cloud's Optimize to the AI providers workspace
+    page.locator('#k8sNav [data-ai="aws"].active').wait_for()
+    root = page.locator("#aiWorkspacePage .ai-cloud-body")
+    root.locator(".opt-section-card").first.wait_for()
+    assert page.locator("#topbarTitle").inner_text() == "AI through AWS" and page.locator('#aiWorkspacePage [data-part="optimize"]').get_attribute("aria-pressed") == "true"
+    assert root.locator(".opt-section-head h3").all_inner_texts() == ["AI"] and "No check for this yet" in root.locator('[data-section="ai"]').inner_text()
+    assert ("aws", "ai/overview") in asked and all(view.startswith("ai/") for cloud, view in asked if cloud == "aws" and view != "overview")
+    assert root.locator(".opt-mode").count() == 0 and root.locator(".opt-queue").count() == 0 and "Where the AI you buy through AWS can cost less" in root.inner_text()
+    page.locator('#aiWorkspacePage [data-part="costs"]').click()  # the same cloud's AI bill is the other half of the page
+    page.locator('#aiWorkspacePage [data-part="costs"][aria-pressed="true"]').wait_for()
+    page.evaluate("window.CostLensWorkspaces.aiTab('optimize')")  # the workspace's own Optimize lists each cloud's AI recommendations
+    line = page.locator('#aiWorkspacePage tr[data-cloud="aws"]')
+    line.wait_for()
+    assert "$40.03" in line.inner_text() and page.evaluate("window.CostLensUI.state.cloud") == "aws"
+    line.get_by_role("button").click()
+    root.locator(".opt-section-card").first.wait_for()
+    for width in (390, 1440):
+        page.set_viewport_size({"width": width, "height": 900})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    assert not page.errors

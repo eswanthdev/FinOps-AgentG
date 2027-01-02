@@ -9,6 +9,7 @@ import pytest
 
 from costlens import clouds
 from costlens.query import aicost, azure_aicost
+from tests.ai_pages import open_ai_cloud
 from tests.test_azure import SUB
 from tests.test_cloud_switch_ui import app_url, browser, chrome, open_workspace, page, playwright, serve_azure  # noqa: F401 - fixtures
 from tests.test_azure_screens import TODAY, lake_of
@@ -119,8 +120,8 @@ def test_the_azure_page_shows_models_services_capacity_and_caching(page, app_url
     page.wait_for_load_state("networkidle")
     open_workspace(page, "Azure")
     page.wait_for_load_state("networkidle")
-    page.locator("#visualizeTabs").get_by_role("button", name="AI costs").click()
-    ai = page.locator("#aicostPage")
+    assert page.locator("#visualizeTabs").get_by_role("button", name="AI costs").count() == 0  # a page of the AI providers workspace now
+    ai = open_ai_cloud(page, "azure")
     ai.locator(".ai-tile").first.wait_for()
     assert ai.locator(".ai-tile strong").all_inner_texts() == ["₹4,510.00", "₹790.00", "₹2,600.00", "₹4,510.00"]
     assert "Other Azure cost around your AI apps" in ai.inner_text() and "AWS" not in ai.inner_text()

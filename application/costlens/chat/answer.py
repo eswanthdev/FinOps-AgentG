@@ -9,7 +9,7 @@ from __future__ import annotations
 from urllib.parse import quote
 
 MAX_ROWS, MAX_FOLLOW_UPS, MAX_POINTS, MAX_SERIES = 5, 3, 62, 5
-PAGES = {"activity": "the Activity page", "aicost": "the AI costs page", "whatif": "What-if, under Optimize"}
+PAGES = {"activity": "the Activity page", "aicost": "AI costs, in the AI providers workspace", "whatif": "What-if, under Optimize"}
 
 
 def link(site: str, cloud: str, question: str) -> str:

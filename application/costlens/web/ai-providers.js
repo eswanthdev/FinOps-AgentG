@@ -156,7 +156,7 @@
       el("td", { class: "ai-num", text: e.monthly }), el("td", { class: "ai-num muted", text: e.price_source === "list" ? "a month, at list price" : "a month, estimate" }))));
     const cloudDays = days < 30 ? 30 : days;
     (sampleOn() ? [] : ["aws", "azure", "gcp"]).forEach(c => {  // each cloud's own AI bill, in its own currency: read from the cloud workspace, never added here
-      const row = el("tr", { "data-cloud": c }, el("td", { text: CLOUD_NAMES[c] }), el("td", { text: "Cloud bill" }), el("td", { class: "ai-num muted", text: "Reading…" }), el("td", { class: "ai-num muted" }));
+      const row = el("tr", { "data-cloud": c }, el("td", {}, el("button", { class: "link", type: "button", text: CLOUD_NAMES[c], onclick: () => window.CostLensWorkspaces.aiCloudPage(c, "costs") })), el("td", { text: "Cloud bill" }), el("td", { class: "ai-num muted", text: "Reading…" }), el("td", { class: "ai-num muted" }));
       body.appendChild(row);
       U().api(`/api/ai-costs?days=${cloudDays}`, { headers: { "X-CostLens-Cloud": c } }).then(f => {
         if (f.status !== "ok") { row.remove(); return; }
@@ -164,7 +164,7 @@
         row.children[3].textContent = `${f.currency}${cloudDays !== days ? `, last ${cloudDays} days` : ""}`;
       }).catch(() => row.remove());
     });
-    return section("Every source", "APIs and tools add up in US dollars. Seats not billed here are a monthly estimate. Each cloud's AI is from its own bill, in its own currency, and is not added to them.", tbl);
+    return section("Every source", "APIs and tools add up in US dollars. Seats not billed here are a monthly estimate. Each cloud's AI is from its own bill, in its own currency, and is not added to them: it is already in that cloud's total. Open a cloud to see its AI bill and what to change.", tbl);
   }
   function overview(holder, r, redraw) {
     const v = r.view, ins = r.insights, shown = r.providers;
@@ -257,6 +257,35 @@
     draw();
   }
 
+  // What each cloud's own Optimize found for its AI services (owner's decision, 2 January 2027: they are shown here, no longer in the cloud's
+  // Optimize). One line per cloud, in that bill's currency, never added to the providers' money or to each other; the cloud's page has the cards.
+  const CURRENCY = { USD: ["$", "en-US"], INR: ["₹", "en-IN"], EUR: ["€", "en-IE"], GBP: ["£", "en-GB"], JPY: ["¥", "ja-JP"] };
+  function amount(n, currency) {
+    const [sign, locale] = CURRENCY[currency || "USD"] || [(currency || "USD") + " ", "en-US"], d = Math.abs(n) >= 1000 ? 0 : 2;
+    return sign + Math.abs(n).toLocaleString(locale, { minimumFractionDigits: d, maximumFractionDigits: d });
+  }
+  function cloudRecs() {
+    if (sampleOn()) return null;  // the sample has no cloud bill
+    const known = window.CostLensWorkspaces.aiCloudsNow(), tbl = table([["Cloud"], ["AI cost, 30 days", true], ["Recommendations", true], ["Could save a month", true]]);
+    const body = tbl.querySelector("tbody"), box = section("Through your clouds", "What each cloud's own checks found for the AI you buy through it. In that cloud's currency, and not added to the money above.", el("div", { class: "k8s-scroll" }, tbl));
+    const clouds = ["aws", "azure", "gcp"].filter(c => !known || known.includes(c));
+    let left = clouds.length;
+    box.hidden = true;
+    const gone = row => { row.remove(); if (!--left && !body.children.length) box.remove(); };
+    clouds.forEach(c => {
+      const row = el("tr", { "data-cloud": c });
+      U().api("/api/optimize?view=" + encodeURIComponent("ai/overview"), { headers: { "X-CostLens-Cloud": c } }).then(f => {
+        const t = f.totals || {};
+        if (f.version !== 2 || !(f.sections || []).length) return gone(row);  // no AI service on this cloud's bill
+        row.append(el("td", {}, el("button", { class: "link", type: "button", text: CLOUD_NAMES[c], onclick: () => window.CostLensWorkspaces.aiCloudPage(c, "optimize") })),
+          el("td", { class: "ai-num", text: amount(t.monthly_cost_usd || 0, f.currency) }), el("td", { class: "ai-num", text: String(t.recommendation_count || 0) }),
+          el("td", { class: "ai-num", text: t.potential_monthly_savings_usd ? amount(t.potential_monthly_savings_usd, f.currency) : "" }));
+        body.appendChild(row); box.hidden = false; left--;
+      }).catch(() => gone(row));
+    });
+    return clouds.length ? box : null;
+  }
+
   // ------------------------------------------------------------ optimize: what to change, with money counted once
   async function optimizePage(holder) {
     holder.classList.remove("aip-overview");
@@ -266,9 +295,9 @@
     try { r = await U().api(withSample("/api/ai-providers/optimize")); } catch (e) { if (holder._o === token) holder.replaceChildren(el("div", { class: "notice error", text: e.message })); return; }
     if (holder._o !== token) return;
     if (!r.cards.length) {
-      holder.replaceChildren(el("div", { class: "azure-empty" }, el("p", { class: "azure-state", text: "Nothing to change yet" }),
+      holder.replaceChildren(...[el("div", { class: "azure-empty" }, el("p", { class: "azure-state", text: "Nothing to change yet" }),
         el("p", { class: "muted", text: "Recommendations appear once providers and tools are connected and have a few days of data: idle and light seats, plans, people with two coding assistants, spend limits, prompt caching, smaller models, batch, and buying through the clouds." }),
-        el("div", { class: "aip-actions" }, trySample())));
+        el("div", { class: "aip-actions" }, trySample())), cloudRecs()].filter(Boolean));
       return;
     }
     const SEATS = ["idle_seats", "two_tools", "light_users", "plan_down"];
@@ -289,6 +318,7 @@
       r.cards.some(c => SEATS.includes(c.kind)) ? section("Seats", null, el("div", { class: "k8s-cards" }, r.cards.filter(c => SEATS.includes(c.kind)).map(card))) : null,
       r.cards.some(c => !SEATS.includes(c.kind)) ? section("Usage", "Each estimate lowers the same spend as the others, so they are shown apart and never added up. Test on real requests before changing.",
         el("div", { class: "k8s-cards" }, r.cards.filter(c => !SEATS.includes(c.kind)).map(card))) : null,
+      cloudRecs(),
       U().how("How these are worked out",
         "Idle seats: seats with no use in 30 days, and Microsoft licences bought but given to no one, at the seat price. A seat given out in the last 30 days is new, not idle.",
         "Two coding assistants: the same email holds GitHub Copilot and Cursor and used only one in 30 days. The unused seat is already in idle seats.",
@@ -297,7 +327,8 @@
         "Light users: people active on 1 to 3 days in 30, where the tool says who was active each day. Plan: GitHub Copilot Enterprise seats in use, at the difference between the Enterprise and Business prices.",
         "Spend limits: people whose on-demand spend in 30 days was more than three times the middle person's (and at least $20). CostLens does not set the limit; the tool does.",
         "Batch: a project and model in use in at least 80% of the hours CostLens keeps (up to 14 days), with no quiet hours. Batch answers cost half.",
-        "Buy through the clouds: Claude bought directly while the AWS bill uses credits, and OpenAI bought directly while Azure is connected.")
+        "Buy through the clouds: Claude bought directly while the AWS bill uses credits, and OpenAI bought directly while Azure is connected.",
+        "Through your clouds: the recommendations of each cloud's own Optimize for its AI services (Bedrock, SageMaker, Azure OpenAI, Vertex AI and the like). They are shown here and no longer in that cloud's Optimize; decisions on them are in the cloud's savings logbook.")
     ].filter(Boolean));
   }
 

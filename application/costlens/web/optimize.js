@@ -17,7 +17,9 @@
       el("button", { type: "button", class: "btn small", text: "Rules", title: "The rules CostLens checks, and their thresholds",
         onclick: () => U().showView("rules") }),
       el("button", { type: "button", class: "btn small", text: "Savings logbook", title: "What was decided on each recommendation, and what it saved",
-        onclick: () => U().showView("decisions") }));
+        onclick: () => U().showView("decisions") }),
+      el("button", { type: "button", class: "btn small", text: "AI recommendations", title: "What the AI bought through this cloud could save: in the AI providers workspace, with every other AI cost",
+        onclick: () => window.CostLensWorkspaces.openAi(U().state.cloud, "optimize") }));
   }
   function pill(cls, text) { return el("span", { class: "status-pill st-" + cls, text }); }
   function list(items) { return el("ul", {}, items.map(t => el("li", { text: t }))); }
@@ -188,7 +190,10 @@
   }
 
   // ------------------------------------------------------------ v2: AWS-native + CostLens rules (cloud data lake)
-  const v2 = { view: "overview", section: "", source: "all", component: "all", open: new Set(), cache: new Map(), mode: "service", group: "", app: "", idle: "", safe: new Map(), shown: new Map(), tags: null, cloud: "aws" };
+  const v2 = { view: "overview", section: "", source: "all", component: "all", open: new Set(), cache: new Map(), mode: "service", group: "", app: "", idle: "", safe: new Map(), shown: new Map(), tags: null, cloud: "aws", host: null, scope: "", run: 0 };
+  // host and scope: the AI providers workspace shows one cloud's AI recommendations on its own page (owner's decision, 2 January 2027).
+  // There the views are asked with the prefix "ai/", and the server answers with the AI kind of service alone.
+  const aiScope = () => v2.scope === "ai/";
   const APART = "\u0000";  // what belongs to no application: never the name of a business group
   const CACHE_MS = 5 * 60 * 1000;
   // The Azure report is in the bill's currency (often INR) and says so; the AWS report is in USD.
@@ -228,11 +233,11 @@
     .map(([k, v]) => [el("dt", { text: k }), el("dd", {}, Array.isArray(v) ? (v.length > 1 ? list(v) : v[0]) : v)])); }
 
   async function loadView(name, more) {
-    const ask = "view=" + encodeURIComponent(name) + Object.entries(more || {}).filter(([, v]) => v).map(([k, v]) => `&${k}=${encodeURIComponent(v)}`).join("");
+    const run = v2.run, ask = "view=" + encodeURIComponent(v2.scope + name) + Object.entries(more || {}).filter(([, v]) => v).map(([k, v]) => `&${k}=${encodeURIComponent(v)}`).join("");
     const hit = v2.cache.get(ask);
     if (hit && Date.now() - hit.at < CACHE_MS) return hit.data;
     const data = await U().api("/api/optimize?" + ask);
-    v2.cache.set(ask, { at: Date.now(), data });
+    if (run === v2.run) v2.cache.set(ask, { at: Date.now(), data });  // an answer for a page that was left is not kept
     return data;
   }
   function go(view, component, section) { v2.mode = "service"; v2.view = view; v2.source = "all"; v2.component = component || "all"; v2.section = section || ""; v2.open.clear(); render(); }
@@ -516,7 +521,7 @@
         : azure() && !t.recommendation_count ? el("div", { class: "empty-pins" }, el("p", { text: `Neither ${word().advisor} nor CostLens's own checks found anything to save in these ${word().subs} right now.` }),
             el("p", { class: "muted", text: s.sources && (s.sources.azure_advisor || s.sources.google_recommender) ? `${word().read} ${gcp() ? "were" : "was"} read on ${U().fmtDate(s.sources.azure_advisor || s.sources.google_recommender)}.`
               : `${word().read} ${gcp() ? "have" : "has"} not been read yet; see the data notes above.` })) : null,
-      chatBox()];
+      aiScope() ? null : chatBox()];
   }
 
   function sectionView(s) {
@@ -529,7 +534,7 @@
       items.length ? el("div", { class: "card" }, el("div", { class: "card-head" }, el("div", {}, el("div", { class: "card-title", text: "Recommendations" }),
           s.total_recommendations > items.length ? el("div", { class: "card-range", text: `The ${items.length} largest of ${s.total_recommendations}` }) : null)), recTable(items, true))
         : el("div", { class: "empty-pins" }, el("p", { text: `Nothing to improve in ${x.name} right now.` })),
-      chatBox()];
+      aiScope() ? null : chatBox()];
   }
 
   // One Azure service: its cost, who checks it (Azure Advisor, CostLens's own checks), and what they found.
@@ -757,13 +762,17 @@
   }
 
   function renderV2(page, s) {
-    page.appendChild(el("div", { class: "page-head opt-head" }, el("h2", { text: "Optimize" }), queueLink(),
-      el("p", { class: "muted", text: `Where you can spend less. CostLens changes nothing in ${azure() ? word().cloud : "AWS"}.` })));
-    page.appendChild(modeBar());  // each cloud reads its own business groups
+    const cloudName = azure() ? word().cloud : "AWS";
+    if (aiScope()) page.appendChild(el("p", { class: "muted", text: `Where the AI you buy through ${cloudName} can cost less. CostLens changes nothing in ${cloudName}.` }));
+    else page.appendChild(el("div", { class: "page-head opt-head" }, el("h2", { text: "Optimize" }), queueLink(),
+      el("p", { class: "muted", text: `Where you can spend less. CostLens changes nothing in ${cloudName}.` })));
+    if (!aiScope()) page.appendChild(modeBar());  // each cloud reads its own business groups
     const apps = v2.mode === "app", idle = v2.mode === "idle";
     page.appendChild(idle ? idleNav(s) : !apps ? nav(s) : s.tags.length ? appNav(s) : el("span", { hidden: true }));
     if ((s.notes || []).length) page.appendChild(el("details", { class: "notice neutral opt-notes" }, el("summary", { text: `Data notes (${s.notes.length})` }), list(s.notes)));
-    const content = idle ? idleView(s) : apps ? (!s.tags.length ? noGroups() : s.view === "applications" ? appsView(s, s.tags) : appView(s)) : s.view === "service" ? serviceView(s) : s.view === "section" ? sectionView(s) : overview(s);
+    const content = aiScope() && s.view === "overview" && !(s.sections || []).length
+      ? [el("div", { class: "empty-pins" }, el("p", { text: `No AI service was billed in ${cloudName} in the last 30 days.` }), el("p", { class: "muted", text: "When one is, what it could save is shown here." }))]
+      : idle ? idleView(s) : apps ? (!s.tags.length ? noGroups() : s.view === "applications" ? appsView(s, s.tags) : appView(s)) : s.view === "service" ? serviceView(s) : s.view === "section" ? sectionView(s) : overview(s);
     page.appendChild(el("div", { class: "stack" }, content,
       el("details", { class: "calc panel" }, el("summary", { text: "Sources and method" }),
         gcp() ? el("div", { class: "calc-body" }, el("p", { class: "muted", text: "Recommendations come from Google Recommender and CostLens's own checks on Google's resource list, next to cost from the Cloud Billing export." }), dl([...Object.entries(s.method || {}),
@@ -777,8 +786,16 @@
           ["Compute Optimizer export", U().fmtDate((s.sources || {}).compute_optimizer)], ["S3 Storage Lens export", U().fmtDate((s.sources || {}).storage_lens)]])))));
   }
 
+  // The AI providers workspace: this cloud's AI recommendations, drawn in the holder given. The caller has named the cloud (CostLensUI.useCloud).
+  function mountAi(holder) {
+    Object.assign(v2, { host: holder, scope: "ai/", run: v2.run + 1, view: "overview", section: "", source: "all", component: "all", mode: "service", app: "", idle: "", tags: null, enabled: true, reviews: undefined });
+    v2.open.clear(); v2.cache.clear(); v2.safe.clear(); v2.shown.clear();
+    return render();
+  }
+  function unmount() { if (v2.host) Object.assign(v2, { host: null, scope: "", run: v2.run + 1 }); }
+
   async function render() {
-    const page = document.getElementById("optimizePage");
+    const page = v2.host || document.getElementById("optimizePage"), run = v2.run;
     page.textContent = "";
     page.appendChild(el("div", { class: "thinking" }, el("span", { class: "dots" }, el("span"), el("span"), el("span")), "Checking the evidence…"));
     let s;
@@ -793,17 +810,20 @@
       } else s = v2.enabled === false ? await U().api("/api/optimize?service="+encodeURIComponent(local.service)) : await loadView(v2.view);
     }
     catch (e) {
+      if (run !== v2.run) return;
       if (v2.mode === "idle" && v2.idle) { v2.idle = ""; return render(); }  // nothing idle is left in that kind of service
       if (v2.mode === "app" && v2.app) { v2.app = ""; v2.cache.clear(); v2.tags = null; return render(); }  // the application or its group was renamed or removed
       if (v2.view !== "overview" && /view/i.test(e.message)) { v2.view = "overview"; return render(); }
       page.textContent = ""; page.appendChild(el("div", { class: "notice error", text: e.message })); return;
     }
+    if (run !== v2.run) return;  // another page was opened meanwhile
     if (s.version === 2) {
       v2.enabled = true;
       v2.cloud = s.cloud || "aws";
       unit = CURRENCIES[s.currency || "USD"] || [(s.currency || "USD") + " ", "en-US"];
       v2.refill = null;
       await loadReviews(s.view === "service" && s.service ? [s.service.key] : (s.recommendations || s.top_recommendations || []).map(r => r.service));
+      if (run !== v2.run) return;
       page.textContent = ""; renderV2(page, s); return;
     }
     if (v2.enabled === undefined) { v2.enabled = false; if (local.service !== "all") return render(); }
@@ -864,5 +884,5 @@
       opts && opts.inPage ? null : el("div", { class: "card-foot" }, el("button", { class: "btn", type: "button", text: `See all ${resp.total} in Optimize`, onclick: () => U().showView("optimize") }))));
   }
 
-  window.CostLensOptimize = { render, renderChat, refreshCount };
+  window.CostLensOptimize = { render, renderChat, refreshCount, mountAi, unmount };
 })();

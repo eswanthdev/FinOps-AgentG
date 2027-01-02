@@ -16,7 +16,7 @@ the UI on your own machine, use `infrastructure/agentcore/run_local_ui.ps1`; see
 
 ## Visualize
 
-Visualize is one menu entry with the tabs Ask, Cost explorer, AI costs, KPI dashboard, Business groups and Show/chargeback. Topology is part of Memory (1 January 2027). What-if is opened from Optimize (1 January 2027) (`#visualizeTabs`, `VISUALIZE` in `app.js`).
+Visualize is one menu entry with the tabs Ask, Cost explorer, KPI dashboard, Business groups and Show/chargeback. AI costs are a page of the AI providers workspace (2 January 2027). Topology is part of Memory (1 January 2027). What-if is opened from Optimize (1 January 2027) (`#visualizeTabs`, `VISUALIZE` in `app.js`).
 
 ## KPI dashboard
 
@@ -206,7 +206,13 @@ Athena scope, and evidence returned for each requested question.
 
 ## AI costs
 
-The AI costs tab of Visualize reads the bill only (`query/aicost.py`, operation `aicost`, `GET /api/ai-costs?days=30|60|90`).
+Since 2 January 2027 (owner's decision) every AI cost is in the AI providers workspace. Each connected cloud has a page there,
+"AI through AWS" (or Azure, Google Cloud), with two parts: Costs, which is the page described below, and Optimize, which is that
+cloud's Optimize report for the AI kind of service alone (`query/optimize_ai.py`, views asked as `ai/<view>`). The cloud's own
+Visualize has no AI costs tab and its Optimize shows everything but AI; both link across. A cloud's AI stays in that cloud's
+total and currency and is never added to what is bought directly. Ask still answers AI questions about the cloud's bill.
+
+The AI costs page reads the bill only (`query/aicost.py`, operation `aicost`, `GET /api/ai-costs?days=30|60|90`).
 
 - **AI charges:** Amazon Bedrock, Bedrock AgentCore, SageMaker, Amazon Q, Kiro, and models bought through AWS Marketplace. Usage before credits and tax.
 - **Where the money goes in each agent** (`query/agent_parts.py`): every AgentCore charge, every model call and the CloudWatch logs and traces of agents, sorted into a part (Model, Runtime,

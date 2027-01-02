@@ -146,7 +146,7 @@ def test_the_server_offers_what_if_in_gcp_and_the_screen_lists_it():
     from pathlib import Path
     app = (Path(server.__file__).parent / "web" / "app.js").read_text()
     views = app.split("const GCP_VIEWS = [", 1)[1].split("]", 1)[0]
-    assert all(f'"{v}"' in views for v in ("whatif", "kpis", "aicost", "topology"))
+    assert all(f'"{v}"' in views for v in ("whatif", "kpis", "topology")) and '"aicost"' not in views  # AI costs: a page of the AI providers workspace
     assert '"azure"' not in views
 
 

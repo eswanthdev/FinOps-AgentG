@@ -7,6 +7,7 @@ from playwright.sync_api import expect
 from costlens.query import azure_costs as az
 from costlens.query.virtual_tags import AZURE_FIELDS, OPERATORS
 
+from tests.ai_pages import open_ai_cloud
 from tests.test_ui import app_url, browser, chrome, page, playwright  # noqa: F401 - fixtures
 
 SUBSCRIPTION = "a54bc50d-aed4-4161-811c-f62db29603ad"
@@ -132,7 +133,7 @@ def test_the_azure_workspace_has_the_aws_menu_and_says_which_modules_are_coming(
     menu = page.locator(".nav-item[data-view]:visible").all_inner_texts()
     assert [m.split("\n")[0] for m in menu] == ["Visualize", "Optimize", "Commitments", "Govern", "Actions", "Anomalies", "Budgets & forecasting",
                                                 "Conversations", "Reports", "Memory", "Agent runs", "Saved dashboards", "Data & coverage"]
-    assert page.locator("#visualizeTabs .section-tab:visible").all_inner_texts() == ["Ask", "Cost explorer", "AI costs", "KPI dashboard", "Business groups",
+    assert page.locator("#visualizeTabs .section-tab:visible").all_inner_texts() == ["Ask", "Cost explorer", "KPI dashboard", "Business groups",
                                                                                          "Show/chargeback"]  # no Overview tab: Ask has the month at a glance
     assert page.locator("#onboardingNav").is_hidden()  # AWS account setup
     assert page.locator("#starterSuggestions").get_by_text("Cost by resource group this month").is_visible()  # the data starts this month
@@ -321,10 +322,11 @@ def test_ai_costs_kpis_business_groups_and_topology_open_in_azure(page, app_url)
     open_workspace(page, "Azure")
     page.wait_for_load_state("networkidle")
     tabs = page.locator("#visualizeTabs")
-    # AI costs: the sections the Azure bill can answer, in rupees
-    tabs.get_by_role("button", name="AI costs").click()
-    ai = page.locator("#aicostPage")
+    # AI costs: the sections the Azure bill can answer, in rupees. A page of the AI providers workspace since 2 January 2027
+    assert tabs.get_by_role("button", name="AI costs").count() == 0
+    ai = open_ai_cloud(page, "azure")
     ai.locator(".ai-tile").first.wait_for()
+    assert page.locator("#topbarTitle").inner_text() == "AI through Azure"
     assert ai.locator(".ai-tile strong").all_inner_texts() == ["₹640.00", "₹240.00", "—", "₹400.00"]
     assert ai.locator(".ai-topic").all_inner_texts() == ["What it pays for", "Models", "Services", "Reserved capacity", "Caching", "Owners"] and "From your Azure cost export" in ai.inner_text()
     ai.get_by_role("button", name="Owners").click()
@@ -332,6 +334,8 @@ def test_ai_costs_kpis_business_groups_and_topology_open_in_azure(page, app_url)
     if os.environ.get("SHOTS"):
         page.wait_for_timeout(300)  # buttons fade their colour over 0.15 s
         page.screenshot(path=f"{os.environ['SHOTS']}/azure-aicost.png", full_page=True)
+    page.evaluate("window.CostLensWorkspaces.enter('azure')")  # back to the Azure workspace
+    page.wait_for_load_state("networkidle")
     # KPI dashboard: the own KPIs and the Azure KPI list, in rupees
     tabs.get_by_role("button", name="KPI dashboard").click()
     kp = page.locator("#kpiPage")

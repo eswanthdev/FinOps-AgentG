@@ -5,6 +5,7 @@ import pytest
 
 from costlens.query import agent_parts as p
 from costlens.query import aicost as a
+from tests.ai_pages import open_ai_cloud
 from tests.test_aicost import DAY, db  # noqa: F401
 from tests.test_ui import app_url, browser, page, pytestmark as needs_browser  # noqa: F401
 
@@ -120,9 +121,9 @@ def test_thousands_of_charges_fit_in_one_result():
 def open_page(page, db, parts):
     whole = a.report(a.local_facts(db, 30, DAY), 30)
     page.route("**/api/ai-costs?*", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps({**whole, "parts": parts})))
-    page.locator('[data-tab="aicost"]').click()
-    page.locator('#aicostPage [data-topic="parts"]').click()
-    box = page.locator('#aicostPage [data-section="parts"]')
+    root = open_ai_cloud(page)
+    root.locator('[data-topic="parts"]').click()
+    box = root.locator('[data-section="parts"]')
     box.wait_for()
     return box
 
@@ -161,7 +162,7 @@ def test_any_of_hundreds_of_agents_can_be_found(page, db):
     find.fill("nothing like this")
     assert "No agent has this name" in box.locator(".ai-found").inner_text()
     find.press("Escape")
-    page.locator("#aicostPage").get_by_role("button", name="90 days").click()
+    page.locator("#aiWorkspacePage .ai-cloud-body").get_by_role("button", name="90 days").click()
     page.locator(".ai-period.active").get_by_text("90 days").wait_for()
     assert page.locator(".ai-picked h4").inner_text() == "shop_bot0201"  # still open after another period
     for width in (390, 820, 1300):
