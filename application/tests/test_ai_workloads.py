@@ -103,15 +103,18 @@ from tests.test_ui import app_url, browser, page, pytestmark as needs_browser  #
 def test_an_administrator_confirms_a_workload_on_the_page(page, tmp_path):  # noqa: F811
     import os
     conn = _conn(tmp_path)
+    today, apps = date(2026, 12, 26), view.cloud_apps({"cloud": "aws", "apps": [{"app": "support", "service": "AmazonEC2", "n": 50 * USD}]})
 
     def answer(route):
         request = route.request
         try:
             if request.method == "POST":
                 body = json.loads(request.post_data)
-                done = {"removed": register.remove(conn, body["id"])} if request.url.endswith("/remove") else register.save(conn, body, "admin@example.com", NOW)
+                done = ({"removed": register.remove(conn, body["id"])} if request.url.endswith("/remove") else {"people": register.save_people(conn, body["people"])} if request.url.endswith("/people")
+                        else register.save(conn, body, "admin@example.com", NOW))
                 return route.fulfill(status=200, content_type="application/json", body=json.dumps(done))
-            route.fulfill(status=200, content_type="application/json", body=json.dumps({**view.report(conn, _found(conn)), "down": ["Google Cloud"], "can_edit": True}))
+            report = view.report(conn, _found(conn), apps, today)
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({**report, "teams": view.teams(conn, report["workloads"], today), "down": ["Google Cloud"], "can_edit": True}))
         except register.WorkloadError as exc:
             route.fulfill(status=400, content_type="application/json", body=json.dumps({"error": str(exc)}))
         except Exception as exc:  # said on the page, so a fault here is not a silent wait
@@ -134,12 +137,28 @@ def test_an_administrator_confirms_a_workload_on_the_page(page, tmp_path):  # no
     form.get_by_role("button", name="Confirm the workload").click()
     row = root.locator("tr[data-workload]")
     row.wait_for()
-    assert row.locator("td").all_inner_texts()[:5] == ["Support bot", "priya@example.com", "Customers", "wrkspc_support-bot", "$40.00"]
+    assert [t.replace("\n", " | ") for t in row.locator("td").all_inner_texts()[:6]] == ["Support bot | Made of wrkspc_support-bot", "priya@example.com", "Customers", "$40.00", "Not stated", "No tickets given"]
     # a second source joins it from the list below
     root.locator('tr[data-source="aws|111111111111|role/support-bot-prod"]').get_by_label("Add role/support-bot-prod to a workload").select_option(label="Support bot")
     assert root.locator(".aiw-sources li").count() == 2
-    root.locator(".aiw-form").get_by_role("button", name="Save").click()
-    root.locator("tr[data-workload] td", has_text="$100.00").wait_for()
+    form = root.locator(".aiw-form")
+    form.locator(".aiw-check input").check()  # the cloud application around it, at its cost on the bill
+    form.get_by_label("People and other cost a month").fill("250")
+    form.get_by_label("Tickets in the last 30 days").fill("400")
+    form.get_by_role("button", name="Save").click()
+    root.locator("tr[data-workload] td", has_text="$100.00").first.wait_for()
+    row = root.locator("tr[data-workload]")
+    assert row.locator('[data-cell="whole"]').inner_text().split("\n") == ["$400.00", "AI is 25% of it"]
+    assert row.locator('[data-cell="ticket"]').inner_text().split("\n") == ["$1.00", "400 tickets; AI alone $0.25"]
+    # who is in which team: one pasted list, and the workload's owner puts its cost with her team
+    teams = root.locator('[data-section="teams"]')
+    teams.locator("summary").click()
+    teams.get_by_label("People and their teams").fill("email,team,cost centre\npriya@example.com,Support,CC-10")
+    teams.get_by_role("button", name="Save the list").click()
+    teams.locator('tr[data-team="Support"]').wait_for()
+    assert teams.locator('tr[data-team="Support"] td').all_inner_texts() == ["Support", "0", "", "", "Support bot", "$100.00"]
+    teams.get_by_role("button", name="Cost centre").click()
+    assert teams.locator('tr[data-team="CC-10"] td').last.inner_text() == "$100.00"
     assert root.locator("tr[data-source]").count() == 3 and "$15.00 and ₹700.00" in root.inner_text()
     if os.environ.get("SHOTS"):
         page.screenshot(path=f"{os.environ['SHOTS']}/w_1440.png")
@@ -153,3 +172,46 @@ def test_an_administrator_confirms_a_workload_on_the_page(page, tmp_path):  # no
     root.locator("tr[data-workload]").get_by_role("button", name="Remove it?").click()
     root.locator('tr[data-source="anthropic|wrkspc_support-bot"]').wait_for()
     assert root.locator("tr[data-workload]").count() == 0 and not page.errors
+
+
+def test_total_cost_cost_per_ticket_and_spend_by_team(tmp_path):
+    conn = _conn(tmp_path)
+    today = date(2026, 12, 26)
+    apps = view.cloud_apps({"cloud": "aws", "apps": [{"app": "support", "service": "AmazonEC2", "n": 30 * USD}, {"app": "support", "service": "AmazonRDS", "n": 20 * USD}, {"app": "shop", "service": "AmazonEC2", "n": 7 * USD}]})
+    assert [(a["app"], a["nanos"]) for a in sorted(apps, key=lambda a: a["app"])] == [("aws|shop", 7 * USD), ("aws|support", 50 * USD)]
+    base = {"name": "Support bot", "owner": "Priya@Example.com", "serves": "customers", "sources": ["anthropic|wrkspc_support-bot", "aws|111111111111|role/support-bot-prod"]}
+    saved = register.save(conn, {**base, "apps": ["aws|support"], "people_amount": "250.50", "people_currency": "USD", "tickets": 400}, "admin", NOW)
+    bot = view.report(conn, _found(conn), apps, today)["workloads"][0]
+    # $100 of AI, $50 of cloud around it as the bill has it, $250.50 of people as typed: the tokens are a quarter of the whole
+    assert (bot["cost"][0]["cost"], bot["around"][0]["cost"], bot["people"][0]["cost"], bot["total"][0]["cost"], bot["ai_share"]) == ("$100.00", "$50.00", "$250.50", "$400.50", "25%")
+    assert (bot["tickets"], bot["tickets_basis"], bot["per_ticket"][0]["cost"], bot["per_ticket_total"][0]["cost"]) == (400, "typed on 2026-12-26 for the last 30 days", "$0.25", "$1.00")
+    found = view.report(conn, _found(conn), apps, today)
+    assert [(a["label"], a["taken"]) for a in found["apps"]] == [("support", True), ("shop", False)]
+    with pytest.raises(register.WorkloadError, match="already around the workload Support bot"):
+        register.save(conn, {"name": "Shop search", "sources": ["anthropic|default"], "apps": ["aws|support"]}, "admin", NOW)
+    # a count for each day wins over the typed number, and only the days inside the 30 days count
+    register.save(conn, {**base, "id": saved["id"], "tickets": 400, "tickets_csv": "day,tickets\n2026-12-20,30\n2026-12-21,20\n2026-10-01,999\n"}, "admin", NOW)
+    bot = view.report(conn, _found(conn), apps, today)["workloads"][0]
+    assert (bot["tickets"], bot["tickets_basis"], bot["per_ticket"][0]["cost"], bot["total"], bot["per_ticket_total"]) == (50, "2 of the last 30 days in the ticket file", "$2.00", [], [])
+    for bad in ({"tickets": 0}, {"tickets": 1.5}, {"people_amount": "abc"}, {"people_amount": "1.234"}, {"people_currency": "XYZ", "people_amount": "1"}, {"apps": ["nobar"]},
+                {"tickets_csv": "2026-12-20,x"}, {"tickets_csv": "2026-12-20,1\n2026-12-20,2"}, {"tickets_csv": "day,tickets\n"}):
+        with pytest.raises(register.WorkloadError):
+            register.save(conn, {**base, "id": saved["id"], **bad}, "admin", NOW)
+    register.save(conn, {"name": "Shop search", "owner": "platform", "sources": ["azure|sub-1|openai-eu"]}, "admin", NOW)
+
+    # one map of people to teams; seats at the seat price, what a tool says a person spent, and the workloads a team owns
+    assert register.save_people(conn, "email,team,cost centre\npriya@example.com,Support,CC-10\nRavi@example.com,Platform,CC-20\nmeena@example.com;Platform;CC-20\n") == 3
+    conn.executemany("INSERT INTO ai_tool_seats (provider, user, plan) VALUES (?, ?, '')", [("github_copilot", "priya@example.com"), ("github_copilot", "ravi@example.com"), ("cursor", "Ravi@example.com"), ("cursor", "stranger@example.com")])
+    conn.executemany("INSERT INTO ai_tool_summary (provider, seat_price_nanos) VALUES (?, ?)", [("github_copilot", 19 * USD), ("cursor", 40 * USD)])
+    conn.execute("INSERT INTO ai_user_spend (provider, day, user, nanos) VALUES ('cursor', '2026-12-20', 'ravi@example.com', ?)", (6 * USD,))
+    conn.commit()
+    by = view.teams(conn, view.report(conn, _found(conn), apps, today)["workloads"], today)
+    rows = {t["name"]: t for t in by["teams"]}
+    assert (rows["Support"]["people"], rows["Support"]["seats"], rows["Support"]["workloads"], [c["cost"] for c in rows["Support"]["total"]]) == (1, "$19.00", ["Support bot"], ["$119.00"])
+    # the Platform team owns a workload billed in rupees: its dollars and its rupees stand side by side
+    assert (rows["Platform"]["people"], rows["Platform"]["seats"], rows["Platform"]["usage"], [c["cost"] for c in rows["Platform"]["total"]]) == (1, "$59.00", "$6.00", ["$65.00", "₹700.00"])
+    assert rows[None]["people"] == 1 and rows[None]["seats"] == "$40.00" and by["unmapped"] == ["stranger@example.com"] and [t["name"] for t in by["teams"]][-1] is None
+    assert {c["name"]: [x["cost"] for x in c["total"]] for c in by["cost_centres"]} == {"CC-10": ["$119.00"], "CC-20": ["$65.00", "₹700.00"], None: ["$40.00"]}
+    for bad in ("not-an-email,Team", "a@b.c,", 5):
+        with pytest.raises(register.WorkloadError):
+            register.save_people(conn, bad)

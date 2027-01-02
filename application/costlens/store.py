@@ -556,6 +556,25 @@ CREATE TABLE IF NOT EXISTS ai_workload_sources (
     source TEXT PRIMARY KEY,
     workload_id TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS ai_workload_extras (
+    workload_id TEXT PRIMARY KEY,
+    apps TEXT NOT NULL DEFAULT '[]',
+    people_nanos INTEGER NOT NULL DEFAULT 0,
+    people_currency TEXT NOT NULL DEFAULT 'USD',
+    tickets INTEGER,
+    tickets_at TEXT
+);
+CREATE TABLE IF NOT EXISTS ai_workload_tickets (
+    workload_id TEXT NOT NULL,
+    day TEXT NOT NULL,
+    tickets INTEGER NOT NULL,
+    PRIMARY KEY (workload_id, day)
+);
+CREATE TABLE IF NOT EXISTS ai_people_map (
+    person TEXT PRIMARY KEY,
+    team TEXT NOT NULL DEFAULT '',
+    cost_centre TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS saas_costs (
     vendor TEXT NOT NULL,
     day TEXT NOT NULL,

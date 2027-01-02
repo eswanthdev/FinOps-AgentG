@@ -354,10 +354,10 @@ def ai_focus_rows(conn, days: int, sample: bool) -> tuple[list[dict], list[dict]
     return found, sources
 
 
-def ai_workload_sources(conn, sample: bool) -> tuple[list[dict], list[str]]:
-    """(what was found that a workload can be made of, the clouds that could not be read), for the last 30 days."""
+def ai_workload_sources(conn, sample: bool) -> tuple[list[dict], list[str], list[dict]]:
+    """(what was found that a workload can be made of, the clouds that could not be read, the cloud applications around AI), for the last 30 days."""
     from .query import ai_workloads as view
-    found, down = view.provider_sources(conn, datetime.now(timezone.utc).date()), []
+    found, down, apps = view.provider_sources(conn, datetime.now(timezone.utc).date()), [], []
     for cloud, facts in () if sample else ai_cloud_facts(conn, view.DAYS):
         if facts is None:
             down.append(view.CLOUD_NAMES[cloud])
@@ -365,7 +365,8 @@ def ai_workload_sources(conn, sample: bool) -> tuple[list[dict], list[str]]:
         with clouds.using(cloud):
             names = {a["value"]: a["label"] for a in cloud_app.cached_dimensions().get("account", [])} if cloud_app.enabled() else engine.account_names(conn)
         found += view.cloud_sources(facts, names)
-    return found, down
+        apps += view.cloud_apps(facts)
+    return found, down, apps
 
 
 def ai_commit_context(conn, source_label: str) -> dict:
@@ -2136,14 +2137,18 @@ def make_handler(db_path: str, source_label: str):
                         from .ingest import ai_sample
                         sample = ai_sample.connection()
                         try:
-                            found, down = ai_workload_sources(sample, True)
-                            report = workloads_view.report(None, found)
+                            found, down, apps = ai_workload_sources(sample, True)
+                            report = workloads_view.report(None, found, apps)
                         finally:
                             sample.close()
                         return self._json(200, {**report, "down": down, "can_edit": False, "sample": True})
-                    found, down = home_cached(("ai-workload-sources",), lambda: ai_workload_sources(conn, False))
+                    found, down, apps = home_cached(("ai-workload-sources",), lambda: ai_workload_sources(conn, False))
                     context = workflow_access.CURRENT.get()
-                    return self._json(200, {**workloads_view.report(conn, found), "down": down, "can_edit": context is None or dashboard_admin()})
+                    today = datetime.now(timezone.utc).date()
+                    report = workloads_view.report(conn, found, apps, today)
+                    with clouds.bill("USD"):
+                        by_team = workloads_view.teams(conn, report["workloads"], today)
+                    return self._json(200, {**report, "teams": by_team, "down": down, "can_edit": context is None or dashboard_admin()})
                 if path == "/api/ai-providers":  # Anthropic and OpenAI spend from their organisation reports, in US dollars
                     from .query import ai_providers as ai_view
                     self._user()
@@ -2276,9 +2281,13 @@ def make_handler(db_path: str, source_label: str):
                         raise ApiError(400, str(e)) from None
                     orch.audit.record("saas.uploaded", {"user": user, "vendor": done["vendor"], "rows": done["rows"], "days": done["days"]})
                     return self._json(200, {"uploaded": done})
-                if path in ("/api/ai-providers/workloads", "/api/ai-providers/workloads/remove"):  # an administrator confirms, changes or removes a workload
+                if path in ("/api/ai-providers/workloads", "/api/ai-providers/workloads/remove", "/api/ai-providers/workloads/people"):  # an administrator confirms, changes or removes a workload
                     from .workflow import ai_workloads as register
                     try:
+                        if path.endswith("/people"):  # who is in which team: the whole map, from one pasted file
+                            count = register.save_people(conn, data.get("people"))
+                            orch.audit.record("ai_people_map.saved", {"user": user, "people": count})
+                            return self._json(200, {"people": count})
                         if path.endswith("/remove"):
                             if not register.remove(conn, data.get("id")):
                                 raise ApiError(400, "This workload is no longer there. Refresh to see the list.")

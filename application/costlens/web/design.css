@@ -433,6 +433,15 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; color:
 .aiw-acts > * + * { margin-left: 6px; }
 .aiw-purpose { display: block; margin-top: 2px; }
 @media (max-width: 640px) { .aiw-fields { grid-template-columns: 1fr; } .aiw-acts { white-space: normal; } }
+.aiw-checks { display: grid; gap: 6px; margin: 0 0 12px; }
+.aiw-check { display: flex; gap: 8px; align-items: baseline; font-size: 13.5px; }
+.aiw-none { margin: 0 0 12px; font-size: 13px; }
+.aiw-form textarea, .aiw-map textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--ink); font: 13px/1.5 ui-monospace, monospace; resize: vertical; }
+.aiw-form input[type="file"] { margin: 10px 0 0; font-size: 13px; }
+.aiw-map { margin-top: 14px; font-size: 13.5px; }
+.aiw-map summary { cursor: pointer; font-weight: 600; }
+.aiw-map p { margin: 8px 0; }
+[data-section="teams"] .ai-periods { margin: 10px 0 12px; }
 .aif-total { margin: 10px 0 12px; font-size: 14px; }
 .aif-csv { display: inline-block; margin: 12px 0 4px; }
 .aip-movers { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 6px; font-size: 13.5px; }

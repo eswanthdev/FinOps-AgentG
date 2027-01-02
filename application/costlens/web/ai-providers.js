@@ -296,6 +296,16 @@
       const owner = el("input", { type: "text", maxlength: "120", value: w ? w.owner : "", placeholder: "A person or a team", "aria-label": "Owner" });
       const purpose = el("input", { type: "text", maxlength: "300", value: w ? w.purpose : "", placeholder: "What it does", "aria-label": "Purpose" });
       const serves = el("select", { "aria-label": "Serves" }, [["", "Not said"], ["customers", "Customers"], ["staff", "Staff"]].map(([v, t]) => el("option", { value: v, text: t, selected: (w ? w.serves : "") === v ? "" : null })));
+      // around it: the cloud applications of the bill, the people as a typed amount, and the tickets it handled
+      const free = r.apps.filter(a => !a.taken || (w && w.apps.some(x => x.app === a.app)));
+      const apps = free.map(a => { const box = el("input", { type: "checkbox", value: a.app, checked: w && w.apps.some(x => x.app === a.app) ? "" : null });
+        return el("label", { class: "aiw-check" }, box, el("span", {}, el("b", { text: a.label }), el("small", { class: "muted", text: ` ${a.where}, ${a.cost}` }))); });
+      const amount = el("input", { type: "text", inputmode: "decimal", value: w ? w.people_amount : "", placeholder: "0.00", "aria-label": "People and other cost a month" });
+      const currency = el("select", { "aria-label": "Currency of that cost" }, r.currencies.map(c => el("option", { value: c, text: c, selected: (w ? w.people_currency : "USD") === c ? "" : null })));
+      const tickets = el("input", { type: "text", inputmode: "numeric", value: w && w.tickets_typed ? String(w.tickets_typed) : "", placeholder: "A number", "aria-label": "Tickets in the last 30 days" });
+      const days = el("textarea", { rows: "3", placeholder: "2026-12-01,412\n2026-12-02,398", "aria-label": "Tickets for each day" });
+      const file = el("input", { type: "file", accept: ".csv,text/csv,text/plain", "aria-label": "A file with the tickets for each day" });
+      file.addEventListener("change", async () => { if (file.files[0]) days.value = (await file.files[0].text()).slice(0, 20000); });
       let kept = sources.slice();
       const list = el("ul", { class: "aiw-sources" });
       const drawList = () => list.replaceChildren(...kept.map(s => el("li", {}, el("span", {}, el("b", { text: s.label }), el("small", { class: "muted", text: " " + s.where })),
@@ -305,20 +315,35 @@
       const save = el("button", { class: "btn", type: "button", text: w ? "Save" : "Confirm the workload", onclick: async () => {
         save.disabled = true; error.hidden = true;
         try {
-          await U().api("/api/ai-providers/workloads", { method: "POST", body: { ...(w ? { id: w.id } : {}), name: name.value, owner: owner.value, purpose: purpose.value, serves: serves.value, sources: kept.map(s => s.source) } });
+          const count = tickets.value.trim();
+          if (count && !/^\d+$/.test(count)) throw new Error("Enter the number of tickets as a whole number.");
+          await U().api("/api/ai-providers/workloads", { method: "POST", body: { ...(w ? { id: w.id } : {}), name: name.value, owner: owner.value, purpose: purpose.value, serves: serves.value, sources: kept.map(s => s.source),
+            apps: apps.map(a => a.querySelector("input")).filter(b => b.checked).map(b => b.value), people_amount: amount.value, people_currency: currency.value,
+            tickets: count ? Number(count) : null, ...(days.value.trim() ? { tickets_csv: days.value } : {}) } });
           U().toast(w ? "Saved." : "Confirmed."); again();
         } catch (e) { error.textContent = e.message; error.hidden = false; save.disabled = false; }
       } });
       formSlot.replaceChildren(el("div", { class: "aiw-form card", "data-form": w ? w.id : "new" }, el("h3", { text: w ? `Change ${w.name}` : "A new workload" }),
         el("div", { class: "aiw-fields" }, field("Name", name), field("Owner", owner), field("What it is for", purpose), field("It serves", serves)),
-        el("p", { class: "aiw-label", text: "Made of" }), list, error,
+        el("p", { class: "aiw-label", text: "Made of" }), list,
+        el("p", { class: "aiw-label", text: "Its whole cost: what runs around it" }),
+        apps.length ? el("div", { class: "aiw-checks" }, apps) : el("p", { class: "muted aiw-none", text: "No cloud application with an application tag was found around the AI bills." }),
+        el("div", { class: "aiw-fields" }, field("People and other cost a month", amount), field("In", currency)),
+        el("p", { class: "aiw-label", text: "Cost per support ticket" }),
+        el("div", { class: "aiw-fields" }, field("Tickets in the last 30 days", tickets), field(w && w.ticket_days ? `Or a count for each day (a file with ${w.ticket_days} days is kept; a new one replaces it)` : "Or a count for each day: day, number", days)),
+        file, error,
         el("div", { class: "aip-actions" }, save, el("button", { class: "btn-ghost", type: "button", text: "Cancel", onclick: () => formSlot.replaceChildren() }))));
       formSlot.scrollIntoView({ block: "nearest" }); name.focus();
     }
-    const mine = table([["Workload"], ["Owner"], ["Serves"], ["Made of"], ["Cost, 30 days", true], ...(r.can_edit ? [[""]] : [])]);
+    const each = list => list.map(c => c.cost).join(" and ");
+    const mine = table([["Workload"], ["Owner"], ["Serves"], ["AI cost, 30 days", true], ["Whole cost", true], ["A ticket", true], ...(r.can_edit ? [[""]] : [])]);
     const mineRows = r.workloads.map(w => ({ text: `${w.name} ${w.owner} ${w.sources.map(s => s.label).join(" ")}`, row: el("tr", { "data-workload": w.id },
-      el("td", {}, el("b", { text: w.name }), w.purpose ? el("small", { class: "muted aiw-purpose", text: w.purpose }) : null), el("td", { text: w.owner || "No owner" }), el("td", { text: w.serves_label }),
-      el("td", { class: "muted", text: w.sources.map(s => s.label).join(", ") }), el("td", { class: "ai-num", text: w.cost.length ? money(w.cost) : "No spend" }),
+      el("td", {}, el("b", { text: w.name }), el("small", { class: "muted aiw-purpose", text: [w.purpose, "Made of " + w.sources.map(s => s.label).join(", ")].filter(Boolean).join(". ") })),
+      el("td", { text: w.owner || "No owner" }), el("td", { text: w.serves_label }),
+      el("td", { class: "ai-num", text: w.cost.length ? money(w.cost) : "No spend" }),
+      el("td", { class: "ai-num", "data-cell": "whole" }, w.total.length ? [el("span", { text: each(w.total) }), el("small", { class: "muted aiw-purpose", text: w.ai_share ? `AI is ${w.ai_share} of it` : "AI, cloud and people" })] : el("span", { class: "muted", text: "Not stated" })),
+      el("td", { class: "ai-num", "data-cell": "ticket" }, w.per_ticket.length ? [el("span", { text: each(w.per_ticket_total.length ? w.per_ticket_total : w.per_ticket) }),
+        el("small", { class: "muted aiw-purpose", text: `${w.tickets.toLocaleString("en-US")} tickets${w.per_ticket_total.length ? `; AI alone ${each(w.per_ticket)}` : ""}` })] : el("span", { class: "muted", text: w.tickets_basis || "No tickets given" })),
       r.can_edit ? el("td", { class: "aiw-acts" }, el("button", { class: "btn-ghost", type: "button", text: "Change", onclick: () => form(w, w.sources) }),
         el("button", { class: "btn-ghost", type: "button", text: "Remove", onclick: async e => {
           if (e.target.dataset.sure !== "1") { e.target.dataset.sure = "1"; e.target.textContent = "Remove it?"; return; }  // a second press, not a dialog
@@ -336,12 +361,49 @@
       formSlot,
       section("Workloads", r.workloads.length ? "Each agent, feature or tool that spends on AI, as an administrator confirmed it." : r.can_edit ? "None yet. Make the first one from what was found below." : "None yet. An administrator confirms them.",
         r.workloads.length ? folded(mine, mineRows, "Find a workload") : null),
+      teamsSection(r, again),
       r.found.length ? section("In no workload yet", "What the bills name: a workspace or project at a provider, and a caller, an agent or a resource on a cloud's AI bill.", folded(loose, looseRows, "Find a source")) : null,
       U().how("How workloads are made",
         "CostLens only proposes: it lists what each bill names and reads a name from it. Nothing is a workload until an administrator confirms it with a name, an owner, what it is for and whom it serves.",
         "A source belongs to one workload at most, so no spend is counted in two. Spend in no workload is shown as it is and never spread over the others.",
         "A cost is one amount for each bill's currency; currencies are never added. On AWS a caller is named only when IAM principal data is switched on in the bill's export.",
+        "The whole cost adds what an administrator states: the cloud applications around it, at their cost on the bill for the same 30 days, and what its people and other costs come to in a month, as typed.",
+        "A ticket's cost is the cost of the last 30 days divided by the tickets of those days: a count for each day from a file, or else one typed number.",
         "Asking the likely owner in Slack to confirm is not built yet.")].filter(Boolean));
+  }
+
+  // AI spend by team and by cost centre, from one map of people to teams that an administrator pastes.
+  let teamKey = "teams";
+  function teamsSection(r, again) {
+    const t = r.teams;
+    if (!t) return null;
+    const box = el("div");
+    const draw = () => {
+      const rows = t[teamKey], label = teamKey === "teams" ? "Team" : "Cost centre";
+      const tbl = table([[label], ["People with a seat", true], ["Seats, a month", true], ["Beyond the seat, 30 days", true], ["Workloads"], ["Total", true]]);
+      const lines = rows.map(g => ({ text: g.name || "", row: el("tr", { "data-team": g.name || "" }, el("td", {}, g.name ? el("b", { text: g.name }) : el("span", { class: "muted", text: teamKey === "teams" ? "In no team" : "No cost centre" })),
+        el("td", { class: "ai-num", text: String(g.people) }), el("td", { class: "ai-num", text: g.seats || "" }), el("td", { class: "ai-num", text: g.usage || "" }),
+        el("td", { class: "muted", text: g.workloads.join(", ") }), el("td", { class: "ai-num", text: g.total.length ? g.total.map(c => c.cost).join(" and ") : "Nothing" })) }));
+      const picks = el("div", { class: "ai-periods", role: "group", "aria-label": "Group by" }, [["teams", "Team"], ["cost_centres", "Cost centre"]].map(([k, name]) => el("button", { class: "ai-period" + (k === teamKey ? " active" : ""), type: "button",
+        "aria-pressed": String(k === teamKey), "data-by": k, text: name, onclick: () => { teamKey = k; draw(); } })));
+      const paste = el("textarea", { rows: "5", "aria-label": "People and their teams", placeholder: "email,team,cost centre\npriya@example.com,Support,CC-10" });
+      paste.value = t.map.length ? "email,team,cost centre\n" + t.map.map(m => [m.person, m.team, m.cost_centre].join(",")).join("\n") : "";
+      const error = el("p", { class: "aiw-error", role: "alert", hidden: "" });
+      const save = el("button", { class: "btn", type: "button", text: "Save the list", onclick: async () => {
+        save.disabled = true; error.hidden = true;
+        try { const done = await U().api("/api/ai-providers/workloads/people", { method: "POST", body: { people: paste.value } }); U().toast(`${done.people} people saved.`); again(); }
+        catch (e) { error.textContent = e.message; error.hidden = false; save.disabled = false; }
+      } });
+      const editor = r.can_edit ? el("details", { class: "aiw-map" }, el("summary", { text: t.mapped ? `Who is in which team (${t.mapped} people)` : "Say who is in which team" }),
+        el("p", { class: "muted", text: "A line for each person: the email, the team and, if there is one, the cost centre. The list replaces the one before." }), paste, error, el("div", { class: "aip-actions" }, save)) : null;
+      box.replaceChildren(...[picks, t.people || t.mapped || rows.some(g => g.workloads.length) ? folded(tbl, lines, `Find a ${label.toLowerCase()}`) : null,
+        t.unmapped.length ? el("p", { class: "muted aiw-none", text: `${t.unmapped.length} ${t.unmapped.length === 1 ? "person holds" : "people hold"} a seat and ${t.unmapped.length === 1 ? "is" : "are"} in no team: ${t.unmapped.slice(0, 5).join(", ")}${t.unmapped.length > 5 ? " and more" : ""}.` }) : null,
+        editor].filter(Boolean));
+    };
+    const made = section("By team", "Each person's seats, what the tools say they spent beyond the seat, and the workloads a team owns.", box);
+    made.setAttribute("data-section", "teams");
+    draw();
+    return made;
   }
 
   async function peoplePage(holder) {
