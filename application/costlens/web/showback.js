@@ -54,7 +54,8 @@
         el("td", { class: "num" + (r.change && r.change.cents > 0 ? " up" : ""), text: r.change ? signed(r.change) : "–" })));
       if (open) body.push(el("tr", { class: "sb-detail" }, el("td", { colspan: "5" }, el("div", { class: "sb-parts" },
         el("div", null, el("span", { class: "bill-kind-step", text: "Direct" }), r.steps.map(s => el("div", { class: "bill-kind" }, el("span", { class: "bill-name", text: s.label }), el("b", { class: "bill-amount", text: C().money(s.cents) }))),
-          r.steps.length ? null : el("p", { class: "muted", text: "Nothing landed on this group's own lines." })),
+          r.steps.length ? null : el("p", { class: "muted", text: "Nothing landed on this group's own lines." }),
+          r.ai ? el("div", { class: "bill-kind sb-ai", "data-line": "ai" }, el("span", { class: "bill-name", text: "Of which AI" }), el("b", { class: "bill-amount", text: C().money(r.ai.cents) })) : null),
         el("div", null, el("span", { class: "bill-kind-step", text: "Share of shared costs" }), r.shares.map(s => el("div", { class: "bill-kind" }, el("span", { class: "bill-name", text: s.label }), el("b", { class: "bill-amount", text: C().money(s.cents) }))),
           r.shares.length ? null : el("p", { class: "muted", text: "No shared cost was given to this group." }))))));
     });

@@ -118,17 +118,20 @@ def athena_facts(backend, month: str, definition: dict, shared: list | None = No
     from .athena import _literal
     currency = "coalesce(nullif(line_item_currency_code, ''), 'USD')" if "line_item_currency_code" in known else "'USD'"
     mine = f"line_item_usage_account_id IN ({','.join(map(_literal, shared))})" if shared else "false"
-    sql = (f"SELECT grp, step, currency, shared, CAST(SUM(n) AS VARCHAR) AS nanos, count(*) AS lines, max(d) AS through "
-           f"FROM (SELECT {virtual_tags.case(definition, backend._dimension)} AS grp, {bill.aws_step(known)} AS step, {currency} AS currency, ({mine}) AS shared, "
+    from . import aicost
+    tests = [f"regexp_like(coalesce({column}, ''), {_literal(words)})" for column, words in (("line_item_product_code", aicost.AI), ("line_item_usage_type", aicost.MODELS_SOLD_BY_OTHERS)) if column in known]
+    ai = "(" + " OR ".join(tests) + ")" if tests else "false"  # a report without these columns names no AI line: nothing is guessed
+    sql = (f"SELECT grp, step, currency, shared, ai, CAST(SUM(n) AS VARCHAR) AS nanos, count(*) AS lines, max(d) AS through "
+           f"FROM (SELECT {virtual_tags.case(definition, backend._dimension)} AS grp, {bill.aws_step(known)} AS step, {currency} AS currency, ({mine}) AS shared, {ai} AS ai, "
            f"{backend._nanos('line_item_unblended_cost')} AS n, {backend._day()} AS d "
-           f"FROM {backend._table('cur')} WHERE {period} AND line_item_usage_account_id IN ({','.join('?' for _ in backend.scope.accounts)})) GROUP BY 1, 2, 3, 4")
+           f"FROM {backend._table('cur')} WHERE {period} AND line_item_usage_account_id IN ({','.join('?' for _ in backend.scope.accounts)})) GROUP BY 1, 2, 3, 4, 5")
     rows, evidence = backend._execute("cur", sql, list(map(_literal, backend.scope.accounts)))
     out = {"connected": True, "cloud": "aws", "month": month, "available": True, "evidence": [evidence]}
     currencies = sorted({r["currency"] for r in rows})
     if len(currencies) > 1:
         return {**out, "available": False, "reason": "This bill has lines in more than one currency (" + ", ".join(currencies) + "), so they are not added together."}
     return {**out, "currency": currencies[0] if currencies else "USD", "lines": sum(int(r["lines"]) for r in rows), "through": max((r["through"] or "" for r in rows), default="") or None,
-            "rows": [{"group": r["grp"], "step": r["step"], "nanos": r["nanos"], "shared": _yes(r["shared"])} for r in rows]}
+            "rows": [{"group": r["grp"], "step": r["step"], "nanos": r["nanos"], "shared": _yes(r["shared"]), "ai": _yes(r["ai"])} for r in rows]}
 
 
 def _yes(value) -> bool:
@@ -148,23 +151,29 @@ def _other(backend, cloud: str, month: str, definition: dict, shared: list) -> d
     mine = f"({backend._dimension('account')} IN ({','.join(map(_literal, shared))}))" if shared else "(false)"
     where = f"billing_period = '{month}' AND currency = '{currency}'"
     out = {"connected": True, "cloud": cloud, "month": month, "available": True, "currency": currency}
+    has = {c for part in backend._describe(cloud) for c in part}  # an AI line is named only from columns the export has: nothing is guessed
     if cloud == "azure":
-        sql = (f"SELECT grp, step, shared, CAST(SUM(n) AS VARCHAR) AS nanos, count(*) AS lines, max(d) AS through FROM (SELECT {group} AS grp, {bill.AZURE_STEP} AS step, {mine} AS shared, "
-               f"{backend._nanos('cost')} AS n, day AS d FROM {backend._table('azure')} WHERE {where}) GROUP BY 1, 2, 3")
+        from . import azure_aicost
+        azure_ai = (azure_aicost.ai_sql() if {"service", "meter", "resource_id"} <= has else
+                    f"regexp_like({azure_aicost.SERVICE}, {_literal('(?i)' + azure_aicost.AI)})" if "service" in has else "false")
+        sql = (f"SELECT grp, step, shared, ai, CAST(SUM(n) AS VARCHAR) AS nanos, count(*) AS lines, max(d) AS through FROM (SELECT {group} AS grp, {bill.AZURE_STEP} AS step, {mine} AS shared, "
+               f"{azure_ai} AS ai, {backend._nanos('cost')} AS n, day AS d FROM {backend._table('azure')} WHERE {where}) GROUP BY 1, 2, 3, 4")
         rows, evidence = backend._execute("azure", sql, [])
-        found = [{"group": r["grp"], "step": r["step"], "nanos": r["nanos"], "shared": _yes(r["shared"])} for r in rows]
+        found = [{"group": r["grp"], "step": r["step"], "nanos": r["nanos"], "shared": _yes(r["shared"]), "ai": _yes(r["ai"])} for r in rows]
     else:
         kinds = ("credit_commitment", "credit_sustained", "credit_promotion")
         amount = lambda name: backend._nanos(f"coalesce(nullif({name}, ''), '0')")  # noqa: E731
-        sql = (f"SELECT grp, kind, shared, CAST(SUM(cost_n) AS VARCHAR) AS cost, CAST(SUM(credits_n) AS VARCHAR) AS credits, "
+        from . import gcp_aicost
+        is_ai = f"regexp_like(coalesce(service, ''), {_literal('(?i)' + gcp_aicost.AI_ALL)})" if "service" in has else "false"
+        sql = (f"SELECT grp, kind, shared, ai, CAST(SUM(cost_n) AS VARCHAR) AS cost, CAST(SUM(credits_n) AS VARCHAR) AS credits, "
                + ", ".join(f"CAST(SUM({k}_n) AS VARCHAR) AS {k}" for k in kinds) + ", count(*) AS lines, max(d) AS through "
-               f"FROM (SELECT {group} AS grp, coalesce(cost_type, '') AS kind, {mine} AS shared, {amount('cost')} AS cost_n, {amount('credits')} AS credits_n, "
-               + ", ".join(f"{amount(k)} AS {k}_n" for k in kinds) + f", day AS d FROM {backend._table('gcp')} WHERE {where}) GROUP BY 1, 2, 3")
+               f"FROM (SELECT {group} AS grp, coalesce(cost_type, '') AS kind, {mine} AS shared, {is_ai} AS ai, {amount('cost')} AS cost_n, {amount('credits')} AS credits_n, "
+               + ", ".join(f"{amount(k)} AS {k}_n" for k in kinds) + f", day AS d FROM {backend._table('gcp')} WHERE {where}) GROUP BY 1, 2, 3, 4")
         rows, evidence = backend._execute("gcp", sql, [])
         found = []
         for r in rows:  # cost by its cost type, each kind of credit its own step, as on the strip
             named = sum(int(r[k]) for k in kinds)
-            one = {"group": r["grp"], "shared": _yes(r["shared"])}
+            one = {"group": r["grp"], "shared": _yes(r["shared"]), "ai": _yes(r["ai"])}
             found += [{**one, "step": bill.GCP_COST_STEP.get(r["kind"].lower(), "other"), "nanos": r["cost"]},
                       *[{**one, "step": k, "nanos": r[k]} for k in kinds], {**one, "step": "credit_other", "nanos": str(int(r["credits"]) - named)}]
     return {**out, "lines": sum(int(r["lines"]) for r in rows), "through": max((r["through"] or "" for r in rows), default="") or None, "rows": found, "evidence": [evidence]}
@@ -188,9 +197,11 @@ def _statements(facts: dict, definition: dict, settings: dict) -> dict:
     default, names = definition["default"], [v for v in virtual_tags.values(definition) if v != definition["default"]]
     POOL = pool_of(facts["cloud"])
     direct, steps, pool, billed = {n: 0 for n in names}, {n: {} for n in names}, {key: 0 for key, _ in POOL}, 0
+    ai, ai_billed = {n: 0 for n in names}, 0  # of which AI: the lines of the cloud's AI services, with the discounts and credits on those same lines
     for r in facts["rows"]:
         nanos = int(r["nanos"])
         billed += nanos
+        ai_billed += nanos if r.get("ai") else 0
         if r["step"] in SHARED[facts["cloud"]]:  # support and tax are shared costs wherever their lines landed
             pool[r["step"]] += nanos
         elif r.get("shared"):  # an account Memory marks as shared: all of its cost is shared between the groups
@@ -199,6 +210,7 @@ def _statements(facts: dict, definition: dict, settings: dict) -> dict:
             pool["unallocated"] += nanos
         else:
             direct[r["group"]] += nanos
+            ai[r["group"]] += nanos if r.get("ai") else 0
             steps[r["group"]][r["step"]] = steps[r["group"]].get(r["step"], 0) + nanos
     weights = ({n: max(direct[n], 0) for n in names} if settings["split"] == "spend" else {n: 1 for n in names} if settings["split"] == "even"
                else {n: settings["percents"].get(n, 0) for n in names})
@@ -210,7 +222,7 @@ def _statements(facts: dict, definition: dict, settings: dict) -> dict:
         else:
             for n in names:
                 shared[n][key] = made[n]
-    return {"names": names, "direct": direct, "steps": steps, "pool": pool, "shared": shared, "apart": apart, "billed": billed,
+    return {"names": names, "direct": direct, "steps": steps, "pool": pool, "shared": shared, "apart": apart, "billed": billed, "ai": ai, "ai_billed": ai_billed,
             "totals": {n: direct[n] + sum(shared[n].values()) for n in names}, "weights": weights}
 
 
@@ -235,6 +247,7 @@ def report(facts: dict, definition: dict, settings: dict, month: str, today: dat
         rows.append({"group": n, "direct": amount(now["direct"][n]), "shared": amount(sum(now["shared"][n].values())), "total": amount(now["totals"][n]),
                      "steps": [{"key": key, "label": labels[key], **amount(now["steps"][n][key])} for key, _ in bill.STEPS[cloud] if now["steps"][n].get(key)],
                      "shares": [{"key": key, "label": label, **amount(now["shared"][n][key])} for key, label in POOL if now["shared"][n].get(key)],
+                     "ai": amount(now["ai"][n]) if now["ai"][n] else None,
                      "change": amount(now["totals"][n] - earlier["totals"][n]) if earlier and n in earlier["totals"] else None})
     apart = [{"key": key, "label": label + (" (not shared)" if key != "unallocated" or settings["unallocated"] == "share" else ""), **amount(now["apart"][key])}
              for key, label in POOL if now["apart"].get(key)]
@@ -245,13 +258,15 @@ def report(facts: dict, definition: dict, settings: dict, month: str, today: dat
            f"Direct is what landed on a group's own lines, with {kept} that landed there.",
            f"Shared costs are {shared} of the whole bill{', the accounts marked as shared in Memory' if now['pool']['shared_accounts'] else ''}{'' if settings['unallocated'] == 'keep' else ' and everything no rule placed'}. "
            f"They are split {SPLITS[settings['split']].lower()}, in whole nanos, so the parts add up exactly.",
+           "Of which AI is the part of a group's direct cost that is on the lines of the cloud's AI services, with the discounts and credits on those same lines. It is inside Direct, not added to it.",
            "The statements and the lines kept apart add up to the amount billed, the same amount as From usage to the bill."
            + (" Amounts are unblended cost." if cloud == "aws" else f" Amounts are in the bill's currency, {facts['currency']}.")]
     if settings["split"] == "spend" and not sum(now["weights"].values()):
         how.append("No group has a direct spend above zero this month, so there is nothing to split the shared costs by. They are shown apart.")
     return {"status": "ok", "cloud": cloud, "currency": facts["currency"], "through": facts.get("through"), "group": settings["group"], "rows": rows, "apart": apart,
             "pool": [{"key": key, "label": label, **amount(now["pool"][key])} for key, label in POOL if now["pool"][key]],
-            "billed": amount(now["billed"]), "adds_up": placed == now["billed"], "how": how, **base}
+            "billed": amount(now["billed"]), "adds_up": placed == now["billed"], "how": how,
+            "ai": {"billed": amount(now["ai_billed"]), "in_groups": amount(sum(now["ai"].values()))} if now["ai_billed"] else None, **base}
 
 
 # ------------------------------------------------------------------------------------------------------------------ chargeback
@@ -297,11 +312,11 @@ def csv(found: dict) -> str:
     """The statement for finance: one line per group and per line kept apart, and the total. Amounts to the cent, in the bill's currency."""
     POOL = pool_of(found.get("cloud") or "aws")
     keys = [key for key, _ in POOL]
-    lines = [["Month", "Group", "Direct", *[label + " share" for _, label in POOL], "Total", "Currency"]]
+    lines = [["Month", "Group", "Direct", "Of which AI", *[label + " share" for _, label in POOL], "Total", "Currency"]]
     for r in found["rows"]:
         shares = {s["key"]: s["cents"] for s in r["shares"]}
-        lines.append([found["month"]["key"], r["group"], _plain(r["direct"]["cents"]), *[_plain(shares.get(k, 0)) for k in keys], _plain(r["total"]["cents"]), found["currency"]])
+        lines.append([found["month"]["key"], r["group"], _plain(r["direct"]["cents"]), _plain((r.get("ai") or {}).get("cents", 0)), *[_plain(shares.get(k, 0)) for k in keys], _plain(r["total"]["cents"]), found["currency"]])
     for a in found["apart"]:
-        lines.append([found["month"]["key"], a["label"], "", *["" for _ in keys], _plain(a["cents"]), found["currency"]])
-    lines.append([found["month"]["key"], "Billed", "", *["" for _ in keys], _plain(found["billed"]["cents"]), found["currency"]])
+        lines.append([found["month"]["key"], a["label"], "", "", *["" for _ in keys], _plain(a["cents"]), found["currency"]])
+    lines.append([found["month"]["key"], "Billed", "", _plain(((found.get("ai") or {}).get("billed") or {}).get("cents", 0)) if found.get("ai") else "", *["" for _ in keys], _plain(found["billed"]["cents"]), found["currency"]])
     return "\r\n".join(",".join(_cell(c) for c in line) for line in lines) + "\r\n"

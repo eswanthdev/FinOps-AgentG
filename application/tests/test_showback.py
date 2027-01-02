@@ -140,9 +140,23 @@ def test_the_file_for_finance_has_every_line_and_no_formula():
     report, _ = made(settings={**SETTINGS, "unallocated": "keep"})
     report["rows"][0]["group"] = '=cmd,"x"'
     lines = showback.csv(report).split("\r\n")
-    assert lines[0] == "Month,Group,Direct,Support share,Tax share,Shared accounts share,Unallocated share,Total,Currency"
-    assert lines[1] == '2026-11,"\'=cmd,""x""",500.00,66.67,33.33,0.00,0.00,600.00,USD' and lines[2] == "2026-11,Data,250.00,33.33,16.67,0.00,0.00,300.00,USD"
-    assert lines[4:7] == ["2026-11,Unallocated,,,,,,25.00,USD", "2026-11,Billed,,,,,,925.00,USD", ""]
+    assert lines[0] == "Month,Group,Direct,Of which AI,Support share,Tax share,Shared accounts share,Unallocated share,Total,Currency"
+    assert lines[1] == '2026-11,"\'=cmd,""x""",500.00,0.00,66.67,33.33,0.00,0.00,600.00,USD' and lines[2] == "2026-11,Data,250.00,0.00,33.33,16.67,0.00,0.00,300.00,USD"
+    assert lines[4:7] == ["2026-11,Unallocated,,,,,,,25.00,USD", "2026-11,Billed,,,,,,,925.00,USD", ""]
+
+
+def test_ai_is_a_line_of_its_own_inside_a_groups_direct_cost():
+    ai_teams = {"rules": [{"value": "Shop", "when": [{"field": "service", "op": "is", "values": ["AmazonEC2", "AmazonBedrock"]}]}], "default": "Unallocated"}
+    rows = [cur("Usage", 600.0), cur("Usage", 120.0, product="AmazonBedrock"), cur("Credit", -20.0, product="AmazonBedrock"), cur("Usage", 9.0, product="AmazonSageMaker"), cur("Usage", 5.0, product="AmazonQuickSight")]
+    facts = json.loads(json.dumps(showback.athena_facts(aws(rows), "2026-11", ai_teams)))
+    report = showback.report(facts, ai_teams, SETTINGS, "2026-11", TODAY)
+    shop = report["rows"][0]
+    # Bedrock's usage less the credit on its own lines; it is inside the direct cost, which does not change
+    assert (shop["direct"]["cents"], shop["ai"]["cents"]) == (70000, 10000) and report["adds_up"]
+    assert (report["ai"]["billed"]["cents"], report["ai"]["in_groups"]["cents"]) == (10900, 10000)  # SageMaker is AI on the bill but in no group; QuickSight is not AI
+    assert showback.csv(report).split("\r\n")[1].split(",")[:4] == ["2026-11", "Shop", "700.00", "100.00"] and showback.csv(report).split("\r\n")[-2].split(",")[3] == "109.00"
+    plain, _ = made()
+    assert plain["ai"] is None and plain["rows"][0]["ai"] is None  # a bill without AI has no such line
 
 
 def other(kind, table, key, rows):
@@ -151,6 +165,7 @@ def other(kind, table, key, rows):
     columns = (*(AZURE if key == "azure" else GCP), "service")
     backend = lake(kind, table, columns, rows)
     backend.scope, backend.currency, backend.virtual = SimpleNamespace(accounts=("a",), tables={key: table}, tag_keys=()), "INR", {}
+    backend._describe = lambda source: (list(columns), [])
     return backend
 
 
@@ -171,7 +186,7 @@ def test_azure_shares_tax_and_each_group_keeps_its_own_lines():
     assert {s["label"]: s["cents"] for s in report["rows"][1]["steps"]} == {"Marketplace": 20000, "Unused commitments": 5000}
     strip = bill.report(json.loads(json.dumps(bill.athena_facts(other(AzureBackend, "azure_cost", "azure", rows), "2026-12"))), "2026-12", TODAY)
     assert strip["billed"]["nanos"] == report["billed"]["nanos"] and "cost export" in report["how"][0] and "the tax of the whole bill" in report["how"][1]
-    assert showback.csv(report).split("\r\n")[:2] == ["Month,Group,Direct,Tax share,Shared accounts share,Unallocated share,Total,Currency", "2026-12,Shop,500.00,60.00,0.00,20.00,580.00,INR"]
+    assert showback.csv(report).split("\r\n")[:2] == ["Month,Group,Direct,Of which AI,Tax share,Shared accounts share,Unallocated share,Total,Currency", "2026-12,Shop,500.00,0.00,60.00,0.00,20.00,580.00,INR"]
 
 
 def test_google_cloud_keeps_each_groups_credits_and_shares_tax():
@@ -224,7 +239,7 @@ def test_the_routes_give_the_page_the_file_and_close_a_month_for_an_administrato
     assert call(server, "GET", "/api/showback?month=2026-11")[1]["billed"] == found["billed"] and asked == ["2026-10", "2026-11"]  # kept five minutes
     assert call(server, "GET", "/api/showback?month=2031-01")[0] == 400 and call(server, "GET", "/api/showback?month=2026-11&group=x;y")[0] == 400
     status, text, _ = call(server, "GET", "/api/showback.csv?month=2026-11")
-    assert status == 200 and text.decode().split("\r\n")[1] == "2026-11,Shop,500.00,66.67,33.33,0.00,16.67,616.67,USD"
+    assert status == 200 and text.decode().split("\r\n")[1] == "2026-11,Shop,500.00,0.00,66.67,33.33,0.00,16.67,616.67,USD"
     even = {"settings": {"group": "teams", "split": "even", "unallocated": "keep"}}
     monkeypatch.setattr(app, "may_buy", lambda: False)  # signed in, but not as an administrator
     assert call(server, "POST", "/api/showback/settings", even)[0] == 403 and call(server, "POST", "/api/showback/close", {"month": "2026-11"})[0] == 403
@@ -309,3 +324,16 @@ def test_the_page_opens_with_the_month_and_each_group_at_390_and_1440(page):  # 
     root.get_by_role("button", name="Reopen this month").click()
     root.get_by_role("heading", name="Show/chargeback").wait_for()
     assert "undefined" not in root.inner_text() and "NaN" not in root.inner_text() and page.errors == []
+
+
+def test_azure_and_google_cloud_name_their_ai_lines_too():
+    from costlens.query.azure_backend import AzureBackend
+    from costlens.query.gcp_backend import GcpBackend
+    from .test_bill import az, g as gc
+    ai_groups = {"rules": [{"value": "Shop", "when": [{"field": "service", "op": "is", "values": ["Virtual Machines", "Azure OpenAI", "Compute Engine", "Vertex AI"]}]}], "default": "Unallocated"}
+    rows = [{**az("Usage", "Azure", "600"), "service": "Virtual Machines"}, {**az("Usage", "Azure", "150"), "service": "Azure OpenAI"}]
+    report = showback.report(json.loads(json.dumps(showback.athena_facts(other(AzureBackend, "azure_cost", "azure", rows), "2026-12", ai_groups))), ai_groups, SETTINGS, "2026-12", TODAY)
+    assert (report["rows"][0]["direct"]["cents"], report["rows"][0]["ai"]["cents"], report["ai"]["billed"]["cents"]) == (75000, 15000, 15000)
+    rows = [{**gc("regular", "400"), "service": "Compute Engine"}, {**gc("regular", "90", "-10", other="-10"), "service": "Vertex AI"}]
+    report = showback.report(json.loads(json.dumps(showback.athena_facts(other(GcpBackend, "gcp_cost", "gcp", rows), "2026-12", ai_groups))), ai_groups, SETTINGS, "2026-12", TODAY)
+    assert (report["rows"][0]["direct"]["cents"], report["rows"][0]["ai"]["cents"]) == (48000, 8000)  # the credit on the Vertex AI line stays with it
