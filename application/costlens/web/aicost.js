@@ -265,7 +265,7 @@
         "Token counts are the export's own quantities. Azure's bill names the resource that was charged, not the person or app that called it.",
         "The export arrives about a day late, so today's spend is not here."],
       gcp: ["Model, model provider, kind of token and endpoint (Global or Regional) are read from the token SKUs of your billing export; project and resource from the line each cost was charged to.",
-        "Token counts are the export's own quantities. Google's bill names the project and, where it has one, the resource, not the person or app that called it.",
+        "Token counts are the export's own quantities. Google's bill names the project and, where it has one, the resource, not the person or app that called it. To see who called, have your apps add labels such as team or app to their Gemini calls (custom metadata labels): each label then appears here as a grouping of its own, with what carries no label as a row.",
         "The export arrives about a day late, so today's spend is not here."],
     }[r.cloud] || ["Model, model provider, kind of token and Region are read from the token lines of your AWS bill; account and IAM principal from who each line was charged to.",
       "Token counts are the bill's own quantities. The caller is in the bill only when IAM principal data is switched on in the export.",

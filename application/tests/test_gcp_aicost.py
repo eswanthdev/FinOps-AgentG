@@ -130,3 +130,13 @@ def test_the_google_cloud_page_shows_models_services_and_caching(page, app_url, 
             ai.get_by_role("button", name="What it pays for", exact=True).click()
             page.wait_for_timeout(250)
             page.screenshot(path=f"{os.environ['SHOTS']}/gcp-ai-{width}.png")
+
+
+def test_labels_on_gemini_calls_become_groupings_of_their_own(report):
+    facts, r = report
+    assert {(x["key"], x["value"]) for x in facts["labels"]} == {("app", "shop")}  # the database's label is not on an AI line
+    dims = {d["id"]: d for d in r["breakdown"]}
+    label = dims["label:app"]
+    assert label["name"] == "Label app" and list(dims).index("label:app") == list(dims).index("account") + 1
+    assert [x["name"] for x in label["rows"]][:1] == ["shop"] and "input" not in label["rows"][0]
+    assert label["total"] == dims["model"]["total"]  # the same token cost, grouped by the label; what carries none is its own row

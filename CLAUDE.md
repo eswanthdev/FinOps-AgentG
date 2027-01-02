@@ -172,7 +172,9 @@ Paths are inside `application/`.
 - A cloud's AI bill is broken down as AWS's own AI cost dashboard groups it (owner's request, 2 January 2027), `aicost.breakdown`, the
   "Break it down" topic of AWS's Visualize: model, model provider, kind of token and Region from the bill's token lines, account and IAM
   principal from who was charged, each with cost by day, tokens and a searchable table; 7 days joins 30, 60 and 90. Azure and Google Cloud are broken down the same way,
-  named as their bills name it: deployment type and AI resource (Azure), endpoint, project and resource (Google Cloud); neither bill names a caller. What the listed
+  named as their bills name it: deployment type and AI resource (Azure), endpoint, project and resource (Google Cloud); neither bill names a caller. Google Cloud's
+  request labels (custom metadata labels an app puts on its Gemini calls) are in its billing export, so its four costliest label keys
+  are groupings of their own, with what carries no label as a row (`gcp_aicost` part `label`). What the listed
   lines do not reach is one row of its own, never spread. Not built: IAM Identity Center users, groups and departments (AWS must have
   user-level attribution switched on first), filters, and the public on-demand price beside the contracted one. AI budgets belong to Govern.
 - Today's AI spend on AWS (owner's decision, 2 January 2027) is `costlens/query/ai_live.py`, route `/api/ai-costs/now`: the one AI figure

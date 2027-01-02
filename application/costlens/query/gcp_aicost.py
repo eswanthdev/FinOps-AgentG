@@ -21,6 +21,7 @@ SEARCH = r"(?i)vertex ai search|agent builder|discovery engine|enterprise search
 TOKENS = r"(?i)(input|output|token|character|prediction).*(text|image|audio|video|token|character)|(text|image|audio|video) (input|output)|cached? (input|storage)|input cach"
 AI_ALL = AI  # one list for this page and for the AI spend KPI (gcp_kpis.AI)
 MAX_SERVICES = 300
+MAX_LABELS = 200  # label values of the token lines, the largest first
 # kind -> the words that decide it, in the lower-case text "service sku". First match wins; "search" reads the service alone.
 KIND = [
     ("reserved", "provisioned throughput|generative ai scale unit"),
@@ -65,7 +66,13 @@ def athena_facts(backend, days: int, today: date) -> dict:
            f"UNION ALL SELECT * FROM (SELECT 'usage', usage, unit, '', '', CAST(SUM(n) AS VARCHAR), CAST(SUM(q) AS VARCHAR), "
            f"array_join(array_agg(concat(day, '|', CAST(n AS VARCHAR), '|', CAST(q AS VARCHAR))), ',') FROM u GROUP BY usage, unit ORDER BY SUM(n) DESC LIMIT {MAX_USAGE}) "
            "UNION ALL SELECT * FROM (SELECT 'svc', service, '', kind, usage, CAST(SUM(n) AS VARCHAR), '', '' FROM a "
-           f"GROUP BY service, kind, usage HAVING SUM(n) > 0 ORDER BY SUM(n) DESC LIMIT {MAX_SERVICES})")
+           f"GROUP BY service, kind, usage HAVING SUM(n) > 0 ORDER BY SUM(n) DESC LIMIT {MAX_SERVICES}) "
+           # The labels an app puts on its Gemini calls (custom metadata labels) are on the export's token lines: who or what made the call.
+           f"UNION ALL SELECT * FROM (SELECT 'label', k, v, '', '', CAST(SUM(n) AS VARCHAR), '', array_join(array_agg(concat(day, '|', CAST(n AS VARCHAR))), ',') FROM ("
+           f"SELECT substr(day, 1, 10) AS day, lower(k) AS k, element_at(try_cast(json_parse(labels) AS map(varchar, varchar)), k) AS v, SUM({money}) AS n FROM {table} "
+           f"CROSS JOIN UNNEST(map_keys(coalesce(try_cast(json_parse(labels) AS map(varchar, varchar)), MAP()))) AS t(k) "
+           f"WHERE {where} AND {bill} AND {ai} AND {kind_sql(service, sku)} = 'tokens' AND NOT starts_with(lower(k), 'goog-') "
+           f"GROUP BY 1, 2, 3) WHERE coalesce(v, '') <> '' GROUP BY k, v HAVING SUM(n) > 0 ORDER BY SUM(n) DESC LIMIT {MAX_LABELS})")
     key = app_key(backend.scope.tag_keys, backend.virtual)
     near = None
     if key:  # the rest of the bill of each app, to set beside the AI resources that carry its name
@@ -73,7 +80,7 @@ def athena_facts(backend, days: int, today: date) -> dict:
                 f"SELECT app, service, CAST(SUM(n) AS VARCHAR) AS n FROM b WHERE app <> '' GROUP BY 1, 2 HAVING SUM(n) > 0 ORDER BY SUM(b.n) DESC LIMIT {MAX_APPS}")
     with ThreadPoolExecutor(1) as side:
         other = side.submit(backend._execute, "gcp", near, params) if near else None
-        rows, evidence = backend._execute("gcp", sql, params)
+        rows, evidence = backend._execute("gcp", sql, params * 2)
         found, more = other.result() if other else ([], None)
     part = lambda name: [r for r in rows if r["part"] == name]  # noqa: E731
     whole = lambda text: int(text.split(".")[0])  # noqa: E731
@@ -85,5 +92,7 @@ def athena_facts(backend, days: int, today: date) -> dict:
         "usage": [{"usage": r["k1"], "unit": r["k2"] or "", "model": "", "n": whole(r["n"]), "q": r["m"],
                    "series": [[d, whole(n), q] for d, n, q in (p.split("|") for p in r["series"].split(","))]} for r in part("usage")],
         "services": [{"service": r["k1"], "detail": "", "kind": r["k3"], "meter": r["k4"] or "", "n": whole(r["n"])} for r in part("svc")],
+        "labels": [{"key": r["k1"], "value": r["k2"], "n": whole(r["n"]), "series": [[d, whole(n)] for d, n in (p.split("|") for p in r["series"].split(","))]}
+                   for r in part("label")],
         "apps": [{"app": r["app"], "service": r["service"], "n": whole(r["n"])} for r in found], "owner_key": owner_key, "app_key": key, "parts": [],
         "evidence": [evidence, *([more] if more else [])], "currency": backend.currency, "cloud": "gcp"}

@@ -385,6 +385,7 @@ BREAKDOWNS = (("model", "Model", "tokens"), ("provider", "Model provider", "toke
 # resource that was charged, not an IAM principal.
 DIMENSION_NAMES = {"azure": {"region": "Deployment type", "account": "Subscription", "caller": "AI resource"},
                    "gcp": {"region": "Endpoint", "account": "Project", "caller": "Resource"}}
+MAX_LABEL_KEYS = 4  # Google Cloud: the label keys of the token lines shown as dimensions, the costliest first
 TOKEN_NAMES = {"input": "Input", "output": "Output", "cacheread": "Read from cache", "cachewrite": "Written to cache", "cachestore": "Cache kept stored"}
 _REGIONS = {"USE1": "us-east-1", "USE2": "us-east-2", "USW1": "us-west-1", "USW2": "us-west-2", "CAN1": "ca-central-1", "SAE1": "sa-east-1", "EU": "eu-west-1", "EUW1": "eu-west-1",
             "EUW2": "eu-west-2", "EUW3": "eu-west-3", "EUC1": "eu-central-1", "EUC2": "eu-central-2", "EUN1": "eu-north-1", "EUS1": "eu-south-1", "EUS2": "eu-south-2",
@@ -414,7 +415,13 @@ def breakdown(facts: dict, accounts: dict | None = None) -> list[dict]:
     names = DIMENSION_NAMES.get(cloud, {})
     place = {"gcp": lambda p: p or "Regional"}.get(cloud, region_of)
     caller = caller_name if cloud == "aws" else (lambda n: n)
-    found: dict = {key: {} for key, _, _ in BREAKDOWNS}
+    labels = facts.get("labels") or []
+    keys: dict = {}
+    for x in labels:
+        keys[x["key"]] = keys.get(x["key"], 0) + x["n"]
+    label_dims = tuple((f"label:{k}", f"Label {k}", "tokens") for k in sorted(keys, key=lambda k: (-keys[k], k))[:MAX_LABEL_KEYS])
+    dims = BREAKDOWNS[:5] + label_dims + BREAKDOWNS[5:]
+    found: dict = {key: {} for key, _, _ in dims}
 
     def add(key, name, day, cost, tokens=None, kind=None):
         cell = found[key].setdefault(name, {"n": 0, "days": {}, "input": Decimal(0), "output": Decimal(0), "cached": Decimal(0)})
@@ -436,6 +443,10 @@ def breakdown(facts: dict, accounts: dict | None = None) -> list[dict]:
             add("account", accounts.get(w["account"], w["account"]) or "Not stated", day, cost)
             if w["kind"] in ("tokens", "bedrock"):
                 add("caller", caller(w["name"]) if w["name"] else "Not stated", day, cost)
+    for x in labels:
+        if f"label:{x['key']}" in found:
+            for day, cost in x["series"]:
+                add(f"label:{x['key']}", x["value"], day, cost)
     everything = sum(d["n"] for d in facts["days"])
     tokens_cost = sum(d["n"] for d in facts["days"] if d["kind"] == "tokens")
     calls_cost = sum(d["n"] for d in facts["days"] if d["kind"] in ("tokens", "bedrock"))
@@ -445,13 +456,13 @@ def breakdown(facts: dict, accounts: dict | None = None) -> list[dict]:
     cents = lambda n: int((Decimal(n) / 10_000_000).quantize(Decimal(1), rounding=ROUND_HALF_EVEN))  # noqa: E731
     whole = lambda q: str(int(q.quantize(Decimal(1), rounding=ROUND_HALF_EVEN)))  # noqa: E731
     out = []
-    for key, name, scope in BREAKDOWNS:
+    for key, name, scope in dims:
         name = names.get(key, name)
         values = found[key]
         total = {"tokens": tokens_cost, "all": everything, "calls": calls_cost}[scope]
         rest = total - sum(v["n"] for v in values.values())
         if rest > 0 and values:  # the bill lists its largest lines only: what is left is said, not spread
-            values = {**values, "Not in the listed lines": {"n": rest, "days": {}, "input": Decimal(0), "output": Decimal(0), "cached": Decimal(0)}}
+            values = {**values, (f"No {key[6:]} label" if key.startswith("label:") else "Not in the listed lines"): {"n": rest, "days": {}, "input": Decimal(0), "output": Decimal(0), "cached": Decimal(0)}}
         ranked = sorted(values.items(), key=lambda p: (-p[1]["n"], p[0]))
         if not ranked or total <= 0:
             continue
@@ -460,7 +471,7 @@ def breakdown(facts: dict, accounts: dict | None = None) -> list[dict]:
         if others:
             series.append({"key": "Other", "name": "Other", "values_cents": [cents(sum(v["days"].get(d, 0) for _, v in others)) for d in day_list],
                            "total": str(Decimal(sum(v["n"] for _, v in others)) / Decimal(10**9)), "share_pct": percent(sum(v["n"] for _, v in others), total)})
-        has_tokens = scope == "tokens"
+        has_tokens = scope == "tokens" and not key.startswith("label:")  # a label's lines carry cost, not the kind of token
         out.append({"id": key, "name": name, "scope": scope, "total": money(total), "of": money(everything), "share": percent(total, everything),
                     "rows": [{"name": n, "cost": money(v["n"]), "share": percent(v["n"], total) or "0%", "level": _level(v["n"], total),
                               **({"input": whole(v["input"]), "output": whole(v["output"]), "cached": whole(v["cached"])} if has_tokens else {})} for n, v in ranked],
