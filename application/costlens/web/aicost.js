@@ -260,10 +260,17 @@
   const compact = n => new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(Number(n));
   function split(r) {
     const dims = r.breakdown || [], body = el("div", { class: "ai-split" });
-    const box = section("split", "Break it down", null, body,
-      how("Model, model provider, kind of token and Region are read from the token lines of your AWS bill; account and IAM principal from who each line was charged to.",
-        "Token counts are the bill's own quantities. The caller is in the bill only when IAM principal data is switched on in the export.",
-        "The bill arrives about a day late, so today's spend is not here. AWS's own AI cost dashboard shows spend within minutes."));
+    const about = {
+      azure: ["Model, model provider, kind of token and deployment type (Global, Data zone or Regional) are read from the token meters of your Azure cost export; subscription and AI resource from the line each cost was charged to.",
+        "Token counts are the export's own quantities. Azure's bill names the resource that was charged, not the person or app that called it.",
+        "The export arrives about a day late, so today's spend is not here."],
+      gcp: ["Model, model provider, kind of token and endpoint (Global or Regional) are read from the token SKUs of your billing export; project and resource from the line each cost was charged to.",
+        "Token counts are the export's own quantities. Google's bill names the project and, where it has one, the resource, not the person or app that called it.",
+        "The export arrives about a day late, so today's spend is not here."],
+    }[r.cloud] || ["Model, model provider, kind of token and Region are read from the token lines of your AWS bill; account and IAM principal from who each line was charged to.",
+      "Token counts are the bill's own quantities. The caller is in the bill only when IAM principal data is switched on in the export.",
+      "The bill arrives about a day late, so today's spend is not here. AWS's own AI cost dashboard shows spend within minutes."];
+    const box = section("split", "Break it down", null, body, how(...about));
     if (!dims.length) { body.replaceChildren(el("p", { class: "muted", text: "No model tokens were billed in this period." })); return box; }
     const draw = () => {
       const d = dims.find(x => x.id === splitBy) || dims[0], withTokens = d.rows.some(x => x.input != null);

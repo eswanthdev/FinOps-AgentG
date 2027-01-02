@@ -236,6 +236,23 @@ def test_the_bill_breaks_down_by_what_the_aws_dashboard_groups_by():
     assert a.provider_of("meta.llama4") == "Meta" and a.provider_of("some-new-model") == "Other providers" and a.region_of("MP:USE1_") == "Marketplace" and a.region_of("XYZ9-") == "XYZ9"
 
 
+def test_azure_and_google_bills_break_down_by_what_their_bills_name():
+    usd, days = 10**9, ["2026-12-10", "2026-12-11"]
+    def facts(cloud, lines, who, account):
+        usage = [{"usage": u, "unit": "1K" if cloud == "azure" else "count", "model": "", "series": [[d, n * usd, q] for d in days]} for u, n, q in lines]
+        return {"cloud": cloud, "days": [{"day": d, "kind": "tokens", "idle": False, "n": sum(n for _, n, _ in lines) * usd} for d in days],
+                "who": [{"name": who, "account": account, "kind": "tokens", "owner": "", "n": 0, "series": [[d, sum(n for _, n, _ in lines) * usd] for d in days]}], "usage": usage}
+    az = {b["id"]: b for b in a.breakdown(facts("azure", [("gpt 4o 1120 Inp glbl Tokens", 5, 1000), ("gpt 4o 1120 Outp dzone Tokens", 3, 100)], "chat-prod", "sub-1"), {"sub-1": "Prod"})}
+    assert [(b["id"], b["name"]) for b in az.values()] == [("model", "Model"), ("provider", "Model provider"), ("token", "Kind of token"), ("region", "Deployment type"),
+                                                          ("account", "Subscription"), ("caller", "AI resource")]
+    assert [r["name"] for r in az["region"]["rows"]] == ["Global", "Data zone"] and az["provider"]["rows"][0]["name"] == "OpenAI"
+    assert az["caller"]["rows"][0]["name"] == "chat-prod" and az["account"]["rows"][0]["name"] == "Prod" and az["model"]["rows"][0]["input"] == "2000000"
+    g = {b["id"]: b for b in a.breakdown(facts("gcp", [("Gemini 2.5 Pro Text Input - Predictions", 4, 10), ("Gemini 2.5 Pro Global Text Output - Predictions", 2, 5)],
+                                              "Vertex AI in proj-a", "proj-a"))}
+    assert (g["region"]["name"], g["account"]["name"], g["caller"]["name"]) == ("Endpoint", "Project", "Resource")
+    assert {r["name"] for r in g["region"]["rows"]} == {"Regional", "Global"} and g["provider"]["rows"][0]["name"] == "Google"
+
+
 @needs_browser
 def test_break_it_down_is_a_topic_with_a_dimension_at_a_time(page, db):
     page.route("**/api/ai-costs?*", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps(a.report(_token_facts(), 30, {"111111111111": "Production"}))))

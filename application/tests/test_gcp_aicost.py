@@ -115,7 +115,7 @@ def test_the_google_cloud_page_shows_models_services_and_caching(page, app_url, 
     assert page.locator("#visualizeTabs").get_by_role("button", name="AI costs").count() == 0  # a page of the AI providers workspace now
     ai = open_ai_cloud(page, "gcp")
     ai.locator(".ai-tile").first.wait_for()
-    assert ai.locator(".ai-topic").all_inner_texts() == ["What it pays for", "Models", "Services", "Caching", "Owners"]
+    assert ai.locator(".ai-topic").all_inner_texts() == ["What it pays for", "Break it down", "Models", "Services", "Caching", "Owners"]
     assert "Other Google Cloud cost around your AI apps" in ai.inner_text() and "AWS" not in ai.inner_text() and "Azure" not in ai.inner_text()
     ai.get_by_role("button", name="Models", exact=True).click()
     assert "Gemini 3.8 Flash" in ai.locator("[data-section='models'] tbody tr").first.inner_text()

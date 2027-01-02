@@ -380,6 +380,11 @@ def around(facts: dict) -> list[dict]:
 # token and Region from the token lines, account and IAM principal from who was charged. Today's spend is not here: the bill is a day late.
 BREAKDOWNS = (("model", "Model", "tokens"), ("provider", "Model provider", "tokens"), ("token", "Kind of token", "tokens"), ("region", "Region", "tokens"),
               ("account", "Account", "all"), ("caller", "IAM principal", "calls"))
+# What the dimensions are called on each cloud's bill (owner's request, 2 January 2027: Break it down for Azure and Google Cloud too).
+# Azure's and Google's token lines name how a model is deployed (Global, Data zone, Regional), not a Region, and their bills name the
+# resource that was charged, not an IAM principal.
+DIMENSION_NAMES = {"azure": {"region": "Deployment type", "account": "Subscription", "caller": "AI resource"},
+                   "gcp": {"region": "Endpoint", "account": "Project", "caller": "Resource"}}
 TOKEN_NAMES = {"input": "Input", "output": "Output", "cacheread": "Read from cache", "cachewrite": "Written to cache", "cachestore": "Cache kept stored"}
 _REGIONS = {"USE1": "us-east-1", "USE2": "us-east-2", "USW1": "us-west-1", "USW2": "us-west-2", "CAN1": "ca-central-1", "SAE1": "sa-east-1", "EU": "eu-west-1", "EUW1": "eu-west-1",
             "EUW2": "eu-west-2", "EUW3": "eu-west-3", "EUC1": "eu-central-1", "EUC2": "eu-central-2", "EUN1": "eu-north-1", "EUS1": "eu-south-1", "EUS2": "eu-south-2",
@@ -404,7 +409,11 @@ def region_of(place: str) -> str:
 def breakdown(facts: dict, accounts: dict | None = None) -> list[dict]:
     """For each dimension: every value with its cost, its share and its tokens, and the cost by day of the largest values."""
     accounts = accounts or {}
-    line = {"azure": azure_token_line, "gcp": gcp_token_line}.get(facts.get("cloud") or "aws", token_line)
+    cloud = facts.get("cloud") or "aws"
+    line = {"azure": azure_token_line, "gcp": gcp_token_line}.get(cloud, token_line)
+    names = DIMENSION_NAMES.get(cloud, {})
+    place = {"gcp": lambda p: p or "Regional"}.get(cloud, region_of)
+    caller = caller_name if cloud == "aws" else (lambda n: n)
     found: dict = {key: {} for key, _, _ in BREAKDOWNS}
 
     def add(key, name, day, cost, tokens=None, kind=None):
@@ -420,13 +429,13 @@ def breakdown(facts: dict, accounts: dict | None = None) -> list[dict]:
         model, per = t["model"] or u.get("model") or "Model", _per_unit(u.get("unit") or "")
         for day, cost, amount in u["series"]:
             tokens = Decimal(amount) * per
-            for key, name in (("model", model), ("provider", provider_of(u.get("model") or model)), ("token", TOKEN_NAMES.get(t["kind"], t["kind"])), ("region", region_of(t["group"][0]))):
+            for key, name in (("model", model), ("provider", provider_of(u.get("model") or model)), ("token", TOKEN_NAMES.get(t["kind"], t["kind"])), ("region", place(t["group"][0]))):
                 add(key, name, day, cost, tokens, t["kind"])
     for w in facts["who"]:
         for day, cost in w["series"]:
             add("account", accounts.get(w["account"], w["account"]) or "Not stated", day, cost)
             if w["kind"] in ("tokens", "bedrock"):
-                add("caller", caller_name(w["name"]) if w["name"] else "Not stated", day, cost)
+                add("caller", caller(w["name"]) if w["name"] else "Not stated", day, cost)
     everything = sum(d["n"] for d in facts["days"])
     tokens_cost = sum(d["n"] for d in facts["days"] if d["kind"] == "tokens")
     calls_cost = sum(d["n"] for d in facts["days"] if d["kind"] in ("tokens", "bedrock"))
@@ -437,6 +446,7 @@ def breakdown(facts: dict, accounts: dict | None = None) -> list[dict]:
     whole = lambda q: str(int(q.quantize(Decimal(1), rounding=ROUND_HALF_EVEN)))  # noqa: E731
     out = []
     for key, name, scope in BREAKDOWNS:
+        name = names.get(key, name)
         values = found[key]
         total = {"tokens": tokens_cost, "all": everything, "calls": calls_cost}[scope]
         rest = total - sum(v["n"] for v in values.values())
@@ -595,7 +605,8 @@ def report(facts: dict, days: int, accounts: dict | None = None) -> dict:
                  "agents": [{"name": agent_name(a["name"]), "id": a["name"], "account": accounts.get(a["account"], a["account"]), "cost": money(a["n"]), "idle": money(a["idle"]), "days": a["days"], "idle_days": a["idle_days"],
                              "last": a["last"], "stopped": (last - date.fromisoformat(a["last"])).days >= 2, "level": _level(a["idle"], a["n"]),
                              **({"what": kinds[a["kind"]][0]} if a.get("kind") in kinds else {})} for a in facts["agents"] if a["n"] > 0]},
-        **({"models": models(facts["usage"], total, line), "services": services(facts.get("services") or [], total, kinds)} if cloud != "aws" else {"breakdown": breakdown(facts, accounts)}),
+        **({"models": models(facts["usage"], total, line), "services": services(facts.get("services") or [], total, kinds)} if cloud != "aws" else {}),
+        "breakdown": breakdown(facts, accounts),
         "cache": {"rows": [{k: v for k, v in c.items() if k != "saved_nanos"} for c in caches], "saved": money(abs(saved)) if known else None, "state": "losing" if saved < 0 else "saving"},
         "owners": {"tag": owner, "unowned": money(unowned), "unowned_share": percent(unowned, total) or "0%", "rows": people[:15], "more": max(0, len(people) - 15), "unlisted": money(total - listed) if total - listed > 0 else None,
                    "teams": [{"name": k, "cost": money(n), "share": percent(n, total)} for k, n in sorted(owned.items(), key=lambda p: -p[1])[:10]]},
