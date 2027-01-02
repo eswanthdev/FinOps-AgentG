@@ -115,17 +115,21 @@ def test_ai_recommendations_are_a_page_of_the_ai_workspace(page):  # noqa: F811
     page.locator('#k8sNav [data-ai="aws"].active').wait_for()
     root = page.locator("#aiWorkspacePage .ai-cloud-body")
     root.locator(".opt-section-card").first.wait_for()
-    assert page.locator("#topbarTitle").inner_text() == "AI through AWS" and page.locator('#aiWorkspacePage [data-part="optimize"]').get_attribute("aria-pressed") == "true"
+    assert page.locator("#topbarTitle").inner_text() == "AI through AWS" and page.locator('#k8sNav [data-part="optimize"]').get_attribute("aria-current") == "page"
     assert root.locator(".opt-section-head h3").all_inner_texts() == ["AI"] and "No check for this yet" in root.locator('[data-section="ai"]').inner_text()
     assert ("aws", "ai/overview") in asked and all(view.startswith("ai/") for cloud, view in asked if cloud == "aws" and view != "overview")
     assert root.locator(".opt-mode").count() == 0 and root.locator(".opt-queue").count() == 0 and "Where the AI you buy through AWS can cost less" in root.inner_text()
-    assert page.locator("#aiWorkspacePage [data-part]").all_inner_texts() == ["Visualize", "Optimize", "Govern"]
-    page.locator('#aiWorkspacePage [data-part="govern"]').click()  # nothing is built for AI there yet, and the page says so
+    assert page.locator("#k8sNav [data-part]").all_inner_texts() == ["Visualize", "Optimize", "Govern"]  # the three parts drop down below the cloud's name
+    assert page.locator('#k8sNav [data-ai="aws"]').get_attribute("aria-expanded") == "true" and page.locator("#aiWorkspacePage [data-part]").count() == 0
+    page.locator('#k8sNav [data-ai="aws"]').click()  # a second click folds them away, and the page stays
+    assert page.locator("#k8sNav [data-part]").count() == 0 and page.locator('#k8sNav [data-ai="aws"]').get_attribute("aria-expanded") == "false"
+    page.locator('#k8sNav [data-ai="aws"]').click()
+    page.locator('#k8sNav [data-part="govern"]').click()  # nothing is built for AI there yet, and the page says so
     page.locator("#aiWorkspacePage .ai-govern-soon").wait_for()
     assert "not built yet" in page.locator("#aiWorkspacePage .ai-govern-soon").inner_text()
     assert page.locator("#k8sNav .nav-label, #k8sNav .nav-item").all_inner_texts()[-8:] == ["Bought directly", "Anthropic", "OpenAI", "GitHub Copilot", "Microsoft 365 Copilot", "Cursor", "Optimize", "Connect a provider"]
-    page.locator('#aiWorkspacePage [data-part="visualize"]').click()  # the same cloud's AI bill is the other half of the page
-    page.locator('#aiWorkspacePage [data-part="visualize"][aria-pressed="true"]').wait_for()
+    page.locator('#k8sNav [data-part="visualize"]').click()  # the same cloud's AI bill is the other half of the page
+    page.locator('#k8sNav [data-part="visualize"][aria-current="page"]').wait_for()
     page.evaluate("window.CostLensWorkspaces.aiTab('optimize')")  # the providers' own Optimize, under Bought directly: no cloud is listed there
     page.locator('#k8sNav [data-ai="optimize"].active').wait_for()
     assert page.locator('#aiWorkspacePage tr[data-cloud]').count() == 0 and page.evaluate("window.CostLensUI.state.cloud") == "aws"

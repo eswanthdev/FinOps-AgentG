@@ -86,6 +86,12 @@ input, select, textarea { accent-color: var(--accent); }
 .nav { gap: 2px; }
 .nav-label { font-size: 12px; letter-spacing: 0; font-weight: 600; text-transform: none; color: var(--ink-3); padding: 14px 12px 6px; }
 .nav-label:first-child { padding-top: 2px; }
+.nav-item.nav-parent { justify-content: space-between; }
+.nav-item.nav-parent.active { background: none; color: var(--ink); font-weight: 650; }
+.nav-item.nav-parent.active:hover { background: color-mix(in srgb, var(--surface) 55%, transparent); }
+.nav-caret { width: 7px; height: 7px; border-right: 1.5px solid var(--ink-3); border-bottom: 1.5px solid var(--ink-3); transform: rotate(-45deg); transition: transform .15s; margin-right: 4px; flex: none; }
+.nav-parent[aria-expanded="true"] .nav-caret { transform: rotate(45deg); }
+.nav-item.nav-sub { min-height: 34px; padding: 6px 12px 6px 28px; font-size: 13.5px; }
 .nav-item { min-height: 39px; padding: 8px 12px; font-size: 14px; font-weight: 500; gap: 11px; color: var(--ink-2); border-radius: 10px; position: relative; line-height: 1.4; }
 .nav-item:hover { background: color-mix(in srgb, var(--surface) 55%, transparent); color: var(--ink); }
 .nav-item.active { background: var(--side-on); color: var(--ink); font-weight: 650; box-shadow: none; }
