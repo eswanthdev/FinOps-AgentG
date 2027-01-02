@@ -181,6 +181,14 @@ Paths are inside `application/`.
   Explorer. The site's role may call `ce:GetCostAndUsage` and `ce:GetDimensionValues` for this (a customer's role already could). Every
   call is paid for, so an answer is kept thirty minutes for each account (at most 48 calls a day). It is an estimate and the page says so; it is shown only to
   people who see every account, and it stays away when it cannot be read.
+- One AI bill under FOCUS 1.5 names (owner's decision, 2 January 2027) is `costlens/query/ai_focus.py`: the token charges of AWS, Azure,
+  Google Cloud and the providers bought directly in one shape, all built together. A row is a day of one model and kind of token at one
+  source, with FOCUS's own AI columns (ModelDeveloper, ModelFamily, ModelId, TokenDirection, TokenCacheAction in SkuPriceDetails; tokens
+  in ConsumedQuantity). New AI data is stored and named this way; what already works is not rewritten before the MVP. `/api/ai-providers/focus`
+  reads every connected cloud as itself, side by side, and the overview's "One AI bill, by model" shows a model once across its sources,
+  with a CSV download. A cost is one amount for each currency and never added across currencies; a cloud that cannot be read is said.
+  It is FOCUS names on CostLens's own reading, not a conformant dataset: BilledCost, the price columns and PrincipalId are not in it,
+  and charges not priced by the token are left out.
 - Ask in chat (owner's decision, 1 January 2027; Teams and Slack) is `costlens/chat/`. A question asked in Teams or Slack gets the Ask
   tab's own answer (`chat/answer.py`: the fixed planner and the query engine; no amount is computed there) as one card. Chat only
   reads: nothing is bought, changed or approved from a message, and it is never a way to reach `purchases.py` or any other write.

@@ -315,6 +315,42 @@ def ai_sample_answer(conn, path: str, q: dict) -> dict:
                 "insights": None if which else ai_view.insights(conn, days, today)}
 
 
+def ai_focus_rows(conn, days: int, sample: bool) -> tuple[list[dict], list[dict]]:
+    """(rows, sources): every AI token charge under FOCUS 1.5 names, from the providers bought directly and from each cloud that is
+    connected. Each cloud is read as itself, in its own bill's currency; a cloud that cannot be read is said, never guessed."""
+    from .query import ai_focus
+    today = datetime.now(timezone.utc).date()
+    found = ai_focus.provider_rows(conn, days, today)
+    sources = [{"source": "direct", "name": "Bought directly", "state": "ok" if found else "no_data", "rows": len(found)}]
+    def read(cloud):
+        name = ai_focus.CLOUDS[cloud][0]
+        with clouds.using(cloud):
+            try:
+                if cloud != "aws" and not cloud_app.enabled():
+                    return None
+                if (cloud_app.azure_currency() if cloud == "azure" else cloud_app.gcp_currency() if cloud == "gcp" else "USD") is None:
+                    return None  # not connected
+                facts = cloud_app.ai_cost_facts(days) if cloud_app.enabled() else aicost.local_facts(conn, days, reference_day(conn))
+                rows = ai_focus.cloud_rows({**facts, "cloud": facts.get("cloud") or cloud})
+                return rows, {"source": cloud, "name": name, "state": "ok" if rows else "no_data", "rows": len(rows), "currency": facts.get("currency") or "USD"}
+            except Exception as exc:  # one cloud that does not answer must not hide the others
+                log.warning("AI FOCUS rows: %s could not be read: %s", cloud, type(exc).__name__)
+                return [], {"source": cloud, "name": name, "state": "unavailable", "rows": 0}
+    asked = () if sample else clouds.CLOUDS  # the sample has no cloud bill
+    if cloud_app.enabled() and asked:  # each cloud's bill is a read of its own: together they take as long as the slowest one
+        import contextvars
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(len(asked)) as pool:
+            answers_ = list(pool.map(lambda c: contextvars.copy_context().run(read, c), asked))
+    else:
+        answers_ = [read(c) for c in asked]
+    for answer in answers_:
+        if answer:
+            found += answer[0]
+            sources.append(answer[1])
+    return found, sources
+
+
 def ai_commit_context(conn, source_label: str) -> dict:
     """For the AI providers' "buy through what you already have" advice: the AWS credits used on the last 30 days of the AWS bill, and
     whether Azure is connected. Read only when there is direct API spend to move."""
@@ -2059,6 +2095,23 @@ def make_handler(db_path: str, source_label: str):
                         return self._json(200, {**ai_sample_answer(sample, path, parse_qs(urlparse(self.path).query)), "sample": True})
                     finally:
                         sample.close()
+                if path in ("/api/ai-providers/focus", "/api/ai-providers/focus.csv"):  # one AI bill across every source, under FOCUS 1.5 names
+                    from .query import ai_focus
+                    self._user()
+                    q = parse_qs(urlparse(self.path).query)
+                    days = int((q.get("days") or ["30"])[0]) if (q.get("days") or ["30"])[0] in ("7", "30", "60", "90") else 30
+                    if (q.get("sample") or [""])[0] == "1":
+                        from .ingest import ai_sample
+                        sample = ai_sample.connection()
+                        try:
+                            rows, sources = ai_focus_rows(sample, days, True)
+                        finally:
+                            sample.close()
+                    else:  # kept five minutes for each person: it reads every cloud's bill
+                        rows, sources = home_cached(("ai-focus", days), lambda: ai_focus_rows(conn, days, False))
+                    if path.endswith(".csv"):
+                        return self._send(200, "text/csv; charset=utf-8", ai_focus.csv(rows).encode())
+                    return self._json(200, {**ai_focus.summary(rows), "days": days, "sources": sources, "sample": (q.get("sample") or [""])[0] == "1"})
                 if path == "/api/ai-providers":  # Anthropic and OpenAI spend from their organisation reports, in US dollars
                     from .query import ai_providers as ai_view
                     self._user()

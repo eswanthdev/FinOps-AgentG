@@ -453,6 +453,13 @@ def test_sample_data_comes_from_its_own_database_and_never_from_the_operators(tm
         assert doc["sample"] is True and doc["view"]["has_data"] and {p["state"] for p in doc["providers"]} == {"ok"}
         assert doc["change"]["change_nanos"] == sum(p["nanos"] for p in doc["change"]["parts"]) == doc["change"]["now_nanos"] - doc["change"]["before_nanos"]  # why it changed adds up
         assert [f["family"] for f in doc["insights"]["families"]][:2] == ["Claude", "GPT and o-series"] and doc["insights"]["heatmap"]
+        with urllib.request.urlopen(base + "/api/ai-providers/focus?days=30&sample=1") as r:  # one AI bill under FOCUS 1.5 names
+            focus = json.loads(r.read())
+        assert focus["sample"] is True and focus["version"] == "1.5" and focus["families"] and [s["source"] for s in focus["sources"]] == ["direct"]
+        assert [t["currency"] for t in focus["totals"]] == ["USD"] and "Claude" in {f["family"] for f in focus["families"]}
+        with urllib.request.urlopen(base + "/api/ai-providers/focus.csv?days=30&sample=1") as r:
+            head = r.read().decode().split("\r\n")[0]
+            assert r.headers["Content-Type"].startswith("text/csv") and head.startswith("BillingCurrency,ChargeCategory,ChargePeriodStart") and head.endswith("EffectiveCost,SkuPriceDetails")
         with urllib.request.urlopen(base + "/api/ai-providers/optimize?sample=1") as r:
             kinds = {c["kind"] for c in json.loads(r.read())["cards"]}
         assert {"idle_seats", "two_tools", "light_users", "plan_down", "spend_cap", "caching", "cheaper_model", "batch", "buy_through"} <= kinds

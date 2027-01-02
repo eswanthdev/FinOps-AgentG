@@ -187,6 +187,34 @@
     });
     return section("Every source", "APIs and tools add up in US dollars. Seats not billed here are a monthly estimate. Each cloud's AI is from its own bill, in its own currency, and is not added to them: it is already in that cloud's total. Open a cloud to see its AI bill and what to change.", tbl);
   }
+  // One AI bill by model, across the providers bought directly and every connected cloud, under FOCUS 1.5 names (query/ai_focus.py).
+  // It fills in by itself: each cloud's bill is read for it. Amounts of different currencies stand side by side and are never added.
+  function focusSection() {
+    const body = el("div", { class: "aif-body" }, el("p", { class: "muted", text: "Reading every source…" }));
+    const box = section("One AI bill, by model", "Every token charge, bought directly or through a cloud, in one shape.", body);
+    box.setAttribute("data-section", "focus");
+    const asked = days;
+    U().api(withSample(`/api/ai-providers/focus?days=${asked}`)).then(f => {
+      if (!f.families.length) { box.remove(); return; }
+      const money = list => list.map(c => c.cost).join(" and ");
+      const tbl = table([["Model"], ["Made by"], ["Bought through"], ["Input tokens", true], ["Output tokens", true], ["From cache", true], ["Cost", true]]);
+      const rows = f.families.map(m => ({ text: `${m.family} ${m.developer} ${m.through.join(" ")}`, row: el("tr", {}, el("td", { text: m.family }), el("td", { class: "muted", text: m.developer }),
+        el("td", { text: m.through.join(", ") }), el("td", { class: "ai-num", text: m.input ? count(m.input) : "" }), el("td", { class: "ai-num", text: m.output ? count(m.output) : "" }),
+        el("td", { class: "ai-num", text: m.cached ? count(m.cached) : "" }), el("td", { class: "ai-num", text: money(m.cost) })) }));
+      const down = f.sources.filter(s => s.state === "unavailable").map(s => s.name);
+      const link = el("a", { class: "btn-ghost aif-csv", href: withSample(`/api/ai-providers/focus.csv?days=${asked}`), download: `ai-bill-focus-${f.version}-${asked}-days.csv`, text: `Download as FOCUS ${f.version} (CSV)` });
+      body.replaceChildren(...[el("p", { class: "aif-total", text: `Token charges in the last ${asked} days: ${money(f.totals)}.${f.totals.length > 1 ? " Each currency is its own bill; they are not added." : ""}` }),
+        down.length ? el("p", { class: "muted", text: `${down.join(" and ")} could not be read just now and ${down.length === 1 ? "is" : "are"} not in this table.` }) : null,
+        folded(tbl, rows, "Find a model"), link,
+        U().how("How this table is made",
+          "Each source's token charges are written under the column names of FOCUS 1.5, the FinOps Foundation's common format: the model, who made it, the direction of the tokens and whether they were read from or written to a cache.",
+          "A model bought through two sources is one line; its cost is shown once for each currency and never added across currencies.",
+          "Charges that are not priced by the token, such as seats and agent runtimes, are not in it. The download has one row for each day, model and kind of token.",
+          "These are FOCUS names on CostLens's own reading of each bill, not a certified FOCUS export: the billed cost, the price columns and the caller are not in it yet.")].filter(Boolean));
+    }).catch(() => box.remove());
+    return box;
+  }
+
   function overview(holder, r, redraw) {
     const v = r.view, ins = r.insights, shown = r.providers;
     const kpis = [U().kpi("AI spend", v.total || "No spend", v.total ? change(v.change_pct) : `in the last ${days} days`),
@@ -207,6 +235,7 @@
       periods(redraw), statusLine(shown.filter(p => p.state !== "not_connected")),
       el("div", { class: "kpis azure-kpis" }, kpis),
       sourcesTable(v, ins),
+      focusSection(),
       v.has_data ? section("Spend by day", "Every provider and tool, stacked.", chart) : null,
       whyChanged(r.change, [`in the last ${days} days`, `in the ${days} days before`]),
       ins.movers.length ? section("What moved this week", null, el("ul", { class: "aip-movers" }, ins.movers.map(m => el("li", { text: m.text })))) : null,
