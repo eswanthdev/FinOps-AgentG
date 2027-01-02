@@ -1,0 +1,567 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Three small serverless applications for CostLens development, one per stack (choose App): an order API (shop), an events pipeline
+  (events) and notifications (notify). They give Govern more resources of each kind, with a few deliberate outliers. All three together
+  cost under 1 USD a month. Nothing accepts connections from outside. Every table row expires after a day. Delete the stacks to stop.
+Metadata:
+  AWSToolsMetrics: {AWSAgentToolkit: aws-cloudformation@3}
+Parameters:
+  App: {Type: String, AllowedValues: [shop, events, notify], Description: Which application this stack is}
+Conditions:
+  IsShop: !Equals [!Ref App, shop]
+  IsEvents: !Equals [!Ref App, events]
+  IsNotify: !Equals [!Ref App, notify]
+Resources:
+  Logs:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties: {RetentionInDays: 7}
+  Run:  # what every function of this stack may do: write its log, and use this stack's own tables, queue and topic
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{Effect: Allow, Principal: {Service: lambda.amazonaws.com}, Action: sts:AssumeRole}]
+      Policies:
+        - PolicyName: own-resources
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - {Effect: Allow, Action: [logs:CreateLogStream, logs:PutLogEvents], Resource: !GetAtt Logs.Arn}
+              - {Effect: Allow, Action: dynamodb:PutItem, Resource: !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${AWS::StackName}-*"}
+              - {Effect: Allow, Action: [sqs:SendMessage, sqs:ReceiveMessage, sqs:DeleteMessage, sqs:GetQueueAttributes], Resource: !Sub "arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${AWS::StackName}-*"}
+              - {Effect: Allow, Action: sns:Publish, Resource: !Sub "arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:${AWS::StackName}-*"}
+  Clock:  # lets the schedules of this stack start this stack's functions, and nothing else
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: scheduler.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition: {StringEquals: {"aws:SourceAccount": !Ref "AWS::AccountId"}}
+      Policies:
+        - PolicyName: start-own-functions
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement: [{Effect: Allow, Action: lambda:InvokeFunction, Resource: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-*"}]
+  ShopOrders:
+    Type: AWS::DynamoDB::Table
+    Condition: IsShop
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{AttributeName: id, AttributeType: S}]
+      KeySchema: [{AttributeName: id, KeyType: HASH}]
+      PointInTimeRecoverySpecification: {PointInTimeRecoveryEnabled: true}
+      TimeToLiveSpecification: {AttributeName: expires, Enabled: true}
+      Tags: [{Key: team, Value: shop}, {Key: env, Value: prod}, {Key: app, Value: shop-api}, {Key: owner, Value: shop-team}]
+  ShopCustomers:
+    Type: AWS::DynamoDB::Table
+    Condition: IsShop
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{AttributeName: id, AttributeType: S}]
+      KeySchema: [{AttributeName: id, KeyType: HASH}]
+      PointInTimeRecoverySpecification: {PointInTimeRecoveryEnabled: true}
+      TimeToLiveSpecification: {AttributeName: expires, Enabled: true}
+      Tags: [{Key: team, Value: shop}, {Key: env, Value: prod}, {Key: app, Value: shop-api}, {Key: owner, Value: shop-team}]
+  ShopCarts:
+    Type: AWS::DynamoDB::Table
+    Condition: IsShop
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{AttributeName: id, AttributeType: S}]
+      KeySchema: [{AttributeName: id, KeyType: HASH}]
+      PointInTimeRecoverySpecification: {PointInTimeRecoveryEnabled: true}
+      TimeToLiveSpecification: {AttributeName: expires, Enabled: true}
+      Tags: [{Key: team, Value: shop}, {Key: env, Value: prod}, {Key: app, Value: shop-api}, {Key: owner, Value: shop-team}]
+  ShopReceipts:
+    Type: AWS::S3::Bucket
+    Condition: IsShop
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      BucketEncryption: {ServerSideEncryptionConfiguration: [{ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}}]}
+      VersioningConfiguration: {Status: Enabled}
+      LifecycleConfiguration: {Rules: [{Id: old-versions, Status: Enabled, NoncurrentVersionExpiration: {NoncurrentDays: 7}}]}
+      Tags: [{Key: team, Value: shop}, {Key: env, Value: prod}, {Key: app, Value: shop-api}, {Key: owner, Value: shop-team}]
+  ShopReceiptsPolicy:
+    Type: AWS::S3::BucketPolicy
+    Condition: IsShop
+    Properties:
+      Bucket: !Ref ShopReceipts
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{Sid: TlsOnly, Effect: Deny, Principal: "*", Action: "s3:*", Resource: [!GetAtt ShopReceipts.Arn, !Sub "${ShopReceipts.Arn}/*"], Condition: {Bool: {"aws:SecureTransport": "false"}}}]
+  ShopQueue:
+    Type: AWS::SQS::Queue
+    Condition: IsShop
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties: {SqsManagedSseEnabled: true, MessageRetentionPeriod: 3600, VisibilityTimeout: 60, Tags: [{Key: team, Value: shop}, {Key: env, Value: prod}, {Key: app, Value: shop-api}, {Key: owner, Value: shop-team}]}
+  ShopCreateOrder:
+    Type: AWS::Lambda::Function
+    Condition: IsShop
+    Properties:
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: index.handler
+      Role: !GetAtt Run.Arn
+      Timeout: 30
+      MemorySize: 256
+      LoggingConfig: {LogGroup: !Ref Logs}
+      Environment: {Variables: {TABLE: !Ref ShopOrders, QUEUE: !Ref ShopQueue}}
+      Tags: [{Key: team, Value: shop}, {Key: env, Value: prod}, {Key: app, Value: shop-api}, {Key: owner, Value: shop-team}]
+      Code:
+        ZipFile: |
+          import os, time, uuid
+          import boto3
+          E = os.environ
+
+          def handler(event, context):
+              boto3.client("dynamodb").put_item(TableName=E["TABLE"], Item={"id": {"S": uuid.uuid4().hex}, "expires": {"N": str(int(time.time()) + 86400)}})
+              if E.get("QUEUE"):
+                  boto3.client("sqs").send_message(QueueUrl=E["QUEUE"], MessageBody="order")
+              if E.get("TOPIC"):
+                  boto3.client("sns").publish(TopicArn=E["TOPIC"], Message="hello")
+              return {"ok": True}
+  ShopCreateOrderClock:
+    Type: AWS::Scheduler::Schedule
+    Condition: IsShop
+    Properties: {ScheduleExpression: rate(1 hour), FlexibleTimeWindow: {Mode: FLEXIBLE, MaximumWindowInMinutes: 30}, Target: {Arn: !GetAtt ShopCreateOrder.Arn, RoleArn: !GetAtt Clock.Arn, RetryPolicy: {MaximumRetryAttempts: 0}}}
+  ShopGetOrder:
+    Type: AWS::Lambda::Function
+    Condition: IsShop
+    Properties:
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: index.handler
+      Role: !GetAtt Run.Arn
+      Timeout: 30
+      MemorySize: 256
+      LoggingConfig: {LogGroup: !Ref Logs}
+      Environment: {Variables: {TABLE: !Ref ShopCustomers}}
+      Tags: [{Key: team, Value: shop}, {Key: env, Value: prod}, {Key: app, Value: shop-api}, {Key: owner, Value: shop-team}]
+      Code:
+        ZipFile: |
+          import os, time, uuid
+          import boto3
+          E = os.environ
+
+          def handler(event, context):
+              boto3.client("dynamodb").put_item(TableName=E["TABLE"], Item={"id": {"S": uuid.uuid4().hex}, "expires": {"N": str(int(time.time()) + 86400)}})
+              if E.get("QUEUE"):
+                  boto3.client("sqs").send_message(QueueUrl=E["QUEUE"], MessageBody="order")
+              if E.get("TOPIC"):
+                  boto3.client("sns").publish(TopicArn=E["TOPIC"], Message="hello")
+              return {"ok": True}
+  ShopGetOrderClock:
+    Type: AWS::Scheduler::Schedule
+    Condition: IsShop
+    Properties: {ScheduleExpression: rate(6 hours), FlexibleTimeWindow: {Mode: FLEXIBLE, MaximumWindowInMinutes: 30}, Target: {Arn: !GetAtt ShopGetOrder.Arn, RoleArn: !GetAtt Clock.Arn, RetryPolicy: {MaximumRetryAttempts: 0}}}
+  ShopListOrders:
+    Type: AWS::Lambda::Function
+    Condition: IsShop
+    Properties:
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: index.handler
+      Role: !GetAtt Run.Arn
+      Timeout: 30
+      MemorySize: 256
+      LoggingConfig: {LogGroup: !Ref Logs}
+      Environment: {Variables: {TABLE: !Ref ShopCarts}}
+      Tags: [{Key: team, Value: shop}, {Key: env, Value: prod}, {Key: app, Value: shop-api}, {Key: owner, Value: shop-team}]
+      Code:
+        ZipFile: |
+          import os, time, uuid
+          import boto3
+          E = os.environ
+
+          def handler(event, context):
+              boto3.client("dynamodb").put_item(TableName=E["TABLE"], Item={"id": {"S": uuid.uuid4().hex}, "expires": {"N": str(int(time.time()) + 86400)}})
+              if E.get("QUEUE"):
+                  boto3.client("sqs").send_message(QueueUrl=E["QUEUE"], MessageBody="order")
+              if E.get("TOPIC"):
+                  boto3.client("sns").publish(TopicArn=E["TOPIC"], Message="hello")
+              return {"ok": True}
+  ShopWorker:
+    Type: AWS::Lambda::Function
+    Condition: IsShop
+    Metadata: {com.aws.cloudformation.Context: {why: "A deliberate outlier: an older runtime, Intel and 1024 MB, so policies and suggestions have something to find."}}
+    Properties:
+      Runtime: python3.12
+      Architectures: [x86_64]
+      Handler: index.handler
+      Role: !GetAtt Run.Arn
+      Timeout: 30
+      MemorySize: 1024
+      LoggingConfig: {LogGroup: !Ref Logs}
+      Environment: {Variables: {TABLE: !Ref ShopOrders}}
+      Tags: [{Key: team, Value: shop}, {Key: env, Value: prod}, {Key: app, Value: shop-api}, {Key: owner, Value: shop-team}]
+      Code:
+        ZipFile: |
+          import os, time, uuid
+          import boto3
+          E = os.environ
+
+          def handler(event, context):
+              boto3.client("dynamodb").put_item(TableName=E["TABLE"], Item={"id": {"S": uuid.uuid4().hex}, "expires": {"N": str(int(time.time()) + 86400)}})
+              if E.get("QUEUE"):
+                  boto3.client("sqs").send_message(QueueUrl=E["QUEUE"], MessageBody="order")
+              if E.get("TOPIC"):
+                  boto3.client("sns").publish(TopicArn=E["TOPIC"], Message="hello")
+              return {"ok": True}
+  ShopWorkerSource:
+    Type: AWS::Lambda::EventSourceMapping
+    Condition: IsShop
+    Properties: {EventSourceArn: !GetAtt ShopQueue.Arn, FunctionName: !Ref ShopWorker, BatchSize: 10, MaximumBatchingWindowInSeconds: 30}
+  EventsRaw:
+    Type: AWS::DynamoDB::Table
+    Condition: IsEvents
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{AttributeName: id, AttributeType: S}]
+      KeySchema: [{AttributeName: id, KeyType: HASH}]
+      PointInTimeRecoverySpecification: {PointInTimeRecoveryEnabled: true}
+      TimeToLiveSpecification: {AttributeName: expires, Enabled: true}
+      Tags: [{Key: team, Value: data}, {Key: env, Value: prod}, {Key: app, Value: events-pipeline}, {Key: owner, Value: data-team}]
+  EventsSessions:
+    Type: AWS::DynamoDB::Table
+    Condition: IsEvents
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{AttributeName: id, AttributeType: S}]
+      KeySchema: [{AttributeName: id, KeyType: HASH}]
+      PointInTimeRecoverySpecification: {PointInTimeRecoveryEnabled: true}
+      TimeToLiveSpecification: {AttributeName: expires, Enabled: true}
+      Tags: [{Key: team, Value: data}, {Key: env, Value: prod}, {Key: app, Value: events-pipeline}, {Key: owner, Value: data-team}]
+  EventsDaily:
+    Type: AWS::DynamoDB::Table
+    Condition: IsEvents
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Metadata: {com.aws.cloudformation.Context: {why: "A deliberate outlier: the only table with provisioned capacity (1 read, 1 write, about 0.60 USD a month)."}}
+    Properties:
+      BillingMode: PROVISIONED
+      ProvisionedThroughput: {ReadCapacityUnits: 1, WriteCapacityUnits: 1}
+      AttributeDefinitions: [{AttributeName: id, AttributeType: S}]
+      KeySchema: [{AttributeName: id, KeyType: HASH}]
+      PointInTimeRecoverySpecification: {PointInTimeRecoveryEnabled: true}
+      TimeToLiveSpecification: {AttributeName: expires, Enabled: true}
+      Tags: [{Key: team, Value: data}, {Key: env, Value: prod}, {Key: app, Value: events-pipeline}, {Key: owner, Value: data-team}]
+  EventsArchive:
+    Type: AWS::S3::Bucket
+    Condition: IsEvents
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Metadata: {com.aws.cloudformation.Context: {why: "A deliberate outlier: the one bucket of these applications that does not keep old versions."}}
+    Properties:
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      BucketEncryption: {ServerSideEncryptionConfiguration: [{ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}}]}
+      Tags: [{Key: team, Value: data}, {Key: env, Value: prod}, {Key: app, Value: events-pipeline}, {Key: owner, Value: data-team}]
+  EventsArchivePolicy:
+    Type: AWS::S3::BucketPolicy
+    Condition: IsEvents
+    Properties:
+      Bucket: !Ref EventsArchive
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{Sid: TlsOnly, Effect: Deny, Principal: "*", Action: "s3:*", Resource: [!GetAtt EventsArchive.Arn, !Sub "${EventsArchive.Arn}/*"], Condition: {Bool: {"aws:SecureTransport": "false"}}}]
+  EventsIngest:
+    Type: AWS::Lambda::Function
+    Condition: IsEvents
+    Properties:
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: index.handler
+      Role: !GetAtt Run.Arn
+      Timeout: 30
+      MemorySize: 256
+      LoggingConfig: {LogGroup: !Ref Logs}
+      Environment: {Variables: {TABLE: !Ref EventsRaw}}
+      Tags: [{Key: team, Value: data}, {Key: env, Value: prod}, {Key: app, Value: events-pipeline}, {Key: owner, Value: data-team}]
+      Code:
+        ZipFile: |
+          import os, time, uuid
+          import boto3
+          E = os.environ
+
+          def handler(event, context):
+              boto3.client("dynamodb").put_item(TableName=E["TABLE"], Item={"id": {"S": uuid.uuid4().hex}, "expires": {"N": str(int(time.time()) + 86400)}})
+              if E.get("QUEUE"):
+                  boto3.client("sqs").send_message(QueueUrl=E["QUEUE"], MessageBody="order")
+              if E.get("TOPIC"):
+                  boto3.client("sns").publish(TopicArn=E["TOPIC"], Message="hello")
+              return {"ok": True}
+  EventsIngestClock:
+    Type: AWS::Scheduler::Schedule
+    Condition: IsEvents
+    Properties: {ScheduleExpression: rate(1 hour), FlexibleTimeWindow: {Mode: FLEXIBLE, MaximumWindowInMinutes: 30}, Target: {Arn: !GetAtt EventsIngest.Arn, RoleArn: !GetAtt Clock.Arn, RetryPolicy: {MaximumRetryAttempts: 0}}}
+  EventsSessionise:
+    Type: AWS::Lambda::Function
+    Condition: IsEvents
+    Properties:
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: index.handler
+      Role: !GetAtt Run.Arn
+      Timeout: 30
+      MemorySize: 256
+      LoggingConfig: {LogGroup: !Ref Logs}
+      Environment: {Variables: {TABLE: !Ref EventsSessions}}
+      Tags: [{Key: team, Value: data}, {Key: env, Value: prod}, {Key: app, Value: events-pipeline}, {Key: owner, Value: data-team}]
+      Code:
+        ZipFile: |
+          import os, time, uuid
+          import boto3
+          E = os.environ
+
+          def handler(event, context):
+              boto3.client("dynamodb").put_item(TableName=E["TABLE"], Item={"id": {"S": uuid.uuid4().hex}, "expires": {"N": str(int(time.time()) + 86400)}})
+              if E.get("QUEUE"):
+                  boto3.client("sqs").send_message(QueueUrl=E["QUEUE"], MessageBody="order")
+              if E.get("TOPIC"):
+                  boto3.client("sns").publish(TopicArn=E["TOPIC"], Message="hello")
+              return {"ok": True}
+  EventsSessioniseClock:
+    Type: AWS::Scheduler::Schedule
+    Condition: IsEvents
+    Properties: {ScheduleExpression: rate(4 hours), FlexibleTimeWindow: {Mode: FLEXIBLE, MaximumWindowInMinutes: 30}, Target: {Arn: !GetAtt EventsSessionise.Arn, RoleArn: !GetAtt Clock.Arn, RetryPolicy: {MaximumRetryAttempts: 0}}}
+  EventsAggregate:
+    Type: AWS::Lambda::Function
+    Condition: IsEvents
+    Properties:
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: index.handler
+      Role: !GetAtt Run.Arn
+      Timeout: 30
+      MemorySize: 256
+      LoggingConfig: {LogGroup: !Ref Logs}
+      Environment: {Variables: {TABLE: !Ref EventsDaily}}
+      Tags: [{Key: team, Value: data}, {Key: env, Value: prod}, {Key: app, Value: events-pipeline}, {Key: owner, Value: data-team}]
+      Code:
+        ZipFile: |
+          import os, time, uuid
+          import boto3
+          E = os.environ
+
+          def handler(event, context):
+              boto3.client("dynamodb").put_item(TableName=E["TABLE"], Item={"id": {"S": uuid.uuid4().hex}, "expires": {"N": str(int(time.time()) + 86400)}})
+              if E.get("QUEUE"):
+                  boto3.client("sqs").send_message(QueueUrl=E["QUEUE"], MessageBody="order")
+              if E.get("TOPIC"):
+                  boto3.client("sns").publish(TopicArn=E["TOPIC"], Message="hello")
+              return {"ok": True}
+  EventsAggregateClock:
+    Type: AWS::Scheduler::Schedule
+    Condition: IsEvents
+    Properties: {ScheduleExpression: rate(1 day), FlexibleTimeWindow: {Mode: FLEXIBLE, MaximumWindowInMinutes: 30}, Target: {Arn: !GetAtt EventsAggregate.Arn, RoleArn: !GetAtt Clock.Arn, RetryPolicy: {MaximumRetryAttempts: 0}}}
+  EventsExport:
+    Type: AWS::Lambda::Function
+    Condition: IsEvents
+    Metadata: {com.aws.cloudformation.Context: {why: "A deliberate outlier: an older runtime on Intel, and never invoked, so an idle-function policy has something to find."}}
+    Properties:
+      Runtime: python3.11
+      Architectures: [x86_64]
+      Handler: index.handler
+      Role: !GetAtt Run.Arn
+      Timeout: 30
+      MemorySize: 256
+      LoggingConfig: {LogGroup: !Ref Logs}
+      Environment: {Variables: {TABLE: !Ref EventsRaw}}
+      Tags: [{Key: team, Value: data}, {Key: env, Value: prod}, {Key: app, Value: events-pipeline}, {Key: owner, Value: data-team}]
+      Code:
+        ZipFile: |
+          import os, time, uuid
+          import boto3
+          E = os.environ
+
+          def handler(event, context):
+              boto3.client("dynamodb").put_item(TableName=E["TABLE"], Item={"id": {"S": uuid.uuid4().hex}, "expires": {"N": str(int(time.time()) + 86400)}})
+              if E.get("QUEUE"):
+                  boto3.client("sqs").send_message(QueueUrl=E["QUEUE"], MessageBody="order")
+              if E.get("TOPIC"):
+                  boto3.client("sns").publish(TopicArn=E["TOPIC"], Message="hello")
+              return {"ok": True}
+  NotifySubscriptions:
+    Type: AWS::DynamoDB::Table
+    Condition: IsNotify
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{AttributeName: id, AttributeType: S}]
+      KeySchema: [{AttributeName: id, KeyType: HASH}]
+      PointInTimeRecoverySpecification: {PointInTimeRecoveryEnabled: true}
+      TimeToLiveSpecification: {AttributeName: expires, Enabled: true}
+      Tags: [{Key: team, Value: growth}, {Key: env, Value: dev}, {Key: app, Value: notifications}, {Key: owner, Value: growth-team}]
+  NotifyOutbox:
+    Type: AWS::DynamoDB::Table
+    Condition: IsNotify
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{AttributeName: id, AttributeType: S}]
+      KeySchema: [{AttributeName: id, KeyType: HASH}]
+      PointInTimeRecoverySpecification: {PointInTimeRecoveryEnabled: true}
+      TimeToLiveSpecification: {AttributeName: expires, Enabled: true}
+      Tags: [{Key: team, Value: growth}, {Key: env, Value: dev}, {Key: app, Value: notifications}]
+  NotifyTemplates:
+    Type: AWS::S3::Bucket
+    Condition: IsNotify
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      BucketEncryption: {ServerSideEncryptionConfiguration: [{ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}}]}
+      VersioningConfiguration: {Status: Enabled}
+      LifecycleConfiguration: {Rules: [{Id: old-versions, Status: Enabled, NoncurrentVersionExpiration: {NoncurrentDays: 7}}]}
+      Tags: [{Key: team, Value: growth}, {Key: env, Value: dev}, {Key: app, Value: notifications}, {Key: owner, Value: growth-team}]
+  NotifyTemplatesPolicy:
+    Type: AWS::S3::BucketPolicy
+    Condition: IsNotify
+    Properties:
+      Bucket: !Ref NotifyTemplates
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{Sid: TlsOnly, Effect: Deny, Principal: "*", Action: "s3:*", Resource: [!GetAtt NotifyTemplates.Arn, !Sub "${NotifyTemplates.Arn}/*"], Condition: {Bool: {"aws:SecureTransport": "false"}}}]
+  NotifyTopic:  # test messages only, so it is not encrypted with a key that would need its own permissions
+    Type: AWS::SNS::Topic
+    Condition: IsNotify
+    Properties: {Tags: [{Key: team, Value: growth}, {Key: env, Value: dev}, {Key: app, Value: notifications}, {Key: owner, Value: growth-team}]}
+  NotifySchedule:
+    Type: AWS::Lambda::Function
+    Condition: IsNotify
+    Properties:
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: index.handler
+      Role: !GetAtt Run.Arn
+      Timeout: 30
+      MemorySize: 256
+      LoggingConfig: {LogGroup: !Ref Logs}
+      Environment: {Variables: {TABLE: !Ref NotifyOutbox, TOPIC: !Ref NotifyTopic}}
+      Tags: [{Key: team, Value: growth}, {Key: env, Value: dev}, {Key: app, Value: notifications}, {Key: owner, Value: growth-team}]
+      Code:
+        ZipFile: |
+          import os, time, uuid
+          import boto3
+          E = os.environ
+
+          def handler(event, context):
+              boto3.client("dynamodb").put_item(TableName=E["TABLE"], Item={"id": {"S": uuid.uuid4().hex}, "expires": {"N": str(int(time.time()) + 86400)}})
+              if E.get("QUEUE"):
+                  boto3.client("sqs").send_message(QueueUrl=E["QUEUE"], MessageBody="order")
+              if E.get("TOPIC"):
+                  boto3.client("sns").publish(TopicArn=E["TOPIC"], Message="hello")
+              return {"ok": True}
+  NotifyScheduleClock:
+    Type: AWS::Scheduler::Schedule
+    Condition: IsNotify
+    Properties: {ScheduleExpression: rate(2 hours), FlexibleTimeWindow: {Mode: FLEXIBLE, MaximumWindowInMinutes: 30}, Target: {Arn: !GetAtt NotifySchedule.Arn, RoleArn: !GetAtt Clock.Arn, RetryPolicy: {MaximumRetryAttempts: 0}}}
+  NotifySend:
+    Type: AWS::Lambda::Function
+    Condition: IsNotify
+    Properties:
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: index.handler
+      Role: !GetAtt Run.Arn
+      Timeout: 30
+      MemorySize: 256
+      LoggingConfig: {LogGroup: !Ref Logs}
+      Environment: {Variables: {TABLE: !Ref NotifyOutbox}}
+      Tags: [{Key: team, Value: growth}, {Key: env, Value: dev}, {Key: app, Value: notifications}, {Key: owner, Value: growth-team}]
+      Code:
+        ZipFile: |
+          import os, time, uuid
+          import boto3
+          E = os.environ
+
+          def handler(event, context):
+              boto3.client("dynamodb").put_item(TableName=E["TABLE"], Item={"id": {"S": uuid.uuid4().hex}, "expires": {"N": str(int(time.time()) + 86400)}})
+              if E.get("QUEUE"):
+                  boto3.client("sqs").send_message(QueueUrl=E["QUEUE"], MessageBody="order")
+              if E.get("TOPIC"):
+                  boto3.client("sns").publish(TopicArn=E["TOPIC"], Message="hello")
+              return {"ok": True}
+  NotifySendSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: IsNotify
+    Properties: {TopicArn: !Ref NotifyTopic, Protocol: lambda, Endpoint: !GetAtt NotifySend.Arn}
+  NotifySendPermission:
+    Type: AWS::Lambda::Permission
+    Condition: IsNotify
+    Properties: {FunctionName: !Ref NotifySend, Action: lambda:InvokeFunction, Principal: sns.amazonaws.com, SourceArn: !Ref NotifyTopic, SourceAccount: !Ref "AWS::AccountId"}
+  NotifyDigest:
+    Type: AWS::Lambda::Function
+    Condition: IsNotify
+    Properties:
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: index.handler
+      Role: !GetAtt Run.Arn
+      Timeout: 30
+      MemorySize: 256
+      LoggingConfig: {LogGroup: !Ref Logs}
+      Environment: {Variables: {TABLE: !Ref NotifySubscriptions}}
+      Tags: [{Key: team, Value: growth}, {Key: env, Value: dev}, {Key: app, Value: notifications}, {Key: owner, Value: growth-team}]
+      Code:
+        ZipFile: |
+          import os, time, uuid
+          import boto3
+          E = os.environ
+
+          def handler(event, context):
+              boto3.client("dynamodb").put_item(TableName=E["TABLE"], Item={"id": {"S": uuid.uuid4().hex}, "expires": {"N": str(int(time.time()) + 86400)}})
+              if E.get("QUEUE"):
+                  boto3.client("sqs").send_message(QueueUrl=E["QUEUE"], MessageBody="order")
+              if E.get("TOPIC"):
+                  boto3.client("sns").publish(TopicArn=E["TOPIC"], Message="hello")
+              return {"ok": True}
+  NotifyDigestClock:
+    Type: AWS::Scheduler::Schedule
+    Condition: IsNotify
+    Properties: {ScheduleExpression: rate(1 day), FlexibleTimeWindow: {Mode: FLEXIBLE, MaximumWindowInMinutes: 30}, Target: {Arn: !GetAtt NotifyDigest.Arn, RoleArn: !GetAtt Clock.Arn, RetryPolicy: {MaximumRetryAttempts: 0}}}
+  NotifyCleanup:
+    Type: AWS::Lambda::Function
+    Condition: IsNotify
+    Properties:
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: index.handler
+      Role: !GetAtt Run.Arn
+      Timeout: 30
+      MemorySize: 256
+      LoggingConfig: {LogGroup: !Ref Logs}
+      Environment: {Variables: {TABLE: !Ref NotifySubscriptions}}
+      Tags: [{Key: team, Value: growth}, {Key: env, Value: dev}, {Key: app, Value: notifications}, {Key: owner, Value: growth-team}]
+      Code:
+        ZipFile: |
+          import os, time, uuid
+          import boto3
+          E = os.environ
+
+          def handler(event, context):
+              boto3.client("dynamodb").put_item(TableName=E["TABLE"], Item={"id": {"S": uuid.uuid4().hex}, "expires": {"N": str(int(time.time()) + 86400)}})
+              if E.get("QUEUE"):
+                  boto3.client("sqs").send_message(QueueUrl=E["QUEUE"], MessageBody="order")
+              if E.get("TOPIC"):
+                  boto3.client("sns").publish(TopicArn=E["TOPIC"], Message="hello")
+              return {"ok": True}

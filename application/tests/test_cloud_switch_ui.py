@@ -1,0 +1,289 @@
+"""The AWS / Azure switch: each cloud is its own workspace with the same menu, Azure showing only the pages that work on Azure data."""
+import json
+import os
+
+from playwright.sync_api import expect
+
+from costlens.query import azure_costs as az
+from costlens.query.virtual_tags import AZURE_FIELDS, OPERATORS
+
+from tests.test_ui import app_url, browser, chrome, page, playwright  # noqa: F401 - fixtures
+
+SUBSCRIPTION = "a54bc50d-aed4-4161-811c-f62db29603ad"
+AZURE_STATUS = {
+    "backend": "cloud", "data_mode": "cloud", "cloud": "azure", "currency": "INR", "reference_date": "2026-12-18",
+    "data_from": "2026-12-01", "data_through": "2026-12-17", "lag_days": 1, "freshness": "snapshot",
+    "accounts": [{"id": SUBSCRIPTION, "name": "Sponsorship"}],
+    "coverage": {"periods": [{"period": "2026-12", "status": "observed", "revisions_applied": None, "execution_id": "q1", "export_timestamp": None,
+                              "data_through": "2026-12-17"}], "has_data": True, "data_through": "2026-12-17", "notes": []},
+    "sources": [{"key": "azure_cost", "name": "Azure cost export", "purpose": "Daily actual cost and usage", "state": "connected", "detail": "Registered Athena source: azure_cost"}],
+    "deliveries": [], "delivery_issues": [], "permissions": {"azure_access": "scoped_read", "detail": "Nothing is written to Azure."},
+    "model": {"mode": "deterministic", "label": "Deterministic mode", "detail": "Rules"}, "planned_modules": [], "active_modules": [],
+    "email": {}, "workflow_enabled": False, "sign_out": False, "aws_writes": False, "workflow_stages": []}
+AZURE_DIMENSIONS = {"service": [{"value": "Virtual Machines", "label": "Virtual Machines"}], "account": [{"value": SUBSCRIPTION, "label": "Sponsorship"}],
+                    "region": [{"value": "centralindia", "label": "centralindia"}], "resource_group": [{"value": "costlens", "label": "costlens"}],
+                    "usage_type": [], "line_item_type": [], "tags": {}}
+
+
+def serve_azure(page, seen):
+    """Answer the Azure workspace's calls as a connected Azure backend would; AWS calls go to the real local server."""
+    from tests.test_azure import TODAY, facts
+
+    def answer(route):
+        request = route.request
+        path = request.url.split("://", 1)[1].split("/", 1)[1].split("?")[0]
+        seen.append(("/" + path, request.headers.get("x-costlens-cloud")))
+        if request.headers.get("x-costlens-cloud") != "azure":
+            return route.continue_()
+        body = {"api/status": AZURE_STATUS, "api/dimensions": AZURE_DIMENSIONS, "api/dashboards": {"dashboards": [], "boards": []},
+                "api/virtual-tags": {"tags": [], "fields": AZURE_FIELDS, "operators": OPERATORS, "can_edit": True},
+                "api/conversations": {"conversations": []}, "api/reports": {"reports": []}}.get(path)
+        if path == "api/query":  # the real Azure query code over made-up rows (tests.test_azure.AzureAthena)
+            from costlens import clouds
+            from costlens.query import cloud_dashboard
+            from tests.test_azure import azure_backend
+            query = json.loads(request.post_data)["query"]
+            seen.append(("query", query))
+            token = clouds.CLOUD.set("azure")
+            try:
+                body = {"result": cloud_dashboard.dashboard(azure_backend(), query)}
+            finally:
+                clouds.CLOUD.reset(token)
+        if path in ("api/ai-costs", "api/kpis", "api/topology"):  # tests.test_azure_screens
+            from tests import test_azure_screens
+            body = test_azure_screens.page_answer(path)
+        if path in ("api/whatif/sections", "api/whatif"):  # What-if over the Azure export (tests.test_azure_whatif)
+            from tests import test_azure_whatif
+            body = test_azure_whatif.answer(path, json.loads(request.post_data) if request.post_data else {})
+        if path == "api/azure":
+            body = az.report(facts(), request.url.split("period=")[1], TODAY)
+        if path == "api/optimize":
+            from urllib.parse import parse_qs, urlsplit
+            from costlens.query import optimize_lake
+            from tests.test_azure_optimize import sample_report
+            body = optimize_lake.view(sample_report()[1], parse_qs(urlsplit(request.url).query)["view"][0])
+        if body is None:
+            return route.fulfill(status=503, content_type="application/json", body=json.dumps({"error": "Not stubbed in this test"}))
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+    page.route("**/api/**", answer)
+
+
+def test_without_an_azure_export_the_azure_workspace_says_how_to_connect(page, app_url):  # noqa: F811
+    page.goto(app_url)
+    page.wait_for_load_state("networkidle")
+    switch = page.locator("#cloudSwitch")
+    assert switch.get_by_role("button", name="AWS").get_attribute("aria-pressed") == "true"
+    switch.get_by_role("button", name="Azure").click()
+    page.locator("#azurePage", has_text="Not connected yet").wait_for()
+    assert "needs the cloud backend" in page.locator("#azurePage").inner_text()  # the local server has no Azure data
+    assert page.locator("#view-chat").is_hidden() and page.locator(".aws-nav").is_hidden() and page.locator("#dataCard").is_hidden()
+    assert page.locator("#topbarKicker").inner_text() == "Azure"
+    page.evaluate("window.CostLens.showView('optimize')")  # an AWS page cannot open in the Azure workspace
+    assert page.locator("#view-optimize").is_hidden() and page.locator("#view-azure").is_visible()
+    page.reload()
+    page.locator("#azurePage", has_text="Not connected yet").wait_for()
+    for name, width in (("wide", 1440), ("phone", 390)):
+        page.set_viewport_size({"width": width, "height": 900})
+        page.wait_for_timeout(600)
+        assert page.evaluate("document.querySelector('.topbar').scrollWidth <= document.querySelector('.topbar').clientWidth + 1")
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.get_by_role("button", name="Back to AWS").click()
+    page.locator("#view-chat").wait_for()
+    page.wait_for_load_state("networkidle")
+    assert page.locator(".nav-item[data-view='optimize']").is_visible()
+    assert switch.get_by_role("button", name="AWS").get_attribute("aria-pressed") == "true"
+
+
+def test_the_azure_workspace_has_the_aws_menu_and_says_which_modules_are_coming(page, app_url):  # noqa: F811
+    seen = []
+    serve_azure(page, seen)
+    page.goto(app_url)
+    page.wait_for_load_state("networkidle")
+    page.locator("#cloudSwitch").get_by_role("button", name="Azure").click()
+    page.wait_for_load_state("networkidle")
+    assert page.locator("#question").get_attribute("placeholder") == "Ask about your Azure costs…"
+    menu = page.locator(".nav-item[data-view]:visible").all_inner_texts()
+    assert [m.split("\n")[0] for m in menu] == ["Visualize", "Optimize", "Commitments", "Govern", "Actions", "Anomalies", "Budgets & forecasting",
+                                                "Conversations", "Reports", "Memory", "Agent runs", "Saved dashboards", "Data & coverage"]
+    assert page.locator("#visualizeTabs .section-tab:visible").all_inner_texts() == ["Ask", "Cost explorer", "What-if", "AI costs", "KPI dashboard", "Business groups",
+                                                                                         "Topology"]  # no Overview tab: Ask has the month at a glance
+    assert page.locator("#onboardingNav").is_hidden()  # AWS account setup
+    assert page.locator("#starterSuggestions").get_by_text("Cost by resource group this month").is_visible()  # the data starts this month
+    assert {"Subscription", "Location", "Resource group", "Meter"} <= set(page.evaluate("window.CostLensUI.groupOptions(false).map(o => o[1])"))
+    card = page.locator("#dataCard").inner_text()
+    assert "Subscriptions" in card and "Cost export" in card and "Loaded" in card
+    for module, words in (("commitments", "reservation"), ("govern", "Azure Policy"), ("anomalies", "Unusual daily")):
+        page.locator(f".nav-item[data-view='{module}']").click()
+        soon = page.locator("#soonPage")
+        soon.get_by_text("Coming for Azure").wait_for()
+        assert words in soon.inner_text() and page.locator(f"#view-{module}").is_hidden()  # never the AWS page with AWS figures
+        assert page.locator(f".nav-item[data-view='{module}']").get_attribute("class").split().count("active") == 1
+    # Optimize works on Azure: Advisor's recommendations next to the cost export, in rupees
+    page.locator(".nav-item[data-view='optimize']").click()
+    opt = page.locator("#optimizePage")
+    opt.get_by_text("You could save").wait_for()
+    assert opt.locator(".opt-hero strong").first.inner_text() == "₹2,800" and "With a savings plan" in opt.inner_text()
+    assert "changes nothing in Azure" in opt.inner_text() and "$" not in opt.locator(".opt-hero").inner_text()
+    assert opt.locator(".opt-src").first.inner_text() == "Azure Advisor" and opt.locator(".opt-chat").count() == 0
+    assert opt.locator("thead th").all_inner_texts() == ["Recommendation", "Source", "Monthly savings", "Advisor impact", "Updated"]
+    opt.locator(".opt-section-card[data-section='storage'] .opt-service", has_text="Storage").click()
+    opt.get_by_text("Checked by").wait_for()
+    opt.locator(".opt-row", has_text="Use Standard SSD").click()
+    detail = opt.locator(".opt-detail").inner_text()
+    assert "12.00 USD a month. The bill is in INR, so it is not counted" in detail and "Agent investigation of Azure recommendations comes later" in detail
+    assert opt.get_by_role("link", name="Azure Advisor documentation").get_attribute("href") == "https://aka.ms/aa_lowusagerec"
+    assert page.locator("#optimizeCount").inner_text() == "6"
+    if os.environ.get("SHOTS"):
+        page.screenshot(path=f"{os.environ['SHOTS']}/azure-optimize-storage.png")
+        opt.locator(".opt-pick", has_text="All").first.click()
+        opt.get_by_text("Largest savings").wait_for()
+        page.screenshot(path=f"{os.environ['SHOTS']}/azure-optimize.png", full_page=True)
+    page.locator(".nav-item[data-view='chat']").click()
+    for view, words in (("commitments", "Reservation and savings plan recommendations from Azure Advisor"), ("anomalies", "Unusual daily changes in Azure cost")):
+        page.locator(f".nav-item[data-view='{view}']").click()
+        page.locator("#soonPage").get_by_text(words).wait_for()
+        assert page.locator(f"#view-{view}").is_hidden()  # never the AWS page
+    page.locator("#soonPage").get_by_role("button", name="Ask about Azure costs").click()
+    page.locator("#view-chat").wait_for()
+
+    page.evaluate("window.CostLens.showView('azure')")  # the overview opens only while Azure is not connected
+    assert page.locator("#view-chat").is_visible() and page.locator("#view-azure").is_hidden()
+    page.locator("#visualizeTabs").get_by_role("button", name="Business groups").click()
+    page.locator("#virtualPage").get_by_text("Nothing changes in Azure").wait_for()
+    page.locator(".nav-item[data-view='data']").click()
+    page.locator("#dataPage").get_by_text("Azure cost export").first.wait_for()
+    if os.environ.get("SHOTS"):
+        for view in ("chat", "data"):
+            page.evaluate(f"window.CostLens.showView('{view}')")
+            page.wait_for_timeout(500)
+            page.screenshot(path=f"{os.environ['SHOTS']}/azure-workspace-{view}.png")
+    page.evaluate("window.CostLens.showView('chat')")
+    page.evaluate("window.CostLensUI.ask('Why did cost increase last month?')")  # the streamed answer names the workspace too
+    page.wait_for_timeout(800)
+    assert ("/api/ask/stream", "azure") in seen or ("/api/dashboard/plan", "azure") in seen
+    azure_calls = [p for p, cloud in seen if cloud == "azure"]
+    assert {"/api/status", "/api/dimensions", "/api/optimize"} <= set(azure_calls) and "/api/azure" not in azure_calls
+    assert not any(p.startswith(("/api/govern", "/api/anomalies", "/api/budgets", "/api/recommendations")) for p in azure_calls)  # no AWS-only module is asked
+
+    seen.clear()
+    page.locator("#cloudSwitch").get_by_role("button", name="AWS").click()
+    page.wait_for_load_state("networkidle")
+    assert page.locator(".nav-item[data-view='optimize']").is_visible() and page.locator("#question").get_attribute("placeholder") == "Ask about your AWS costs…"
+    assert seen and all(cloud == "aws" for _, cloud in seen)
+
+
+def test_the_azure_cost_explorer_is_the_aws_screen_in_azure_words_and_rupees(page, app_url):  # noqa: F811
+    seen = []
+    serve_azure(page, seen)
+    page.goto(app_url)
+    page.wait_for_load_state("networkidle")
+    page.evaluate("localStorage.setItem('costlens-explorer-azure', JSON.stringify({cost: 'amortized', group: 'line_item_type', filters: {}}))")  # not an Azure choice
+    page.locator("#cloudSwitch").get_by_role("button", name="Azure").click()
+    page.wait_for_load_state("networkidle")
+    page.locator("#visualizeTabs").get_by_role("button", name="Cost explorer").click()
+    box = page.locator("#explorerPage .explorer")
+    assert page.locator("#view-explorer").is_visible() and page.locator("#soonPage").is_hidden()
+    box.locator("tbody tr").first.wait_for()
+    pick = lambda name: box.locator(".explorer-field", has_text=name).locator("select")  # noqa: E731
+    assert pick("Group by").locator("option").all_inner_texts() == ["Service", "Subscription", "Location", "Resource group", "Meter", "Charge type", "No grouping"]
+    assert pick("Cost").locator("option").all_inner_texts() == ["Actual cost"] and pick("Cost").input_value() == "unblended"
+    assert pick("Group by").input_value() == "line_item_type"  # Charge type is an Azure split too, so it is kept
+    pick("Group by").select_option("resource_group")
+    box.locator("tbody tr", has_text="web").wait_for()
+    queries = [q for kind, q in seen if kind == "query"]
+    assert queries[-1]["group_by"] == "resource_group" and queries[-1]["metric"] == "unblended" and queries[-1]["kind"] == "explore"
+    assert [p for p, cloud in seen if p == "/api/query"] and all(cloud == "azure" for p, cloud in seen if p == "/api/query")
+    text = box.inner_text()
+    assert "₹1,200.00" in box.locator("tbody tr", has_text="web").inner_text() and "$" not in text and "null" not in text
+    assert box.locator(".explorer-note").inner_text().startswith("Actual cost")
+    assert box.locator("thead th").all_inner_texts()[0] == "Resource group" and box.locator(".explorer-sums").get_by_text("₹1,700.00").count() == 1
+    if os.environ.get("SHOTS"):
+        page.screenshot(path=f"{os.environ['SHOTS']}/azure-explorer.png", full_page=True)
+    box.get_by_role("button", name="web").click()  # a row opens by service
+    box.locator(".chip", has_text="Resource group: web").wait_for()
+    assert pick("Group by").input_value() == "service"
+    box.locator("tbody tr", has_text="Azure App Service").wait_for()
+    saved = page.evaluate("JSON.parse(localStorage.getItem('costlens-explorer-azure'))")
+    assert saved["filters"] == {"resource_group": ["web"]} and saved["cost"] == "unblended"
+    assert page.evaluate("localStorage.getItem('costlens-explorer')") is None  # the AWS choices are kept apart
+    page.locator(".nav-item[data-view='chat']").click()
+    page.locator("#visualizeTabs").get_by_role("button", name="Cost explorer").click()
+    box.locator(".chip", has_text="Resource group: web").wait_for()  # kept while the page is open
+
+
+def test_the_azure_what_if_is_the_aws_screen_over_the_azure_export(page, app_url):  # noqa: F811
+    seen = []
+    serve_azure(page, seen)
+    page.goto(app_url)
+    page.wait_for_load_state("networkidle")
+    page.locator("#cloudSwitch").get_by_role("button", name="Azure").click()
+    page.wait_for_load_state("networkidle")
+    page.locator("#visualizeTabs").get_by_role("button", name="What-if").click()
+    view = page.locator("#whatifPage")
+    assert page.locator("#view-whatif").is_visible() and page.locator("#soonPage").is_hidden()
+    view.locator(".whatif-section").first.wait_for()
+    assert "Nothing changes in Azure." in view.locator(".page-head").inner_text()
+    tiles = {t.locator("b").inner_text(): t.locator("strong").inner_text() for t in view.locator(".whatif-section").all()}
+    assert tiles["Compute"] == "₹4,562.50" and tiles["Storage"].startswith("₹") and tiles["AI"] == "₹608.33" and "$" not in view.inner_text()
+    assert "things running" in view.locator(".whatif-all").inner_text()
+    if os.environ.get("SHOTS"):
+        page.screenshot(path=f"{os.environ['SHOTS']}/azure-whatif.png", full_page=True)
+    view.locator(".whatif-section[data-section='compute']").click()
+    card = view.locator(".whatif")
+    card.locator("tbody tr").first.wait_for()
+    rows = card.locator("tbody tr").all_inner_texts()
+    assert any("web-1" in r and "Virtual machine" in r and "₹3,041.67" in r for r in rows) and any("ASP-costlens" in r and "App Service plan" in r for r in rows)
+    assert "Already stopped: 1" in card.inner_text() and "old-1" in card.locator(".whatif-ended").text_content()
+    assert card.locator(".dash-foot").inner_text() == "An estimate from the last 30 days of the Azure cost export (up to 19 Dec 2026), actual cost. Nothing changes in Azure."
+    assert "What we found" not in card.inner_text() and "The figures above come from the Azure bill." in card.inner_text()  # no live check; the AI model is off here
+    view.get_by_role("button", name="Virtual machines").click()
+    expect(card.locator("tbody tr")).to_have_count(1)
+    assert "web-1" in card.locator("tbody tr").inner_text()
+    if os.environ.get("SHOTS"):
+        page.screenshot(path=f"{os.environ['SHOTS']}/azure-whatif-compute.png", full_page=True)
+    asked = [p for p, cloud in seen if cloud == "azure"]
+    assert "/api/whatif/sections" in asked and "/api/whatif" in asked
+    assert not any(p in asked for p in ("/api/whatif/stopped", "/api/whatif/check"))  # both read AWS
+
+
+def test_ai_costs_kpis_business_groups_and_topology_open_in_azure(page, app_url):  # noqa: F811
+    seen = []
+    serve_azure(page, seen)
+    page.goto(app_url)
+    page.wait_for_load_state("networkidle")
+    page.locator("#cloudSwitch").get_by_role("button", name="Azure").click()
+    page.wait_for_load_state("networkidle")
+    tabs = page.locator("#visualizeTabs")
+    # AI costs: the sections the Azure bill can answer, in rupees
+    tabs.get_by_role("button", name="AI costs").click()
+    ai = page.locator("#aicostPage")
+    ai.locator(".ai-tile").first.wait_for()
+    assert ai.locator(".ai-tile strong").all_inner_texts() == ["₹640.00", "₹240.00", "₹400.00", "₹400.00"]
+    assert ai.locator(".ai-topic").all_inner_texts() == ["What it pays for", "Owners"] and "From your Azure cost export" in ai.inner_text()
+    ai.get_by_role("button", name="Owners").click()
+    assert "Azure resource" in ai.locator("[data-section='owners'] thead").inner_text() and "costlens-ai" in ai.inner_text()
+    if os.environ.get("SHOTS"):
+        page.wait_for_timeout(300)  # buttons fade their colour over 0.15 s
+        page.screenshot(path=f"{os.environ['SHOTS']}/azure-aicost.png", full_page=True)
+    # KPI dashboard: the own KPIs in rupees, and why the AWS list is not there
+    tabs.get_by_role("button", name="KPI dashboard").click()
+    kp = page.locator("#kpiPage")
+    kp.locator(".kpi-card").first.wait_for()
+    assert kp.locator(".kt-tab").all_inner_texts() == ["Scorecard"] and "has no Azure version" in kp.inner_text()
+    cards = {c.locator("h3").inner_text(): c.locator(".kc-value").inner_text() for c in kp.locator(".kpi-card").all()}
+    assert cards == {"Cost so far": "₹1,640.00", "Month at this pace": "₹2,542.00", "Change on last month": "—", "AI spend": "₹640.00", "Cost with an owner": "75.6%"}
+    if os.environ.get("SHOTS"):
+        page.screenshot(path=f"{os.environ['SHOTS']}/azure-kpis.png", full_page=True)
+    # Business groups: open, with Azure fields
+    tabs.get_by_role("button", name="Business groups").click()
+    page.locator("#view-virtual").get_by_text("Find what belongs together").wait_for()
+    # Topology: resource groups as applications
+    tabs.get_by_role("button", name="Topology").click()
+    tp = page.locator("#topologyPage")
+    tp.locator(".tp").first.wait_for()
+    assert "one for each resource group, read from Azure" in tp.inner_text() and "costlens + network" in tp.inner_text() and "₹3,000.00 in 30 days" in tp.inner_text()
+    assert tp.locator(".tp-box").count() >= 5 and tp.locator(".tp-lines path").count() >= 2 and "From your Terraform code" not in tp.inner_text()
+    if os.environ.get("SHOTS"):
+        page.screenshot(path=f"{os.environ['SHOTS']}/azure-topology.png", full_page=True)
+    asked = [p for p, cloud in seen if cloud == "azure"]
+    assert {"/api/ai-costs", "/api/kpis", "/api/topology"} <= set(asked) and "/api/repositories" not in asked

@@ -1,0 +1,21 @@
+name: CostLens code check
+description: Checks the Terraform and CloudFormation of a pull request against your CostLens policies and estimates the change in monthly cost.
+inputs:
+  costlens-url:
+    description: The address of your CostLens, such as https://costlens.example.com
+    required: true
+  costlens-key:
+    description: A pipeline key made in CostLens (Govern, Code, Pull requests). Keep it in a repository secret.
+    required: true
+  github-token:
+    description: Used to write the comment on the pull request
+    default: ${{ github.token }}
+  path:
+    description: The folder to check, when the infrastructure code is not at the top of the repository
+    default: "."
+  comment:
+    description: Write the result as a comment on the pull request ("true" or "false")
+    default: "true"
+runs:
+  using: node24
+  main: check.js

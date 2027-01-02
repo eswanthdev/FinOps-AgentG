@@ -1,0 +1,621 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Run once in the customer's account (in an organization: the management, or payer, account with ChildAccounts Yes), in the Region where the data should stay, for example ap-south-1 (Mumbai). Everything it
+  creates is in that Region: four private buckets, the read-only role, one setup function and the daily schedules. AWS sets up the
+  bill export and Cost Optimization Hub only through us-east-1, so only those set-up calls go there; their data is delivered to the
+  buckets in this Region and nothing is stored in us-east-1. Compute Optimizer and Cost Optimization Hub are turned on if off and left
+  alone if on; what could not be done is named in the SetupResult output and tried again every hour. Only the CostLens roles for this
+  customer may read the buckets and use the role. Nothing here changes or deletes the customer's own resources.
+Metadata:
+  AWSToolsMetrics: {AWSAgentToolkit: aws-cloudformation@3}
+Parameters:
+  CostLensAccountId: {Type: String, AllowedPattern: "^[0-9]{12}$", Description: The AWS account that runs CostLens for this customer}
+  CostLensRolePrefix: {Type: String, AllowedPattern: "^[a-z][a-z0-9-]{2,24}$", Description: Start of the CostLens role names for this customer. Given by CostLens}
+  ExternalId: {Type: String, AllowedPattern: "^[A-Za-z0-9-]{16,64}$", Description: Given by CostLens. The read-only role opens only with it}
+  Prefix: {Type: String, Default: costlens-lake, AllowedPattern: "^[a-z][a-z0-9-]{2,24}$", Description: "Start of every name this stack creates (buckets, exports, the read-only role). Use a new one if an earlier attempt left anything behind"}
+  ChildAccounts: {Type: String, Default: "No", AllowedValues: ["Yes", "No"], Description: "Yes in an organization's management (payer) account: the same read-only role goes into every child account, new ones included, and Compute Optimizer and Cost Optimization Hub cover them all. No for a single account"}
+Conditions:
+  Children: !Equals [!Ref ChildAccounts, "Yes"]
+Resources:
+  SetupRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: Creates the role Data Exports needs, turns on Compute Optimizer and Cost Optimization Hub if they are off, and creates the hub export.
+      AssumeRolePolicyDocument: {Version: "2012-10-17", Statement: [{Effect: Allow, Principal: {Service: lambda.amazonaws.com}, Action: "sts:AssumeRole", Condition: {StringEquals: {"aws:SourceAccount": !Ref "AWS::AccountId"}}}]}
+      Policies:
+        - PolicyName: turn-on-cost-services
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - {Effect: Allow, Action: ["logs:CreateLogStream", "logs:PutLogEvents"], Resource: !GetAtt SetupLogs.Arn}
+              - {Effect: Allow, Action: ["compute-optimizer:UpdateEnrollmentStatus", "compute-optimizer:GetEnrollmentStatus", "cost-optimization-hub:UpdateEnrollmentStatus", "cost-optimization-hub:ListEnrollmentStatuses", "cost-optimization-hub:GetPreferences"], Resource: "*"}
+              # in an account that belongs to an organisation, turning the hub on registers it with AWS Organizations
+              - {Effect: Allow, Action: ["organizations:DescribeOrganization", "organizations:ListAWSServiceAccessForOrganization", "organizations:ListRoots"], Resource: "*"}
+              - {Effect: Allow, Action: "organizations:EnableAWSServiceAccess", Resource: "*", Condition: {StringEquals: {"organizations:ServicePrincipal": ["cost-optimization-hub.bcm.amazonaws.com", "compute-optimizer.amazonaws.com", "member.org.stacksets.cloudformation.amazonaws.com", "storage-lens.s3.amazonaws.com"]}}}
+              # with child accounts: lets CloudFormation StackSets place the read-only role in them (trusted access)
+              - {Effect: Allow, Action: ["cloudformation:ActivateOrganizationsAccess", "cloudformation:DescribeOrganizationsAccess"], Resource: "*"}
+              - Effect: Allow  # the roles AWS itself uses for these services, nothing else
+                Action: ["iam:CreateServiceLinkedRole", "iam:PutRolePolicy", "iam:AttachRolePolicy"]
+                Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/*"
+                Condition: {StringLikeIfExists: {"iam:AWSServiceName": ["bcm-data-exports.amazonaws.com", "compute-optimizer.amazonaws.com", "cost-optimization-hub.bcm.amazonaws.com", "stacksets.cloudformation.amazonaws.com", "member.org.stacksets.cloudformation.amazonaws.com", "storage-lens.s3.amazonaws.com"]}}
+              - {Effect: Allow, Action: "iam:GetRole", Resource: [!Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/*", !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/AWSServiceRoleForCloudFormationStackSets*"]}  # StackSets checks its own role exists
+              - {Effect: Allow, Action: "bcm-data-exports:ListExports", Resource: "*"}
+              - {Effect: Allow, Action: "bcm-data-exports:CreateExport", Resource: [!Sub "arn:${AWS::Partition}:bcm-data-exports:us-east-1:${AWS::AccountId}:table/COST_OPTIMIZATION_RECOMMENDATIONS", !Sub "arn:${AWS::Partition}:bcm-data-exports:us-east-1:${AWS::AccountId}:table/COST_AND_USAGE_REPORT", !Sub "arn:${AWS::Partition}:bcm-data-exports:us-east-1:${AWS::AccountId}:export/*"]}
+              - {Effect: Allow, Action: ["cur:PutReportDefinition", "cur:DescribeReportDefinitions"], Resource: "*"}  # AWS also asks for these to export the bill  # AWS checks this before the new export has a name
+              - {Effect: Allow, Action: "bcm-data-exports:DeleteExport", Resource: [!Sub "arn:${AWS::Partition}:bcm-data-exports:us-east-1:${AWS::AccountId}:export/${Prefix}-coh-*", !Sub "arn:${AWS::Partition}:bcm-data-exports:us-east-1:${AWS::AccountId}:export/${Prefix}-cur-*"]}  # only the exports made here
+              - {Effect: Allow, Action: ["cost-optimization-hub:ListRecommendations", "cost-optimization-hub:GetRecommendation"], Resource: "*"}
+  SetupLogs:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties: {LogGroupName: !Sub "/aws/lambda/${Prefix}-setup", RetentionInDays: 30}
+  Setup:  # always tells CloudFormation it succeeded: an optional service must never fail or hang the customer's stack
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${Prefix}-setup"
+      Description: Turns on Compute Optimizer and Cost Optimization Hub if they are off and creates the hub export (CostLens)
+      Runtime: python3.13
+      Handler: index.handler
+      Role: !GetAtt SetupRole.Arn
+      Timeout: 150
+      LoggingConfig: {LogGroup: !Ref SetupLogs}
+      Environment: {Variables: {EXPORT: !Sub "${Prefix}-coh", BUCKET: !Ref CohBucket, CUR_EXPORT: !Sub "${Prefix}-cur", CUR_BUCKET: !Ref CurBucket, REGION: !Ref "AWS::Region", CHILDREN: !Ref ChildAccounts, ACCOUNT: !Ref "AWS::AccountId"}}
+      Code:
+        ZipFile: |
+          import json, os, time, urllib.request
+          import boto3
+          R = "us-east-1"
+          CUR_COLUMNS = (
+                     "identity_line_item_id, identity_time_interval, bill_invoice_id, bill_invoicing_entity, "
+                     "bill_billing_entity, bill_bill_type, bill_payer_account_id, bill_payer_account_name, "
+                     "bill_billing_period_start_date, bill_billing_period_end_date, line_item_usage_account_id, "
+                     "line_item_usage_account_name, line_item_line_item_type, line_item_usage_start_date, "
+                     "line_item_usage_end_date, line_item_product_code, line_item_usage_type, line_item_operation, "
+                     "line_item_availability_zone, line_item_resource_id, line_item_usage_amount, "
+                     "line_item_normalization_factor, line_item_normalized_usage_amount, line_item_currency_code, "
+                     "line_item_unblended_rate, line_item_unblended_cost, line_item_blended_rate, line_item_blended_cost, "
+                     "line_item_line_item_description, line_item_tax_type, line_item_net_unblended_rate, "
+                     "line_item_net_unblended_cost, line_item_legal_entity, product_servicecode, product_operation, "
+                     "product_usagetype, product_sku, product_product_family, product_location, product_region_code, "
+                     "product_from_region_code, product_to_region_code, product_instance_family, product_instance_type, "
+                     "product_pricing_unit, product, pricing_lease_contract_length, pricing_offering_class, "
+                     "pricing_purchase_option, pricing_currency, pricing_public_on_demand_rate, pricing_public_on_demand_cost, "
+                     "pricing_term, pricing_unit, reservation_availability_zone, reservation_start_time, reservation_end_time, "
+                     "reservation_modification_status, reservation_amortized_upfront_cost_for_usage, "
+                     "reservation_amortized_upfront_fee_for_billing_period, "
+                     "reservation_unused_amortized_upfront_fee_for_billing_period, reservation_recurring_fee_for_usage, "
+                     "reservation_unused_recurring_fee, reservation_effective_cost, reservation_upfront_value, "
+                     "reservation_net_effective_cost, reservation_normalized_units_per_reservation, "
+                     "reservation_number_of_reservations, reservation_reservation_a_r_n, reservation_subscription_id, "
+                     "reservation_total_reserved_normalized_units, reservation_total_reserved_units, "
+                     "reservation_units_per_reservation, reservation_unused_normalized_unit_quantity, "
+                     "reservation_unused_quantity, savings_plan_total_commitment_to_date, savings_plan_savings_plan_a_r_n, "
+                     "savings_plan_savings_plan_rate, savings_plan_used_commitment, savings_plan_savings_plan_effective_cost, "
+                     "savings_plan_amortized_upfront_commitment_for_billing_period, "
+                     "savings_plan_recurring_commitment_for_billing_period, savings_plan_net_savings_plan_effective_cost, "
+                     "savings_plan_start_time, savings_plan_end_time, savings_plan_instance_type_family, "
+                     "savings_plan_offering_type, savings_plan_payment_option, savings_plan_purchase_term, savings_plan_region, "
+                     "discount_bundled_discount, discount_total_discount, discount, resource_tags, tags, cost_category, "
+                     "line_item_iam_principal, cost_analytics_billed_cost, cost_analytics_billed_rate, "
+                     "cost_analytics_effective_cost, cost_analytics_effective_rate, cost_analytics_contracted_cost, "
+                     "cost_analytics_contracted_rate, cost_analytics_list_cost, cost_analytics_list_rate, "
+                     "cost_analytics_public_on_demand_cost, cost_analytics_public_on_demand_rate, "
+                     "cost_analytics_public_equivalent_billed_cost, cost_analytics_public_equivalent_billed_rate, "
+                     "cost_analytics_public_equivalent_effective_cost, cost_analytics_public_equivalent_effective_rate"
+          )
+          COLUMNS = (
+                     "account_id, account_name, action_type, currency_code, current_resource_details, current_resource_summary, "
+                     "current_resource_type, estimated_monthly_cost_after_discount, estimated_monthly_cost_before_discount, "
+                     "estimated_monthly_savings_after_discount, estimated_monthly_savings_before_discount, "
+                     "estimated_savings_percentage_after_discount, estimated_savings_percentage_before_discount, "
+                     "implementation_effort, last_refresh_timestamp, recommendation_id, recommendation_lookback_period_in_days, "
+                     "recommendation_source, recommended_resource_details, recommended_resource_summary, "
+                     "recommended_resource_type, region, resource_arn, restart_needed, rollback_possible, tags"
+          )
+
+          CHILDREN = os.environ.get("CHILDREN") == "Yes"
+
+          def answer(event, summary, status="SUCCESS", data=None, pid="costlens-setup"):
+              if not event.get("ResponseURL"): return  # the hourly retry: nobody is waiting
+              body = json.dumps({"Status": status, "Reason": summary[:900], "PhysicalResourceId": pid, "StackId": event["StackId"],
+                                 "RequestId": event["RequestId"], "LogicalResourceId": event["LogicalResourceId"], "Data": dict(data or {}, Summary=summary[:900])}).encode()
+              req = urllib.request.Request(event["ResponseURL"], data=body, method="PUT", headers={"Content-Type": "", "Content-Length": str(len(body))})
+              urllib.request.urlopen(req, timeout=20).read()
+
+          def exports_role():
+              try:
+                  boto3.client("iam").create_service_linked_role(AWSServiceName="bcm-data-exports.amazonaws.com")
+                  return "created"
+              except Exception as e:
+                  if "has been taken" in str(e): return "already there"
+                  raise
+
+          def trusted(principal):  # an organization's management account lets the service see the child accounts
+              o = boto3.client("organizations")
+              on = [s["ServicePrincipal"] for p in o.get_paginator("list_aws_service_access_for_organization").paginate() for s in p["EnabledServicePrincipals"]]
+              if principal not in on: o.enable_aws_service_access(ServicePrincipal=principal)
+
+          def optimizer():
+              co = boto3.client("compute-optimizer", region_name=R)
+              now = co.get_enrollment_status()
+              if not CHILDREN:
+                  if now.get("status") in ("Active", "Pending"): return "already on"
+                  co.update_enrollment_status(status="Active")
+                  return "turned on"
+              if now.get("status") in ("Active", "Pending") and now.get("memberAccountsEnrolled"): return "already on for all accounts"
+              trusted("compute-optimizer.amazonaws.com")
+              co.update_enrollment_status(status="Active", includeMemberAccounts=True)
+              return "turned on for all accounts"
+
+          def hub_on(h):
+              try:
+                  h.get_preferences()
+                  return True
+              except Exception:
+                  return False
+
+          def hub():
+              h = boto3.client("cost-optimization-hub", region_name=R)
+              if CHILDREN:
+                  try:
+                      if h.list_enrollment_statuses(includeOrganizationInfo=True).get("includeMemberAccounts"): return "already on for all accounts"
+                  except Exception:
+                      pass
+                  trusted("cost-optimization-hub.bcm.amazonaws.com")
+                  h.update_enrollment_status(status="Active", includeMemberAccounts=True)
+                  for _ in range(10):
+                      if hub_on(h): break
+                      time.sleep(4)
+                  return "turned on for all accounts"
+              if hub_on(h): return "already on"
+              h.update_enrollment_status(status="Active")
+              for _ in range(10):
+                  if hub_on(h): break
+                  time.sleep(4)
+              return "turned on"
+
+          HERE = os.environ["REGION"]  # where the buckets are; Data Exports itself is only run from us-east-1
+
+          def mine(x, name):
+              return [e for page in x.get_paginator("list_exports").paginate() for e in page["Exports"] if e["ExportName"] == name]
+
+          def make_export(name, bucket, prefix, query, table, settings, description):
+              x = boto3.client("bcm-data-exports", region_name=R)
+              if mine(x, name): return "already there"
+              export = {"Name": name, "Description": description,
+                        "DataQuery": {"QueryStatement": query, "TableConfigurations": {table: settings}},
+                        "DestinationConfigurations": {"S3Destination": {"S3Bucket": bucket, "S3Prefix": prefix, "S3Region": HERE,
+                            "S3OutputConfigurations": {"Compression": "PARQUET", "Format": "PARQUET", "OutputType": "CUSTOM", "Overwrite": "OVERWRITE_REPORT"}}},
+                        "RefreshCadence": {"Frequency": "SYNCHRONOUS"}}
+              for left in (3, 2, 1, 0):  # just after a service is turned on AWS may refuse for a moment
+                  try:
+                      x.create_export(Export=export)
+                      return "created"
+                  except Exception:
+                      if not left: raise
+                      time.sleep(8)
+
+          def bill_export():
+              return make_export(os.environ["CUR_EXPORT"], os.environ["CUR_BUCKET"], "cur", "SELECT " + CUR_COLUMNS + " FROM COST_AND_USAGE_REPORT", "COST_AND_USAGE_REPORT",
+                                 {"TIME_GRANULARITY": "HOURLY", "INCLUDE_RESOURCES": "TRUE", "INCLUDE_MANUAL_DISCOUNT_COMPATIBILITY": "FALSE", "INCLUDE_SPLIT_COST_ALLOCATION_DATA": "FALSE",
+                                  "INCLUDE_STANDARDIZED_COST_AND_RATE": "TRUE", "INCLUDE_IAM_PRINCIPAL_DATA": "TRUE"}, "CUR 2.0 for CostLens")
+
+          def hub_export():
+              return make_export(os.environ["EXPORT"], os.environ["BUCKET"], "coh", "SELECT " + COLUMNS + " FROM COST_OPTIMIZATION_RECOMMENDATIONS", "COST_OPTIMIZATION_RECOMMENDATIONS",
+                                 {"INCLUDE_ALL_RECOMMENDATIONS": "FALSE", "FILTER": "{}"}, "Cost Optimization Hub recommendations for CostLens")
+
+          def organization():
+              """Checks this is the organization's management account and lets StackSets reach the child accounts. Returns the root's id."""
+              o = boto3.client("organizations")
+              try:
+                  org = o.describe_organization()["Organization"]
+              except Exception:
+                  raise Exception("This account is not in an AWS organization. Update the stack with ChildAccounts set to No")
+              if org["MasterAccountId"] != os.environ["ACCOUNT"]:
+                  raise Exception(f"Run this stack in the organization's management (payer) account {org['MasterAccountId']}, or set ChildAccounts to No")
+              if org.get("FeatureSet") != "ALL":
+                  raise Exception("The organization has only consolidated billing. Turn on all features in AWS Organizations, or set ChildAccounts to No")
+              cf = boto3.client("cloudformation")
+              if cf.describe_organizations_access().get("Status") != "ENABLED":
+                  trusted("member.org.stacksets.cloudformation.amazonaws.com")
+                  cf.activate_organizations_access()
+              trusted("storage-lens.s3.amazonaws.com")  # one Storage Lens view over every account's buckets
+              try:
+                  boto3.client("iam").create_service_linked_role(AWSServiceName="storage-lens.s3.amazonaws.com")
+              except Exception as e:
+                  if "has been taken" not in str(e): raise
+              return o.list_roots()["Roots"][0]["Id"], org["Arn"]
+
+          def handler(event, context):
+              if event.get("ResourceProperties", {}).get("Kind") == "organization":  # runs before the StackSet; nothing to undo on delete
+                  if event.get("RequestType") == "Delete":
+                      return answer(event, "Left as it is", pid="costlens-organization")
+                  try:
+                      root, arn = organization()
+                  except Exception as e:
+                      print(e)
+                      return answer(event, str(e), status="FAILED", pid="costlens-organization")
+                  return answer(event, "Management account; StackSets can reach the child accounts", data={"RootId": root, "OrgArn": arn}, pid="costlens-organization")
+              if event.get("RequestType") == "Delete":  # the services stay on; only the exports made here are removed
+                  try:
+                      x = boto3.client("bcm-data-exports", region_name=R)
+                      for name in (os.environ["CUR_EXPORT"], os.environ["EXPORT"]):
+                          for e in mine(x, name): x.delete_export(ExportArn=e["ExportArn"])
+                      said = "Exports removed"
+                  except Exception as e:
+                      said = f"Exports not removed: {e}"
+                  print(said)
+                  return answer(event, said)
+              said, bill_failed = [], None
+              for name, step in (("Data Exports role", exports_role), ("Bill export", bill_export), ("Compute Optimizer", optimizer), ("Cost Optimization Hub", hub), ("Hub export", hub_export)):
+                  try: said.append(f"{name}: {step()}")
+                  except Exception as e:
+                      reason = str(e).split("not authorized to perform: ")[-1].split("operation: ")[-1][:190]
+                      if name == "Bill export": bill_failed = reason  # CostLens cannot work without the bill, so this one fails the stack
+                      said.append(f"{name}: NOT DONE, tried again every hour ({reason})")
+              print(json.dumps(said))
+              if bill_failed and event.get("ResponseURL"):
+                  return answer(event, "The bill export could not be created: " + bill_failed, status="FAILED")
+              answer(event, "; ".join(said))
+  TurnOn:
+    Type: Custom::CostLensSetup
+    DependsOn: [CohPolicy, CurPolicy]
+    Properties: {ServiceToken: !GetAtt Setup.Arn, ServiceTimeout: 240}
+  AutomationRole:  # what the daily schedules below may call
+    Type: AWS::IAM::Role
+    Properties:
+      Description: Lets EventBridge Scheduler start the daily Compute Optimizer exports and the hourly setup check for CostLens.
+      AssumeRolePolicyDocument: {Version: "2012-10-17", Statement: [{Effect: Allow, Principal: {Service: scheduler.amazonaws.com}, Action: "sts:AssumeRole", Condition: {StringEquals: {"aws:SourceAccount": !Ref "AWS::AccountId"}}}]}
+      Policies:
+        - PolicyName: export-and-check
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - {Effect: Allow, Action: "lambda:InvokeFunction", Resource: !GetAtt Setup.Arn}
+              # Compute Optimizer has no resource-level permissions; it also checks that the caller may list the resources it reports on.
+              - {Effect: Allow, Action: ["compute-optimizer:Export*", "compute-optimizer:Get*Recommendations", "ec2:DescribeInstances", "ec2:DescribeVolumes", "lambda:ListFunctions", "lambda:ListProvisionedConcurrencyConfigs", "autoscaling:DescribeAutoScalingGroups", "ecs:ListClusters", "ecs:ListServices", "rds:DescribeDBInstances", "rds:DescribeDBClusters"], Resource: "*"}
+  SetupCheck:  # does again only what is still missing; what is on or there already is left alone
+    Type: AWS::Scheduler::Schedule
+    DependsOn: TurnOn
+    Properties:
+      Description: Every hour, finishes any part of the CostLens setup that could not be done before
+      ScheduleExpression: rate(1 hour)
+      FlexibleTimeWindow: {Mode: "OFF"}
+      Target: {Arn: !GetAtt Setup.Arn, RoleArn: !GetAtt AutomationRole.Arn, Input: '{"RequestType": "Check"}', RetryPolicy: {MaximumRetryAttempts: 0, MaximumEventAgeInSeconds: 600}}
+  CurBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub "${Prefix}-cur-${AWS::AccountId}"
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      BucketEncryption: {ServerSideEncryptionConfiguration: [{ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}}]}
+      VersioningConfiguration: {Status: Enabled}
+      LifecycleConfiguration: {Rules: [{Id: old-versions, Status: Enabled, NoncurrentVersionExpiration: {NoncurrentDays: 14}, AbortIncompleteMultipartUpload: {DaysAfterInitiation: 7}}]}
+  CohBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub "${Prefix}-coh-${AWS::AccountId}"
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      BucketEncryption: {ServerSideEncryptionConfiguration: [{ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}}]}
+      VersioningConfiguration: {Status: Enabled}
+      LifecycleConfiguration: {Rules: [{Id: old-versions, Status: Enabled, NoncurrentVersionExpiration: {NoncurrentDays: 14}, AbortIncompleteMultipartUpload: {DaysAfterInitiation: 7}}]}
+  ComputeOptimizerBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub "${Prefix}-compute-optimizer-${AWS::AccountId}"
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      BucketEncryption: {ServerSideEncryptionConfiguration: [{ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}}]}
+      VersioningConfiguration: {Status: Enabled}
+      LifecycleConfiguration: {Rules: [{Id: old-snapshots, Status: Enabled, ExpirationInDays: 90, NoncurrentVersionExpiration: {NoncurrentDays: 14}}]}
+  StorageLensBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub "${Prefix}-storage-lens-${AWS::AccountId}"
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      BucketEncryption: {ServerSideEncryptionConfiguration: [{ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}}]}
+      VersioningConfiguration: {Status: Enabled}
+      LifecycleConfiguration: {Rules: [{Id: old-versions, Status: Enabled, NoncurrentVersionExpiration: {NoncurrentDays: 14}, AbortIncompleteMultipartUpload: {DaysAfterInitiation: 7}}]}
+  CurPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref CurBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Sid: HttpsOnly, Effect: Deny, Principal: "*", Action: "s3:*", Resource: [!GetAtt CurBucket.Arn, !Sub "${CurBucket.Arn}/*"], Condition: {Bool: {"aws:SecureTransport": "false"}}}
+          - Sid: CostLensReads  # only the CostLens roles for this customer, in the CostLens account
+            Effect: Allow
+            Principal: {AWS: !Sub "arn:${AWS::Partition}:iam::${CostLensAccountId}:root"}
+            Action: ["s3:GetObject", "s3:ListBucket", "s3:GetBucketLocation"]
+            Resource: [!GetAtt CurBucket.Arn, !Sub "${CurBucket.Arn}/*"]
+            Condition: {ArnLike: {"aws:PrincipalArn": !Sub "arn:${AWS::Partition}:iam::${CostLensAccountId}:role/${CostLensRolePrefix}-*"}}
+          - Sid: DataExports
+            Effect: Allow
+            Principal: {Service: bcm-data-exports.amazonaws.com}
+            Action: ["s3:PutObject", "s3:GetBucketPolicy"]
+            Resource: [!GetAtt CurBucket.Arn, !Sub "${CurBucket.Arn}/*"]
+            Condition: {StringEquals: {"aws:SourceAccount": !Ref "AWS::AccountId"}, ArnLike: {"aws:SourceArn": !Sub "arn:${AWS::Partition}:bcm-data-exports:us-east-1:${AWS::AccountId}:export/*"}}
+  CohPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref CohBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Sid: HttpsOnly, Effect: Deny, Principal: "*", Action: "s3:*", Resource: [!GetAtt CohBucket.Arn, !Sub "${CohBucket.Arn}/*"], Condition: {Bool: {"aws:SecureTransport": "false"}}}
+          - Sid: CostLensReads  # only the CostLens roles for this customer, in the CostLens account
+            Effect: Allow
+            Principal: {AWS: !Sub "arn:${AWS::Partition}:iam::${CostLensAccountId}:root"}
+            Action: ["s3:GetObject", "s3:ListBucket", "s3:GetBucketLocation"]
+            Resource: [!GetAtt CohBucket.Arn, !Sub "${CohBucket.Arn}/*"]
+            Condition: {ArnLike: {"aws:PrincipalArn": !Sub "arn:${AWS::Partition}:iam::${CostLensAccountId}:role/${CostLensRolePrefix}-*"}}
+          - Sid: DataExports
+            Effect: Allow
+            Principal: {Service: bcm-data-exports.amazonaws.com}
+            Action: ["s3:PutObject", "s3:GetBucketPolicy"]
+            Resource: [!GetAtt CohBucket.Arn, !Sub "${CohBucket.Arn}/*"]
+            Condition: {StringEquals: {"aws:SourceAccount": !Ref "AWS::AccountId"}, ArnLike: {"aws:SourceArn": !Sub "arn:${AWS::Partition}:bcm-data-exports:us-east-1:${AWS::AccountId}:export/*"}}
+  ComputeOptimizerPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ComputeOptimizerBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Sid: HttpsOnly, Effect: Deny, Principal: "*", Action: "s3:*", Resource: [!GetAtt ComputeOptimizerBucket.Arn, !Sub "${ComputeOptimizerBucket.Arn}/*"], Condition: {Bool: {"aws:SecureTransport": "false"}}}
+          - Sid: CostLensReads  # only the CostLens roles for this customer, in the CostLens account
+            Effect: Allow
+            Principal: {AWS: !Sub "arn:${AWS::Partition}:iam::${CostLensAccountId}:root"}
+            Action: ["s3:GetObject", "s3:ListBucket", "s3:GetBucketLocation"]
+            Resource: [!GetAtt ComputeOptimizerBucket.Arn, !Sub "${ComputeOptimizerBucket.Arn}/*"]
+            Condition: {ArnLike: {"aws:PrincipalArn": !Sub "arn:${AWS::Partition}:iam::${CostLensAccountId}:role/${CostLensRolePrefix}-*"}}
+          - Sid: CheckBucket
+            Effect: Allow
+            Principal: {Service: compute-optimizer.amazonaws.com}
+            Action: ["s3:GetBucketAcl", "s3:GetBucketPolicyStatus"]
+            Resource: !GetAtt ComputeOptimizerBucket.Arn
+            Condition: {StringEquals: {"aws:SourceAccount": !Ref "AWS::AccountId"}, ArnLike: {"aws:SourceArn": !Sub "arn:${AWS::Partition}:compute-optimizer:${AWS::Region}:${AWS::AccountId}:*"}}
+          - Sid: WriteExports
+            Effect: Allow
+            Principal: {Service: compute-optimizer.amazonaws.com}
+            Action: "s3:PutObject"
+            Resource: !Sub "${ComputeOptimizerBucket.Arn}/*/compute-optimizer/${AWS::AccountId}/*"
+            Condition: {StringEquals: {"s3:x-amz-acl": bucket-owner-full-control, "aws:SourceAccount": !Ref "AWS::AccountId"}, ArnLike: {"aws:SourceArn": !Sub "arn:${AWS::Partition}:compute-optimizer:${AWS::Region}:${AWS::AccountId}:*"}}
+  StorageLensPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref StorageLensBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Sid: HttpsOnly, Effect: Deny, Principal: "*", Action: "s3:*", Resource: [!GetAtt StorageLensBucket.Arn, !Sub "${StorageLensBucket.Arn}/*"], Condition: {Bool: {"aws:SecureTransport": "false"}}}
+          - Sid: CostLensReads  # only the CostLens roles for this customer, in the CostLens account
+            Effect: Allow
+            Principal: {AWS: !Sub "arn:${AWS::Partition}:iam::${CostLensAccountId}:root"}
+            Action: ["s3:GetObject", "s3:ListBucket", "s3:GetBucketLocation"]
+            Resource: [!GetAtt StorageLensBucket.Arn, !Sub "${StorageLensBucket.Arn}/*"]
+            Condition: {ArnLike: {"aws:PrincipalArn": !Sub "arn:${AWS::Partition}:iam::${CostLensAccountId}:role/${CostLensRolePrefix}-*"}}
+          - Sid: StorageLens
+            Effect: Allow
+            Principal: {Service: storage-lens.s3.amazonaws.com}
+            Action: "s3:PutObject"
+            Resource: !Sub "${StorageLensBucket.Arn}/lens/StorageLens/${AWS::AccountId}/*"
+            Condition: {StringEquals: {"s3:x-amz-acl": bucket-owner-full-control, "aws:SourceAccount": !Ref "AWS::AccountId", "aws:SourceArn": !Sub "arn:${AWS::Partition}:s3:${AWS::Region}:${AWS::AccountId}:storage-lens/${Prefix}"}}
+  StorageLens:  # free metrics only: no activity metrics, prefix aggregation or CloudWatch publishing
+    Type: AWS::S3::StorageLens
+    DependsOn: StorageLensPolicy
+    Properties:
+      StorageLensConfiguration:
+        Id: !Ref Prefix
+        IsEnabled: true
+        AwsOrg: !If [Children, {Arn: !GetAtt Organization.OrgArn}, !Ref "AWS::NoValue"]  # in a payer account: every child account's buckets too
+        AccountLevel: {BucketLevel: {}}
+        DataExport:
+          S3BucketDestination: {AccountId: !Ref "AWS::AccountId", Arn: !GetAtt StorageLensBucket.Arn, Format: CSV, OutputSchemaVersion: V_1, Prefix: lens}
+  ExportEc2:  # daily; Compute Optimizer has no schedule of its own. One export failing does not stop the others
+    Type: AWS::Scheduler::Schedule
+    DependsOn: ComputeOptimizerPolicy
+    Properties:
+      Description: Asks Compute Optimizer to write its ec2 recommendations to the CostLens bucket (CostLens)
+      ScheduleExpression: cron(0 5 * * ? *)
+      FlexibleTimeWindow: {Mode: "OFF"}
+      Target:
+        Arn: !Sub "arn:${AWS::Partition}:scheduler:::aws-sdk:computeoptimizer:exportEC2InstanceRecommendations"
+        RoleArn: !GetAtt AutomationRole.Arn
+        Input: !Sub ['{"S3DestinationConfig": {"Bucket": "${ComputeOptimizerBucket}", "KeyPrefix": "ec2"}, "IncludeMemberAccounts": ${Members}}', {Members: !If [Children, "true", "false"]}]
+        RetryPolicy: {MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 3600}
+  ExportEbs:  # daily; Compute Optimizer has no schedule of its own. One export failing does not stop the others
+    Type: AWS::Scheduler::Schedule
+    DependsOn: ComputeOptimizerPolicy
+    Properties:
+      Description: Asks Compute Optimizer to write its ebs recommendations to the CostLens bucket (CostLens)
+      ScheduleExpression: cron(2 5 * * ? *)
+      FlexibleTimeWindow: {Mode: "OFF"}
+      Target:
+        Arn: !Sub "arn:${AWS::Partition}:scheduler:::aws-sdk:computeoptimizer:exportEBSVolumeRecommendations"
+        RoleArn: !GetAtt AutomationRole.Arn
+        Input: !Sub ['{"S3DestinationConfig": {"Bucket": "${ComputeOptimizerBucket}", "KeyPrefix": "ebs"}, "IncludeMemberAccounts": ${Members}}', {Members: !If [Children, "true", "false"]}]
+        RetryPolicy: {MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 3600}
+  ExportRds:  # daily; Compute Optimizer has no schedule of its own. One export failing does not stop the others
+    Type: AWS::Scheduler::Schedule
+    DependsOn: ComputeOptimizerPolicy
+    Properties:
+      Description: Asks Compute Optimizer to write its rds recommendations to the CostLens bucket (CostLens)
+      ScheduleExpression: cron(4 5 * * ? *)
+      FlexibleTimeWindow: {Mode: "OFF"}
+      Target:
+        Arn: !Sub "arn:${AWS::Partition}:scheduler:::aws-sdk:computeoptimizer:exportRDSDatabaseRecommendations"
+        RoleArn: !GetAtt AutomationRole.Arn
+        Input: !Sub ['{"S3DestinationConfig": {"Bucket": "${ComputeOptimizerBucket}", "KeyPrefix": "rds"}, "IncludeMemberAccounts": ${Members}}', {Members: !If [Children, "true", "false"]}]
+        RetryPolicy: {MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 3600}
+  ExportLambda:  # daily; Compute Optimizer has no schedule of its own. One export failing does not stop the others
+    Type: AWS::Scheduler::Schedule
+    DependsOn: ComputeOptimizerPolicy
+    Properties:
+      Description: Asks Compute Optimizer to write its lambda recommendations to the CostLens bucket (CostLens)
+      ScheduleExpression: cron(6 5 * * ? *)
+      FlexibleTimeWindow: {Mode: "OFF"}
+      Target:
+        Arn: !Sub "arn:${AWS::Partition}:scheduler:::aws-sdk:computeoptimizer:exportLambdaFunctionRecommendations"
+        RoleArn: !GetAtt AutomationRole.Arn
+        Input: !Sub ['{"S3DestinationConfig": {"Bucket": "${ComputeOptimizerBucket}", "KeyPrefix": "lambda"}, "IncludeMemberAccounts": ${Members}}', {Members: !If [Children, "true", "false"]}]
+        RetryPolicy: {MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 3600}
+  ExportEcs:  # daily; Compute Optimizer has no schedule of its own. One export failing does not stop the others
+    Type: AWS::Scheduler::Schedule
+    DependsOn: ComputeOptimizerPolicy
+    Properties:
+      Description: Asks Compute Optimizer to write its ecs recommendations to the CostLens bucket (CostLens)
+      ScheduleExpression: cron(8 5 * * ? *)
+      FlexibleTimeWindow: {Mode: "OFF"}
+      Target:
+        Arn: !Sub "arn:${AWS::Partition}:scheduler:::aws-sdk:computeoptimizer:exportECSServiceRecommendations"
+        RoleArn: !GetAtt AutomationRole.Arn
+        Input: !Sub ['{"S3DestinationConfig": {"Bucket": "${ComputeOptimizerBucket}", "KeyPrefix": "ecs"}, "IncludeMemberAccounts": ${Members}}', {Members: !If [Children, "true", "false"]}]
+        RetryPolicy: {MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 3600}
+  ExportIdle:  # daily; Compute Optimizer has no schedule of its own. One export failing does not stop the others
+    Type: AWS::Scheduler::Schedule
+    DependsOn: ComputeOptimizerPolicy
+    Properties:
+      Description: Asks Compute Optimizer to write its idle recommendations to the CostLens bucket (CostLens)
+      ScheduleExpression: cron(10 5 * * ? *)
+      FlexibleTimeWindow: {Mode: "OFF"}
+      Target:
+        Arn: !Sub "arn:${AWS::Partition}:scheduler:::aws-sdk:computeoptimizer:exportIdleRecommendations"
+        RoleArn: !GetAtt AutomationRole.Arn
+        Input: !Sub ['{"S3DestinationConfig": {"Bucket": "${ComputeOptimizerBucket}", "KeyPrefix": "idle"}, "IncludeMemberAccounts": ${Members}}', {Members: !If [Children, "true", "false"]}]
+        RetryPolicy: {MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 3600}
+  ExportAutoscaling:  # daily; Compute Optimizer has no schedule of its own. One export failing does not stop the others
+    Type: AWS::Scheduler::Schedule
+    DependsOn: ComputeOptimizerPolicy
+    Properties:
+      Description: Asks Compute Optimizer to write its autoscaling recommendations to the CostLens bucket (CostLens)
+      ScheduleExpression: cron(12 5 * * ? *)
+      FlexibleTimeWindow: {Mode: "OFF"}
+      Target:
+        Arn: !Sub "arn:${AWS::Partition}:scheduler:::aws-sdk:computeoptimizer:exportAutoScalingGroupRecommendations"
+        RoleArn: !GetAtt AutomationRole.Arn
+        Input: !Sub ['{"S3DestinationConfig": {"Bucket": "${ComputeOptimizerBucket}", "KeyPrefix": "autoscaling"}, "IncludeMemberAccounts": ${Members}}', {Members: !If [Children, "true", "false"]}]
+        RetryPolicy: {MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 3600}
+  ExportLicense:  # daily; Compute Optimizer has no schedule of its own. One export failing does not stop the others
+    Type: AWS::Scheduler::Schedule
+    DependsOn: ComputeOptimizerPolicy
+    Properties:
+      Description: Asks Compute Optimizer to write its license recommendations to the CostLens bucket (CostLens)
+      ScheduleExpression: cron(14 5 * * ? *)
+      FlexibleTimeWindow: {Mode: "OFF"}
+      Target:
+        Arn: !Sub "arn:${AWS::Partition}:scheduler:::aws-sdk:computeoptimizer:exportLicenseRecommendations"
+        RoleArn: !GetAtt AutomationRole.Arn
+        Input: !Sub ['{"S3DestinationConfig": {"Bucket": "${ComputeOptimizerBucket}", "KeyPrefix": "license"}, "IncludeMemberAccounts": ${Members}}', {Members: !If [Children, "true", "false"]}]
+        RetryPolicy: {MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 3600}
+  ReadRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${Prefix}-reader"
+      Description: Read-only view of resources, settings and billing figures for CostLens. No stored data, no secrets, no changes, no purchases.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {AWS: !Sub "arn:${AWS::Partition}:iam::${CostLensAccountId}:root"}
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: {"sts:ExternalId": !Ref ExternalId}
+              ArnLike: {"aws:PrincipalArn": !Sub "arn:${AWS::Partition}:iam::${CostLensAccountId}:role/${CostLensRolePrefix}-*"}  # "root" means the account; only these roles in it are let in
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/job-function/ViewOnlyAccess"
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/SecurityAudit"
+      Policies:
+        - PolicyName: read-billing-figures
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ["ce:Get*", "ce:List*", "ce:Describe*", "ce:StartCommitmentPurchaseAnalysis", "budgets:ViewBudget", "budgets:Describe*", "savingsplans:Describe*", "savingsplans:List*", "cost-optimization-hub:Get*", "cost-optimization-hub:List*", "compute-optimizer:Get*", "ec2:DescribeReservedInstances", "rds:DescribeReservedDBInstances"]
+                Resource: "*"
+              - Effect: Allow  # usage and relationships for the architecture map; the names of the accounts
+                Action: ["cloudwatch:GetMetricData", "cloudwatch:GetMetricStatistics", "cloudwatch:ListMetrics", "config:SelectResourceConfig", "config:BatchGetResourceConfig", "config:Describe*", "config:List*", "organizations:Describe*", "organizations:List*"]
+                Resource: "*"
+        - PolicyName: never-read-contents  # a deny wins over anything AWS adds to the policies above
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Deny
+                Action: ["s3:GetObject*", "dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query", "dynamodb:Scan", "dynamodb:PartiQLSelect", "secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue", "ssm:GetParameter*", "kms:Decrypt", "logs:GetLogEvents", "logs:FilterLogEvents", "logs:StartQuery", "logs:GetQueryResults", "sqs:ReceiveMessage", "kinesis:GetRecords", "rds-data:*", "sts:AssumeRole", "savingsplans:CreateSavingsPlan", "ec2:PurchaseReservedInstancesOffering"]
+                Resource: "*"
+  Organization:  # with child accounts: checks this is the management account and turns on StackSets' access to the children
+    Type: Custom::CostLensOrganization
+    Condition: Children
+    Properties: {ServiceToken: !GetAtt Setup.Arn, ServiceTimeout: 120, Kind: organization}
+  ChildRoles:  # the same read-only role in every child account, and in each one added later; removed with this stack
+    Type: AWS::CloudFormation::StackSet
+    Condition: Children
+    Properties:
+      StackSetName: !Sub "${Prefix}-reader"
+      Description: Read-only CostLens role in every child account (no stored data, no secrets, no changes)
+      PermissionModel: SERVICE_MANAGED
+      AutoDeployment: {Enabled: true, RetainStacksOnAccountRemoval: false}
+      Capabilities: [CAPABILITY_NAMED_IAM]
+      ManagedExecution: {Active: true}
+      OperationPreferences: {FailureTolerancePercentage: 100, MaxConcurrentPercentage: 100, RegionConcurrencyType: PARALLEL}
+      Parameters:
+        - {ParameterKey: CostLensAccountId, ParameterValue: !Ref CostLensAccountId}
+        - {ParameterKey: CostLensRolePrefix, ParameterValue: !Ref CostLensRolePrefix}
+        - {ParameterKey: ExternalId, ParameterValue: !Ref ExternalId}
+        - {ParameterKey: Prefix, ParameterValue: !Ref Prefix}
+      StackInstancesGroup: [{DeploymentTargets: {OrganizationalUnitIds: [!GetAtt Organization.RootId]}, Regions: [!Ref "AWS::Region"]}]
+      TemplateBody: |
+        AWSTemplateFormatVersion: "2010-09-09"
+        Description: Read-only CostLens role in a child account. Placed by the CostLens stack in the payer account
+        Parameters:
+          CostLensAccountId: {Type: String}
+          CostLensRolePrefix: {Type: String}
+          ExternalId: {Type: String, NoEcho: true}
+          Prefix: {Type: String}
+        Resources:
+          ReadRole:
+            Type: AWS::IAM::Role
+            Properties:
+              RoleName: !Sub "${Prefix}-reader"
+              Description: Read-only view of resources, settings and billing figures for CostLens. No stored data, no secrets, no changes, no purchases.
+              MaxSessionDuration: 3600
+              AssumeRolePolicyDocument:
+                Version: "2012-10-17"
+                Statement:
+                  - Effect: Allow
+                    Principal: {AWS: !Sub "arn:${AWS::Partition}:iam::${CostLensAccountId}:root"}
+                    Action: sts:AssumeRole
+                    Condition:
+                      StringEquals: {"sts:ExternalId": !Ref ExternalId}
+                      ArnLike: {"aws:PrincipalArn": !Sub "arn:${AWS::Partition}:iam::${CostLensAccountId}:role/${CostLensRolePrefix}-*"}
+              ManagedPolicyArns:
+                - !Sub "arn:${AWS::Partition}:iam::aws:policy/job-function/ViewOnlyAccess"
+                - !Sub "arn:${AWS::Partition}:iam::aws:policy/SecurityAudit"
+              Policies:
+                - PolicyName: read-figures
+                  PolicyDocument:
+                    Version: "2012-10-17"
+                    Statement:
+                      - Effect: Allow
+                        Action: ["ce:Get*", "ce:List*", "ce:Describe*", "budgets:ViewBudget", "budgets:Describe*", "savingsplans:Describe*", "savingsplans:List*", "cost-optimization-hub:Get*", "cost-optimization-hub:List*", "compute-optimizer:Get*", "ec2:DescribeReservedInstances", "rds:DescribeReservedDBInstances", "cloudwatch:GetMetricData", "cloudwatch:GetMetricStatistics", "cloudwatch:ListMetrics", "config:SelectResourceConfig", "config:BatchGetResourceConfig", "config:Describe*", "config:List*"]
+                        Resource: "*"
+                - PolicyName: never-read-contents
+                  PolicyDocument:
+                    Version: "2012-10-17"
+                    Statement:
+                      - Effect: Deny
+                        Action: ["s3:GetObject*", "dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query", "dynamodb:Scan", "dynamodb:PartiQLSelect", "secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue", "ssm:GetParameter*", "kms:Decrypt", "logs:GetLogEvents", "logs:FilterLogEvents", "logs:StartQuery", "logs:GetQueryResults", "sqs:ReceiveMessage", "kinesis:GetRecords", "rds-data:*", "sts:AssumeRole", "savingsplans:CreateSavingsPlan", "ec2:PurchaseReservedInstancesOffering"]
+                        Resource: "*"
+Outputs:
+  ReadRoleArn: {Description: Send this to CostLens, Value: !GetAtt ReadRole.Arn}
+  BucketPrefix: {Description: Send this to CostLens, Value: !Ref Prefix}
+  SetupResult: {Description: "What was turned on, already on, or not possible", Value: !GetAtt TurnOn.Summary}
+  ChildAccountRoles: {Condition: Children, Description: "StackSet that places the read-only role in every child account", Value: !Ref ChildRoles}

@@ -1,0 +1,181 @@
+"""Scheduled work for the serverless deployment. Runs in its own Lambda function; it has no public address.
+
+EventBridge Scheduler starts the function and the Lambda Web Adapter posts the event to /events on this local server.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+log = logging.getLogger("costlens.jobs")
+
+
+def run(db: str) -> dict:
+    from . import customer, lake
+    from .agent import session
+    from .store import connect, purge_audit
+    from .workflow.cli import run as workflow
+    done, failed = {}, {}
+
+    def scope():
+        found = lake.refresh()
+        return {"sources": len(found["tables"]), "accounts": len(found["accounts"]), "tags": len(found["tag_keys"])}
+
+    def purge():
+        conn = connect(db)
+        try:
+            return purge_audit(conn, int(os.environ.get("COSTLENS_AUDIT_RETENTION_DAYS", "90"))) + session.purge(
+                conn, int(os.environ.get("COSTLENS_CHAT_RETENTION_DAYS", session.DEFAULT_RETENTION_DAYS)))
+        finally:
+            conn.close()
+    def ledger():
+        """Once an hour the written policies are evaluated and the ledger is brought up to date, also when nobody opens Govern."""
+        if not customer.read_role():
+            return "skipped: this function has no read-only role"
+        from . import cloud_app
+        from .agent import authored_rules, governance_inventory, policy_ledger
+        from .query import policy_costs
+        conn = connect(db)
+        try:
+            report = cloud_app.governance()
+            governance_inventory.augment(conn, report, None)
+            rules = authored_rules.results(conn, report, detail=True)
+            asked = policy_costs.wanted(rules)[:2000]
+            priced = policy_costs.priced(rules, asked, cloud_app.resource_costs(asked), False) if asked else None
+            return {"policies": len(rules), "lines": policy_ledger.record(conn, rules, priced)}
+        finally:
+            conn.close()
+    def decisions():
+        """Once an hour decisions are checked against the account and the bill; on Mondays each owner hears what needs them. Reads only."""
+        if not customer.read_role():
+            return "skipped: this function has no read-only role"
+        from datetime import datetime, timezone
+        from . import alerts_sns, cloud_app
+        from .agent import governance_inventory
+        from .workflow import decisions as made
+        conn = connect(db)
+        try:
+            report, now = cloud_app.governance(), datetime.now(timezone.utc)
+            done = made.check_all(conn, lambda kinds: governance_inventory.survey(report, None, kinds=kinds), cloud_app.resource_costs, now.date(), now.isoformat(timespec="seconds"))
+            from . import mail_ses
+            host = os.environ.get("COSTLENS_ALLOWED_HOSTS", "").split(",")[0].strip()
+            if mail_ses.sender() and host:  # an owner who has not answered is asked again after 3 and 7 days, with a new link
+                reminded = 0
+                for rec_id in made.reminders_due(conn, now):
+                    d, token = made.ask(conn, rec_id, "CostLens", now.isoformat(timespec="seconds"), reminder=True)
+                    if not mail_ses.send(d["owner"], *made.owner_email(d, f"https://{host}/owner/answer?t={token}", d.get("owner_asked_by") or d["decided_by"], True)):
+                        reminded += 1
+                done["owner_reminders"] = reminded
+            if now.weekday() == 0 and alerts_sns.topic():  # one email a week to each owner with something waiting
+                week = "%04d-W%02d" % now.isocalendar()[:2]
+                before = conn.total_changes
+                conn.execute("INSERT INTO decision_digests (week, sent_at, sent) VALUES (?, ?, 0) ON CONFLICT(week) DO NOTHING", (week, now.isoformat()))
+                if conn.total_changes > before:
+                    send = alerts_sns.sender(alerts_sns.client(), alerts_sns.topic())
+                    site = "https://" + os.environ.get("COSTLENS_ALLOWED_HOSTS", "").split(",")[0].strip()
+                    mails = made.digest(made.listing(conn, now.date()), now.date(), site)
+                    sent = sum(1 for owner, (subject, text) in mails.items() if send(owner, subject, text))
+                    conn.execute("UPDATE decision_digests SET sent = ? WHERE week = ?", (sent, week))
+                    done["emails"] = sent
+            return done
+        finally:
+            conn.close()
+    def automations():
+        """Once an hour every Actions rule is checked in watch mode: what it would do is recorded, and nothing in AWS is changed."""
+        if not customer.read_role():
+            return "skipped: this function has no read-only role"
+        from . import cloud_app
+        from .agent import governance_inventory
+        from .workflow import automations as rules
+        conn = connect(db)
+        try:
+            report = cloud_app.governance()
+            return rules.check_all(conn, lambda kinds: governance_inventory.survey(report, None, kinds=kinds), cloud_app.resource_costs)
+        finally:
+            conn.close()
+    def budgets():
+        """Once an hour every CostLens budget is measured against the bill and each reached alert level is told once."""
+        from datetime import date, datetime, timezone
+        from . import alerts_sns, cloud_app
+        from .query import virtual_tags
+        from .workflow import cost_budgets
+        conn = connect(db)
+        try:
+            virtual_tags.CURRENT.set(virtual_tags.load(conn))
+            send = alerts_sns.sender(alerts_sns.client(), alerts_sns.topic()) if alerts_sns.topic() else None
+            site = "https://" + os.environ.get("COSTLENS_ALLOWED_HOSTS", "").split(",")[0].strip()
+            return cost_budgets.check_all(conn, cloud_app.query, date.today(), datetime.now(timezone.utc).isoformat(timespec="seconds"), send, site)
+        finally:
+            conn.close()
+    def architecture():
+        """Each account's architecture is mapped as soon as it is in scope, and again once a day; at most a few accounts an hour."""
+        if not customer.read_role():
+            return "skipped: this function has no read-only role"
+        from datetime import datetime, timezone
+        from . import cloud_app
+        from .workflow import architecture as arch
+        conn = connect(db)
+        try:
+            now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            known = arch.latest(conn, None)
+            first = None if known else cloud_app.topology(None)  # nothing remembered yet: the default account, which also lists the rest
+            accounts = [a["id"] for a in (known or first)["accounts"]]
+            mapped = []
+            for account in arch.due(conn, accounts, now)[:3]:
+                live = first if first and first["account"] == account else cloud_app.topology(account)
+                done_map = arch.remember(conn, live, now)
+                from .agent.cloud_tools import _read_clients
+                done_map["usage"] = {k: v for k, v in arch.read_usage(conn, account, _read_clients(), now).items() if k != "unknown"}
+                mapped.append(done_map)
+            return {"accounts": len(accounts), "mapped": mapped}
+        finally:
+            conn.close()
+    def connections():
+        """Connections waiting for the customer's stack are checked again each hour, for a week."""
+        from .workflow import connect as aws_connect
+        conn = connect(db)
+        try:
+            return {row["prefix"]: aws_connect.check(conn, row)["status"] for row in aws_connect.due(conn)}
+        finally:
+            conn.close()
+    from .ingest import azure_export
+    steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("budgets", budgets), ("decisions", decisions), ("automations", automations), ("architecture", architecture), ("connections", connections), ("purge", purge)]
+    if azure_export.enabled():  # copies the Azure cost export into the lake when it changed; nothing is written to Azure
+        from .ingest import azure_advisor, azure_resources
+        steps[:0] = [("azure", azure_export.run), ("azure_advisor", azure_advisor.run), ("azure_resources", azure_resources.run)]  # one failing never stops the others
+    for name, step in steps:
+        try:
+            done[name] = step()
+        except Exception as exc:  # noqa: BLE001 - one broken step must not stop the others
+            safe = str(exc)[:300] if isinstance(exc, azure_export.AzureExportError) else ""  # its messages hold no secret or data
+            log.error("job %s failed: %s %s", name, type(exc).__name__, safe)
+            failed[name] = (type(exc).__name__ + ": " + safe) if safe else type(exc).__name__
+    print(json.dumps({"event": "jobs", "done": done, "failed": failed}, default=str), flush=True)
+    return {"done": done, "failed": failed}
+
+
+def serve(db: str, port: int) -> None:
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def reply(self, status, value):
+            body = json.dumps(value, default=str).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            self.reply(200 if self.path == "/healthz" else 404, {"status": "ok"})
+
+        def do_POST(self):
+            self.rfile.read(min(65536, int(self.headers.get("Content-Length") or 0)))
+            if self.path != "/events":
+                return self.reply(404, {})
+            result = run(db)
+            self.reply(500 if result["failed"] else 200, result)
+    HTTPServer(("127.0.0.1", port), Handler).serve_forever()
