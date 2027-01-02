@@ -75,8 +75,14 @@ def run_once(conn, handlers):
         handlers[job["kind"]](job["payload"])
     except Exception as exc:
         # Keep operational errors free of API response bodies and credentials.
-        location = traceback.extract_tb(exc.__traceback__)[-1]
-        logging.getLogger(__name__).error("Job %s (%s) failed: %s at %s:%s", job["id"], job["kind"], type(exc).__name__, location.name, location.lineno)
+        frames = traceback.extract_tb(exc.__traceback__)
+        location = frames[-1]
+        # The program's own line that made the failing call, past the database wrapper, and for a database error its own words
+        # (which constraint or table; never the values).
+        ours = next((f for f in reversed(frames) if "costlens" in f.filename and not f.filename.endswith("shared_store.py")), location)
+        detail = f" ({str(exc)[:160]})" if isinstance(exc, sqlite3.Error) else ""
+        logging.getLogger(__name__).error("Job %s (%s) failed: %s%s at %s:%s from %s:%s", job["id"], job["kind"], type(exc).__name__, detail,
+                                          location.name, location.lineno, ours.filename.rsplit("costlens/", 1)[-1], ours.lineno)
         complete(conn, job, type(exc).__name__)
     else:
         complete(conn, job)

@@ -125,7 +125,8 @@ def gcp_run(conn) -> dict:
     try:
         read = gcp_read(connect(settings), settings["project"], now)
     except GcpCallError as exc:
-        if exc.code == 403:
-            raise GcpError("the reader may not read token counts; give costlens-reader Monitoring Viewer") from None
+        if exc.code == 403:  # Google's own reason says which: the Monitoring API off, or the role missing
+            why = "turn on the Cloud Monitoring API in the project" if exc.disabled else "give costlens-reader Monitoring Viewer"
+            raise GcpError(f"the reader may not read token counts; {why} (Google: {exc.reason[:200]})") from None
         raise
     return keep(conn, "gcp", read, now)
