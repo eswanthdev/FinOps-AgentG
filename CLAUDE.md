@@ -195,8 +195,19 @@ Paths are inside `application/`.
   clouds). Suggest and confirm: CostLens lists what it finds with a name read from the source, and nothing is a workload until an
   administrator confirms it. A source is in one workload at most; spend in no workload is said and never spread; a cost is one amount
   for each currency. The plan put the register in Memory; it is in the AI workspace because Memory belongs to one cloud. Asking the
-  likely owner in Slack is not built yet. Still to build from the plan's Visualize: spend by team and cost centre, cost per outcome,
-  total cost per workload, near-live spend for the providers bought directly, and AI on the show and chargeback statements.
+  likely owner in Slack is not built yet.
+- Around a workload (owner's request, 2 January 2027), on the same page and in the same two modules. Whole cost: the AI spend, the
+  cloud applications around it at their cost on the bill for the same 30 days (the bill's application tag; an application is around one
+  workload at most), and what its people and other costs come to in a month, as an administrator types it. Cost per support ticket: the
+  30 days' cost divided by the tickets of those days, from a count for each day (a pasted or chosen file, which wins) or one typed
+  number; whole nanos, half-even. By team and cost centre: one map of people to teams that an administrator pastes (`ai_people_map`),
+  each person's seats at the seat price, what the tools report beyond the seat, and the workloads whose owner is a person in the map
+  or a team's name. Nothing is estimated beyond what is typed; a cost is one amount for each currency.
+- AI is a line of its own on the show and chargeback statements (owner's request, 2 January 2027): "Of which AI" in `showback.py`, for
+  AWS, Azure and Google Cloud, is the part of a group's direct cost on the lines of the cloud's AI services, with the discounts and
+  credits on those same lines. It is inside Direct and never added to it, and an AI line is named only from columns the export has.
+  Not built yet: near-live AI spend for Azure and Google Cloud (neither has a cost figure within minutes; it would be token counts
+  from Azure Monitor and Cloud Monitoring priced at the bill's own recent rates, an estimate).
 - Ask in chat (owner's decision, 1 January 2027; Teams and Slack) is `costlens/chat/`. A question asked in Teams or Slack gets the Ask
   tab's own answer (`chat/answer.py`: the fixed planner and the query engine; no amount is computed there) as one card. Chat only
   reads: nothing is bought, changed or approved from a message, and it is never a way to reach `purchases.py` or any other write.
