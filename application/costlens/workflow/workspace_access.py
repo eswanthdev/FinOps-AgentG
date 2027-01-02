@@ -60,7 +60,7 @@ def needed(path: str, cloud: str, method: str = "GET") -> tuple[str, ...]:
         return ("kubernetes", cloud)
     if path.startswith(AI):
         return ("ai",)
-    if path == "/api/ai-costs":
+    if path in ("/api/ai-costs", "/api/ai-costs/now"):
         return ("ai", cloud)
     if path.startswith(SAAS):
         return ("saas",)

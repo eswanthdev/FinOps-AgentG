@@ -1,5 +1,6 @@
 """AI costs: the parts add up to the bill, idle days are days without a model call, and caching is compared with the bill's own price."""
 import json
+import os
 import re
 from datetime import date
 from types import SimpleNamespace
@@ -251,3 +252,28 @@ def test_break_it_down_is_a_topic_with_a_dimension_at_a_time(page, db):
         page.set_viewport_size({"width": width, "height": 900})
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
     assert not page.errors
+
+
+@needs_browser
+def test_todays_spend_fills_in_above_the_bill_and_stays_away_when_it_cannot_be_read(page, db):
+    from datetime import datetime, timezone
+    from costlens.query import ai_live
+    from tests.test_ai_live import Ce
+    live = [ai_live.read(Ce(), datetime(2026, 12, 26, 9, 40, tzinfo=timezone.utc))]
+    page.route("**/api/ai-costs/now", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps(live[0])))
+    page.route("**/api/ai-costs?*", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps(a.report(_token_facts(), 30))))
+    root = open_ai_cloud(page)
+    strip = root.locator(".ai-now")
+    strip.locator("strong").get_by_text("$22.50").wait_for()
+    assert "+$7.50 (50%) on the same hours yesterday" in strip.inner_text() and strip.locator(".ai-now-hours i").count() == 24 and "can differ from the bill" in strip.inner_text()
+    if os.environ.get("SHOTS"):
+        page.set_viewport_size({"width": 1440, "height": 900}); page.screenshot(path=f"{os.environ['SHOTS']}/now_1440.png")
+        page.emulate_media(color_scheme="dark"); page.set_viewport_size({"width": 390, "height": 844}); page.wait_for_timeout(300); page.screenshot(path=f"{os.environ['SHOTS']}/now_390_dark.png")
+    for width in (390, 1440):
+        page.set_viewport_size({"width": width, "height": 900})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    live[0] = {"status": "unavailable", "reason": "CostLens may not read Cost Explorer in this account."}
+    root.get_by_role("button", name="60 days").click()
+    root.locator('.ai-period.active', has_text="60 days").wait_for()
+    page.wait_for_timeout(300)
+    assert root.locator(".ai-now").is_hidden() and not page.errors

@@ -289,6 +289,23 @@
     return box;
   }
 
+  // Today's spend on AWS, from Cost Explorer within minutes: the one figure here that is not from the bill. It fills in by itself
+  // and stays away when it cannot be read.
+  function nowStrip(cloud) {
+    const strip = el("section", { class: "ai-now", "aria-label": "Today's spend", hidden: "" });
+    U().api("/api/ai-costs/now", cloud ? { headers: { "X-CostLens-Cloud": cloud } } : undefined).then(n => {
+      if (n.status !== "ok") return;
+      const versus = !n.hourly ? `Yesterday in all: ${n.yesterday}` : n.change_nanos ? `${n.change}${n.change_pct ? ` (${n.change_pct})` : ""} on the same hours yesterday` : "The same as these hours yesterday";
+      const bars = n.hours.length ? el("div", { class: "ai-now-hours", role: "img", "aria-label": "Spend in each of the last 24 hours" },
+        n.hours.map(h => { const b = el("i", { title: `${when(h.start)}: ${h.cost}` }); b.style.height = Math.max(h.nanos ? 4 : 0, h.level) + "%"; return b; })) : null;
+      strip.replaceChildren(...[el("div", { class: "ai-now-figure" }, el("span", { text: "Today so far" }), el("strong", { text: n.today }), el("small", { text: versus })),
+        bars ? el("div", { class: "ai-now-chart" }, el("span", { text: "Last 24 hours" }), bars) : null,
+        el("p", { class: "ai-now-note muted", text: `AWS's estimate at ${when(n.as_of)}, for Amazon Bedrock tokens, Kiro and AWS Quick. The day runs on UTC. It can differ from the bill below, which is about a day behind.${n.note ? " " + n.note : ""}` })].filter(Boolean));
+      strip.hidden = false;
+    }).catch(() => {});
+    return strip;
+  }
+
   const DRAW = { bill, parts, idle, answers, cache, owners, models, services, split };
 
   // only: one section, for an answer in the Ask tab. cloud: the cloud whose AI bill is shown, on its page of the AI providers workspace.
@@ -313,7 +330,8 @@
     }
     function draw(r) {
       const periods = el("div", { class: "ai-periods", role: "group", "aria-label": "Period" }, PERIODS.map(d => el("button", { class: "ai-period" + (d === days ? " active" : ""), type: "button", "aria-pressed": String(d === days), text: `${d} days`, onclick: () => { days = d; load(); } })));
-      if (r.status !== "ok") { holder.replaceChildren(el("div", { class: "ai-page" }, periods, el("div", { class: "notice neutral", text: r.reason }))); return; }
+      const aws = !opts.only && (opts.cloud || U().state.cloud) === "aws";
+      if (r.status !== "ok") { holder.replaceChildren(el("div", { class: "ai-page" }, periods, aws ? nowStrip(opts.cloud) : null, el("div", { class: "notice neutral", text: r.reason }))); return; }
       SECTIONS = az(r) ? AZURE : gcp(r) ? GCP : ALL;
       // why the last 30 days differ from the 30 before: a topic of its own, second, where the bill reaches back that far
       if ((r.breakdown || []).length && !opts.only) SECTIONS = [SECTIONS[0], ["split", "Break it down"], ...SECTIONS.slice(1)];
@@ -324,7 +342,7 @@
       const pick = id => { topic = id; SECTIONS.forEach(([s], i) => { boxes[i].hidden = s !== id; topics.children[i].setAttribute("aria-pressed", String(s === id)); if (s === id && boxes[i]._shown) boxes[i]._shown(); }); };
       const topics = opts.only ? null : el("div", { class: "ai-topics", role: "group", "aria-label": "Topic" }, SECTIONS.map(([id, name]) => el("button", { class: "ai-topic", type: "button", "data-topic": id, text: name, onclick: () => pick(id) })));
       if (topics) pick(topic);
-      holder.replaceChildren(el("div", { class: "ai-page" }, periods,
+      holder.replaceChildren(el("div", { class: "ai-page" }, periods, aws && !azure(r) ? nowStrip(opts.cloud) : null,
         opts.only ? el("p", { class: "ai-lead", "aria-live": "polite", text: r.lead }) : null,
         el("div", { class: "ai-tiles" }, r.tiles.map(t => el("div", { class: "ai-tile", "data-tile": t.id }, el("span", { text: t.label }), el("strong", { class: t.value ? "" : "none", text: t.value || "—" }), el("small", { text: t.note })))),
         topics, boxes,

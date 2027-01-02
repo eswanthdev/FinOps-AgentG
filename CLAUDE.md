@@ -173,9 +173,14 @@ Paths are inside `application/`.
 - A cloud's AI bill is broken down as AWS's own AI cost dashboard groups it (owner's request, 2 January 2027), `aicost.breakdown`, the
   "Break it down" topic of AWS's Visualize: model, model provider, kind of token and Region from the bill's token lines, account and IAM
   principal from who was charged, each with cost by day, tokens and a searchable table; 7 days joins 30, 60 and 90. What the listed
-  lines do not reach is one row of its own, never spread. Not built, because the bill cannot give it: today's spend and the last 24
-  hours (they need `ce:GetCostAndUsage` with AWS's new AI metrics, a permission the site's role does not have), IAM Identity Center
-  users, groups and departments, filters, and the public on-demand price beside the contracted one. AI budgets belong to Govern.
+  lines do not reach is one row of its own, never spread. Not built: IAM Identity Center users, groups and departments (AWS must have
+  user-level attribution switched on first), filters, and the public on-demand price beside the contracted one. AI budgets belong to Govern.
+- Today's AI spend on AWS (owner's decision, 2 January 2027) is `costlens/query/ai_live.py`, route `/api/ai-costs/now`: the one AI figure
+  that is not from the bill. Cost Explorer's `GetCostAndUsage` with AWS's estimated contracted cost of its three AI usage groups, by the
+  hour: today so far (UTC), the same hours of yesterday and the last 24 hours; only the day's total where hourly data is off in Cost
+  Explorer. The site's role may call `ce:GetCostAndUsage` and `ce:GetDimensionValues` for this (a customer's role already could). Every
+  call is paid for, so an answer is kept five minutes for each account. It is an estimate and the page says so; it is shown only to
+  people who see every account, and it stays away when it cannot be read.
 - Ask in chat (owner's decision, 1 January 2027; Teams and Slack) is `costlens/chat/`. A question asked in Teams or Slack gets the Ask
   tab's own answer (`chat/answer.py`: the fixed planner and the query engine; no amount is computed there) as one card. Chat only
   reads: nothing is bought, changed or approved from a message, and it is never a way to reach `purchases.py` or any other write.

@@ -2096,6 +2096,17 @@ def make_handler(db_path: str, source_label: str):
                     for card in found["cards"]:
                         card["decision"] = decisions.get(conn, card["id"])
                     return self._json(200, found)
+                if path == "/api/ai-costs/now":  # today's AI spend on AWS from Cost Explorer, within minutes: the bill is a day late
+                    self._user()
+                    context = workflow_access.CURRENT.get()
+                    if clouds.current() != "aws" or not cloud_app.enabled():
+                        return self._json(200, {"status": "unavailable", "reason": "Today's spend is read from AWS Cost Explorer on the live site."})
+                    if context is not None and not context.unrestricted:  # Cost Explorer's total is the whole account's
+                        return self._json(200, {"status": "unavailable", "reason": "Today's spend covers every account, so it is shown only to people who see every account."})
+                    from . import customer
+                    from .query import ai_live
+                    with clouds.bill("USD"):
+                        return self._json(200, ai_live.kept(customer.account() or "own", lambda: ai_live.read(customer.client("ce", "us-east-1"), datetime.now(timezone.utc))))
                 if path == "/api/ai-costs":
                     user = self._user()
                     try:
