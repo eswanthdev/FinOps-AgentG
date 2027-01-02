@@ -159,7 +159,7 @@ def test_the_page_the_ask_tab_and_the_periods(page, db):
     root.locator('[data-tile="idle"]').get_by_text("$7.00").wait_for()
     assert page.locator("#topbarKicker").inner_text() == "AI providers" and page.locator("#topbarTitle").inner_text() == "AI through AWS"
     assert [t.split("\n")[0] for t in page.locator("#k8sNav [data-ai]").all_inner_texts()][:3] == ["Overview", "People", "AWS"]
-    assert root.locator(".ai-section").count() == 6 and root.locator(".ai-col").count() == 3 and root.locator(".followup").count() == 0  # questions are asked in the cloud's own Ask
+    assert root.locator(".ai-section").count() == 7 and root.locator(".ai-col").count() == 3 and root.locator(".followup").count() == 0  # questions are asked in the cloud's own Ask
     assert root.locator(".ai-section:visible").count() == 1 and root.locator('[data-section="bill"]').is_visible()  # one topic at a time
     root.locator('[data-topic="cache"]').click()
     assert root.locator(".ai-section:visible").count() == 1
@@ -203,3 +203,51 @@ def test_why_it_changed_is_a_topic_where_the_bill_reaches_back(page, db):
     root.get_by_role("button", name="60 days").click()
     root.locator('[data-topic="bill"][aria-pressed="true"]').wait_for()
     assert root.locator('[data-topic="change"]').count() == 0 and not page.errors
+
+
+def _token_facts():
+    """A made-up AWS bill of model tokens: two models in two Regions, a cache, two callers in two accounts, over three days."""
+    usd, days = 10**9, ["2026-12-10", "2026-12-11", "2026-12-12"]
+    lines = [("USE1-anthropic.claude-sonnet-4-input-tokens", 3, "1000"), ("USE1-anthropic.claude-sonnet-4-output-tokens", 6, "400"), ("USE1-anthropic.claude-sonnet-4-cache-read-tokens", 1, "2000"),
+             ("EUC1-amazon.nova-lite-input-tokens", 2, "9000")]
+    usage = [{"usage": u, "unit": "1K tokens", "model": "", "n": 3 * c * usd, "q": "0", "series": [[d, c * usd, q] for d in days]} for u, c, q in lines]
+    who = [{"name": "role/support-bot", "account": "111111111111", "kind": "tokens", "owner": "", "n": 30 * usd, "series": [[d, 10 * usd] for d in days]},
+           {"name": "role/search", "account": "222222222222", "kind": "tokens", "owner": "", "n": 6 * usd, "series": [[d, 2 * usd] for d in days]}]
+    return {"cloud": "aws", "days": [{"day": d, "kind": "tokens", "idle": False, "n": 12 * usd} for d in days] + [{"day": days[0], "kind": "memory", "idle": False, "n": 4 * usd}],
+            "agents": [], "who": who, "usage": usage, "apps": [], "owner_key": None, "app_key": None, "parts": []}
+
+
+def test_the_bill_breaks_down_by_what_the_aws_dashboard_groups_by():
+    found = {b["id"]: b for b in a.breakdown(_token_facts(), {"111111111111": "Production"})}
+    assert list(found) == ["model", "provider", "token", "region", "account", "caller"]
+    rows = lambda key: [(r["name"], r["cost"], r["share"]) for r in found[key]["rows"]]  # noqa: E731
+    assert rows("model") == [("anthropic.claude-sonnet-4", "$30.00", "83%"), ("amazon.nova-lite", "$6.00", "17%")]
+    assert rows("provider") == [("Anthropic", "$30.00", "83%"), ("Amazon", "$6.00", "17%")] and rows("region") == [("us-east-1", "$30.00", "83%"), ("eu-central-1", "$6.00", "17%")]
+    assert {r["name"]: r["cost"] for r in found["token"]["rows"]} == {"Output": "$18.00", "Input": "$15.00", "Read from cache": "$3.00"}
+    sonnet = found["model"]["rows"][0]
+    assert (sonnet["input"], sonnet["output"], sonnet["cached"]) == ("3000000", "1200000", "6000000")  # the bill counts by the thousand
+    assert found["model"]["tokens_by_day"] == ["12400000"] * 3 and (found["model"]["total"], found["model"]["of"], found["model"]["share"]) == ("$36.00", "$40.00", "90%")
+    # an account is charged all AI cost, a caller the model calls; what the listed lines do not reach is said, never spread
+    assert rows("account") == [("Production", "$30.00", "75%"), ("222222222222", "$6.00", "15%"), ("Not in the listed lines", "$4.00", "10%")]
+    assert rows("caller") == [("role/support-bot", "$30.00", "83%"), ("role/search", "$6.00", "17%")] and "input" not in found["caller"]["rows"][0]
+    chart = found["model"]["chart"]
+    assert chart["buckets"] == ["2026-12-10", "2026-12-11", "2026-12-12"] and chart["bucket_totals_cents"] == [1200] * 3 and [s["name"] for s in chart["series"]] == ["anthropic.claude-sonnet-4", "amazon.nova-lite"]
+    assert a.provider_of("meta.llama4") == "Meta" and a.provider_of("some-new-model") == "Other providers" and a.region_of("MP:USE1_") == "Marketplace" and a.region_of("XYZ9-") == "XYZ9"
+
+
+@needs_browser
+def test_break_it_down_is_a_topic_with_a_dimension_at_a_time(page, db):
+    page.route("**/api/ai-costs?*", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps(a.report(_token_facts(), 30, {"111111111111": "Production"}))))
+    root = open_ai_cloud(page)
+    root.locator('[data-topic="split"]').click()
+    box = root.locator('[data-section="split"]')
+    assert box.locator("[data-by]").all_inner_texts() == ["Model", "Model provider", "Kind of token", "Region", "Account", "IAM principal"]
+    assert "Model tokens cost $36.00, 90% of the $40.00 AI cost." in box.inner_text() and box.locator(".aip-chart svg").count() == 1 and box.locator(".ai-tokbars i").count() == 3
+    assert box.locator("tbody tr").first.inner_text().split() == ["anthropic.claude-sonnet-4", "3M", "1.2M", "6M", "$30.00", "83%"] and "null" not in box.inner_text()
+    box.locator('[data-by="account"]').click()
+    assert "All AI cost, $40.00." in box.inner_text() and box.locator("thead th").all_inner_texts() == ["Account", "Cost", "Share"] and box.locator(".ai-tokbars").count() == 0
+    assert box.locator("tbody tr").first.inner_text().split() == ["Production", "$30.00", "75%"]
+    for width in (390, 1440):
+        page.set_viewport_size({"width": width, "height": 900})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    assert not page.errors

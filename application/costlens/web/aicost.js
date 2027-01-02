@@ -4,7 +4,7 @@
   "use strict";
   const U = () => window.CostLensUI;
   const el = (...a) => U().h(...a);
-  const PERIODS = [30, 60, 90];
+  const PERIODS = [7, 30, 60, 90];
   const ALL = [["bill", "What it pays for"], ["parts", "Agents"], ["idle", "Idle time"], ["answers", "Cost per answer"], ["cache", "Caching"], ["owners", "Owners"]];
   // Azure: models and services in place of AgentCore's agents; reserved capacity in place of agent runtimes. CostLens's own answers run on AWS.
   const AZURE = [["bill", "What it pays for"], ["models", "Models"], ["services", "Services"], ["idle", "Reserved capacity"], ["cache", "Caching"], ["owners", "Owners"]];
@@ -255,7 +255,41 @@
         : o.tag ? `The owner comes from the ${o.tag}. Most AI charges carry no AWS tag, so use a business group with the field AI caller or Resource ID.` : "Make a business group called Team, with the field AI caller or Resource ID, to give each AI app an owner.") : null);
   }
 
-  const DRAW = { bill, parts, idle, answers, cache, owners, models, services };
+  // The AI bill by one dimension at a time, as AWS's own AI cost dashboard groups it: cost by day, tokens by day, and every value in a table.
+  let splitBy = "model";
+  const compact = n => new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(Number(n));
+  function split(r) {
+    const dims = r.breakdown || [], body = el("div", { class: "ai-split" });
+    const box = section("split", "Break it down", null, body,
+      how("Model, model provider, kind of token and Region are read from the token lines of your AWS bill; account and IAM principal from who each line was charged to.",
+        "Token counts are the bill's own quantities. The caller is in the bill only when IAM principal data is switched on in the export.",
+        "The bill arrives about a day late, so today's spend is not here. AWS's own AI cost dashboard shows spend within minutes."));
+    if (!dims.length) { body.replaceChildren(el("p", { class: "muted", text: "No model tokens were billed in this period." })); return box; }
+    const draw = () => {
+      const d = dims.find(x => x.id === splitBy) || dims[0], withTokens = d.rows.some(x => x.input != null);
+      const picks = el("div", { class: "ai-periods ai-split-by", role: "group", "aria-label": "Break down by" }, dims.map(x => el("button", { class: "ai-period" + (x.id === d.id ? " active" : ""), type: "button",
+        "aria-pressed": String(x.id === d.id), "data-by": x.id, text: x.name, onclick: () => { splitBy = x.id; draw(); } })));
+      const chart = el("div", { class: "aip-chart" });
+      const find = d.rows.length > 8 ? el("input", { class: "ai-find", type: "search", placeholder: `Find a ${d.name.toLowerCase()}`, "aria-label": `Find a ${d.name.toLowerCase()}` }) : null;
+      const trs = d.rows.map(x => el("tr", { "data-name": x.name.toLowerCase() }, el("td", {}, el("b", { text: x.name })), withTokens ? [x.input, x.output, x.cached].map(t => el("td", { class: "num", text: Number(t) ? compact(t) : "–" })) : null,
+        el("td", { class: "num", text: x.cost }), el("td", { class: "num", text: x.share })));
+      const [lines, more] = fold(trs, d.name.toLowerCase() + " values");
+      if (find) find.addEventListener("input", () => { const q = find.value.trim().toLowerCase(); trs.forEach((tr, i) => { tr.hidden = q ? !tr.dataset.name.includes(q) : i >= FEW && more && more.getAttribute("aria-expanded") !== "true"; }); });
+      const top = Math.max(0, ...(d.tokens_by_day || []).map(Number));
+      const tokens = top ? el("div", { class: "ai-tokdays" }, el("p", { class: "ai-sub", text: "Tokens by day" }), el("div", { class: "ai-tokbars", role: "img", "aria-label": `Tokens by day, at most ${compact(top)} in a day` },
+        d.tokens_by_day.map((n, i) => { const b = el("i", { title: `${U().fmtDate(d.chart.buckets[i])}: ${compact(n)} tokens` }); b.style.height = Math.max(Number(n) ? 3 : 0, Number(n) * 100 / top) + "%"; return b; }))) : null;
+      const scope = d.scope === "all" ? `All AI cost, ${d.total}.` : d.scope === "calls" ? `Model calls cost ${d.total}, ${d.share || "0%"} of the ${d.of} AI cost.` : `Model tokens cost ${d.total}, ${d.share || "0%"} of the ${d.of} AI cost.`;
+      body.replaceChildren(...[picks, el("p", { class: "ai-sub", text: scope }), chart, tokens, find,
+        el("div", { class: "tbl-wrap" }, el("table", { class: "tbl ai-table" }, el("thead", {}, el("tr", {}, el("th", { text: d.name }),
+          withTokens ? ["Input tokens", "Output tokens", "Tokens from cache"].map(t => el("th", { class: "num", text: t })) : null, el("th", { class: "num", text: "Cost" }), el("th", { class: "num", text: "Share" }))), el("tbody", {}, lines))), more].filter(Boolean));
+      if (!box.hidden) { window.CostCharts.setCurrency(r.currency || "USD"); window.CostCharts.render(chart, d.chart, "stacked"); }
+    };
+    box._shown = draw;  // the chart is measured when it is drawn, so it is drawn when its topic is opened
+    draw();
+    return box;
+  }
+
+  const DRAW = { bill, parts, idle, answers, cache, owners, models, services, split };
 
   // only: one section, for an answer in the Ask tab. cloud: the cloud whose AI bill is shown, on its page of the AI providers workspace.
   async function render(holder, opts) {
@@ -282,11 +316,12 @@
       if (r.status !== "ok") { holder.replaceChildren(el("div", { class: "ai-page" }, periods, el("div", { class: "notice neutral", text: r.reason }))); return; }
       SECTIONS = az(r) ? AZURE : gcp(r) ? GCP : ALL;
       // why the last 30 days differ from the 30 before: a topic of its own, second, where the bill reaches back that far
+      if ((r.breakdown || []).length && !opts.only) SECTIONS = [SECTIONS[0], ["split", "Break it down"], ...SECTIONS.slice(1)];
       if (r.change && !opts.only) SECTIONS = [SECTIONS[0], ["change", "Why it changed"], ...SECTIONS.slice(1)];
       if (!SECTIONS.some(([id]) => id === topic)) topic = "bill";
       const changed = () => { const box = window.CostLensAIProviders.whyChanged(r.change, ["in the last 30 days", "in the 30 days before"]); box.classList.add("card", "ai-section"); return box; };
       const boxes = opts.only ? [DRAW[opts.only](r)] : SECTIONS.map(([id]) => id === "change" ? changed() : DRAW[id](r));
-      const pick = id => { topic = id; SECTIONS.forEach(([s], i) => { boxes[i].hidden = s !== id; topics.children[i].setAttribute("aria-pressed", String(s === id)); }); };
+      const pick = id => { topic = id; SECTIONS.forEach(([s], i) => { boxes[i].hidden = s !== id; topics.children[i].setAttribute("aria-pressed", String(s === id)); if (s === id && boxes[i]._shown) boxes[i]._shown(); }); };
       const topics = opts.only ? null : el("div", { class: "ai-topics", role: "group", "aria-label": "Topic" }, SECTIONS.map(([id, name]) => el("button", { class: "ai-topic", type: "button", "data-topic": id, text: name, onclick: () => pick(id) })));
       if (topics) pick(topic);
       holder.replaceChildren(el("div", { class: "ai-page" }, periods,

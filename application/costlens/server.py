@@ -2101,7 +2101,7 @@ def make_handler(db_path: str, source_label: str):
                     try:
                         days = aicost.check_days(int(parse_qs(urlparse(self.path).query).get("days", ["30"])[0]))
                     except ValueError as exc:
-                        raise ApiError(400, "Choose 30, 60 or 90 days.") from exc
+                        raise ApiError(400, "Choose 7, 30, 60 or 90 days.") from exc
                     facts = cloud_app.ai_cost_facts(days) if cloud_app.enabled() else aicost.local_facts(conn, days, reference_day(conn))
                     accounts = {a["value"]: a["label"] for a in cloud_app.cached_dimensions().get("account", [])} if cloud_app.enabled() else engine.account_names(conn)
                     with clouds.bill(facts.get("currency")):

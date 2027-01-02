@@ -170,6 +170,12 @@ Paths are inside `application/`.
   each provider's page compare the days chosen with the same number before (`ai_providers.change`); a cloud's Visualize compares the
   bill's last 30 days with the 30 before, as a topic that is there only when the bill reaches back (`aicost.change`, one more read of 60 days).
   Still to build from the plan's Visualize: the workload register, spend by team, and cost per outcome.
+- A cloud's AI bill is broken down as AWS's own AI cost dashboard groups it (owner's request, 2 January 2027), `aicost.breakdown`, the
+  "Break it down" topic of AWS's Visualize: model, model provider, kind of token and Region from the bill's token lines, account and IAM
+  principal from who was charged, each with cost by day, tokens and a searchable table; 7 days joins 30, 60 and 90. What the listed
+  lines do not reach is one row of its own, never spread. Not built, because the bill cannot give it: today's spend and the last 24
+  hours (they need `ce:GetCostAndUsage` with AWS's new AI metrics, a permission the site's role does not have), IAM Identity Center
+  users, groups and departments, filters, and the public on-demand price beside the contracted one. AI budgets belong to Govern.
 - Ask in chat (owner's decision, 1 January 2027; Teams and Slack) is `costlens/chat/`. A question asked in Teams or Slack gets the Ask
   tab's own answer (`chat/answer.py`: the fixed planner and the query engine; no amount is computed there) as one card. Chat only
   reads: nothing is bought, changed or approved from a message, and it is never a way to reach `purchases.py` or any other write.

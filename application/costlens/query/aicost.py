@@ -18,7 +18,7 @@ from .model import NO_CALLER, CostQuery, dimension_label, tag_name
 from .money_text import money
 from .whatif import USED, service_name
 
-PERIODS = (30, 60, 90)
+PERIODS = (7, 30, 60, 90)  # 7 days is what AWS's own AI cost dashboard opens with
 MODELS_SOLD_BY_OTHERS = r"^MP:.*TokenCount"  # models bought through AWS Marketplace have their own product codes
 APPS = ("app", "application", "service", "project", "component")
 AGENTS, MAX_WHO, MAX_USAGE, MAX_APPS = 50, 100, 150, 300
@@ -71,7 +71,7 @@ GCP_KINDS = {
 
 def check_days(value) -> int:
     if isinstance(value, bool) or value not in PERIODS:
-        raise ValueError("Choose 30, 60 or 90 days.")
+        raise ValueError("Choose 7, 30, 60 or 90 days.")
     return value
 
 
@@ -375,6 +375,92 @@ def around(facts: dict) -> list[dict]:
     return sorted(out, key=lambda a: -a["n"])
 
 
+# ------------------------------------------------------------------ the AI bill by one dimension at a time
+# What AWS's own AI cost dashboard groups by (owner's request, 2 January 2027), read from the bill: model, model provider, kind of
+# token and Region from the token lines, account and IAM principal from who was charged. Today's spend is not here: the bill is a day late.
+BREAKDOWNS = (("model", "Model", "tokens"), ("provider", "Model provider", "tokens"), ("token", "Kind of token", "tokens"), ("region", "Region", "tokens"),
+              ("account", "Account", "all"), ("caller", "IAM principal", "calls"))
+TOKEN_NAMES = {"input": "Input", "output": "Output", "cacheread": "Read from cache", "cachewrite": "Written to cache", "cachestore": "Cache kept stored"}
+_REGIONS = {"USE1": "us-east-1", "USE2": "us-east-2", "USW1": "us-west-1", "USW2": "us-west-2", "CAN1": "ca-central-1", "SAE1": "sa-east-1", "EU": "eu-west-1", "EUW1": "eu-west-1",
+            "EUW2": "eu-west-2", "EUW3": "eu-west-3", "EUC1": "eu-central-1", "EUC2": "eu-central-2", "EUN1": "eu-north-1", "EUS1": "eu-south-1", "EUS2": "eu-south-2",
+            "APN1": "ap-northeast-1", "APN2": "ap-northeast-2", "APN3": "ap-northeast-3", "APS1": "ap-southeast-1", "APS2": "ap-southeast-2", "APS3": "ap-south-1",
+            "APS4": "ap-southeast-3", "APS5": "ap-south-2", "APS6": "ap-southeast-4", "APE1": "ap-east-1", "MES1": "me-south-1", "MEC1": "me-central-1", "AFS1": "af-south-1", "ILC1": "il-central-1"}
+_PROVIDERS = (("anthropic|claude", "Anthropic"), ("amazon|nova|titan", "Amazon"), ("meta|llama", "Meta"), ("mistral|pixtral", "Mistral AI"), ("cohere", "Cohere"), ("ai21|jurassic|jamba", "AI21 Labs"),
+              ("openai|gpt", "OpenAI"), ("deepseek", "DeepSeek"), ("stability|stable", "Stability AI"), ("google|gemma|gemini", "Google"), ("qwen", "Qwen"), ("writer|palmyra", "Writer"),
+              ("luma", "Luma AI"), ("twelvelabs|pegasus|marengo", "TwelveLabs"), ("nvidia", "NVIDIA"), ("minimax", "MiniMax"), ("moonshot|kimi", "Moonshot AI"), ("zai|glm", "Z.ai"))
+MAX_SERIES = 5
+
+
+def provider_of(model: str) -> str:
+    low = model.lower()
+    return next((name for words, name in _PROVIDERS if re.search(rf"(?<![a-z])({words})", low)), "Other providers")
+
+
+def region_of(place: str) -> str:
+    code = place.rstrip("-_")
+    return "Marketplace" if code.upper().startswith("MP:") else _REGIONS.get(code.upper(), code or "Not stated")
+
+
+def breakdown(facts: dict, accounts: dict | None = None) -> list[dict]:
+    """For each dimension: every value with its cost, its share and its tokens, and the cost by day of the largest values."""
+    accounts = accounts or {}
+    line = {"azure": azure_token_line, "gcp": gcp_token_line}.get(facts.get("cloud") or "aws", token_line)
+    found: dict = {key: {} for key, _, _ in BREAKDOWNS}
+
+    def add(key, name, day, cost, tokens=None, kind=None):
+        cell = found[key].setdefault(name, {"n": 0, "days": {}, "input": Decimal(0), "output": Decimal(0), "cached": Decimal(0)})
+        cell["n"] += cost
+        cell["days"][day] = cell["days"].get(day, 0) + cost
+        if tokens is not None and kind in ("input", "output", "cacheread"):
+            cell["cached" if kind == "cacheread" else kind] += tokens
+    for u in facts["usage"]:
+        t = line(u["usage"])
+        if not t:
+            continue
+        model, per = t["model"] or u.get("model") or "Model", _per_unit(u.get("unit") or "")
+        for day, cost, amount in u["series"]:
+            tokens = Decimal(amount) * per
+            for key, name in (("model", model), ("provider", provider_of(u.get("model") or model)), ("token", TOKEN_NAMES.get(t["kind"], t["kind"])), ("region", region_of(t["group"][0]))):
+                add(key, name, day, cost, tokens, t["kind"])
+    for w in facts["who"]:
+        for day, cost in w["series"]:
+            add("account", accounts.get(w["account"], w["account"]) or "Not stated", day, cost)
+            if w["kind"] in ("tokens", "bedrock"):
+                add("caller", caller_name(w["name"]) if w["name"] else "Not stated", day, cost)
+    everything = sum(d["n"] for d in facts["days"])
+    tokens_cost = sum(d["n"] for d in facts["days"] if d["kind"] == "tokens")
+    calls_cost = sum(d["n"] for d in facts["days"] if d["kind"] in ("tokens", "bedrock"))
+    dates = sorted({d["day"] for d in facts["days"]})
+    first, last = date.fromisoformat(dates[0]), date.fromisoformat(dates[-1])
+    day_list = [(first + timedelta(days=i)).isoformat() for i in range((last - first).days + 1)]
+    cents = lambda n: int((Decimal(n) / 10_000_000).quantize(Decimal(1), rounding=ROUND_HALF_EVEN))  # noqa: E731
+    whole = lambda q: str(int(q.quantize(Decimal(1), rounding=ROUND_HALF_EVEN)))  # noqa: E731
+    out = []
+    for key, name, scope in BREAKDOWNS:
+        values = found[key]
+        total = {"tokens": tokens_cost, "all": everything, "calls": calls_cost}[scope]
+        rest = total - sum(v["n"] for v in values.values())
+        if rest > 0 and values:  # the bill lists its largest lines only: what is left is said, not spread
+            values = {**values, "Not in the listed lines": {"n": rest, "days": {}, "input": Decimal(0), "output": Decimal(0), "cached": Decimal(0)}}
+        ranked = sorted(values.items(), key=lambda p: (-p[1]["n"], p[0]))
+        if not ranked or total <= 0:
+            continue
+        top, others = ranked[:MAX_SERIES], ranked[MAX_SERIES:]
+        series = [{"key": n, "name": n, "values_cents": [cents(v["days"].get(d, 0)) for d in day_list], "total": str(Decimal(v["n"]) / Decimal(10**9)), "share_pct": percent(v["n"], total)} for n, v in top]
+        if others:
+            series.append({"key": "Other", "name": "Other", "values_cents": [cents(sum(v["days"].get(d, 0) for _, v in others)) for d in day_list],
+                           "total": str(Decimal(sum(v["n"] for _, v in others)) / Decimal(10**9)), "share_pct": percent(sum(v["n"] for _, v in others), total)})
+        has_tokens = scope == "tokens"
+        out.append({"id": key, "name": name, "scope": scope, "total": money(total), "of": money(everything), "share": percent(total, everything),
+                    "rows": [{"name": n, "cost": money(v["n"]), "share": percent(v["n"], total) or "0%", "level": _level(v["n"], total),
+                              **({"input": whole(v["input"]), "output": whole(v["output"]), "cached": whole(v["cached"])} if has_tokens else {})} for n, v in ranked],
+                    "tokens_by_day": [whole(sum((Decimal(a) * _per_unit(u.get("unit") or "") for u in facts["usage"] if line(u["usage"]) for d, _c, a in u["series"] if d == day), Decimal(0)))
+                                      for day in day_list] if key == "model" else None,
+                    "chart": {"kind": "explore", "chart": "stacked", "title": f"AI cost by {name.lower()} and day", "buckets": day_list, "series": series,
+                              "bucket_totals_cents": [sum(s["values_cents"][i] for s in series) for i in range(len(day_list))]}})
+    return out
+
+
 CHANGE_DAYS = 30
 _TOKEN_KIND = {"input": "input", "output": "output", "cacheread": "cache_read", "cachewrite": "cache_write"}
 
@@ -509,7 +595,7 @@ def report(facts: dict, days: int, accounts: dict | None = None) -> dict:
                  "agents": [{"name": agent_name(a["name"]), "id": a["name"], "account": accounts.get(a["account"], a["account"]), "cost": money(a["n"]), "idle": money(a["idle"]), "days": a["days"], "idle_days": a["idle_days"],
                              "last": a["last"], "stopped": (last - date.fromisoformat(a["last"])).days >= 2, "level": _level(a["idle"], a["n"]),
                              **({"what": kinds[a["kind"]][0]} if a.get("kind") in kinds else {})} for a in facts["agents"] if a["n"] > 0]},
-        **({"models": models(facts["usage"], total, line), "services": services(facts.get("services") or [], total, kinds)} if cloud != "aws" else {}),
+        **({"models": models(facts["usage"], total, line), "services": services(facts.get("services") or [], total, kinds)} if cloud != "aws" else {"breakdown": breakdown(facts, accounts)}),
         "cache": {"rows": [{k: v for k, v in c.items() if k != "saved_nanos"} for c in caches], "saved": money(abs(saved)) if known else None, "state": "losing" if saved < 0 else "saving"},
         "owners": {"tag": owner, "unowned": money(unowned), "unowned_share": percent(unowned, total) or "0%", "rows": people[:15], "more": max(0, len(people) - 15), "unlisted": money(total - listed) if total - listed > 0 else None,
                    "teams": [{"name": k, "cost": money(n), "share": percent(n, total)} for k, n in sorted(owned.items(), key=lambda p: -p[1])[:10]]},
