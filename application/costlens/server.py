@@ -2189,12 +2189,21 @@ def make_handler(db_path: str, source_label: str):
                 if path == "/api/ai-costs/now":  # today's AI spend on AWS from Cost Explorer, within minutes: the bill is a day late
                     self._user()
                     context = workflow_access.CURRENT.get()
-                    if clouds.current() != "aws" or not cloud_app.enabled():
-                        return self._json(200, {"status": "unavailable", "reason": "Today's spend is read from AWS Cost Explorer on the live site."})
+                    if not cloud_app.enabled():
+                        return self._json(200, {"status": "unavailable", "reason": "Today's spend is read on the live site."})
                     if context is not None and not context.unrestricted:  # Cost Explorer's total is the whole account's
                         return self._json(200, {"status": "unavailable", "reason": "Today's spend covers every account, so it is shown only to people who see every account."})
                     from . import customer
                     from .query import ai_live
+                    if clouds.current() != "aws":  # Azure and Google Cloud: the tokens they counted, priced at the bill's own recent rate
+                        def estimate():
+                            facts = cloud_app.ai_cost_facts(30)
+                            with clouds.bill(facts.get("currency")):
+                                return ai_live.cloud_now(conn, clouds.current(), facts, datetime.now(timezone.utc))
+                        try:
+                            return self._json(200, ai_live.kept("cloud:" + clouds.current(), estimate))
+                        except cloud_app.CloudUnavailable:
+                            return self._json(200, {"status": "unavailable", "reason": "The bill could not be read just now."})
                     with clouds.bill("USD"):
                         return self._json(200, ai_live.kept(customer.account() or "own", lambda: ai_live.read(customer.client("ce", "us-east-1"), datetime.now(timezone.utc))))
                 if path == "/api/ai-costs":

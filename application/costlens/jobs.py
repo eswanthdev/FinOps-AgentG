@@ -302,6 +302,17 @@ def run(db: str, group: str | None = None) -> dict:
         finally:
             conn.close()
 
+    def ai_tokens(cloud):
+        """The tokens a cloud served in the last 48 hours, by the hour, for today's AI spend before the bill arrives."""
+        def step():
+            from .ingest import ai_cloud_tokens
+            conn = connect(db)
+            try:
+                return (ai_cloud_tokens.azure_run if cloud == "azure" else ai_cloud_tokens.gcp_run)(conn)
+            finally:
+                conn.close()
+        return step
+
     def saas():
         """Each SaaS vendor's billing, once a day, for the vendors whose key the operator set up."""
         from .ingest import saas as source
@@ -507,11 +518,13 @@ def run(db: str, group: str | None = None) -> dict:
     if azure_export.enabled():  # copies the Azure cost export into the lake when it changed; nothing is written to Azure
         from .ingest import azure_advisor, azure_resources
         steps[:0] = [("azure", azure_export.run), ("azure_advisor", azure_advisor.run), ("azure_resources", lambda: azure_resources.run(facts=azure_facts_inputs)),
-                     ("azure_govern", azure_govern), ("azure_actions", azure_actions), ("azure_budgets", azure_budgets), ("azure_architecture", azure_architecture), ("azure_anomalies", azure_anomalies), ("azure_decisions", azure_decisions)]  # one failing never stops the others
+                     ("azure_govern", azure_govern), ("azure_actions", azure_actions), ("azure_budgets", azure_budgets), ("azure_architecture", azure_architecture), ("azure_anomalies", azure_anomalies), ("azure_decisions", azure_decisions),
+                     ("azure_ai_tokens", ai_tokens("azure"))]  # one failing never stops the others
     from .ingest import gcp_export
     if gcp_export.enabled():  # copies the Google Cloud billing export, resources and recommendations; nothing is written to Google
         from .ingest import gcp_prices, gcp_resources
         steps[:0] = [("gcp", gcp_export.run), ("gcp_resources", gcp_resources.run), ("gcp_prices", gcp_prices.run), ("gcp_architecture", gcp_architecture), ("gcp_actions", gcp_actions), ("gcp_budgets", gcp_budgets), ("gcp_anomalies", gcp_anomalies), ("gcp_decisions", gcp_decisions),
+                     ("gcp_ai_tokens", ai_tokens("gcp")),
                      ("gcp_skus", gcp_prices.sku_names)]  # last: Google's SKU names for the bill checks, once a day
     if group is not None:
         steps = [(name, step) for name, step in steps if group_of(name) == group]

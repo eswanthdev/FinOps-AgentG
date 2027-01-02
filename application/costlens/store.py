@@ -575,6 +575,19 @@ CREATE TABLE IF NOT EXISTS ai_people_map (
     team TEXT NOT NULL DEFAULT '',
     cost_centre TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS ai_cloud_tokens (
+    cloud TEXT NOT NULL,
+    hour TEXT NOT NULL,
+    direction TEXT NOT NULL,
+    tokens INTEGER NOT NULL,
+    PRIMARY KEY (cloud, hour, direction)
+);
+CREATE TABLE IF NOT EXISTS ai_cloud_tokens_read (
+    cloud TEXT PRIMARY KEY,
+    read_at TEXT NOT NULL,
+    accounts INTEGER NOT NULL DEFAULT 0,
+    errors INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS saas_costs (
     vendor TEXT NOT NULL,
     day TEXT NOT NULL,

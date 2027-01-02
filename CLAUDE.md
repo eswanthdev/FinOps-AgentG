@@ -206,8 +206,14 @@ Paths are inside `application/`.
 - AI is a line of its own on the show and chargeback statements (owner's request, 2 January 2027): "Of which AI" in `showback.py`, for
   AWS, Azure and Google Cloud, is the part of a group's direct cost on the lines of the cloud's AI services, with the discounts and
   credits on those same lines. It is inside Direct and never added to it, and an AI line is named only from columns the export has.
-  Not built yet: near-live AI spend for Azure and Google Cloud (neither has a cost figure within minutes; it would be token counts
-  from Azure Monitor and Cloud Monitoring priced at the bill's own recent rates, an estimate).
+- Today's AI spend on Azure and Google Cloud (owner's decision, 2 January 2027) is an estimate, because neither cloud gives a cost
+  before its bill. `costlens/ingest/ai_cloud_tokens.py` reads the tokens each cloud counted by the hour for the last 48 hours: Azure
+  Monitor's `ProcessedPromptTokens` and `GeneratedTokens` of every Azure OpenAI and Foundry account, and Cloud Monitoring's
+  `aiplatform.googleapis.com/publisher/online_serving/token_count` of the project. They are the job steps `azure_ai_tokens` and
+  `gcp_ai_tokens`, once an hour, with the read-only identities CostLens already has (no new permission), kept in `ai_cloud_tokens`.
+  `ai_live.cloud_now` prices them at what the bill itself charged for a token over its last 30 days, input and output apart, and the
+  page says it is CostLens's estimate and not the cloud's figure. A direction the bill does not price is counted and not priced; an
+  account that cannot be read is said; a model or price that changed today is not in it.
 - Ask in chat (owner's decision, 1 January 2027; Teams and Slack) is `costlens/chat/`. A question asked in Teams or Slack gets the Ask
   tab's own answer (`chat/answer.py`: the fixed planner and the query engine; no amount is computed there) as one card. Chat only
   reads: nothing is bought, changed or approved from a message, and it is never a way to reach `purchases.py` or any other write.

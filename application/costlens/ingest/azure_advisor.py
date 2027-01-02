@@ -198,14 +198,21 @@ def write(s3, settings: dict, account: str, doc: dict) -> None:
                   ContentType="application/json")
 
 
+def reader_secret() -> dict:
+    """The CostLens reader identity's sign-in, from the secret the operator configured. Read at run time and never logged."""
+    import os
+
+    import boto3
+    return json.loads(boto3.client("secretsmanager").get_secret_value(SecretId=os.environ["COSTLENS_AZURE_SECRET"])["SecretString"])
+
+
 def run() -> dict:
     """The scheduled step: read Advisor, write the file. The cost export copy is a separate step and runs either way."""
     import os
 
     import boto3
     settings = config()
-    secret = json.loads(boto3.client("secretsmanager").get_secret_value(SecretId=os.environ["COSTLENS_AZURE_SECRET"])["SecretString"])
-    doc = collect(Arm(secret))
+    doc = collect(Arm(reader_secret()))
     if not doc["subscriptions"]:
         raise AdvisorError("the CostLens reader identity sees no subscription; give it the Reader role on the subscription")
     write(boto3.client("s3"), settings, os.environ["COSTLENS_ACCOUNT"], doc)

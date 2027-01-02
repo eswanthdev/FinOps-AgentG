@@ -300,7 +300,9 @@
         n.hours.map(h => { const b = el("i", { title: `${when(h.start)}: ${h.cost}` }); b.style.height = Math.max(h.nanos ? 4 : 0, h.level) + "%"; return b; })) : null;
       strip.replaceChildren(...[el("div", { class: "ai-now-figure" }, el("span", { text: "Today so far" }), el("strong", { text: n.today }), el("small", { text: versus })),
         bars ? el("div", { class: "ai-now-chart" }, el("span", { text: "Last 24 hours" }), bars) : null,
-        el("p", { class: "ai-now-note muted", text: `AWS's estimate at ${when(n.as_of)}, for Amazon Bedrock tokens, Kiro and AWS Quick. The day runs on UTC. It can differ from the bill below, which is about a day behind.${n.note ? " " + n.note : ""}` })].filter(Boolean));
+        el("p", { class: "ai-now-note muted", text: n.about ? `${n.about} Read at ${when(n.as_of)}.`
+          : `AWS's estimate at ${when(n.as_of)}, for Amazon Bedrock tokens, Kiro and AWS Quick. The day runs on UTC. It can differ from the bill below, which is about a day behind.${n.note ? " " + n.note : ""}` })].filter(Boolean));
+      if (n.estimate) strip.querySelector(".ai-now-figure span").textContent = "Today so far, estimated";
       strip.hidden = false;
     }).catch(() => {});
     return strip;
@@ -330,7 +332,7 @@
     }
     function draw(r) {
       const periods = el("div", { class: "ai-periods", role: "group", "aria-label": "Period" }, PERIODS.map(d => el("button", { class: "ai-period" + (d === days ? " active" : ""), type: "button", "aria-pressed": String(d === days), text: `${d} days`, onclick: () => { days = d; load(); } })));
-      const aws = !opts.only && (opts.cloud || U().state.cloud) === "aws";
+      const aws = !opts.only;  // every cloud has today's spend: AWS from Cost Explorer, Azure and Google Cloud as an estimate from token counts
       if (r.status !== "ok") { holder.replaceChildren(el("div", { class: "ai-page" }, periods, aws ? nowStrip(opts.cloud) : null, el("div", { class: "notice neutral", text: r.reason }))); return; }
       SECTIONS = az(r) ? AZURE : gcp(r) ? GCP : ALL;
       // why the last 30 days differ from the 30 before: a topic of its own, second, where the bill reaches back that far
@@ -342,7 +344,7 @@
       const pick = id => { topic = id; SECTIONS.forEach(([s], i) => { boxes[i].hidden = s !== id; topics.children[i].setAttribute("aria-pressed", String(s === id)); if (s === id && boxes[i]._shown) boxes[i]._shown(); }); };
       const topics = opts.only ? null : el("div", { class: "ai-topics", role: "group", "aria-label": "Topic" }, SECTIONS.map(([id, name]) => el("button", { class: "ai-topic", type: "button", "data-topic": id, text: name, onclick: () => pick(id) })));
       if (topics) pick(topic);
-      holder.replaceChildren(el("div", { class: "ai-page" }, periods, aws && !azure(r) ? nowStrip(opts.cloud) : null,
+      holder.replaceChildren(el("div", { class: "ai-page" }, periods, aws ? nowStrip(opts.cloud) : null,
         opts.only ? el("p", { class: "ai-lead", "aria-live": "polite", text: r.lead }) : null,
         el("div", { class: "ai-tiles" }, r.tiles.map(t => el("div", { class: "ai-tile", "data-tile": t.id }, el("span", { text: t.label }), el("strong", { class: t.value ? "" : "none", text: t.value || "—" }), el("small", { text: t.note })))),
         topics, boxes,
