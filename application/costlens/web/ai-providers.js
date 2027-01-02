@@ -79,6 +79,26 @@
         rows.length ? folded(tbl, rows, "Find a person") : el("p", { class: "muted", text: "Every seat was used in the last 30 days." }))];
   }
 
+  // Why it changed: the difference between this period and the one before, split into causes that add up to it (query/ai_change.py).
+  // c: the report's `change`; span: how the two periods are named; currency: a cloud's amounts come written in its own.
+  function whyChanged(c, span) {
+    if (!c || !c.parts) return null;
+    const row = p => el("li", { class: "aic-row" + (p.nanos < 0 ? " aic-down" : p.nanos > 0 ? " aic-up" : ""), "data-part": p.id },
+      el("div", { class: "aic-name" }, el("strong", { text: p.label }), el("span", { class: "muted", text: p.about })),
+      el("div", { class: "aic-bar", "aria-hidden": "true" }, el("i", { style: `width:${Math.max(p.nanos ? 2 : 0, p.level)}%` })),
+      el("div", { class: "aic-amount ai-num", text: p.nanos ? p.amount : "No change" }));
+    const lead = `${c.now} ${span[0]}, against ${c.before} ${span[1]}: ${c.change_nanos ? c.change : "no change"}${c.change_pct && c.change_nanos ? ` (${c.change_pct})` : ""}.`
+      + (c.main ? ` Most of it is ${c.main.label.toLowerCase()}.` : "");
+    const box = section("Why it changed", lead, el("ul", { class: "aic-rows" }, c.parts.map(row)),
+      c.models.length ? el("p", { class: "aic-models muted", text: "By model: " + c.models.map(m => `${m.model} ${m.amount}`).join(", ") + "." }) : null,
+      U().how("How the change is split",
+        "The token lines of both periods are walked from the earlier one to the later one, a cause at a time: the amount of text, which models it went to, how much of the prompt came from a cache, how long the answers were, and last the price of the same model and kind of token. The parts add up to the change exactly.",
+        "A model or a kind of token that is new has no earlier price, so it is counted at its own price and never shows as a price change.",
+        ...c.not_measured.map(t => "Not measured. " + t)));
+    box.setAttribute("data-section", "change");
+    return box;
+  }
+
   async function page(holder, provider) {
     holder.classList.remove("aip-overview");
     const token = holder._a = {};
@@ -134,6 +154,7 @@
       ...(tool ? seatsDetail(tool) : []),
       el("div", { class: "kpis azure-kpis" }, kpis),
       section("Spend by day", provider ? null : "Every provider, stacked. They all bill in US dollars.", chart),
+      whyChanged(r.change, [`in the last ${days} days`, `in the ${days} days before`]),
       section("By model", "What each model cost, with the tokens behind it.", folded(models, modelRows, "Find a model")),
       section(provider === "openai" ? "By project" : provider === "anthropic" ? "By workspace" : "By workspace or project", "Who spent it: Anthropic workspaces, OpenAI projects, the GitHub organisation or the Cursor team.", folded(projects, projectRows, "Find a workspace or project")),
       section("By kind of charge", null, folded(kinds, kindRows)),
@@ -187,6 +208,7 @@
       el("div", { class: "kpis azure-kpis" }, kpis),
       sourcesTable(v, ins),
       v.has_data ? section("Spend by day", "Every provider and tool, stacked.", chart) : null,
+      whyChanged(r.change, [`in the last ${days} days`, `in the ${days} days before`]),
       ins.movers.length ? section("What moved this week", null, el("ul", { class: "aip-movers" }, ins.movers.map(m => el("li", { text: m.text })))) : null,
       famRows.length ? section("Models", ins.top_tier ? `${ins.top_tier} (${pct(ins.top_tier_share)}) went to top-tier models such as Opus and GPT-5. Seat charges are not by model.` : "Seat charges are not by model.", folded(fam, famRows)) : null,
       adoptRows.length ? section("Adoption", "Seats bought, given out and used. Regular users were active on at least half the weekdays of the last four weeks, where the tool says who was active each day. The cost per person who used it is what the tool really costs.", folded(adopt, adoptRows)) : null,
@@ -351,5 +373,5 @@
     ]);
   }
 
-  window.CostLensAIProviders = { page, connect, people: peoplePage, optimize: optimizePage, sampleBar, sampleOn };
+  window.CostLensAIProviders = { page, connect, people: peoplePage, optimize: optimizePage, sampleBar, sampleOn, whyChanged };
 })();

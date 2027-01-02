@@ -375,6 +375,53 @@ def around(facts: dict) -> list[dict]:
     return sorted(out, key=lambda a: -a["n"])
 
 
+CHANGE_DAYS = 30
+_TOKEN_KIND = {"input": "input", "output": "output", "cacheread": "cache_read", "cachewrite": "cache_write"}
+
+
+def _per_unit(unit: str) -> int:
+    """How many tokens one unit of the bill's quantity is: the bill counts some lines by the thousand and some by the million."""
+    return 1_000_000 if re.search(r"(?i)\b1\s?m\b|million", unit) else 1_000 if re.search(r"(?i)\b1\s?k\b|1,?000\b|thousand", unit) else 1
+
+
+def change(facts: dict) -> dict | None:
+    """Why the AI cost of the bill's last 30 days differs from the 30 days before (`ai_change.explain`). The facts must reach back 60 days;
+    None when the earlier 30 days have no AI cost. Token lines are the bill's own, a model's price groups (Region, batch) together, so a
+    move to a cheaper group shows as price. AI cost outside the listed token lines is the part that is not priced by the token."""
+    from . import ai_change
+    if not facts.get("days"):
+        return None
+    last = date.fromisoformat(max(d["day"] for d in facts["days"]))
+    cut, first = last - timedelta(days=CHANGE_DAYS - 1), last - timedelta(days=2 * CHANGE_DAYS - 1)
+    late = lambda day: None if day < first.isoformat() else day >= cut.isoformat()  # noqa: E731
+    total = {False: 0, True: 0}
+    for d in facts["days"]:
+        if late(d["day"]) is not None:
+            total[late(d["day"])] += d["n"]
+    if total[False] <= 0:
+        return None
+    line = {"azure": azure_token_line, "gcp": gcp_token_line}.get(facts.get("cloud") or "aws", token_line)
+    cells: dict = {}
+    for u in facts["usage"]:
+        t = line(u["usage"])
+        kind = _TOKEN_KIND.get(t["kind"]) if t else None
+        if not kind:
+            continue
+        per = _per_unit(u.get("unit") or "")
+        for day, cost, amount in u["series"]:
+            if late(day) is not None:
+                cell = cells.setdefault((late(day), t["model"] or u.get("model") or "Model", kind), [0, Decimal(0)])
+                cell[0] += cost
+                cell[1] += Decimal(amount) * per
+    lines = {False: [], True: []}
+    for (when, model, kind), (cost, tokens) in cells.items():
+        lines[when].append({"model": model, "kind": kind, "nanos": cost, "tokens": tokens})
+    for when in (False, True):  # everything else on the AI bill of that period
+        lines[when].append({"model": "", "kind": "other", "nanos": total[when] - sum(x["nanos"] for x in lines[when]), "tokens": None})
+    found = ai_change.explain(lines[False], lines[True])
+    return {**found, "days": CHANGE_DAYS, "start": cut.isoformat(), "end": last.isoformat(), "before_start": first.isoformat()}
+
+
 def report(facts: dict, days: int, accounts: dict | None = None) -> dict:
     accounts = accounts or {}
     cloud = facts.get("cloud") or "aws"

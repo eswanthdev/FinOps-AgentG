@@ -408,6 +408,18 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; color:
 .aip-connect-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .aip-connect-head h3 { margin: 0; font-size: 16px; }
 .aip-steps { margin: 12px 0; padding-left: 20px; display: grid; gap: 8px; font-size: 13.5px; max-width: 720px; }
+.aic-rows { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 12px; }
+.aic-row { display: grid; grid-template-columns: minmax(200px, 320px) 1fr 110px; gap: 16px; align-items: center; }
+.aic-name { display: grid; gap: 2px; min-width: 0; }
+.aic-name strong { font-size: 14px; font-weight: 600; }
+.aic-name span { font-size: 12.5px; line-height: 1.4; }
+.aic-bar { height: 10px; border-radius: 5px; background: var(--surface-2); overflow: hidden; }
+.aic-bar i { display: block; height: 100%; border-radius: 5px; background: var(--ink); }
+.aic-row.aic-down .aic-bar i { background: repeating-linear-gradient(135deg, var(--ink-3) 0 3px, transparent 3px 6px); }
+.aic-amount { text-align: right; font-weight: 600; font-size: 14px; }
+.aic-row:not(.aic-up):not(.aic-down) .aic-amount { font-weight: 400; color: var(--ink-3); }
+.aic-models { margin: 14px 0 0; font-size: 13px; }
+@media (max-width: 640px) { .aic-row { grid-template-columns: 1fr auto; gap: 6px 12px; } .aic-bar { grid-column: 1 / -1; grid-row: 2; } }
 .aip-movers { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 6px; font-size: 13.5px; }
 .aip-tool { font-size: 13px; }
 .aip-tool[data-idle="true"] { color: var(--ink-3); }

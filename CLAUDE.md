@@ -163,6 +163,13 @@ Paths are inside `application/`.
   in, so a decision works from either side. A cloud's AI stays in that cloud's total and currency: it is never added to the providers'
   dollars or to another cloud. Access is unchanged: a cloud's AI bill opens with that cloud or with AI providers, its AI
   recommendations with that cloud. Govern had no AI part to move; the Cost explorer's AI board and What-if for AI usage are still in the cloud.
+- Why an AI bill changed (owner's request, 2 January 2027; the plan's Visualize) is `costlens/query/ai_change.py`: the difference between
+  a period and the one before, split into volume (requests and their size where every provider counts requests), model mix, caching,
+  length of answers, price, and what is not priced by the token. Whole nanos that add up to the change exactly; a model or kind that
+  is new is counted at its own price; what the reports cannot show (retries) is named and gets no amount. The providers' overview and
+  each provider's page compare the days chosen with the same number before (`ai_providers.change`); a cloud's Visualize compares the
+  bill's last 30 days with the 30 before, as a topic that is there only when the bill reaches back (`aicost.change`, one more read of 60 days).
+  Still to build from the plan's Visualize: the workload register, spend by team, and cost per outcome.
 - Ask in chat (owner's decision, 1 January 2027; Teams and Slack) is `costlens/chat/`. A question asked in Teams or Slack gets the Ask
   tab's own answer (`chat/answer.py`: the fixed planner and the query engine; no amount is computed there) as one card. Chat only
   reads: nothing is bought, changed or approved from a message, and it is never a way to reach `purchases.py` or any other write.

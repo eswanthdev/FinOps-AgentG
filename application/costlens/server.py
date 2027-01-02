@@ -311,7 +311,7 @@ def ai_sample_answer(conn, path: str, q: dict) -> dict:
         if path.endswith("optimize"):
             return ai_view.recommendations(conn, today, ai_sample.COMMIT_CONTEXT)
         providers = [{**p, "state": "ok"} for p in ai_view.status(conn)]
-        return {"providers": providers, "view": ai_view.view(conn, days, today, which), "tools": ai_view.tools(conn, today, which),
+        return {"providers": providers, "view": ai_view.view(conn, days, today, which), "tools": ai_view.tools(conn, today, which), "change": ai_view.change(conn, days, today, which),
                 "insights": None if which else ai_view.insights(conn, days, today)}
 
 
@@ -2071,7 +2071,8 @@ def make_handler(db_path: str, source_label: str):
                     today = datetime.now(timezone.utc).date()
                     with clouds.bill("USD"):
                         return self._json(200, {"providers": ai_view.status(conn), "view": ai_view.view(conn, days, today, which),
-                                                "tools": ai_view.tools(conn, today, which), "insights": None if which else ai_view.insights(conn, days, today)})
+                                                "tools": ai_view.tools(conn, today, which), "change": ai_view.change(conn, days, today, which),
+                                                "insights": None if which else ai_view.insights(conn, days, today)})
                 if path in ("/api/ai-providers/people", "/api/ai-providers/optimize"):  # everyone's AI seats, and what to change
                     from .query import ai_providers as ai_view
                     self._user()
@@ -2105,6 +2106,13 @@ def make_handler(db_path: str, source_label: str):
                     accounts = {a["value"]: a["label"] for a in cloud_app.cached_dimensions().get("account", [])} if cloud_app.enabled() else engine.account_names(conn)
                     with clouds.bill(facts.get("currency")):
                         found = aicost.report(facts, days, accounts)
+                        if found["status"] == "ok":  # why the last 30 days differ from the 30 before: it needs 60 days of the bill
+                            try:
+                                long = facts if days >= 2 * aicost.CHANGE_DAYS else cloud_app.ai_cost_facts(2 * aicost.CHANGE_DAYS) if cloud_app.enabled() \
+                                    else aicost.local_facts(conn, 2 * aicost.CHANGE_DAYS, reference_day(conn))
+                                found["change"] = aicost.change(long)
+                            except (cloud_app.CloudUnavailable, ValueError):
+                                found["change"] = None  # the page stands without it
                     if found["status"] == "ok" and clouds.current() == "aws":  # the cost of CostLens's own answers is read from its AWS model calls
                         found["answers"] = answers.report(conn, facts, days, date.today() if cloud_app.enabled() else reference_day(conn), user, cloud_app.own_role() if cloud_app.enabled() else None)
                     return self._json(200, found)

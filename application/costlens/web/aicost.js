@@ -281,8 +281,11 @@
       const periods = el("div", { class: "ai-periods", role: "group", "aria-label": "Period" }, PERIODS.map(d => el("button", { class: "ai-period" + (d === days ? " active" : ""), type: "button", "aria-pressed": String(d === days), text: `${d} days`, onclick: () => { days = d; load(); } })));
       if (r.status !== "ok") { holder.replaceChildren(el("div", { class: "ai-page" }, periods, el("div", { class: "notice neutral", text: r.reason }))); return; }
       SECTIONS = az(r) ? AZURE : gcp(r) ? GCP : ALL;
+      // why the last 30 days differ from the 30 before: a topic of its own, second, where the bill reaches back that far
+      if (r.change && !opts.only) SECTIONS = [SECTIONS[0], ["change", "Why it changed"], ...SECTIONS.slice(1)];
       if (!SECTIONS.some(([id]) => id === topic)) topic = "bill";
-      const boxes = opts.only ? [DRAW[opts.only](r)] : SECTIONS.map(([id]) => DRAW[id](r));
+      const changed = () => { const box = window.CostLensAIProviders.whyChanged(r.change, ["in the last 30 days", "in the 30 days before"]); box.classList.add("card", "ai-section"); return box; };
+      const boxes = opts.only ? [DRAW[opts.only](r)] : SECTIONS.map(([id]) => id === "change" ? changed() : DRAW[id](r));
       const pick = id => { topic = id; SECTIONS.forEach(([s], i) => { boxes[i].hidden = s !== id; topics.children[i].setAttribute("aria-pressed", String(s === id)); }); };
       const topics = opts.only ? null : el("div", { class: "ai-topics", role: "group", "aria-label": "Topic" }, SECTIONS.map(([id, name]) => el("button", { class: "ai-topic", type: "button", "data-topic": id, text: name, onclick: () => pick(id) })));
       if (topics) pick(topic);

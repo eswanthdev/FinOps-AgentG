@@ -153,6 +153,33 @@ def _sum(conn, sql: str, args=()) -> list[dict]:
     return [dict(r) for r in conn.execute(sql, args)]
 
 
+def change(conn, days: int, today: date, provider: str | None = None) -> dict | None:
+    """Why the spend of the last `days` days differs from the `days` before them (`ai_change.explain`). None without an earlier period."""
+    from . import ai_change
+    end = today + timedelta(days=1)
+    start = end - timedelta(days=days)
+    first = start - timedelta(days=days)
+    where, args = ("AND provider = ?", (provider,)) if provider else ("", ())
+    span = (first.isoformat(), end.isoformat(), *args)
+    costs = _sum(conn, f"SELECT provider, day >= '{start.isoformat()}' AS late, model, kind, SUM(nanos) AS nanos FROM ai_provider_costs WHERE day >= ? AND day < ? {where} GROUP BY 1, 2, 3, 4", span)
+    usage = {(r["provider"], r["late"], r["model"], r["kind"]): r["tokens"] for r in _sum(
+        conn, f"SELECT provider, day >= '{start.isoformat()}' AS late, model, kind, SUM(tokens) AS tokens FROM ai_provider_usage WHERE day >= ? AND day < ? {where} GROUP BY 1, 2, 3, 4", span)}
+    if not any(not r["late"] for r in costs) or not any(r["late"] for r in costs):
+        return None  # one of the two periods has no report: there is nothing to compare
+    name = lambda r: (r["model"] or "") if provider or not r["model"] else f"{source.PROVIDERS[r['provider']]} {r['model']}"  # noqa: E731
+    lines = lambda late: [{"model": name(r), "kind": r["kind"], "nanos": r["nanos"], "tokens": usage.get((r["provider"], r["late"], r["model"], r["kind"]))}  # noqa: E731
+                          for r in costs if bool(r["late"]) == late]
+    # requests are counted by some providers only: the volume is split by them only where every provider with token lines counts them, in both periods
+    with_tokens = {(p, late) for (p, late, _m, k), n in usage.items() if k in ai_change.TOKEN and n}
+    asked = {}
+    for (p, late, _m, k), n in usage.items():
+        if k == "requests":
+            asked[(p, late)] = asked.get((p, late), 0) + n
+    requests = (sum(n for (_p, late), n in asked.items() if not late), sum(n for (_p, late), n in asked.items() if late)) if with_tokens and with_tokens <= set(asked) else None
+    found = ai_change.explain(lines(False), lines(True), requests)
+    return {**found, "days": days, "start": start.isoformat(), "end": end.isoformat(), "before_start": first.isoformat()}
+
+
 def insights(conn, days: int, today: date) -> dict:
     """Everything the AI providers overview shows beyond the provider lines: what is paid per use and per seat, a month-end forecast,
     the model families across every provider, each tool's adoption and cost per active user, and what moved in the last 7 days."""

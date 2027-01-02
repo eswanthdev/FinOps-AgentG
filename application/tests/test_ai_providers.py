@@ -451,6 +451,7 @@ def test_sample_data_comes_from_its_own_database_and_never_from_the_operators(tm
         with urllib.request.urlopen(base + "/api/ai-providers?days=30&sample=1") as r:
             doc = json.loads(r.read())
         assert doc["sample"] is True and doc["view"]["has_data"] and {p["state"] for p in doc["providers"]} == {"ok"}
+        assert doc["change"]["change_nanos"] == sum(p["nanos"] for p in doc["change"]["parts"]) == doc["change"]["now_nanos"] - doc["change"]["before_nanos"]  # why it changed adds up
         assert [f["family"] for f in doc["insights"]["families"]][:2] == ["Claude", "GPT and o-series"] and doc["insights"]["heatmap"]
         with urllib.request.urlopen(base + "/api/ai-providers/optimize?sample=1") as r:
             kinds = {c["kind"] for c in json.loads(r.read())["cards"]}

@@ -180,3 +180,26 @@ def test_the_page_the_ask_tab_and_the_periods(page, db):
     page.locator('#k8sNav [data-ai="aws"].active').wait_for()
     page.locator('#aiWorkspacePage .ai-cloud-body [data-tile="idle"]').get_by_text("$7.00").wait_for()
     assert page.locator("#view-aiws").is_visible() and not page.errors
+
+
+@needs_browser
+def test_why_it_changed_is_a_topic_where_the_bill_reaches_back(page, db):
+    from costlens.query import ai_change
+    line = lambda model, kind, usd, tokens=None: {"model": model, "kind": kind, "nanos": usd * 10**9, "tokens": tokens}  # noqa: E731
+    change = ai_change.explain([line("sonnet", "input", 30, 10_000_000), line("", "other", 5)], [line("sonnet", "input", 60, 20_000_000), line("", "other", 9)])
+    with_change = [True]
+    page.route("**/api/ai-costs?*", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps(
+        {**a.report(a.local_facts(db, 30, DAY), 30), **({"change": change} if with_change[0] else {})})))
+    root = open_ai_cloud(page)
+    root.locator('[data-topic="change"]').click()
+    box = root.locator('[data-section="change"]')
+    assert "$69.00 in the last 30 days, against $35.00 in the 30 days before: +$34.00 (97%). Most of it is volume." in box.inner_text()
+    assert [(r.get_attribute("data-part"), r.locator(".aic-amount").inner_text()) for r in box.locator(".aic-row").all()] == [("volume", "+$30.00"), ("price", "No change"), ("other", "+$4.00")]
+    assert root.locator('[data-section="bill"]').is_hidden()  # one topic at a time
+    for width in (390, 1440):
+        page.set_viewport_size({"width": width, "height": 900})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    with_change[0] = False  # a bill that does not reach back 60 days has no such topic
+    root.get_by_role("button", name="60 days").click()
+    root.locator('[data-topic="bill"][aria-pressed="true"]').wait_for()
+    assert root.locator('[data-topic="change"]').count() == 0 and not page.errors
