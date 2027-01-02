@@ -225,7 +225,7 @@
   // Visualize and Optimize. Each cloud stays in its own bill's currency and is never added to the others.
   let aiShut = false;  // the open cloud's three parts were folded away by a second click on its name
   let aiTabNow = "overview", aiClouds = null;  // aiClouds: the clouds that are connected; null until the list is read, and then every cloud is offered
-  const AI_MAIN = [["overview", "Overview"], ["people", "People"]];
+  const AI_MAIN = [["overview", "Overview"], ["people", "People"], ["workloads", "Workloads"]];
   const AI_OPTIMIZE = ["optimize", "Optimize"];  // the providers' and tools' own recommendations: under Bought directly (owner's decision, 2 January 2027)
   const AI_PARTS = [["visualize", "Visualize"], ["optimize", "Optimize"], ["govern", "Govern"]];  // a cloud's page has the cloud workspace's own three parts
   const aiPart = p => AI_PARTS.some(([k]) => k === p) ? p : "visualize";
@@ -280,6 +280,7 @@
     if (cloud) return aiCloud(page, aiTabNow);
     if (aiTabNow === "connect") return window.CostLensAIProviders.connect(page);
     if (aiTabNow === "people") return window.CostLensAIProviders.people(page);
+    if (aiTabNow === "workloads") return window.CostLensAIProviders.workloads(page);
     if (aiTabNow === "optimize") return window.CostLensAIProviders.optimize(page);
     window.CostLensAIProviders.page(page, aiTabNow === "overview" ? null : aiTabNow);
   }

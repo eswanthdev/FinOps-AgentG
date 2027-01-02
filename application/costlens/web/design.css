@@ -420,6 +420,19 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; color:
 .aic-row:not(.aic-up):not(.aic-down) .aic-amount { font-weight: 400; color: var(--ink-3); }
 .aic-models { margin: 14px 0 0; font-size: 13px; }
 @media (max-width: 640px) { .aic-row { grid-template-columns: 1fr auto; gap: 6px 12px; } .aic-bar { grid-column: 1 / -1; grid-row: 2; } }
+.aiw-form { padding: 20px; margin: 18px 0 4px; }
+.aiw-form h3 { margin: 0 0 14px; font-size: 16px; }
+.aiw-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }
+.aiw-field { display: grid; gap: 5px; font-size: 13px; color: var(--ink-2); min-width: 0; }
+.aiw-field input, .aiw-field select, .aiw-acts select { padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--ink); font: inherit; font-size: 14px; min-width: 0; }
+.aiw-label { margin: 16px 0 6px; font-size: 13px; color: var(--ink-2); }
+.aiw-sources { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.aiw-sources li { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13.5px; }
+.aiw-error { margin: 12px 0 0; color: var(--ink); font-weight: 600; font-size: 13.5px; }
+.aiw-acts { white-space: nowrap; text-align: right; vertical-align: middle; }
+.aiw-acts > * + * { margin-left: 6px; }
+.aiw-purpose { display: block; margin-top: 2px; }
+@media (max-width: 640px) { .aiw-fields { grid-template-columns: 1fr; } .aiw-acts { white-space: normal; } }
 .aif-total { margin: 10px 0 12px; font-size: 14px; }
 .aif-csv { display: inline-block; margin: 12px 0 4px; }
 .aip-movers { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 6px; font-size: 13.5px; }

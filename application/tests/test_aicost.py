@@ -159,7 +159,7 @@ def test_the_page_the_ask_tab_and_the_periods(page, db):
     root = open_ai_cloud(page)
     root.locator('[data-tile="idle"]').get_by_text("$7.00").wait_for()
     assert page.locator("#topbarKicker").inner_text() == "AI providers" and page.locator("#topbarTitle").inner_text() == "AI through AWS"
-    assert [t.split("\n")[0] for t in page.locator("#k8sNav [data-ai]").all_inner_texts()][:3] == ["Overview", "People", "AWS"]
+    assert [t.split("\n")[0] for t in page.locator("#k8sNav [data-ai]").all_inner_texts()][:4] == ["Overview", "People", "Workloads", "AWS"]
     assert root.locator(".ai-section").count() == 7 and root.locator(".ai-col").count() == 3 and root.locator(".followup").count() == 0  # questions are asked in the cloud's own Ask
     assert root.locator(".ai-section:visible").count() == 1 and root.locator('[data-section="bill"]').is_visible()  # one topic at a time
     root.locator('[data-topic="cache"]').click()

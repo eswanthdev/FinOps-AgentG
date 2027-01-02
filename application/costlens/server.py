@@ -315,15 +315,10 @@ def ai_sample_answer(conn, path: str, q: dict) -> dict:
                 "insights": None if which else ai_view.insights(conn, days, today)}
 
 
-def ai_focus_rows(conn, days: int, sample: bool) -> tuple[list[dict], list[dict]]:
-    """(rows, sources): every AI token charge under FOCUS 1.5 names, from the providers bought directly and from each cloud that is
-    connected. Each cloud is read as itself, in its own bill's currency; a cloud that cannot be read is said, never guessed."""
-    from .query import ai_focus
-    today = datetime.now(timezone.utc).date()
-    found = ai_focus.provider_rows(conn, days, today)
-    sources = [{"source": "direct", "name": "Bought directly", "state": "ok" if found else "no_data", "rows": len(found)}]
+def ai_cloud_facts(conn, days: int) -> list[tuple]:
+    """(cloud, facts or None) for each cloud that is connected: its AI bill read as itself, in its own currency. None: it could not be
+    read, which is said and never guessed. Each bill is a read of its own, so they are read side by side."""
     def read(cloud):
-        name = ai_focus.CLOUDS[cloud][0]
         with clouds.using(cloud):
             try:
                 if cloud != "aws" and not cloud_app.enabled():
@@ -331,24 +326,46 @@ def ai_focus_rows(conn, days: int, sample: bool) -> tuple[list[dict], list[dict]
                 if (cloud_app.azure_currency() if cloud == "azure" else cloud_app.gcp_currency() if cloud == "gcp" else "USD") is None:
                     return None  # not connected
                 facts = cloud_app.ai_cost_facts(days) if cloud_app.enabled() else aicost.local_facts(conn, days, reference_day(conn))
-                rows = ai_focus.cloud_rows({**facts, "cloud": facts.get("cloud") or cloud})
-                return rows, {"source": cloud, "name": name, "state": "ok" if rows else "no_data", "rows": len(rows), "currency": facts.get("currency") or "USD"}
+                return cloud, {**facts, "cloud": facts.get("cloud") or cloud}
             except Exception as exc:  # one cloud that does not answer must not hide the others
-                log.warning("AI FOCUS rows: %s could not be read: %s", cloud, type(exc).__name__)
-                return [], {"source": cloud, "name": name, "state": "unavailable", "rows": 0}
-    asked = () if sample else clouds.CLOUDS  # the sample has no cloud bill
-    if cloud_app.enabled() and asked:  # each cloud's bill is a read of its own: together they take as long as the slowest one
+                log.warning("AI bill of %s could not be read: %s", cloud, type(exc).__name__)
+                return cloud, None
+    if cloud_app.enabled():
         import contextvars
         from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(len(asked)) as pool:
-            answers_ = list(pool.map(lambda c: contextvars.copy_context().run(read, c), asked))
+        with ThreadPoolExecutor(len(clouds.CLOUDS)) as pool:
+            answers_ = list(pool.map(lambda c: contextvars.copy_context().run(read, c), clouds.CLOUDS))
     else:
-        answers_ = [read(c) for c in asked]
-    for answer in answers_:
-        if answer:
-            found += answer[0]
-            sources.append(answer[1])
+        answers_ = [read(c) for c in clouds.CLOUDS]
+    return [a for a in answers_ if a]
+
+
+def ai_focus_rows(conn, days: int, sample: bool) -> tuple[list[dict], list[dict]]:
+    """(rows, sources): every AI token charge under FOCUS 1.5 names, from the providers bought directly and from each cloud that is
+    connected. The sample has no cloud bill."""
+    from .query import ai_focus
+    found = ai_focus.provider_rows(conn, days, datetime.now(timezone.utc).date())
+    sources = [{"source": "direct", "name": "Bought directly", "state": "ok" if found else "no_data", "rows": len(found)}]
+    for cloud, facts in () if sample else ai_cloud_facts(conn, days):
+        rows = ai_focus.cloud_rows(facts) if facts else []
+        found += rows
+        sources.append({"source": cloud, "name": ai_focus.CLOUDS[cloud][0], "state": "unavailable" if facts is None else "ok" if rows else "no_data", "rows": len(rows),
+                        **({"currency": facts.get("currency") or "USD"} if facts else {})})
     return found, sources
+
+
+def ai_workload_sources(conn, sample: bool) -> tuple[list[dict], list[str]]:
+    """(what was found that a workload can be made of, the clouds that could not be read), for the last 30 days."""
+    from .query import ai_workloads as view
+    found, down = view.provider_sources(conn, datetime.now(timezone.utc).date()), []
+    for cloud, facts in () if sample else ai_cloud_facts(conn, view.DAYS):
+        if facts is None:
+            down.append(view.CLOUD_NAMES[cloud])
+            continue
+        with clouds.using(cloud):
+            names = {a["value"]: a["label"] for a in cloud_app.cached_dimensions().get("account", [])} if cloud_app.enabled() else engine.account_names(conn)
+        found += view.cloud_sources(facts, names)
+    return found, down
 
 
 def ai_commit_context(conn, source_label: str) -> dict:
@@ -1422,7 +1439,7 @@ def make_handler(db_path: str, source_label: str):
                         read_operations = {"/api/query", "/api/dashboard/plan", "/api/virtual-tags/preview", "/api/whatif", "/api/whatif/check", "/api/whatif/ask", "/api/activity", "/api/activity/ask", "/api/ask", "/api/ask/stream", "/api/budgets/forecast", "/api/forecast", "/api/forecast/accuracy", "/api/recommendations/investigate", "/api/recommendations/ask", "/api/recommendations/safety", "/api/commitments/analysis", "/api/govern/ask"}
                         personal = ("/api/conversations", "/api/reports", "/api/memories", "/api/agent/runs/")
                         if path not in read_operations and not path.startswith(personal):
-                            context.require("admin" if path.startswith(("/api/budgets", "/api/cost-budgets", "/api/anomalies", "/api/govern", "/api/users", "/api/automations", "/api/kubernetes/connect", "/api/ai-providers/refresh", "/api/saas/refresh", "/api/saas/upload")) else "write")
+                            context.require("admin" if path.startswith(("/api/budgets", "/api/cost-budgets", "/api/anomalies", "/api/govern", "/api/users", "/api/automations", "/api/kubernetes/connect", "/api/ai-providers/refresh", "/api/ai-providers/workloads", "/api/saas/refresh", "/api/saas/upload")) else "write")
                     # Legacy modules are being migrated to scoped providers. Fail closed
                     # for restricted users until a route enforces their exact scope.
                     if (not context.unrestricted or context.teams) and path == "/api/status":
@@ -2112,6 +2129,21 @@ def make_handler(db_path: str, source_label: str):
                     if path.endswith(".csv"):
                         return self._send(200, "text/csv; charset=utf-8", ai_focus.csv(rows).encode())
                     return self._json(200, {**ai_focus.summary(rows), "days": days, "sources": sources, "sample": (q.get("sample") or [""])[0] == "1"})
+                if path == "/api/ai-providers/workloads":  # AI spend by workload: the register, and what was found that is in none yet
+                    from .query import ai_workloads as workloads_view
+                    self._user()
+                    if (parse_qs(urlparse(self.path).query).get("sample") or [""])[0] == "1":  # the sample's own sources; the register is the operator's and is not shown with it
+                        from .ingest import ai_sample
+                        sample = ai_sample.connection()
+                        try:
+                            found, down = ai_workload_sources(sample, True)
+                            report = workloads_view.report(None, found)
+                        finally:
+                            sample.close()
+                        return self._json(200, {**report, "down": down, "can_edit": False, "sample": True})
+                    found, down = home_cached(("ai-workload-sources",), lambda: ai_workload_sources(conn, False))
+                    context = workflow_access.CURRENT.get()
+                    return self._json(200, {**workloads_view.report(conn, found), "down": down, "can_edit": context is None or dashboard_admin()})
                 if path == "/api/ai-providers":  # Anthropic and OpenAI spend from their organisation reports, in US dollars
                     from .query import ai_providers as ai_view
                     self._user()
@@ -2244,6 +2276,19 @@ def make_handler(db_path: str, source_label: str):
                         raise ApiError(400, str(e)) from None
                     orch.audit.record("saas.uploaded", {"user": user, "vendor": done["vendor"], "rows": done["rows"], "days": done["days"]})
                     return self._json(200, {"uploaded": done})
+                if path in ("/api/ai-providers/workloads", "/api/ai-providers/workloads/remove"):  # an administrator confirms, changes or removes a workload
+                    from .workflow import ai_workloads as register
+                    try:
+                        if path.endswith("/remove"):
+                            if not register.remove(conn, data.get("id")):
+                                raise ApiError(400, "This workload is no longer there. Refresh to see the list.")
+                            orch.audit.record("ai_workload.removed", {"user": user, "id": data.get("id")})
+                            return self._json(200, {"removed": True})
+                        saved = register.save(conn, data, user, utc_now())
+                    except register.WorkloadError as exc:
+                        raise ApiError(400, str(exc)) from exc
+                    orch.audit.record("ai_workload.saved", {"user": user, "id": saved["id"], "name": saved["name"], "sources": len(saved["sources"])})
+                    return self._json(200, saved)
                 if path == "/api/ai-providers/refresh":  # read the providers' reports now, with the admin keys the operator configured
                     from .ingest import ai_providers as ai_source
                     if not any(ai_source.configured(p) for p in ai_source.PROVIDERS):

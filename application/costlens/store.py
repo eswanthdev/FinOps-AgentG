@@ -543,6 +543,19 @@ CREATE TABLE IF NOT EXISTS ai_tool_summary (
     price_source TEXT,
     note TEXT
 );
+CREATE TABLE IF NOT EXISTS ai_workloads (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    owner TEXT NOT NULL DEFAULT '',
+    purpose TEXT NOT NULL DEFAULT '',
+    serves TEXT NOT NULL DEFAULT '',
+    confirmed_by TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ai_workload_sources (
+    source TEXT PRIMARY KEY,
+    workload_id TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS saas_costs (
     vendor TEXT NOT NULL,
     day TEXT NOT NULL,

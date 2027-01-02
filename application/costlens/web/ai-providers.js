@@ -278,6 +278,72 @@
   }
 
   // ------------------------------------------------------------ people: every AI seat a person holds
+  // ------------------------------------------------------------ workloads: the register, and AI spend by workload
+  // CostLens proposes what it finds on the bills; nothing is a workload until an administrator confirms it. A source is in one workload at most.
+  async function workloadsPage(holder, opening) {
+    holder.classList.remove("aip-overview");
+    const token = holder._w = {};
+    if (!opening) holder.replaceChildren(el("div", { class: "notice neutral", text: "Reading what spends on AI…" }));
+    let r;
+    try { r = await U().api(withSample("/api/ai-providers/workloads")); } catch (e) { if (holder._w === token) holder.replaceChildren(el("div", { class: "notice error", text: e.message })); return; }
+    if (holder._w !== token) return;
+    const again = () => workloadsPage(holder, true);
+    const money = list => list.length ? list.map(c => c.cost).join(" and ") : "Nothing";
+    const formSlot = el("div");
+    const field = (label, control) => el("label", { class: "aiw-field" }, el("span", { text: label }), control);
+    function form(w, sources) {  // w: the workload being changed, or null for a new one; sources: [{source, label, where}]
+      const name = el("input", { type: "text", maxlength: "80", value: w ? w.name : sources[0].suggested || "", "aria-label": "Name" });
+      const owner = el("input", { type: "text", maxlength: "120", value: w ? w.owner : "", placeholder: "A person or a team", "aria-label": "Owner" });
+      const purpose = el("input", { type: "text", maxlength: "300", value: w ? w.purpose : "", placeholder: "What it does", "aria-label": "Purpose" });
+      const serves = el("select", { "aria-label": "Serves" }, [["", "Not said"], ["customers", "Customers"], ["staff", "Staff"]].map(([v, t]) => el("option", { value: v, text: t, selected: (w ? w.serves : "") === v ? "" : null })));
+      let kept = sources.slice();
+      const list = el("ul", { class: "aiw-sources" });
+      const drawList = () => list.replaceChildren(...kept.map(s => el("li", {}, el("span", {}, el("b", { text: s.label }), el("small", { class: "muted", text: " " + s.where })),
+        kept.length > 1 ? el("button", { class: "btn-ghost", type: "button", text: "Take out", "aria-label": `Take ${s.label} out`, onclick: () => { kept = kept.filter(k => k !== s); drawList(); } }) : null)));
+      drawList();
+      const error = el("p", { class: "aiw-error", role: "alert", hidden: "" });
+      const save = el("button", { class: "btn", type: "button", text: w ? "Save" : "Confirm the workload", onclick: async () => {
+        save.disabled = true; error.hidden = true;
+        try {
+          await U().api("/api/ai-providers/workloads", { method: "POST", body: { ...(w ? { id: w.id } : {}), name: name.value, owner: owner.value, purpose: purpose.value, serves: serves.value, sources: kept.map(s => s.source) } });
+          U().toast(w ? "Saved." : "Confirmed."); again();
+        } catch (e) { error.textContent = e.message; error.hidden = false; save.disabled = false; }
+      } });
+      formSlot.replaceChildren(el("div", { class: "aiw-form card", "data-form": w ? w.id : "new" }, el("h3", { text: w ? `Change ${w.name}` : "A new workload" }),
+        el("div", { class: "aiw-fields" }, field("Name", name), field("Owner", owner), field("What it is for", purpose), field("It serves", serves)),
+        el("p", { class: "aiw-label", text: "Made of" }), list, error,
+        el("div", { class: "aip-actions" }, save, el("button", { class: "btn-ghost", type: "button", text: "Cancel", onclick: () => formSlot.replaceChildren() }))));
+      formSlot.scrollIntoView({ block: "nearest" }); name.focus();
+    }
+    const mine = table([["Workload"], ["Owner"], ["Serves"], ["Made of"], ["Cost, 30 days", true], ...(r.can_edit ? [[""]] : [])]);
+    const mineRows = r.workloads.map(w => ({ text: `${w.name} ${w.owner} ${w.sources.map(s => s.label).join(" ")}`, row: el("tr", { "data-workload": w.id },
+      el("td", {}, el("b", { text: w.name }), w.purpose ? el("small", { class: "muted aiw-purpose", text: w.purpose }) : null), el("td", { text: w.owner || "No owner" }), el("td", { text: w.serves_label }),
+      el("td", { class: "muted", text: w.sources.map(s => s.label).join(", ") }), el("td", { class: "ai-num", text: w.cost.length ? money(w.cost) : "No spend" }),
+      r.can_edit ? el("td", { class: "aiw-acts" }, el("button", { class: "btn-ghost", type: "button", text: "Change", onclick: () => form(w, w.sources) }),
+        el("button", { class: "btn-ghost", type: "button", text: "Remove", onclick: async e => {
+          if (e.target.dataset.sure !== "1") { e.target.dataset.sure = "1"; e.target.textContent = "Remove it?"; return; }  // a second press, not a dialog
+          try { await U().api("/api/ai-providers/workloads/remove", { method: "POST", body: { id: w.id } }); U().toast("Removed. Its sources are listed below again."); again(); } catch (err) { U().toast(err.message); }
+        } })) : null) }));
+    const loose = table([["Found on the bills"], ["Where"], ["Cost, 30 days", true], ...(r.can_edit ? [[""]] : [])]);
+    const looseRows = r.found.map(f => ({ text: `${f.label} ${f.where}`, row: el("tr", { "data-source": f.source }, el("td", {}, el("b", { text: f.label })), el("td", { class: "muted", text: f.where }), el("td", { class: "ai-num", text: f.cost }),
+      r.can_edit ? el("td", { class: "aiw-acts" }, el("button", { class: "btn-ghost", type: "button", text: "Make a workload", onclick: () => form(null, [f]) }),
+        r.workloads.length ? (() => { const pick = el("select", { "aria-label": `Add ${f.label} to a workload` }, el("option", { value: "", text: "Add to…" }), r.workloads.map(w => el("option", { value: w.id, text: w.name })));
+          pick.addEventListener("change", () => { const w = r.workloads.find(x => x.id === pick.value); if (w) form(w, [...w.sources, f]); }); return pick; })() : null) : null) }));
+    holder.replaceChildren(...[
+      el("div", { class: "kpis azure-kpis" }, [U().kpi("In a workload", money(r.in_workloads), `${r.workloads.length} workload${r.workloads.length === 1 ? "" : "s"} confirmed`),
+        U().kpi("In no workload yet", money(r.not_in_workloads), `${r.found.length} source${r.found.length === 1 ? "" : "s"} found on the bills, last 30 days`)]),
+      r.down.length ? el("div", { class: "notice neutral", text: `${r.down.join(" and ")} could not be read just now, so ${r.down.length === 1 ? "its" : "their"} sources are missing below.` }) : null,
+      formSlot,
+      section("Workloads", r.workloads.length ? "Each agent, feature or tool that spends on AI, as an administrator confirmed it." : r.can_edit ? "None yet. Make the first one from what was found below." : "None yet. An administrator confirms them.",
+        r.workloads.length ? folded(mine, mineRows, "Find a workload") : null),
+      r.found.length ? section("In no workload yet", "What the bills name: a workspace or project at a provider, and a caller, an agent or a resource on a cloud's AI bill.", folded(loose, looseRows, "Find a source")) : null,
+      U().how("How workloads are made",
+        "CostLens only proposes: it lists what each bill names and reads a name from it. Nothing is a workload until an administrator confirms it with a name, an owner, what it is for and whom it serves.",
+        "A source belongs to one workload at most, so no spend is counted in two. Spend in no workload is shown as it is and never spread over the others.",
+        "A cost is one amount for each bill's currency; currencies are never added. On AWS a caller is named only when IAM principal data is switched on in the bill's export.",
+        "Asking the likely owner in Slack to confirm is not built yet.")].filter(Boolean));
+  }
+
   async function peoplePage(holder) {
     holder.classList.remove("aip-overview");
     const token = holder._p = {};
@@ -402,5 +468,5 @@
     ]);
   }
 
-  window.CostLensAIProviders = { page, connect, people: peoplePage, optimize: optimizePage, sampleBar, sampleOn, whyChanged };
+  window.CostLensAIProviders = { page, connect, people: peoplePage, workloads: workloadsPage, optimize: optimizePage, sampleBar, sampleOn, whyChanged };
 })();

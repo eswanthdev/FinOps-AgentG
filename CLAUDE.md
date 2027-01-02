@@ -169,7 +169,6 @@ Paths are inside `application/`.
   is new is counted at its own price; what the reports cannot show (retries) is named and gets no amount. The providers' overview and
   each provider's page compare the days chosen with the same number before (`ai_providers.change`); a cloud's Visualize compares the
   bill's last 30 days with the 30 before, as a topic that is there only when the bill reaches back (`aicost.change`, one more read of 60 days).
-  Still to build from the plan's Visualize: the workload register, spend by team, and cost per outcome.
 - A cloud's AI bill is broken down as AWS's own AI cost dashboard groups it (owner's request, 2 January 2027), `aicost.breakdown`, the
   "Break it down" topic of AWS's Visualize: model, model provider, kind of token and Region from the bill's token lines, account and IAM
   principal from who was charged, each with cost by day, tokens and a searchable table; 7 days joins 30, 60 and 90. What the listed
@@ -189,6 +188,15 @@ Paths are inside `application/`.
   with a CSV download. A cost is one amount for each currency and never added across currencies; a cloud that cannot be read is said.
   It is FOCUS names on CostLens's own reading, not a conformant dataset: BilledCost, the price columns and PrincipalId are not in it,
   and charges not priced by the token are left out.
+- The AI workload register (owner's decision, 2 January 2027; the plan's "What") is `costlens/workflow/ai_workloads.py` and
+  `costlens/query/ai_workloads.py`, the Workloads page of the AI providers workspace: each agent, feature or tool that spends on AI,
+  with a name, an owner, what it is for and whether it serves customers or staff. A workload is made of sources, which are what the
+  bills name: a workspace or project of a provider bought directly, and a caller, agent or resource on a cloud's AI bill (all three
+  clouds). Suggest and confirm: CostLens lists what it finds with a name read from the source, and nothing is a workload until an
+  administrator confirms it. A source is in one workload at most; spend in no workload is said and never spread; a cost is one amount
+  for each currency. The plan put the register in Memory; it is in the AI workspace because Memory belongs to one cloud. Asking the
+  likely owner in Slack is not built yet. Still to build from the plan's Visualize: spend by team and cost centre, cost per outcome,
+  total cost per workload, near-live spend for the providers bought directly, and AI on the show and chargeback statements.
 - Ask in chat (owner's decision, 1 January 2027; Teams and Slack) is `costlens/chat/`. A question asked in Teams or Slack gets the Ask
   tab's own answer (`chat/answer.py`: the fixed planner and the query engine; no amount is computed there) as one card. Chat only
   reads: nothing is bought, changed or approved from a message, and it is never a way to reach `purchases.py` or any other write.
