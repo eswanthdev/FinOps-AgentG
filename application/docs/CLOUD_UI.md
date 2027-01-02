@@ -207,7 +207,7 @@ Athena scope, and evidence returned for each requested question.
 ## AI costs
 
 Since 2 January 2027 (owner's decision) every AI cost is in the AI providers workspace. Each connected cloud has a page there,
-"AI through AWS" (or Azure, Google Cloud), with two parts: Costs, which is the page described below, and Optimize, which is that
+"AI through AWS" (or Azure, Google Cloud), with three parts: Visualize, which is the page described below, Govern, which only says that nothing is built for AI yet, and Optimize, which is that
 cloud's Optimize report for the AI kind of service alone (`query/optimize_ai.py`, views asked as `ai/<view>`). The cloud's own
 Visualize has no AI costs tab and its Optimize shows everything but AI; both link across. A cloud's AI stays in that cloud's
 total and currency and is never added to what is bought directly. Ask still answers AI questions about the cloud's bill.

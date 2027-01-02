@@ -217,6 +217,8 @@ button.bill-step:hover .bill-amount { color: var(--accent); }
 /* a cloud's page of the AI providers workspace: its costs or what to change */
 .ai-cloud-parts { margin: 0 0 18px; }
 .ai-cloud-body { min-width: 0; }
+.ai-govern-soon { padding: 28px 0; max-width: 560px; }
+.ai-govern-soon h3 { margin: 0 0 6px; }
 .ai-cloud-body > .opt-nav { margin-top: 12px; }
 .ai-lead { font-size: 17px; line-height: 1.5; max-width: 72ch; }
 .ai-tiles { display: grid; grid-template-columns: 1.35fr 1fr 1fr 1fr; gap: 0 28px; align-items: end; }

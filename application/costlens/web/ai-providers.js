@@ -264,28 +264,6 @@
     const [sign, locale] = CURRENCY[currency || "USD"] || [(currency || "USD") + " ", "en-US"], d = Math.abs(n) >= 1000 ? 0 : 2;
     return sign + Math.abs(n).toLocaleString(locale, { minimumFractionDigits: d, maximumFractionDigits: d });
   }
-  function cloudRecs() {
-    if (sampleOn()) return null;  // the sample has no cloud bill
-    const known = window.CostLensWorkspaces.aiCloudsNow(), tbl = table([["Cloud"], ["AI cost, 30 days", true], ["Recommendations", true], ["Could save a month", true]]);
-    const body = tbl.querySelector("tbody"), box = section("Through your clouds", "What each cloud's own checks found for the AI you buy through it. In that cloud's currency, and not added to the money above.", el("div", { class: "k8s-scroll" }, tbl));
-    const clouds = ["aws", "azure", "gcp"].filter(c => !known || known.includes(c));
-    let left = clouds.length;
-    box.hidden = true;
-    const gone = row => { row.remove(); if (!--left && !body.children.length) box.remove(); };
-    clouds.forEach(c => {
-      const row = el("tr", { "data-cloud": c });
-      U().api("/api/optimize?view=" + encodeURIComponent("ai/overview"), { headers: { "X-CostLens-Cloud": c } }).then(f => {
-        const t = f.totals || {};
-        if (f.version !== 2 || !(f.sections || []).length) return gone(row);  // no AI service on this cloud's bill
-        row.append(el("td", {}, el("button", { class: "link", type: "button", text: CLOUD_NAMES[c], onclick: () => window.CostLensWorkspaces.aiCloudPage(c, "optimize") })),
-          el("td", { class: "ai-num", text: amount(t.monthly_cost_usd || 0, f.currency) }), el("td", { class: "ai-num", text: String(t.recommendation_count || 0) }),
-          el("td", { class: "ai-num", text: t.potential_monthly_savings_usd ? amount(t.potential_monthly_savings_usd, f.currency) : "" }));
-        body.appendChild(row); box.hidden = false; left--;
-      }).catch(() => gone(row));
-    });
-    return clouds.length ? box : null;
-  }
-
   // ------------------------------------------------------------ optimize: what to change, with money counted once
   async function optimizePage(holder) {
     holder.classList.remove("aip-overview");
@@ -297,7 +275,7 @@
     if (!r.cards.length) {
       holder.replaceChildren(...[el("div", { class: "azure-empty" }, el("p", { class: "azure-state", text: "Nothing to change yet" }),
         el("p", { class: "muted", text: "Recommendations appear once providers and tools are connected and have a few days of data: idle and light seats, plans, people with two coding assistants, spend limits, prompt caching, smaller models, batch, and buying through the clouds." }),
-        el("div", { class: "aip-actions" }, trySample())), cloudRecs()].filter(Boolean));
+        el("div", { class: "aip-actions" }, trySample()))].filter(Boolean));
       return;
     }
     const SEATS = ["idle_seats", "two_tools", "light_users", "plan_down"];
@@ -318,7 +296,6 @@
       r.cards.some(c => SEATS.includes(c.kind)) ? section("Seats", null, el("div", { class: "k8s-cards" }, r.cards.filter(c => SEATS.includes(c.kind)).map(card))) : null,
       r.cards.some(c => !SEATS.includes(c.kind)) ? section("Usage", "Each estimate lowers the same spend as the others, so they are shown apart and never added up. Test on real requests before changing.",
         el("div", { class: "k8s-cards" }, r.cards.filter(c => !SEATS.includes(c.kind)).map(card))) : null,
-      cloudRecs(),
       U().how("How these are worked out",
         "Idle seats: seats with no use in 30 days, and Microsoft licences bought but given to no one, at the seat price. A seat given out in the last 30 days is new, not idle.",
         "Two coding assistants: the same email holds GitHub Copilot and Cursor and used only one in 30 days. The unused seat is already in idle seats.",
@@ -328,7 +305,7 @@
         "Spend limits: people whose on-demand spend in 30 days was more than three times the middle person's (and at least $20). CostLens does not set the limit; the tool does.",
         "Batch: a project and model in use in at least 80% of the hours CostLens keeps (up to 14 days), with no quiet hours. Batch answers cost half.",
         "Buy through the clouds: Claude bought directly while the AWS bill uses credits, and OpenAI bought directly while Azure is connected.",
-        "Through your clouds: the recommendations of each cloud's own Optimize for its AI services (Bedrock, SageMaker, Azure OpenAI, Vertex AI and the like). They are shown here and no longer in that cloud's Optimize; decisions on them are in the cloud's savings logbook.")
+        "AI bought through a cloud is not here: its recommendations are under Through your clouds, on that cloud's Optimize tab.")
     ].filter(Boolean));
   }
 
