@@ -45,7 +45,7 @@ def test_without_hourly_data_the_days_total_still_answers_and_a_refusal_is_said(
     assert ai_live.read(Ce(denied=True), NOW) == {"status": "unavailable", "reason": "CostLens may not read Cost Explorer in this account."}
 
 
-def test_an_answer_is_kept_five_minutes_and_a_failure_is_not():
+def test_an_answer_is_kept_thirty_minutes_and_a_failure_is_not():
     ai_live._kept.clear()
     calls = []
     make = lambda status: lambda: calls.append(status) or {"status": status}  # noqa: E731
@@ -60,3 +60,7 @@ def test_the_route_is_in_the_ai_workspace_and_the_site_role_may_read_cost_explor
     assert workspace_access.needed("/api/ai-costs/now", "aws") == ("ai", "aws")
     template = (Path(__file__).parents[2] / "infrastructure" / "us-east-1" / "costlens-app.yaml").read_text()
     assert '"ce:GetCostAndUsage", "ce:GetDimensionValues"' in template and "ce:Create" not in template.split('"ce:GetCostAndUsage"')[1].split("]")[0]
+
+
+def test_the_keep_time_is_thirty_minutes():
+    assert ai_live.KEEP_SECONDS == 1800

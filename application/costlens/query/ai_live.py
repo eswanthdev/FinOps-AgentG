@@ -2,7 +2,7 @@
 
 The bill is about a day late, so this is the one AI figure that is not read from it. It comes from Cost Explorer's `GetCostAndUsage`
 with the estimated contracted cost of the three AI usage groups AWS reports this way (Amazon Bedrock tokens, Kiro credits, AWS Quick
-agent hours). It is an estimate and can differ from the bill; the page says so. Read-only, at most one paid call in five minutes for
+agent hours). It is an estimate and can differ from the bill; the page says so. Read-only, at most one paid call in thirty minutes for
 each account, and two when hourly data is switched off in Cost Explorer: then only the day's total is shown."""
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from .money_text import money
 
 GROUPS = ("Bedrock: Inference Model (Token)", "Kiro: Credit Pooling Consumption", "Quick: Agent Hour Consumption")
 METRIC = "EstimatedContractedCost"
-KEEP_SECONDS = 300
+KEEP_SECONDS = 1800  # owner's decision, 2 January 2027: the data is hourly, so half an hour is often enough
 _kept: dict = {}
 
 
@@ -76,7 +76,7 @@ def read(ce, now: datetime) -> dict:
 
 
 def kept(key: str, make) -> dict:
-    """One answer for five minutes for each account: every call to Cost Explorer is paid for."""
+    """One answer for thirty minutes for each account: every call to Cost Explorer is paid for."""
     hit = _kept.get(key)
     if hit and time.monotonic() - hit[0] < KEEP_SECONDS:
         return hit[1]

@@ -179,7 +179,7 @@ Paths are inside `application/`.
   that is not from the bill. Cost Explorer's `GetCostAndUsage` with AWS's estimated contracted cost of its three AI usage groups, by the
   hour: today so far (UTC), the same hours of yesterday and the last 24 hours; only the day's total where hourly data is off in Cost
   Explorer. The site's role may call `ce:GetCostAndUsage` and `ce:GetDimensionValues` for this (a customer's role already could). Every
-  call is paid for, so an answer is kept five minutes for each account. It is an estimate and the page says so; it is shown only to
+  call is paid for, so an answer is kept thirty minutes for each account (at most 48 calls a day). It is an estimate and the page says so; it is shown only to
   people who see every account, and it stays away when it cannot be read.
 - Ask in chat (owner's decision, 1 January 2027; Teams and Slack) is `costlens/chat/`. A question asked in Teams or Slack gets the Ask
   tab's own answer (`chat/answer.py`: the fixed planner and the query engine; no amount is computed there) as one card. Chat only
