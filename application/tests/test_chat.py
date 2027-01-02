@@ -547,3 +547,21 @@ def test_the_slack_manifest_asks_for_the_least_and_holds_no_secret():
     assert len(made["display_information"]["description"]) <= 140 and "secret" not in json.dumps(made).lower() and "token" not in json.dumps(made["oauth_config"]).lower()
     with pytest.raises(ValueError):
         slack_app.manifest("https://costlens.example.com")
+
+
+def test_why_the_ai_bill_changed_is_answered_in_the_pages_own_parts(db):
+    from costlens.query import aicost
+    days = [f"2026-{m:02d}-{d:02d}" for m, last in ((11, 30), (12, 31)) for d in range(1, last + 1)][-60:]
+    series = lambda per_day: [[d, per_day * (2 if i >= 30 else 1), 1_000_000 * (2 if i >= 30 else 1)] for i, d in enumerate(days)]  # noqa: E731
+    facts = {"cloud": "aws", "days": [{"day": d, "kind": "tokens", "n": 10 * 10**9 * (2 if i >= 30 else 1), "idle": False} for i, d in enumerate(days)],
+             "usage": [{"usage": "USE1-anthropic.claude-sonnet-input-tokens", "unit": "", "n": 0, "series": series(10 * 10**9)}], "who": []}
+    asked = []
+    found = answer.answer(Orchestrator(db), "why did our AI spend go up?", "local", "aws", "https://costlens.example.com", ai_facts=lambda: asked.append(1) or facts)
+    assert asked and found["status"] == "ok" and found["title"] == "Why the AI bill changed"
+    assert found["number"]["value"] == aicost.change(facts)["now"] and found["number"]["direction"] == "up"
+    assert [r["name"] for r in found["rows"]] == ["Volume"] and "The largest part is volume" in found["sentence"]
+    assert teams.card(found) and slack.blocks(found)
+    # a question that is not about AI, or not about a change, goes to the planner as before; no AI bill is read for it
+    assert answer.answer(Orchestrator(db), "cost by service last 7 days", "local", "aws", ai_facts=lambda: asked.append(2) or facts)["title"] != "Why the AI bill changed"
+    assert 2 not in asked
+    assert answer.answer(Orchestrator(db), "why did AI spend go up", "local", "aws", ai_facts=lambda: {"cloud": "aws", "days": [], "usage": [], "who": []})["status"] == "no_data"

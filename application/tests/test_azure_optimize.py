@@ -122,7 +122,8 @@ class FakeBackend:
     """The Azure backend's scope and three kinds of query, answered by what they ask for."""
     source = "azure"
 
-    def __init__(self, services=None, resources=None, through="2026-12-20", meters=None, billed=None, days=None):
+    def __init__(self, services=None, resources=None, through="2026-12-20", meters=None, billed=None, days=None, tokens=None):
+        self.tokens = tokens or []  # token lines of Azure OpenAI and Foundry resources
         self.billed, self.days = billed or [], days  # rows of the general bill checks; the days of the window that have cost
         self.scope = SimpleNamespace(accounts=(SUB,), account_names={SUB: "Sponsorship"}, reference_date=TODAY.isoformat(), workspace_id="w", max_rows=500)
         self.currency, self.other_currencies, self.sql = "INR", [], []
@@ -150,6 +151,8 @@ class FakeBackend:
             return [{"through": self.through}], {}
         if "UNNEST(ARRAY[" in sql:
             return [dict(r) for r in self.billed], {}
+        if "LIKE '%token%'" in sql:
+            return [dict(r) for r in self.tokens], {}
         if sql.startswith("SELECT DISTINCT substr(day"):
             return [{"d": d} for d in (self.days or [])], {}
         if "AS stored" in sql:
@@ -318,7 +321,7 @@ def test_costlens_checks_find_idle_azure_resources_and_save_their_own_cost():
     assert report["totals"]["potential_monthly_savings_usd"] == 900 + 300 + 5000 + 700 + 200 + 8000 + 4000 + 1500
     rows = {r["key"]: r for r in report["services"]}
     assert rows["virtual_machines"]["checked_by"] == rows["log_analytics"]["checked_by"] == ["Azure Advisor", "CostLens"]
-    assert report["sources"]["azure_resources"] == "2026-12-21" and len(report["checks"]) == len(ao.MEASURED | set(ao.bill_checks_on()))
+    assert report["sources"]["azure_resources"] == "2026-12-21" and len(report["checks"]) == len(ao.MEASURED | set(ao.TOKEN_RULES.values()) | set(ao.bill_checks_on()))
     service = optimize_lake.view(report, "service:virtual_machines")
     assert {r["rule_id"] for r in service["recommendations"] if r.get("rule_id")} == {"az-vm-stopped"}
 
@@ -577,3 +580,18 @@ def test_a_resource_list_that_failed_is_not_complete():
             raise aa.AdvisorError("The Azure resource list could not be read (HTTP 429).")
     doc = ar.collect(Broken(), [{"id": SUB, "name": "Sponsorship"}], datetime(2026, 12, 21, tzinfo=timezone.utc))
     assert doc["complete"] is False and doc["resources"] == []
+
+
+def test_an_azure_openai_model_without_cache_or_batch_and_with_short_answers_is_found():
+    rid = f"/subscriptions/{SUB}/resourceGroups/ai/providers/Microsoft.CognitiveServices/accounts/chat".lower()
+    line = lambda meter, n, q: {"subscription_id": SUB, "rid": rid, "location": "eastus", "service": "Foundry Models", "meter": meter, "unit": "1K",  # noqa: E731
+                                "n": str(n), "q": str(q), "days": 30, "weekend": str(n * 8 // 30), "working": str(n - n * 8 // 30)}
+    days = [f"2026-11-{d:02d}" for d in range(21, 31)] + [f"2026-12-{d:02d}" for d in range(1, 21)]
+    backend = FakeBackend(days=days, tokens=[line("gpt 4o 1120 Inp regnl Tokens", 40_000 * 10**9, 200_000), line("gpt 4o 1120 Outp regnl Tokens", 10_000 * 10**9, 10_000)])
+    report = ao.Report(backend, None, inventory={"resources": [], "complete": True, "read_at": "2026-12-21"}).build()
+    found = {(r["rule_id"], r["id"].split("-")[-2]): r for r in report["recommendations"] if r["rule_id"] in ao.TOKEN_RULES.values()}
+    assert set(found) == {("az-openai-batch-caching", "caching"), ("az-openai-batch-caching", "batch"), ("az-openai-premium-short", "premium")}
+    premium = found[("az-openai-premium-short", "premium")]
+    assert premium["current"] == "gpt 4o 1120" and premium["monthly_savings_usd"] is None and "4.8% of its 210.0 million tokens" in premium["logic"]
+    assert found[("az-openai-batch-caching", "caching")]["action"].startswith("Put the fixed part of the prompt first")
+    assert not any("token lines could not be run" in n for n in report["notes"])

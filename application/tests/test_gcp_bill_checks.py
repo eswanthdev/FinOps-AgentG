@@ -64,6 +64,9 @@ def test_every_new_rule_cites_google_and_is_a_bill_check_or_advice():
         assert d["sources"] and all(u.startswith(("https://docs.cloud.google.com/", "https://cloud.google.com/")) for u in d["sources"]), d["id"]
         assert d["criteria"] and d["title"] and d["action"] and d["resource"] and d["enabled"] is True, d["id"]
         check = go.sku_check(d.get("bill_check"))
+        if d["id"] in go.TOKEN_RULES.values():  # checked on the AI token lines (ai_token_checks.py)
+            assert d["quality"] == "measured" and go.checked(d) and check is None, d["id"]
+            continue
         assert (d["quality"] == "bill_check") == (check is not None) == go.checked(d), d["id"]  # an advice rule makes no finding
     assert sum(1 for d in NEW if d.get("bill_check")) == 58
     assert all(go.checked(d) for d in DOCS if d["id"] in go.MEASURED) and len(go.MEASURED) == 22
@@ -138,8 +141,8 @@ def test_a_project_finding_gathers_its_resources_and_a_share_is_the_sources():
     assert keys["current_monthly_cost_usd"] == 50.0 and keys["monthly_savings_usd"] is None and keys["resource_arn"].endswith(f"projects/{PROJECT}#gcp-kms-active-key-versions")
     cache = recs[("gcp-redis-standard-tier-nonprod", "cache-dev")]
     assert cache["monthly_savings_usd"] == 45.0 and "50% of the charge" in cache["savings_note"] and cache["service"] == "cloud_memorystore_for_redis"
-    can = go.MEASURED | set(go.sku_checks_on())
-    assert len(report["checks"]) == len(can) == 80 and set(report["catalogue"]["implemented"]) == can and report["catalogue"]["rules"] == 111
+    can = go.MEASURED | set(go.TOKEN_RULES.values()) | set(go.sku_checks_on())
+    assert len(report["checks"]) == len(can) == 83 and set(report["catalogue"]["implemented"]) == can and report["catalogue"]["rules"] == 113
     assert "58 more checks read the billing export alone" in report["method"]["Bill checks"]
     verdicts = gcp_safety.checks(list(recs.values()), None, TODAY)
     assert {v["verdict"] for v in verdicts.values()} == {"care"} and "Ask the owner" in verdicts[keys["id"]]["headline"]
@@ -229,3 +232,16 @@ def test_googles_sku_names_are_compared_with_each_checks_words(monkeypatch):
             return {"skus": []}
     gp.run(s3=s3, google=Prices(), now=lambda: 200_000)
     assert s3.held["read_at"] == "1970-01-03T07:33:20Z" and s3.held["sku_names"]["asked"] == sorted({p for v in checks.values() for p in v} | {"cloud run | %cpu%"})
+
+
+def test_gemini_token_lines_are_checked_for_caching_batch_and_a_pro_model_giving_short_answers():
+    lines = (every_day("Vertex AI", "Gemini 2.5 Pro Text Input - Predictions", 400, 400, unit="count")
+             + every_day("Vertex AI", "Gemini 2.5 Pro Text Output - Predictions", 40, 40, unit="count")
+             + every_day("Vertex AI", "Gemini 2.5 Flash Text Input - Predictions", 300, 30, unit="count")
+             + every_day("Vertex AI", "Gemini 2.5 Flash Cached Text Input - Predictions", 100, 10, unit="count"))
+    for r in lines:  # tokens: the cost as a count, enough for each model
+        r["usage_amount"] = r["quantity"] = str(int(float(r["cost"])) * 1_000_000)
+    recs, report = found(lines)
+    ours = {(r["rule_id"], r["current"]) for r in report["recommendations"] if r["rule_id"] in go.TOKEN_RULES.values()}
+    assert ours == {("gcp-gemini-caching", "Gemini 2.5 Pro"), ("gcp-gemini-batch-for-offline-work", "Gemini 2.5 Pro"), ("gcp-gemini-premium-short", "Gemini 2.5 Pro")}
+    assert not any("token lines could not be run" in n for n in report["notes"])

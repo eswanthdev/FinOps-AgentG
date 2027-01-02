@@ -2755,12 +2755,16 @@
   "added": "2026-12-30",
   "cloud": "gcp",
   "confidence": "low",
-  "criteria": "Batch prices for Gemini models are listed at half the standard price per token.",
+  "criteria": "Standard use billed nearly every day with busy weekends and no batch use. Batch prices for Gemini models are listed at half the standard price per token.",
   "effort": "Low",
   "enabled": true,
   "id": "gcp-gemini-batch-for-offline-work",
-  "parameters": {},
-  "quality": "advice_only",
+  "parameters": {
+   "min_cost": 50,
+   "min_days_pct": 90,
+   "weekend_level_pct": 60
+  },
+  "quality": "measured",
   "resource": "Vertex AI model use",
   "risk": "low",
   "source_title": "Google Cloud pricing page",
@@ -2768,7 +2772,7 @@
    "https://cloud.google.com/vertex-ai/generative-ai/pricing"
   ],
   "title": "Offline Gemini work sent as standard requests",
-  "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
+  "why": "Read from 30 days of the billing export's token lines; whether the work can wait is for the team to judge"
  },
  {
   "action": "Destroy key versions that protect nothing any more",
@@ -3135,5 +3139,52 @@
   ],
   "title": "Apigee environments of a higher type than needed",
   "why": "Advice from Google's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Put the fixed part of the prompt first, or cache it explicitly, so repeated text is billed at the cached price",
+  "added": "2027-01-02",
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "Much prompt text with little of it billed as cached input.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "gcp-gemini-caching",
+  "parameters": {
+   "min_cost": 50,
+   "max_cached_pct": 10
+  },
+  "quality": "measured",
+  "resource": "Vertex AI model use",
+  "risk": "low",
+  "source_title": "Google Cloud documentation",
+  "sources": [
+   "https://cloud.google.com/vertex-ai/generative-ai/docs/context-cache/context-cache-overview",
+   "https://cloud.google.com/vertex-ai/generative-ai/pricing"
+  ],
+  "title": "Gemini prompts never read from a cache",
+  "why": "Read from 30 days of the billing export's token lines; the bill shows no prompts, so whether they repeat is for the team to judge"
+ },
+ {
+  "action": "Try a Flash or Flash-Lite model for this work",
+  "added": "2027-01-02",
+  "cloud": "gcp",
+  "confidence": "low",
+  "criteria": "A Pro or Ultra model whose answers are a small share of its tokens: short answers such as labels, yes or no, or extraction.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "gcp-gemini-premium-short",
+  "parameters": {
+   "min_cost": 50,
+   "max_output_pct": 15
+  },
+  "quality": "measured",
+  "resource": "Vertex AI model use",
+  "risk": "medium",
+  "source_title": "Google Cloud pricing page",
+  "sources": [
+   "https://cloud.google.com/vertex-ai/generative-ai/pricing"
+  ],
+  "title": "Pro model giving short answers",
+  "why": "Read from 30 days of the billing export's token lines; whether a smaller model is good enough is for the team to test"
  }
 ]

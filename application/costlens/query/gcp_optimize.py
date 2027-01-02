@@ -77,6 +77,8 @@ MEASURED = frozenset((
 # A finding is one resource where the export names it, otherwise (or with "by": "project") the project's lines for those SKUs. The export kept here is daily, so
 # "always on" means billed by the hour or second on nearly every day with weekends costing about as much as working days, and only
 # the weekend cost is claimed. Non-production is the line's own env, environment, stage or tier label, or else the project's name.
+# Checks of the AI token lines (owner's request, 2 January 2027; query/ai_token_checks.py): each check and the rule it reports under.
+TOKEN_RULES = {"caching": "gcp-gemini-caching", "batch": "gcp-gemini-batch-for-offline-work", "premium": "gcp-gemini-premium-short"}
 SKU_TYPES = ("present", "non_prod_present", "always_on", "non_prod_always_on")
 SKU_SAVINGS = ("cost", "weekends", "factor", "none")
 PER_RULE = 25  # the largest items kept for each bill check
@@ -123,7 +125,7 @@ def sku_checks_on() -> dict[str, tuple[dict, dict]]:
 
 def checked(doc: dict) -> bool:
     """Whether CostLens can make a finding for this rule: it has a measuring routine, or a bill check."""
-    return doc.get("id") in MEASURED or sku_check(doc.get("bill_check")) is not None
+    return doc.get("id") in MEASURED or doc.get("id") in TOKEN_RULES.values() or sku_check(doc.get("bill_check")) is not None
 
 
 def sku_matcher(check: dict):
@@ -617,6 +619,45 @@ class Report:
             recs.append({**rec, "bill_check": check["type"]})
         return recs
 
+    def token_checks(self, window, names):
+        """Caching, batch and premium-model checks on the Gemini and other Vertex AI token lines of each project (query/ai_token_checks.py)."""
+        from . import ai_token_checks, aicost
+        from .gcp_aicost import AI_ALL
+        rule_of = {c: r for c, r in TOKEN_RULES.items() if rules_store.on("gcp", r)}
+        if not rule_of:
+            return []
+        where, params = self._scope()
+        n, table = self.backend._nanos(REAL), self.backend._table("gcp")
+        q = "coalesce(try_cast(quantity AS DECIMAL(28,10)), 0)"
+        weekend = "coalesce(day_of_week(TRY_CAST(substr(day, 1, 10) AS DATE)), 1) >= 6"
+        rows = self._run(f"SELECT {PROJECT} AS project, max(location) AS location, max(service) AS service, sku, max(coalesce(unit, '')) AS unit, "
+                         f"CAST(SUM({n}) AS VARCHAR) AS n, CAST(SUM({q}) AS VARCHAR) AS q, count(DISTINCT substr(day, 1, 10)) AS days, "
+                         f"CAST(SUM(CASE WHEN {weekend} THEN {n} ELSE DECIMAL '0' END) AS VARCHAR) AS weekend, "
+                         f"CAST(SUM(CASE WHEN {weekend} THEN DECIMAL '0' ELSE {n} END) AS VARCHAR) AS working "
+                         f"FROM {table} WHERE day >= ? AND day < ? AND {where} AND regexp_like(coalesce(service, ''), {_literal('(?i)' + AI_ALL)}) "
+                         f"AND regexp_like(lower(coalesce(sku, '')), 'input|output|token|character') "
+                         f"GROUP BY 1, 4 HAVING SUM({n}) > DECIMAL '0' LIMIT {self.backend.scope.max_rows}", [*self._between(window), *params])
+        days = self._run(f"SELECT DISTINCT substr(day, 1, 10) AS d FROM {table} WHERE day >= ? AND day < ? AND {where}", [*self._between(window), *params])
+        days = sorted(r["d"] for r in days if r.get("d"))
+        weekend_days = sum(1 for d in days if date.fromisoformat(d).weekday() >= 5)
+        lines = [{"key": r["project"], "account": r["project"], "region": r.get("location") or "", "service": r.get("service") or "(no service)",
+                  "meter": r["sku"] or "", "n": int(Decimal(r["n"] or 0)), "q": Decimal(r["q"] or 0) * aicost._per_unit(r.get("unit") or ""),
+                  "days": int(r["days"] or 0), "weekend": int(Decimal(r["weekend"] or 0)), "working": int(Decimal(r["working"] or 0))} for r in rows]
+        get = lambda check, name, default: rules_store.param("gcp", rule_of[check], name, default)  # noqa: E731
+        through, recs = window["through"].isoformat(), []
+        for f in ai_token_checks.findings(lines, aicost.gcp_token_line, "gcp", len(days), weekend_days, get):
+            if f["check"] not in rule_of:
+                continue
+            rule, project = rule_of[f["check"]], f["key"]
+            key = f"{project}|{f['model']}"
+            rec = self._rec(rule, key, f"{f['model']} in {names.get(project, project)}", key, f["region"], f["service"], f["n"], None,
+                            "Not estimated: what it saves depends on the prompts and on the quality the work needs, which the bill does not show.",
+                            f["seen"] + f" Billing export, token lines of the project, 30 days to {through}.", ["Billing export"], through, project, names)
+            rec["id"] = f"gcprule-{rule}-{f['check']}-{hashlib.sha256(key.encode()).hexdigest()[:16]}"
+            rec["current"] = f["model"]
+            recs.append(rec)
+        return recs
+
     @staticmethod
     def count(recs):
         """Each resource counts once: its largest saving in the bill's currency."""
@@ -652,6 +693,10 @@ class Report:
         except Exception:  # noqa: BLE001 - a failed bill check must not take the report down
             from_bill = []
             self.notes.append("The bill checks could not be run this time, so their findings are missing.")
+        try:
+            from_bill += self.token_checks(window, names)
+        except Exception:  # noqa: BLE001 - a failed check must not take the report down
+            self.notes.append("The checks of the AI token lines could not be run this time, so their findings are missing.")
         recs = self.count(self.recommendations(window, names) + self.checks(window, names) + from_bill)
         rows = {}
         for name, s in services.items():
@@ -677,7 +722,7 @@ class Report:
         commitments = [r for r in recs if r["kind"] == "commitment"]
         best = [r["monthly_savings_usd"] for r in commitments if r["monthly_savings_usd"]]
         read_at = (self.recommender or {}).get("read_at")
-        can = MEASURED | set(sku_checks_on())  # the rules that can make a finding; the others are advice
+        can = MEASURED | set(TOKEN_RULES.values()) | set(sku_checks_on())  # the rules that can make a finding; the others are advice
         return {
             "state": "ok", "version": 2, "cloud": "gcp", "currency": self.currency, "generated": self.today.isoformat(),
             "window": {"start": window["start"].isoformat(), "end": window["through"].isoformat()},

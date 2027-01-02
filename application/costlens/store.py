@@ -588,6 +588,29 @@ CREATE TABLE IF NOT EXISTS ai_cloud_tokens_read (
     accounts INTEGER NOT NULL DEFAULT 0,
     errors INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS ai_budgets (
+    id TEXT PRIMARY KEY,
+    spec TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_by TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ai_budget_state (
+    budget_id TEXT PRIMARY KEY,
+    measured TEXT NOT NULL,
+    measured_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ai_budget_alerts (
+    budget_id TEXT NOT NULL,
+    period_start TEXT NOT NULL,
+    percent INTEGER NOT NULL,
+    on_what TEXT NOT NULL,
+    value INTEGER NOT NULL,
+    sent_to INTEGER NOT NULL,
+    told_at TEXT NOT NULL,
+    PRIMARY KEY (budget_id, period_start, percent, on_what)
+);
 CREATE TABLE IF NOT EXISTS saas_costs (
     vendor TEXT NOT NULL,
     day TEXT NOT NULL,

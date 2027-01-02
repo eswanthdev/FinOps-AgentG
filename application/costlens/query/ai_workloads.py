@@ -66,6 +66,20 @@ def _written(by_currency: dict) -> list[dict]:
     return out
 
 
+def month_sources(conn, read: list[tuple], today: date, names: dict | None = None) -> tuple[list[dict], list[str]]:
+    """This month's sources (UTC), from the providers' reports and each cloud's AI bill read as `ai_bills.read_clouds` gives it.
+    Returns (sources, the clouds that could not be read)."""
+    from ..ai_bills import since
+    first = today.replace(day=1).isoformat()
+    found, down = provider_sources(conn, today, today.day), []
+    for cloud, facts in read:
+        if facts is None:
+            down.append(CLOUD_NAMES[cloud])
+        else:
+            found += cloud_sources(since(facts, first), (names or {}).get(cloud))
+    return found, down
+
+
 def cloud_apps(facts: dict) -> list[dict]:
     """The other cloud cost around AI, by the bill's application tag (`aicost` facts): what a workload runs on besides its tokens."""
     cloud, by = facts.get("cloud") or "aws", {}

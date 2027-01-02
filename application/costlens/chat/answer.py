@@ -6,6 +6,7 @@ planner cannot chart is answered in words: by the planner's own sentence, or by 
 """
 from __future__ import annotations
 
+import re
 from urllib.parse import quote
 
 MAX_ROWS, MAX_FOLLOW_UPS, MAX_POINTS, MAX_SERIES = 5, 3, 62, 5
@@ -76,10 +77,41 @@ def build(plan: dict, results: dict[str, dict], cloud: str, site: str, question:
             "notes": notes, "follow_ups": [], "link": link(site, cloud, question), "query": plan.get("query")}
 
 
-def answer(orch, question: str, user_id: str, cloud: str, site: str = "", previous: dict | None = None, conversation_id: str | None = None) -> dict:
+WHY = re.compile(r"(?i)\b(why|chang\w*|increas\w*|decreas\w*|went up|go up|gone up|went down|rise|rose|jump\w*|spike\w*|drop\w*|grew|grow\w*|higher|lower)\b")
+AI = re.compile(r"(?i)\b(ai|genai|gen ai|llms?|bedrock|openai|gemini|vertex|foundry|tokens?|claude|gpt\w*)\b")
+NAMES = {"aws": "AWS", "azure": "Azure", "gcp": "Google Cloud"}
+
+
+def ai_change(found: dict | None, cloud: str, site: str, question: str) -> dict:
+    """Why a cloud's AI bill changed (query/aicost.change): the last 30 days of the bill against the 30 before, in the parts that add up
+    to the change. Every amount is a display string the split wrote; nothing is added or rounded here."""
+    if not found:
+        return _words("no_data", f"The {NAMES.get(cloud, cloud)} bill does not reach back far enough to compare two 30-day periods of AI cost yet.",
+                      cloud, site, question)
+    main = found.get("main")
+    pct = f" ({found['change_pct']})" if found.get("change_pct") else ""
+    sentence = (f"AI on {NAMES.get(cloud, cloud)} cost {found['now']} in the 30 days to {found['end']}, {found['change']}{pct} on the 30 days before. "
+                + (f"The largest part is {main['label'].lower()}: {main['amount']}." if main else "Nothing changed."))
+    parts = sorted(found.get("parts") or [], key=lambda p: -abs(p["nanos"]))
+    return {"status": "ok", "cloud": cloud, "title": "Why the AI bill changed", "sentence": sentence,
+            "number": {"value": found["now"], "label": f"30 days to {found['end']}", "change": found["change"] + pct, "compared": "the 30 days before",
+                       "direction": "" if not found["change_nanos"] else "up" if found["change_nanos"] > 0 else "down"},
+            "rows": [{"name": p["label"], "value": p["amount"], "share": ""} for p in parts if p["nanos"]][:MAX_ROWS],
+            "moved": [{"name": m["model"][:80], "value": m["amount"], "share": ""} for m in found.get("models") or []][:3],
+            "chart": None, "as_of": found.get("end"), "notes": [str(n)[:300] for n in found.get("not_measured") or []][:2], "follow_ups": [],
+            "link": link(site, cloud, question), "query": None}
+
+
+def answer(orch, question: str, user_id: str, cloud: str, site: str = "", previous: dict | None = None, conversation_id: str | None = None,
+           ai_facts=None) -> dict:
     """Answer one question the way the Ask tab does. At most two queries run: the view asked for, and what changed."""
     from ..agent.orchestrator import model_mode
     question = " ".join(str(question or "").split())[:500]
+    if ai_facts is not None and WHY.search(question) and AI.search(question):  # why the AI bill changed: the same parts as the page
+        from ..query import aicost
+        facts = ai_facts()
+        if facts is not None:
+            return ai_change(aicost.change(facts), cloud, site, question)
     plan = orch.plan_dashboard({"question": question, **({"previous": previous} if previous else {}), **({"conversation_id": conversation_id} if conversation_id else {})}, user_id)
     status = plan.get("status")
     if status in PAGES:

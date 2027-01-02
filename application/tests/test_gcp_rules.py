@@ -192,7 +192,7 @@ def test_every_rule_on_a_bill_shaped_like_googles():
     assert recs[("gcp-prometheus-samples", "My Shop")]["current_monthly_cost_usd"] == 103.49 and "GKE cluster shop" in recs[("gcp-prometheus-samples", "My Shop")]["logic"]
     assert "_Default (90 days)" in recs[("gcp-log-retention", "My Shop")]["logic"] and recs[("gcp-log-retention", "My Shop")]["service"] == "cloud_logging"
     assert {s["key"]: s["has_logic"] for s in report["services"]} == dict.fromkeys(["compute_engine", "kubernetes_engine", "cloud_sql", "networking", "cloud_monitoring", "cloud_storage", "cloud_run", "cloud_logging"], True)
-    assert len(report["checks"]) == len(go.MEASURED | set(go.sku_checks_on())) and len(go.MEASURED) == 22 and set(go.LEARN) == set(go.RULES)
+    assert len(report["checks"]) == len(go.MEASURED | set(go.TOKEN_RULES.values()) | set(go.sku_checks_on())) and len(go.MEASURED) == 22 and set(go.LEARN) == set(go.RULES)
 
 
 def test_too_few_days_measured_or_a_busy_resource_is_left_alone():

@@ -92,6 +92,10 @@ MEASURED = frozenset((
 # nearly every day with weekend days costing about as much as working days, and the saving claimed is what the weekend days cost.
 # A check marked "gone" finds what is billed on the latest day of the bill although Azure's complete resource list no longer has it:
 # a deleted Managed HSM or Foundry resource is billed until it is purged.
+# Checks of the AI token lines (owner's request, 2 January 2027; query/ai_token_checks.py): each check and the rule it reports under.
+TOKEN_RULES = {"caching": "az-openai-batch-caching", "batch": "az-openai-batch-caching", "premium": "az-openai-premium-short"}
+TOKEN_ACTIONS = {"caching": "Put the fixed part of the prompt first so Azure's prompt caching can reuse it", "batch": "Send work that can wait through a Global Batch deployment",
+                 "premium": ""}
 BILL_TYPES = ("present", "non_prod_present", "always_on", "non_prod_always_on")
 BILL_SAVINGS = ("cost", "weekends", "factor", "none")
 PER_RULE = 25  # the largest items kept for each bill check
@@ -137,7 +141,7 @@ def bill_checks_on() -> dict[str, tuple[dict, dict]]:
 
 def checked(doc: dict) -> bool:
     """Whether CostLens can make a finding for this rule: it has a measuring routine, or a bill check."""
-    return doc.get("id") in MEASURED or bill_check(doc.get("bill_check")) is not None
+    return doc.get("id") in MEASURED or doc.get("id") in TOKEN_RULES.values() or bill_check(doc.get("bill_check")) is not None
 
 
 def _named_non_prod(name: str, words) -> bool:
@@ -640,6 +644,51 @@ class Report:
                 "learn_more": LEARN.get(rule), "type_id": None, "last_evaluated": through, "counted": False, "overlaps": []})
         return recs
 
+    def token_checks(self, window, names):
+        """Caching, batch and premium-model checks on the token lines of Azure OpenAI and Foundry resources (query/ai_token_checks.py)."""
+        from . import ai_token_checks, aicost
+        rule_of = {c: r for c, r in TOKEN_RULES.items() if rules_store.on("azure", r)}
+        if not rule_of:
+            return []
+        where, params = self._scope()
+        n, table = self.backend._nanos("cost"), self.backend._table("azure")
+        dates = [_literal(window["start"].isoformat()), _literal((window["through"] + timedelta(days=1)).isoformat())]
+        q = "CAST(coalesce(nullif(quantity, ''), '0') AS DECIMAL(28,10))"
+        weekend = "coalesce(day_of_week(TRY_CAST(substr(day, 1, 10) AS DATE)), 1) >= 6"
+        rows = self._run(f"SELECT subscription_id, lower(resource_id) AS rid, max(location) AS location, max(service) AS service, meter, max(coalesce(unit, '')) AS unit, "
+                         f"CAST(SUM({n}) AS VARCHAR) AS n, CAST(SUM({q}) AS VARCHAR) AS q, count(DISTINCT substr(day, 1, 10)) AS days, "
+                         f"CAST(SUM(CASE WHEN {weekend} THEN {n} ELSE DECIMAL '0' END) AS VARCHAR) AS weekend, "
+                         f"CAST(SUM(CASE WHEN {weekend} THEN DECIMAL '0' ELSE {n} END) AS VARCHAR) AS working "
+                         f"FROM {table} WHERE day >= ? AND day < ? AND {where} AND lower(coalesce(meter, '')) LIKE '%token%' "
+                         f"AND lower(coalesce(resource_id, '')) LIKE '%/providers/microsoft.cognitiveservices/accounts/%' "
+                         f"GROUP BY 1, 2, 5 HAVING SUM({n}) > DECIMAL '0' LIMIT {self.backend.scope.max_rows}", [*dates, *params])
+        days = self._run(f"SELECT DISTINCT substr(day, 1, 10) AS d FROM {table} WHERE day >= ? AND day < ? AND {where}", [*dates, *params])
+        days = sorted(r["d"] for r in days if r.get("d"))
+        weekend_days = sum(1 for d in days if date.fromisoformat(d).weekday() >= 5)
+        lines = [{"key": r["rid"], "account": r["subscription_id"], "region": r.get("location") or "", "service": r.get("service") or "(no service)",
+                  "meter": r["meter"] or "", "n": int(Decimal(r["n"] or 0)), "q": Decimal(r["q"] or 0) * aicost._per_unit(r.get("unit") or ""),
+                  "days": int(r["days"] or 0), "weekend": int(Decimal(r["weekend"] or 0)), "working": int(Decimal(r["working"] or 0))} for r in rows]
+        get = lambda check, name, default: rules_store.param("azure", rule_of[check], name, default)  # noqa: E731
+        through, recs = window["through"].isoformat(), []
+        for f in ai_token_checks.findings(lines, aicost.azure_token_line, "azure", len(days), weekend_days, get):
+            if f["check"] not in rule_of:
+                continue
+            rule, rid = rule_of[f["check"]], f["key"]
+            title, action, confidence, why, risk, effort, kind = RULES[rule]
+            recs.append({
+                "id": f"azrule-{rule}-{f['check']}-{hashlib.sha256((rid + '|' + f['model']).encode()).hexdigest()[:16]}", "service": service_key(f["service"]),
+                "section": section_of(f["service"]), "kind": "resource", "source_type": "costlens_rule", "rule_id": rule,
+                "recommendation_source": f"CostLens rule {rule}", "evidence_source": ["Azure cost export"], "title": title,
+                "action": TOKEN_ACTIONS[f["check"]] if rule == TOKEN_RULES["batch"] else action,
+                "logic": f["seen"] + f" Azure cost export, token lines, 30 days to {through}.",
+                "resource_id": rid.rsplit("/", 1)[-1] + " · " + f["model"], "resource_arn": rid, "resource_key": rid + "|" + f["model"], "resource_type": kind,
+                "account_id": f["account"], "account": names.get(f["account"], f["account"]), "region": f["region"],
+                "current": f["model"], "recommended": None, "current_monthly_cost_usd": _units(f["n"]), "monthly_savings_usd": None,
+                "savings_note": "Not estimated: what it saves depends on the prompts and on the quality the work needs, which the bill does not show.",
+                "impact": None, "confidence": confidence, "confidence_reason": why, "risk": risk, "effort": effort, "component": None,
+                "learn_more": LEARN.get(rule), "type_id": None, "last_evaluated": through, "counted": False, "overlaps": []})
+        return recs
+
     @staticmethod
     def count(recs):
         """Each resource counts once: its largest saving in the bill's currency."""
@@ -677,7 +726,14 @@ class Report:
             logging.getLogger(__name__).error("azure bill checks failed: %s", type(exc).__name__)
             billed = []
             self.notes.append("The bill checks could not be run this time, so their findings are missing.")
-        recs = self.count(self.recommendations(window, names) + self.checks(window, names) + billed)
+        try:
+            tokens = self.token_checks(window, names)
+        except Exception as exc:  # noqa: BLE001
+            import logging
+            logging.getLogger(__name__).error("azure token checks failed: %s", type(exc).__name__)
+            tokens = []
+            self.notes.append("The checks of the AI token lines could not be run this time, so their findings are missing.")
+        recs = self.count(self.recommendations(window, names) + self.checks(window, names) + billed + tokens)
         ruled = {r["service"] for r in recs if r["source_type"] == "costlens_rule"}
         rows = {}
         for name, s in services.items():
@@ -708,7 +764,7 @@ class Report:
         commitment_total = {"best_single_savings_plan_usd": round(max(plans), 2) if plans else 0.0, "reservations_usd": round(sum(reservations), 2)} \
             if plans or reservations else None
         read_at = (self.advisor or {}).get("read_at")
-        ours = MEASURED | set(bill_checks_on())
+        ours = MEASURED | set(TOKEN_RULES.values()) | set(bill_checks_on())
         return {
             "state": "ok", "version": 2, "cloud": "azure", "currency": self.currency, "generated": self.today.isoformat(),
             "window": {"start": window["start"].isoformat(), "end": window["through"].isoformat()},

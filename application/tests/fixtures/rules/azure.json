@@ -1977,24 +1977,31 @@
   "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
  },
  {
-  "action": "Use batch for work that can wait, prompt caching for repeated prompts, and the model router",
+  "action": "Use prompt caching for repeated prompts, and batch for work that can wait",
   "added": "2026-12-29",
   "cloud": "azure",
   "confidence": "low",
-  "criteria": "Microsoft lists the model router, prompt caching, batch and provisioned throughput as ways to lower the cost of Azure OpenAI in Foundry Models.",
+  "criteria": "Much prompt text with little of it read from a cache, or standard use billed nearly every day with busy weekends and no batch use. Microsoft lists prompt caching and batch as ways to lower the cost of Azure OpenAI in Foundry Models.",
   "effort": "Medium",
   "enabled": true,
   "id": "az-openai-batch-caching",
-  "parameters": {},
-  "quality": "advice_only",
+  "parameters": {
+   "min_cost": 50,
+   "max_cached_pct": 10,
+   "min_days_pct": 90,
+   "weekend_level_pct": 60
+  },
+  "quality": "measured",
   "resource": "Azure OpenAI resource",
   "risk": "low",
   "source_title": "Microsoft Learn documentation",
   "sources": [
-   "https://learn.microsoft.com/en-us/azure/ai-services/openai/how-to/manage-costs"
+   "https://learn.microsoft.com/en-us/azure/ai-services/openai/how-to/manage-costs",
+   "https://learn.microsoft.com/en-us/azure/ai-foundry/openai/how-to/prompt-caching",
+   "https://learn.microsoft.com/en-us/azure/ai-foundry/openai/how-to/batch"
   ],
-  "title": "Azure OpenAI workloads on standard processing only",
-  "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+  "title": "Azure OpenAI model used without caching or batch",
+  "why": "Read from 30 days of the cost export's token lines; the bill shows no prompts, so whether a prompt repeats or work can wait is for the team to judge"
  },
  {
   "action": "Turn on idle shutdown or a schedule for compute instances, and set cluster minimum nodes to zero",
@@ -3911,5 +3918,29 @@
   ],
   "title": "Azure VMware Solution hosts added before they are needed",
   "why": "Advice from Microsoft's documentation. CostLens has no test for it yet, so it makes no finding."
+ },
+ {
+  "action": "Try a mini or nano model, or the model router, for this work",
+  "added": "2027-01-02",
+  "cloud": "azure",
+  "confidence": "low",
+  "criteria": "A model not named mini or nano whose answers are a small share of its tokens: short answers such as labels, yes or no, or extraction.",
+  "effort": "Medium",
+  "enabled": true,
+  "id": "az-openai-premium-short",
+  "parameters": {
+   "min_cost": 50,
+   "max_output_pct": 15
+  },
+  "quality": "measured",
+  "resource": "Azure OpenAI resource",
+  "risk": "medium",
+  "source_title": "Microsoft Learn documentation",
+  "sources": [
+   "https://learn.microsoft.com/en-us/azure/ai-services/openai/how-to/manage-costs",
+   "https://learn.microsoft.com/en-us/azure/ai-foundry/openai/concepts/model-router"
+  ],
+  "title": "Premium model giving short answers",
+  "why": "Read from 30 days of the cost export's token lines; whether a smaller model is good enough is for the team to test"
  }
 ]

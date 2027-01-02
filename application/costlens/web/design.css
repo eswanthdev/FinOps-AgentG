@@ -442,6 +442,16 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; color:
 .aiw-map summary { cursor: pointer; font-weight: 600; }
 .aiw-map p { margin: 8px 0; }
 [data-section="teams"] .ai-periods { margin: 10px 0 12px; }
+.aib-list { display: grid; gap: 12px; margin-top: 16px; }
+.aib-card { padding: 16px 18px; }
+.aib-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.aib-figures { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin: 10px 0 8px; flex-wrap: wrap; }
+.aib-figures strong { font-size: 22px; letter-spacing: -.01em; }
+.aib-bar { position: relative; display: flex; height: 10px; border-radius: 5px; background: var(--surface-2); overflow: hidden; }
+.aib-spent { background: var(--ink); }
+.aib-spent.aib-over { background: var(--ink); }
+.aib-heading { background: repeating-linear-gradient(135deg, var(--ink-3) 0 3px, transparent 3px 6px); }
+.aib-note { margin: 8px 0 0; font-size: 13px; }
 .aif-total { margin: 10px 0 12px; font-size: 14px; }
 .aif-csv { display: inline-block; margin: 12px 0 4px; }
 .aip-movers { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 6px; font-size: 13.5px; }

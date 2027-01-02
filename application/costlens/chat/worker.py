@@ -57,6 +57,12 @@ def connector(platform: str):
     return _CONNECTOR[platform]
 
 
+def _ai_facts():
+    """60 days of the current cloud's AI bill, read as the AI providers page reads it; None where the live site is not there to read it."""
+    from .. import cloud_app
+    return cloud_app.ai_cost_facts(60) if cloud_app.enabled() else None
+
+
 def _currency(cloud: str):
     from .. import cloud_app
     if cloud == "azure":
@@ -127,7 +133,7 @@ def respond(conn, asked: dict, send, email_of, listed=None) -> tuple[str, str, s
     try:
         with clouds.bill(_currency(cloud)):
             found = answer.answer(Orchestrator(conn), text, context.user_id, cloud, site(),
-                                  thread["previous"] if thread["cloud"] == cloud else None, thread["conversation_id"] if thread["cloud"] == cloud else None)
+                                  thread["previous"] if thread["cloud"] == cloud else None, thread["conversation_id"] if thread["cloud"] == cloud else None, ai_facts=_ai_facts)
     finally:
         virtual_tags.CURRENT.reset(tokens[2])
         workflow_access.CURRENT.reset(tokens[1])

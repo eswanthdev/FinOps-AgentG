@@ -49,7 +49,7 @@ def test_only_rules_with_a_routine_or_a_bill_check_count_as_checked():
     on = ao.bill_checks_on()
     assert len(on) == sum(1 for d in RULES if d.get("bill_check")) >= 40 and all(c["type"] in ao.BILL_TYPES for _, c in on.values())
     result = report([])
-    assert len(result["checks"]) == len(ao.MEASURED | set(on)) < len(ao.RULES) == result["catalogue"]["rules"]
+    assert len(result["checks"]) == len(ao.MEASURED | set(ao.TOKEN_RULES.values()) | set(on)) < len(ao.RULES) == result["catalogue"]["rules"]
 
 
 def test_bill_check_specs_accept_only_safe_patterns():

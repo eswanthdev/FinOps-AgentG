@@ -372,6 +372,87 @@
         "Asking the likely owner in Slack to confirm is not built yet.")].filter(Boolean));
   }
 
+  // ------------------------------------------------------------ budgets: a monthly limit for a person, a workload or a team
+  // Notify only: an email at each alert level, once a month. Where the month is heading is an estimate at the month's pace.
+  async function budgetsPage(holder, opening) {
+    holder.classList.remove("aip-overview");
+    const token = holder._b = {};
+    if (!opening) holder.replaceChildren(el("div", { class: "notice neutral", text: "Reading this month's AI spend…" }));
+    let r;
+    try { r = await U().api(withSample("/api/ai-providers/budgets")); } catch (e) { if (holder._b === token) holder.replaceChildren(el("div", { class: "notice error", text: e.message })); return; }
+    if (holder._b !== token) return;
+    if (r.sample) { holder.replaceChildren(el("div", { class: "notice neutral", text: "Budgets are set on your own AI spend, not on the sample. Switch the sample off to set one." })); return; }
+    const again = () => budgetsPage(holder, true);
+    const formSlot = el("div");
+    const field = (label, control) => el("label", { class: "aiw-field" }, el("span", { text: label }), control);
+    const LEVELS = [[50, "actual", "50% spent"], [80, "actual", "80% spent"], [100, "actual", "100% spent"], [100, "forecast", "Heading over the limit"]];
+    function form(b) {
+      const name = el("input", { type: "text", maxlength: "100", value: b ? b.name : "", "aria-label": "Name" });
+      const kind = el("select", { "aria-label": "For" }, [["person", "A person"], ["workload", "A workload"], ["team", "A team"]].map(([v, t]) => el("option", { value: v, text: t, selected: (b ? b.kind : "workload") === v ? "" : null })));
+      const target = el("select", { "aria-label": "Which" });
+      const fill = () => {
+        const list = kind.value === "workload" ? r.choices.workload.map(w => [w.id, w.name]) : (r.choices[kind.value] || []).map(x => [x, x]);
+        target.replaceChildren(...(list.length ? list.map(([v, t]) => el("option", { value: v, text: t, selected: b && b.target === v ? "" : null }))
+          : [el("option", { value: "", text: kind.value === "workload" ? "No workload yet: confirm one on the Workloads page" : kind.value === "team" ? "No team yet: say who is in which team on the Workloads page" : "Nobody with a seat or in a team yet" })]));
+      };
+      kind.addEventListener("change", fill); fill();
+      const limit = el("input", { type: "text", inputmode: "decimal", value: b ? b.limit_amount : "", placeholder: "500", "aria-label": "Monthly limit" });
+      const currency = el("select", { "aria-label": "Currency" }, r.currencies.map(c => el("option", { value: c, text: c, selected: (b ? b.currency : "USD") === c ? "" : null })));
+      const had = b ? b.alerts : r.defaults;
+      const levels = LEVELS.map(([p, on, t]) => { const box = el("input", { type: "checkbox", checked: had.some(a => a.percent === p && a.on === on) ? "" : null }); box.dataset.p = p; box.dataset.on = on;
+        return el("label", { class: "aiw-check" }, box, el("span", { text: t })); });
+      const emails = el("textarea", { rows: "2", placeholder: "name@company.com, one a line", "aria-label": "Email to" });
+      emails.value = b ? b.emails.join("\n") : "";
+      const error = el("p", { class: "aiw-error", role: "alert", hidden: "" });
+      const save = el("button", { class: "btn", type: "button", text: b ? "Save" : "Set the budget", onclick: async () => {
+        save.disabled = true; error.hidden = true;
+        try {
+          await U().api("/api/ai-providers/budgets", { method: "POST", body: { ...(b ? { id: b.id } : {}), name: name.value, kind: kind.value, target: target.value, limit: limit.value, currency: currency.value,
+            alerts: levels.map(l => l.querySelector("input")).filter(x => x.checked).map(x => ({ percent: Number(x.dataset.p), on: x.dataset.on })),
+            emails: emails.value.split(/[\s,;]+/).filter(Boolean) } });
+          U().toast(b ? "Saved." : "Budget set."); again();
+        } catch (e) { error.textContent = e.message; error.hidden = false; save.disabled = false; }
+      } });
+      formSlot.replaceChildren(el("div", { class: "aiw-form card", "data-form": b ? b.id : "new" }, el("h3", { text: b ? `Change ${b.name}` : "A new AI budget" }),
+        el("div", { class: "aiw-fields" }, field("Name", name), field("For", kind), field("Which", target), field("Monthly limit", limit), field("Currency", currency)),
+        el("p", { class: "aiw-label", text: "Tell by email when" }), el("div", { class: "aiw-checks" }, levels), field("Email to", emails), error,
+        el("div", { class: "aip-actions" }, save, el("button", { class: "btn-ghost", type: "button", text: "Cancel", onclick: () => formSlot.replaceChildren() }))));
+      formSlot.scrollIntoView({ block: "nearest" }); name.focus();
+    }
+    const card = b => {
+      const m = b.measured, over = m.actual >= m.limit, heading = m.expected > m.limit;
+      const bar = el("div", { class: "aib-bar", role: "img", "aria-label": `${b.pct}% of the limit spent, heading for ${b.expected_pct}%` },
+        el("i", { class: "aib-spent" + (over ? " aib-over" : "") }), el("i", { class: "aib-heading" }), el("b", { class: "aib-limit" }));
+      bar.children[0].style.width = Math.min(100, b.pct) + "%";
+      bar.children[1].style.width = Math.max(0, Math.min(100, b.expected_pct) - Math.min(100, b.pct)) + "%";
+      const note = [heading && !over ? `At this pace it passes the limit${m.reaches ? " on " + U().fmtDate(m.reaches) : ""}.` : over ? "The limit is passed." : "Within the limit at this pace.",
+        m.fixed ? `Seats ${b.written.fixed} of it.` : null, b.other.length ? `Also ${b.other.join(" and ")} in another currency, not counted here.` : null,
+        b.emails.length ? `Tells ${b.emails.length === 1 ? b.emails[0] : b.emails.length + " people"} at ${b.alerts.map(a => a.on === "actual" ? a.percent + "%" : "heading over " + a.percent + "%").join(", ")}.` : "Tells nobody: no email address is set."].filter(Boolean).join(" ");
+      return el("div", { class: "card aib-card", "data-budget": b.id },
+        el("div", { class: "aib-head" }, el("div", {}, el("b", { text: b.name }), el("small", { class: "muted", text: ` ${b.kind_label.toLowerCase()}: ${b.label}` })),
+          r.can_edit ? el("div", { class: "aiw-acts" }, el("button", { class: "btn-ghost", type: "button", text: "Change", onclick: () => form(b) }),
+            el("button", { class: "btn-ghost", type: "button", text: "Remove", onclick: async e => {
+              if (e.target.dataset.sure !== "1") { e.target.dataset.sure = "1"; e.target.textContent = "Remove it?"; return; }
+              try { await U().api("/api/ai-providers/budgets/remove", { method: "POST", body: { id: b.id } }); U().toast("Removed."); again(); } catch (err) { U().toast(err.message); }
+            } })) : null),
+        el("div", { class: "aib-figures" }, el("span", {}, el("strong", { text: b.written.actual }), el("small", { class: "muted", text: ` of ${b.written.limit} this month` })),
+          el("span", { class: "muted", text: `Heading for ${b.written.expected}` })), bar, el("p", { class: "muted aib-note", text: note }));
+    };
+    const over = r.budgets.filter(b => b.measured.actual >= b.measured.limit).length, heading = r.budgets.filter(b => b.measured.expected > b.measured.limit && b.measured.actual < b.measured.limit).length;
+    holder.replaceChildren(...[
+      el("div", { class: "kpis azure-kpis" }, [U().kpi("AI budgets", String(r.budgets.length), `${U().fmtDate(r.today)}, day ${r.budgets[0] ? r.budgets[0].measured.elapsed : new Date(r.today).getUTCDate()} of the month`),
+        U().kpi("Over the limit", String(over), over ? "the month's spend has passed it" : "none"), U().kpi("Heading over", String(heading), "at the pace of the month so far")]),
+      r.down.length ? el("div", { class: "notice neutral", text: `${r.down.join(" and ")} could not be read just now, so ${r.down.length === 1 ? "its" : "their"} spend is missing from the workloads and teams below.` }) : null,
+      r.can_edit ? el("div", { class: "aip-actions" }, el("button", { class: "btn", type: "button", text: "Set a budget", onclick: () => form(null) })) : null,
+      formSlot,
+      r.budgets.length ? el("div", { class: "aib-list" }, r.budgets.map(card)) : el("p", { class: "muted", text: r.can_edit ? "No AI budget yet. Set one for a person, a workload or a team." : "No AI budget yet. An administrator sets them." }),
+      U().how("How AI budgets work",
+        "A budget is a monthly limit (UTC) for a person, a workload or a team. A person counts their AI seats, a month at the seat price, and what the tools report they spent beyond the seat. A workload counts what its sources cost this month. A team counts its people and the workloads owned by one of them or by the team's name.",
+        "Where the month is heading is CostLens's estimate: the seats, plus the rest of the spend at the pace of the month so far. The bills arrive about a day late, so early in the month it moves.",
+        "Each alert level is told once a month, by email, and the check runs once an hour. Nothing is stopped or capped: this is a notice only.",
+        "A budget is in one currency and counts only the spend in it; spend in another currency is shown beside it and never converted.")].filter(Boolean));
+  }
+
   // AI spend by team and by cost centre, from one map of people to teams that an administrator pastes.
   let teamKey = "teams";
   function teamsSection(r, again) {
@@ -530,5 +611,5 @@
     ]);
   }
 
-  window.CostLensAIProviders = { page, connect, people: peoplePage, workloads: workloadsPage, optimize: optimizePage, sampleBar, sampleOn, whyChanged };
+  window.CostLensAIProviders = { page, connect, people: peoplePage, workloads: workloadsPage, budgets: budgetsPage, optimize: optimizePage, sampleBar, sampleOn, whyChanged };
 })();

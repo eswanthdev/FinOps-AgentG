@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 log = logging.getLogger("costlens.jobs")
 
 
-GROUPS = {"upkeep": ("purge", "mail", "records", "restore_drill"), "kubernetes": ("kubernetes",), "ai": ("ai_providers",), "saas": ("saas",)}
+GROUPS = {"upkeep": ("purge", "mail", "records", "restore_drill"), "kubernetes": ("kubernetes",), "ai": ("ai_providers", "ai_budgets"), "saas": ("saas",)}
 
 
 def group_of(step: str) -> str:
@@ -302,6 +302,27 @@ def run(db: str, group: str | None = None) -> dict:
         finally:
             conn.close()
 
+    def ai_budgets():
+        """Once an hour every AI budget is measured against this month's spend and each reached alert level is told once."""
+        from datetime import datetime, timezone
+        from . import ai_bills, alerts_sns
+        from .query import ai_workloads as view
+        from .workflow import ai_budgets as budgets_
+        conn = connect(db)
+        try:
+            if not budgets_.stored(conn):
+                return {"skipped": "no AI budget is set"}
+            now = datetime.now(timezone.utc)
+            today = now.date()
+            found, down = view.month_sources(conn, ai_bills.read_clouds(today.day + 1), today)
+            send = alerts_sns.sender(alerts_sns.client(), alerts_sns.topic()) if alerts_sns.topic() else None
+            site = "https://" + os.environ.get("COSTLENS_ALLOWED_HOSTS", "").split(",")[0].strip()
+            from .workflow import ai_workloads as register
+            labels = {("workload", w["id"]): w["name"] for w in register.listing(conn)}
+            return {**budgets_.check_all(conn, found, today, now.isoformat(timespec="seconds"), send, site, labels), "unread": down}
+        finally:
+            conn.close()
+
     def ai_tokens(cloud):
         """The tokens a cloud served in the last 48 hours, by the hour, for today's AI spend before the bill arrives."""
         def step():
@@ -514,7 +535,7 @@ def run(db: str, group: str | None = None) -> dict:
         finally:
             conn.close()
     from .ingest import azure_export
-    steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("budgets", budgets), ("decisions", decisions), ("automations", automations), ("coverage_policy", coverage_policy), ("architecture", architecture), ("documentation", documentation), ("connections", connections), ("kubernetes", kubernetes), ("ai_providers", ai_providers), ("saas", saas), ("purge", purge), ("mail", mail), ("records", records_check), ("restore_drill", restore_drill)]
+    steps = [("scope", scope), ("workflow", lambda: workflow(db, os.environ["COSTLENS_WORKER_CONFIG"], once=True)), ("ledger", ledger), ("budgets", budgets), ("decisions", decisions), ("automations", automations), ("coverage_policy", coverage_policy), ("architecture", architecture), ("documentation", documentation), ("connections", connections), ("kubernetes", kubernetes), ("ai_providers", ai_providers), ("ai_budgets", ai_budgets), ("saas", saas), ("purge", purge), ("mail", mail), ("records", records_check), ("restore_drill", restore_drill)]
     if azure_export.enabled():  # copies the Azure cost export into the lake when it changed; nothing is written to Azure
         from .ingest import azure_advisor, azure_resources
         steps[:0] = [("azure", azure_export.run), ("azure_advisor", azure_advisor.run), ("azure_resources", lambda: azure_resources.run(facts=azure_facts_inputs)),

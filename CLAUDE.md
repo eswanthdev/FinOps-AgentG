@@ -214,6 +214,19 @@ Paths are inside `application/`.
   `ai_live.cloud_now` prices them at what the bill itself charged for a token over its last 30 days, input and output apart, and the
   page says it is CostLens's estimate and not the cloud's figure. A direction the bill does not price is counted and not priced; an
   account that cannot be read is said; a model or price that changed today is not in it.
+- AI budgets (owner's request, 2 January 2027; the plan's MVP) are `costlens/workflow/ai_budgets.py`, the Budgets page of the AI providers
+  workspace: a monthly limit for a person, a workload or a team, in one currency, with alerts at a share of the limit spent or forecast.
+  A person is their seats at the seat price and their own use this month; a workload its sources; a team its people and the workloads it
+  owns. The forecast is what is fixed plus use so far spread over the whole month. Alerts only: nothing is stopped or changed. The jobs
+  step `ai_budgets` (hourly, AI group) sends each alert once a month through the alerts topic; an administrator sets budgets.
+- Three checks of a cloud's AI token lines (owner's request, 2 January 2027) are `costlens/query/ai_token_checks.py`, run by
+  `azure_optimize.token_checks` on the cost export and `gcp_optimize.token_checks` on the billing export: prompt text barely read from a
+  cache, steady standard use with busy weekends and no batch, and a premium model whose answers are a small share of its tokens. They
+  report under `TOKEN_RULES` (Azure `az-openai-batch-caching` and `az-openai-premium-short`; Google Cloud `gcp-gemini-caching`,
+  `gcp-gemini-batch-for-offline-work` and `gcp-gemini-premium-short`), thresholds in the rule documents, and none claims a saving.
+  A rule whose document is missing from the rules table makes no finding.
+- Why the AI bill changed is answered in Teams and Slack (owner's request, 2 January 2027): `chat/answer.ai_change`, for a question
+  that names AI and a change, with the same parts as the page (`aicost.change`, the last 30 days against the 30 before). It only reads.
 - Ask in chat (owner's decision, 1 January 2027; Teams and Slack) is `costlens/chat/`. A question asked in Teams or Slack gets the Ask
   tab's own answer (`chat/answer.py`: the fixed planner and the query engine; no amount is computed there) as one card. Chat only
   reads: nothing is bought, changed or approved from a message, and it is never a way to reach `purchases.py` or any other write.

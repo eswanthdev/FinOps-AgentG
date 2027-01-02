@@ -316,28 +316,9 @@ def ai_sample_answer(conn, path: str, q: dict) -> dict:
 
 
 def ai_cloud_facts(conn, days: int) -> list[tuple]:
-    """(cloud, facts or None) for each cloud that is connected: its AI bill read as itself, in its own currency. None: it could not be
-    read, which is said and never guessed. Each bill is a read of its own, so they are read side by side."""
-    def read(cloud):
-        with clouds.using(cloud):
-            try:
-                if cloud != "aws" and not cloud_app.enabled():
-                    return None
-                if (cloud_app.azure_currency() if cloud == "azure" else cloud_app.gcp_currency() if cloud == "gcp" else "USD") is None:
-                    return None  # not connected
-                facts = cloud_app.ai_cost_facts(days) if cloud_app.enabled() else aicost.local_facts(conn, days, reference_day(conn))
-                return cloud, {**facts, "cloud": facts.get("cloud") or cloud}
-            except Exception as exc:  # one cloud that does not answer must not hide the others
-                log.warning("AI bill of %s could not be read: %s", cloud, type(exc).__name__)
-                return cloud, None
-    if cloud_app.enabled():
-        import contextvars
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(len(clouds.CLOUDS)) as pool:
-            answers_ = list(pool.map(lambda c: contextvars.copy_context().run(read, c), clouds.CLOUDS))
-    else:
-        answers_ = [read(c) for c in clouds.CLOUDS]
-    return [a for a in answers_ if a]
+    """(cloud, facts or None) for each connected cloud: its AI bill read as itself (`ai_bills.read_clouds`)."""
+    from . import ai_bills
+    return ai_bills.read_clouds(days, lambda: aicost.local_facts(conn, days, reference_day(conn)))
 
 
 def ai_focus_rows(conn, days: int, sample: bool) -> tuple[list[dict], list[dict]]:
@@ -352,6 +333,18 @@ def ai_focus_rows(conn, days: int, sample: bool) -> tuple[list[dict], list[dict]
         sources.append({"source": cloud, "name": ai_focus.CLOUDS[cloud][0], "state": "unavailable" if facts is None else "ok" if rows else "no_data", "rows": len(rows),
                         **({"currency": facts.get("currency") or "USD"} if facts else {})})
     return found, sources
+
+
+def ai_account_names() -> dict:
+    """Each cloud's account, subscription or project names, for where a source is."""
+    out = {}
+    for cloud in clouds.CLOUDS:
+        with clouds.using(cloud):
+            try:
+                out[cloud] = {a["value"]: a["label"] for a in cloud_app.cached_dimensions().get("account", [])} if cloud_app.enabled() else {}
+            except Exception:  # noqa: BLE001 - a name is only a label
+                out[cloud] = {}
+    return out
 
 
 def ai_workload_sources(conn, sample: bool) -> tuple[list[dict], list[str], list[dict]]:
@@ -1440,7 +1433,7 @@ def make_handler(db_path: str, source_label: str):
                         read_operations = {"/api/query", "/api/dashboard/plan", "/api/virtual-tags/preview", "/api/whatif", "/api/whatif/check", "/api/whatif/ask", "/api/activity", "/api/activity/ask", "/api/ask", "/api/ask/stream", "/api/budgets/forecast", "/api/forecast", "/api/forecast/accuracy", "/api/recommendations/investigate", "/api/recommendations/ask", "/api/recommendations/safety", "/api/commitments/analysis", "/api/govern/ask"}
                         personal = ("/api/conversations", "/api/reports", "/api/memories", "/api/agent/runs/")
                         if path not in read_operations and not path.startswith(personal):
-                            context.require("admin" if path.startswith(("/api/budgets", "/api/cost-budgets", "/api/anomalies", "/api/govern", "/api/users", "/api/automations", "/api/kubernetes/connect", "/api/ai-providers/refresh", "/api/ai-providers/workloads", "/api/saas/refresh", "/api/saas/upload")) else "write")
+                            context.require("admin" if path.startswith(("/api/budgets", "/api/cost-budgets", "/api/anomalies", "/api/govern", "/api/users", "/api/automations", "/api/kubernetes/connect", "/api/ai-providers/refresh", "/api/ai-providers/workloads", "/api/ai-providers/budgets", "/api/saas/refresh", "/api/saas/upload")) else "write")
                     # Legacy modules are being migrated to scoped providers. Fail closed
                     # for restricted users until a route enforces their exact scope.
                     if (not context.unrestricted or context.teams) and path == "/api/status":
@@ -2149,6 +2142,39 @@ def make_handler(db_path: str, source_label: str):
                     with clouds.bill("USD"):
                         by_team = workloads_view.teams(conn, report["workloads"], today)
                     return self._json(200, {**report, "teams": by_team, "down": down, "can_edit": context is None or dashboard_admin()})
+                if path == "/api/ai-providers/budgets":  # AI budgets: each one's month so far, where it is heading, and what it may be set for
+                    from .query import ai_workloads as workloads_view
+                    from .workflow import ai_budgets
+                    from .workflow import ai_workloads as register
+                    self._user()
+                    if (parse_qs(urlparse(self.path).query).get("sample") or [""])[0] == "1":
+                        return self._json(200, {"sample": True, "budgets": [], "can_edit": False, "choices": {}, "down": []})
+                    today = datetime.now(timezone.utc).date()
+                    found, down = home_cached(("ai-budget-sources", today.isoformat()), lambda: workloads_view.month_sources(conn, ai_cloud_facts(conn, today.day + 1), today, ai_account_names()))
+                    spent = ai_budgets.spend(conn, found, today)
+                    workloads = {w["id"]: w["name"] for w in register.listing(conn)}
+                    people = register.people_map(conn)
+                    persons = sorted(set(spent["person"]) | set(people))
+                    label = lambda b: workloads.get(b["target"], "a workload that was removed") if b["kind"] == "workload" else b["target"]  # noqa: E731
+                    told = ai_budgets.history(conn)
+                    rows = []
+                    for b in ai_budgets.stored(conn):
+                        m = ai_budgets.measure(b, spent, today)
+                        from .query.money_text import money as written_money
+                        with clouds.bill(b["currency"]):
+                            written = {k: written_money(m[k]) for k in ("limit", "actual", "fixed", "usage", "expected")}
+                        other = []
+                        for c, n in m["other"].items():  # spend in another currency: said beside the budget, never converted into it
+                            with clouds.bill(c):
+                                other.append(written_money(n))
+                        rows.append({**{k: b[k] for k in ("id", "name", "kind", "target", "currency", "alerts", "emails", "updated_by", "updated_at")}, "kind_label": ai_budgets.KINDS[b["kind"]],
+                                     "label": label(b), "limit_amount": format(Decimal(b["limit_nanos"]) / 10**9, "f"), "measured": m, "written": written, "other": other,
+                                     "pct": round(Decimal(m["actual"]) * 100 / m["limit"]), "expected_pct": round(Decimal(m["expected"]) * 100 / m["limit"]), "told": told.get(b["id"], [])})
+                    context = workflow_access.CURRENT.get()
+                    return self._json(200, {"budgets": rows, "can_edit": context is None or dashboard_admin(), "down": down, "today": today.isoformat(),
+                                            "choices": {"person": persons[:2000], "workload": [{"id": k, "name": v} for k, v in sorted(workloads.items(), key=lambda p: p[1].lower())],
+                                                        "team": sorted({v["team"] for v in people.values()}, key=str.lower)},
+                                            "currencies": list(ai_budgets.CURRENCIES), "defaults": ai_budgets.DEFAULT_ALERTS})
                 if path == "/api/ai-providers":  # Anthropic and OpenAI spend from their organisation reports, in US dollars
                     from .query import ai_providers as ai_view
                     self._user()
@@ -2290,6 +2316,19 @@ def make_handler(db_path: str, source_label: str):
                         raise ApiError(400, str(e)) from None
                     orch.audit.record("saas.uploaded", {"user": user, "vendor": done["vendor"], "rows": done["rows"], "days": done["days"]})
                     return self._json(200, {"uploaded": done})
+                if path in ("/api/ai-providers/budgets", "/api/ai-providers/budgets/remove"):  # an administrator sets, changes or removes an AI budget
+                    from .workflow import ai_budgets
+                    try:
+                        if path.endswith("/remove"):
+                            if not ai_budgets.remove(conn, data.get("id")):
+                                raise ApiError(400, "This budget is no longer there. Refresh to see the list.")
+                            orch.audit.record("ai_budget.removed", {"user": user, "id": data.get("id")})
+                            return self._json(200, {"removed": True})
+                        saved = ai_budgets.save(conn, data, user, utc_now())
+                    except ai_budgets.BudgetError as exc:
+                        raise ApiError(400, str(exc)) from exc
+                    orch.audit.record("ai_budget.saved", {"user": user, "id": saved["id"], "name": saved["name"], "kind": saved["kind"]})
+                    return self._json(200, {"id": saved["id"]})
                 if path in ("/api/ai-providers/workloads", "/api/ai-providers/workloads/remove", "/api/ai-providers/workloads/people"):  # an administrator confirms, changes or removes a workload
                     from .workflow import ai_workloads as register
                     try:
